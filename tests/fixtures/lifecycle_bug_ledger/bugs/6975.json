@@ -1,7 +1,7 @@
 {
   "issue": 6975,
   "pr": [
-    6975
+    7001
   ],
   "fixed_in": "Unreleased",
   "summary": "A personal 'apm compile --clean' deleted the team's committed AGENTS.md under targets: [] (routing fixed separately). Defense in depth at the owner: the compile --clean orphan scan claims a git-tracked AGENTS.md only on a team compile and only while it is APM's unmodified output (its Build ID still matches its bytes); a personal compile never claims a tracked file, and an edited tracked file is kept and named with 'git rm <path>'.",

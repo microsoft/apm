@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import errno
 import io
 import os
@@ -102,26 +101,22 @@ def _build_expected_rule_filenames(
     }
 
 
-# Where a harness reads an instruction file natively without APM deploying it.
-_NATIVE_INSTRUCTION_DIRS = {"copilot": (".github", "instructions")}
+def declares_targets(base_dir: Path) -> bool:
+    """Whether apm.yml declares ``targets:`` explicitly (the empty team included).
 
-
-def declared_rule_target(base_dir: Path, target_key: str) -> bool | None:
-    """Whether apm.yml ``targets:`` declares *target_key* (None: nothing declared).
-
-    ``None`` is a legacy project (no explicit declaration): its compile target comes
-    from ``--target`` or folder detection, so install may never deliver rules there.
+    A declared team's AGENTS.md stays complete for every reader (#5393, #6981):
+    compile never leaves an instruction out because a harness also gets it as a
+    native rule, so the file depends only on the sources and the declaration. A
+    legacy project (nothing declared) keeps the on-disk rules-directory check.
     """
     from apm_cli.core.scope import manifest_file
     from apm_cli.models.manifest_targets import read_manifest_target_declaration
 
     try:
         declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
-        if declaration is None or not declaration.explicit:
-            return None
-        return target_key in (declaration.restriction() or ())
     except Exception:
-        return None
+        return False
+    return declaration is not None and declaration.explicit
 
 
 def compile_outside_declared_team(base_dir: Path, target: object) -> bool:
@@ -149,48 +144,6 @@ def compile_outside_declared_team(base_dir: Path, target: object) -> bool:
         return True
     names = target if isinstance(target, (frozenset, set, list, tuple)) else (target,)
     return not {family(str(name)) for name in names} <= team
-
-
-def _install_deploys(instruction: Instruction) -> bool:
-    """``apm install`` deploys exactly ``<package>/.apm/instructions/*.instructions.md``."""
-    parent = instruction.file_path.parent
-    return parent.name == "instructions" and parent.parent.name == ".apm"
-
-
-def install_delivered_instructions(
-    target_key: str, instructions: list[Instruction], base_dir: Path
-) -> frozenset[Path]:
-    """Source paths of the *instructions* *target_key* receives as native rules (#6981).
-
-    Decided from the sources alone, never from the rule files on disk, so every
-    actor and install state compiles the same AGENTS.md: an instruction install
-    deploys (two sources sharing one rule name: install keeps one, so neither
-    counts), or one in the harness's own native directory. For Claude, install
-    keeps a routed (always-on or directory) instruction in AGENTS.md instead,
-    unless a hand-authored root file blocks that route.
-    """
-    native = _NATIVE_INSTRUCTION_DIRS.get(target_key)
-    native_dir = base_dir.joinpath(*native).resolve() if native else None
-    deployed: dict[str, list[Instruction]] = {}
-    delivered: list[Instruction] = []
-    for instruction in instructions:
-        name = _instruction_rule_filename(target_key, instruction)
-        if name is None:
-            continue
-        if native_dir is not None and instruction.file_path.parent.resolve() == native_dir:
-            delivered.append(instruction)
-        elif _install_deploys(instruction):
-            deployed.setdefault(name, []).append(instruction)
-    delivered.extend(group[0] for group in deployed.values() if len(group) == 1)
-    if target_key == "claude":
-        from .claude_agents_md import claude_agents_md_blocker, routes_to_agents_md
-
-        cache: dict = {}
-        if claude_agents_md_blocker(base_dir, cache) is None:
-            delivered = [
-                i for i in delivered if not routes_to_agents_md(i.apply_to, base_dir, cache=cache)
-            ]
-    return frozenset(i.file_path for i in delivered)
 
 
 def _detect_deployed_instructions(
@@ -228,9 +181,8 @@ def dedup_rule_instructions(
 ) -> tuple[PrimitiveCollection, bool, str]:
     """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
 
-    With declared targets the omitted instructions are exactly those install
-    delivers as native rules, decided from the sources (#6981); a legacy project
-    keeps the check of the rules directory on disk.
+    A declared team never omits instructions (:func:`declares_targets`, #6981); a
+    legacy project keeps the check of the rules directory on disk.
     """
     dedup_coverage = "deployed rules already cover this target"
     if config.no_dedup:
@@ -242,8 +194,7 @@ def dedup_rule_instructions(
     rules_dir_rel, target_key = dedup_rules
     log_dep_dir = f"{rules_dir_rel}/"
     dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
-    declared = declared_rule_target(base_dir, target_key)
-    if declared is None:
+    if not declares_targets(base_dir):
         skip_instructions = _detect_deployed_instructions(
             base_dir / rules_dir_rel,
             base_dir,
@@ -256,23 +207,7 @@ def dedup_rule_instructions(
                 " AGENTS.md to avoid duplicate context"
             )
         return primitives, skip_instructions, dedup_coverage
-    delivered = (
-        install_delivered_instructions(target_key, primitives.instructions, base_dir)
-        if declared
-        else frozenset()
-    )
-    if not delivered:
-        return primitives, False, dedup_coverage
-    info(
-        f"Instructions install deploys to {log_dep_dir} -- omitting them from"
-        " AGENTS.md to avoid duplicate context"
-    )
-    remaining = [i for i in primitives.instructions if i.file_path not in delivered]
-    if not remaining:
-        return primitives, True, dedup_coverage
-    filtered = copy.copy(primitives)
-    filtered.instructions = remaining
-    return filtered, False, dedup_coverage
+    return primitives, False, dedup_coverage
 
 
 def root_context_filename(compile_family: str | None) -> str | None:

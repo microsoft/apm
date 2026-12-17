@@ -71,7 +71,9 @@ def test_claude_install_then_compile_routes_instructions_to_agents_md(
     assert "STYLE_BODY" in root_agents
     assert "SRC_BODY" in src_agents
     assert "SRC_BODY" not in root_agents, "directory rule hoisted to the root"
-    assert "PY_BODY" not in root_agents + src_agents, "path-scoped rule duplicated"
+    # AGENTS.md stays complete for every reader (#5393, #6981): the path-scoped
+    # rule is also in .claude/rules/, by design.
+    assert "PY_BODY" in root_agents + src_agents
     assert _imports(project / "CLAUDE.md")
     assert _imports(project / "src" / "CLAUDE.md")
     assert (rules / "py.md").read_bytes() == py_rule
@@ -110,11 +112,11 @@ def test_hand_authored_claude_md_keeps_rules_until_it_imports_agents_md(
     # Once CLAUDE.md imports AGENTS.md the route opens: one compile carries the
     # routed instructions and the next install retires their rules (#6981 closes
     # the loop where compile kept omitting them because their rules existed).
-    # Claude has exactly one copy of each.
+    # The routed rules are retired; the path-scoped one stays in both places.
     assert sorted(path.name for path in rules.glob("*.md")) == ["py.md"]
-    agents = (project / "AGENTS.md").read_text(encoding="utf-8")
+    agents = "".join(path.read_text(encoding="utf-8") for path in project.rglob("AGENTS.md"))
     assert "STYLE_BODY" in agents
-    assert "PY_BODY" not in agents
+    assert "PY_BODY" in agents  # complete for every reader (#5393), also in .claude/rules/
     assert (project / "CLAUDE.md").read_text(encoding="ascii") == "@AGENTS.md\n# Team notes\n"
 
 

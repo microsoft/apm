@@ -73,11 +73,7 @@ def _project(tmp_path: Path, target: str, source_attribution: bool) -> Primitive
 def _compile(tmp_path: Path, target: str, source_attribution: bool) -> str:
     primitives = _project(tmp_path, target, source_attribution)
     compiler = AgentsCompiler(str(tmp_path))
-    # Attribution, not deduplication: keep the instruction in AGENTS.md even for a
-    # target whose install delivers it as a native rule (#6981).
-    config = CompilationConfig(
-        target=target, dry_run=False, source_attribution=source_attribution, no_dedup=True
-    )
+    config = CompilationConfig(target=target, dry_run=False, source_attribution=source_attribution)
     result = compiler._compile_distributed(config, primitives)
     assert result.success, f"compile failed for {target}: {result.errors}"
     agents_md = tmp_path / "AGENTS.md"

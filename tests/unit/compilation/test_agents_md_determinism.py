@@ -1,11 +1,10 @@
 """The APM-owned AGENTS.md depends only on the sources and the declared targets (#6981).
 
-``apm compile`` leaves out of AGENTS.md an instruction that ``apm install``
-delivers to every declared AGENTS.md reader as a native rule. That decision
-reads the instruction sources and apm.yml ``targets:``, never which rule files
-happen to sit on disk. So a teammate's fresh clone, the author after
-``apm install``, and a clone carrying a personal harness and foreign rule files
-compile byte-identical AGENTS.md files.
+Under declared ``targets:`` the APM-written AGENTS.md stays complete for every
+reader (#5393): compile never leaves an instruction out because a harness also
+gets it as a native rule, so it never reads which rule files sit on disk. A
+teammate's fresh clone, the author after ``apm install``, and a clone carrying a
+personal harness and foreign rule files compile byte-identical AGENTS.md files.
 """
 
 from __future__ import annotations
@@ -77,13 +76,12 @@ def _compiled(root: Path, target: object) -> dict[str, bytes]:
 
 
 _SHAPES = [
-    # (id, targets, compile target, rule family, sources, text in, text out)
+    # (targets, compile target, rule family, sources, text kept in AGENTS.md)
     pytest.param(
         "[claude]",
         "claude",
         "claude",
         {".apm/instructions/py.instructions.md": _PY},
-        (),
         ("Type every function.",),
         id="claude-path-scoped-rule",
     ),
@@ -93,7 +91,6 @@ _SHAPES = [
         "claude",
         {".apm/instructions/kind.instructions.md": _ALWAYS},
         ("Be kind in reviews.",),
-        (),
         id="claude-always-on-routed",
     ),
     pytest.param(
@@ -104,8 +101,7 @@ _SHAPES = [
             ".apm/instructions/py.instructions.md": _PY,
             "docs/spec.instructions.md": _COMPILE_ONLY,
         },
-        ("Cite the spec.",),
-        ("Type every function.",),
+        ("Cite the spec.", "Type every function."),
         id="copilot-rule-and-compile-only",
     ),
     pytest.param(
@@ -114,15 +110,12 @@ _SHAPES = [
         "copilot",
         {".apm/instructions/py.instructions.md": _PY},
         ("Type every function.",),
-        (),
-        id="mixed-team-never-omits",
+        id="mixed-team",
     ),
 ]
 
 
-@pytest.mark.parametrize(
-    ("targets", "compile_target", "family", "sources", "kept", "omitted"), _SHAPES
-)
+@pytest.mark.parametrize(("targets", "compile_target", "family", "sources", "kept"), _SHAPES)
 def test_agents_md_bytes_do_not_depend_on_install_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -131,7 +124,6 @@ def test_agents_md_bytes_do_not_depend_on_install_state(
     family: str,
     sources: dict[str, str],
     kept: tuple[str, ...],
-    omitted: tuple[str, ...],
 ) -> None:
     """Same sources and declared team: a fresh clone, the author after install, and
     a clone with foreign and personal files compile the same AGENTS.md bytes."""
@@ -155,8 +147,6 @@ def test_agents_md_bytes_do_not_depend_on_install_state(
     text = b"".join(outputs["fresh"].values()).decode("utf-8")
     for line in kept:
         assert line in text, text
-    for line in omitted:
-        assert line not in text, text
 
 
 def test_an_undeclared_project_keeps_instructions_install_never_delivered(

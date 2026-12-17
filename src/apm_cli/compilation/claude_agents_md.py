@@ -380,10 +380,9 @@ def without_claude_rule_instructions(primitives, base_dir: Path, warn_fn):
     directory-scoped, a compile-only project, or a same-named rule another
     source deployed) stays, so nothing is dropped.
 
-    When apm.yml declares targets, the decision reads only the sources and the
-    declaration (:func:`install_delivered_instructions`, #6981), so the compiled
-    AGENTS.md never depends on which rule files sit on disk. A legacy project
-    without ``targets:`` keeps the on-disk check.
+    When apm.yml declares targets, nothing is omitted: AGENTS.md stays complete for
+    every reader (#5393, #6981) and never depends on which rule files sit on disk.
+    A legacy project without ``targets:`` keeps the on-disk check.
     """
     import copy
 
@@ -391,22 +390,11 @@ def without_claude_rule_instructions(primitives, base_dir: Path, warn_fn):
         _build_expected_rule_filenames,
         _get_deployed_instruction_filenames,
         _instruction_rule_filename,
-        declared_rule_target,
-        install_delivered_instructions,
+        declares_targets,
     )
 
-    declared = declared_rule_target(base_dir, "claude")
-    if declared is not None:
-        delivered = (
-            install_delivered_instructions("claude", primitives.instructions, base_dir)
-            if declared
-            else frozenset()
-        )
-        if not delivered:
-            return primitives
-        filtered = copy.copy(primitives)
-        filtered.instructions = [i for i in primitives.instructions if i.file_path not in delivered]
-        return filtered
+    if declares_targets(base_dir):
+        return primitives
     deployed = _get_deployed_instruction_filenames(
         base_dir / ".claude" / "rules",
         base_dir,

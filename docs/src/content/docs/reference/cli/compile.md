@@ -28,8 +28,9 @@ to exactly `src/test/AGENTS.md`, plus a `CLAUDE.md` next to each generated `AGEN
 that imports it with `@AGENTS.md`. With `--single-agents`, directory
 instructions are left out of the root file with a warning. `CLAUDE.md` carries no
 instructions itself. Path-scoped instructions (for example `**/*.py`) stay in
-`.claude/rules/`, deployed by `apm install`; a Claude-only compile omits them
-from `AGENTS.md`. A hand-authored `CLAUDE.md` is never overwritten; if it does
+`.claude/rules/`, deployed by `apm install`; with declared `targets:`,
+`AGENTS.md` also carries them, otherwise a Claude-only compile omits them.
+A hand-authored `CLAUDE.md` is never overwritten; if it does
 not import `@AGENTS.md`, compile warns, because Claude Code does not load
 `AGENTS.md` while such a `CLAUDE.md` exists. See
 [Claude Code](https://code.claude.com/docs/en/memory#agents-md).
@@ -46,14 +47,13 @@ that also targets Copilot it can see
 the same instruction twice. Compile keeps it in `AGENTS.md` so every harness
 that reads `AGENTS.md` gets it.
 
-When `apm.yml` declares `targets:`, compile leaves an instruction out of
-`AGENTS.md` only when every declared harness that reads `AGENTS.md` gets it
-from `apm install` as a native rule: Copilot alone from
-`.github/instructions/`, Claude alone from `.claude/rules/` (path-scoped
-instructions only). Compile decides this from your instruction sources and
-`targets:`, not from which rule files exist on disk, so every clone compiles
-the same `AGENTS.md`, before or after `apm install`. Without `targets:`,
-compile checks the rules directory on disk instead.
+When `apm.yml` declares `targets:`, `AGENTS.md` carries every instruction,
+even one a harness also gets from `apm install` as a native rule (for example
+in `.claude/rules/` or `.github/instructions/`). The file stays complete for
+every reader and depends only on your sources and `targets:`, so every clone
+compiles the same `AGENTS.md`, before or after `apm install`. Without
+`targets:`, compile leaves out instructions already in the target's rules
+directory.
 
 The root `CLAUDE.md` also imports installed packages' root
 `CLAUDE.md` files using manifest and lockfile paths, including transitive

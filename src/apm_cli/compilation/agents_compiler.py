@@ -508,7 +508,7 @@ class AgentsCompiler:
             if claude_primitives is not primitives:
                 self._log(
                     "progress",
-                    "Instructions .claude/rules/ delivers to Claude -- omitting them from"
+                    "Instructions already in .claude/rules/ -- omitting them from"
                     " AGENTS.md to avoid duplicate context",
                     symbol="info",
                 )
