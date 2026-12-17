@@ -1526,6 +1526,40 @@ def test_a_save_of_the_installs_bytes_during_a_restore_is_kept_and_never_restore
     assert "keeps the save" in warned, warned
 
 
+def test_an_in_place_save_of_the_installs_bytes_with_mtime_set_back_survives_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (atomic_io.py:383, QL): after the install published apm.yml, the user
+    saves the very same bytes in place and sets the mtime back. The write token is the
+    full stat token, change time included, so that save is not the install's: rollback
+    keeps it and never puts the prior manifest back over it."""
+    from apm_cli.install.manifest_journal import publish_staged_manifest, rollback_manifest
+    from apm_cli.utils.stat_token import platform_ctime_is_change_time
+
+    if not platform_ctime_is_change_time():  # Windows: ctime is the creation time
+        pytest.skip("a named platform limit: an in-place save keeps the whole token")
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    manifest = workspace / "apm.yml"
+    prior = b"name: project\nversion: 1.0.0\n"
+    text = b"name: project\nversion: 1.0.0\ndependencies:\n  apm:\n  - ./x\n"
+    manifest.write_bytes(prior)
+    journal = ManifestJournal(manifest, workspace, prior, ["./x"])
+    journal.publish(text.decode())
+    publish_staged_manifest(journal)
+    published = os.stat(manifest)
+    with open(manifest, "r+b") as handle:  # the editor's in-place save: same inode, bytes
+        handle.write(text)
+    os.utime(manifest, ns=(published.st_atime_ns, published.st_mtime_ns))
+    logger = MagicMock()
+
+    rollback_manifest(manifest, prior, logger, True, journal=journal)
+
+    assert manifest.read_bytes() == text, "rollback put the prior manifest over the save"
+    assert os.stat(manifest).st_ino == published.st_ino
+
+
 def test_a_kept_save_retires_only_its_record_and_the_deploy_journal_still_replays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
