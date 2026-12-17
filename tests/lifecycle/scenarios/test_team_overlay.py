@@ -4485,6 +4485,11 @@ def test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it(
     named = [line for line in output if "[!]" in line and rel in line]
     replaced = _said(result, _REPLACED)
     assert named == replaced and len(replaced) == int(edited), (named, args)
+    # The team's tracked file is never cleaned as APM's (t5a, data loss): not deleted,
+    # and no cleanup line names it.
+    assert bob.git("status", "--porcelain", "--", rel).stdout.strip() == "", args
+    cleaned = [line for line in output if "Cleaned" in line or line.strip() == f"- {rel}"]
+    assert not any(rel in line for line in cleaned), args
     again = bob.apm("install")
     output = (again.stdout + again.stderr).splitlines()
     assert again.returncode == 0, _args(bob, again)
@@ -4645,3 +4650,52 @@ def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
     assert command[:2] == ["mv", str(state_dir)], (command, warned)
     assert command[2] == f"{state_dir}.bak", (command, warned)
     assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+
+
+def _deployment_records_name(dev, rel: str) -> bool:
+    """Whether APM's deployment records for this clone (APM home) still name *rel*."""
+    receipts = dev.home / ".apm" / "deployment-receipts"
+    return any(rel in path.read_text(encoding="utf-8") for path in receipts.glob("*.json"))
+
+
+def test_a_replaced_personal_copy_never_erases_the_team_record_j29_retires_later(
+    tmp_path: Path,
+) -> None:
+    """t5a (QL condition 1, end to end): Bob's personal copy differs (his edit) when the
+    team adopts a harness rendering the same path and commits it with the lock. Bob's
+    install names the replaced copy and drops his claim, but never the TEAM deployment
+    record (the lock wins). When the team then drops the package, audit names the
+    leftover and Bob's install retires it (J29): no record was lost on the way."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    assert bob.apm("install").returncode == 0  # warns about the edited personal copy
+    team = "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+    ana.write("apm.yml", team + "dependencies:\n  apm:\n    - path: ./packages/review\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the team adds copilot, rendering the same path")
+    bob.pull()
+
+    adopted = bob.apm("install")
+
+    args = _args(bob, adopted)
+    assert adopted.returncode == 0, args
+    assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), args
+    assert _deployment_records_name(bob, rel), ("the team record was erased", args)
+    committed = (ana.project / rel).read_text(encoding="utf-8")
+    ana.write("apm.yml", team)
+    assert ana.apm("install").returncode == 0
+    ana.write(rel, committed)  # the team drops the package but commits its file (J29)
+    ana.commit_push("the team drops the package and keeps the file")
+    bob.pull()
+
+    retired = bob.apm("install")
+
+    args = _args(bob, retired)
+    assert retired.returncode == 0, args
+    assert not (bob.project / rel).exists(), args
+    assert f" D {rel}" in bob.git("status", "--porcelain").stdout.splitlines(), args
+    folder = rel.rsplit("/", 1)[0]
+    named = [line for line in (retired.stdout + retired.stderr).splitlines() if folder in line]
+    assert len(named) == 1, args
