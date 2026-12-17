@@ -840,6 +840,7 @@ def test_a_linked_claude_registry_misses_for_a_copilot_only_native_row(
     with pytest.raises(claude_marketplaces._Skip, match="symbolic link"):
         claude_marketplaces._refuse_linked(registry, plugins.parent)
 
+
 _CLAUDE_ROW = (
     "  native_plugin:\n    name: x\n    root: .agents/plugins/x\n"
     f"    fingerprint: sha256:{'0' * 64}\n"
