@@ -4604,3 +4604,86 @@ def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
     assert command[:2] == ["mv", str(state_dir)], (command, warned)
     assert command[2] == f"{state_dir}.bak", (command, warned)
     assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+
+
+def _policy(world: TeamWorld, dev: Dev, name: str, allow: tuple[str, ...]) -> None:
+    """A real org policy file (block enforcement) naming the admitted targets."""
+    source = world.root / f"{name}-policy.yml"
+    source.write_text(
+        f'name: {name}\nversion: "1.0"\nenforcement: block\n'
+        f"compilation:\n  target:\n    allow: [{', '.join(allow)}]\n",
+        encoding="utf-8",
+    )
+    dev.env["APM_POLICY_SOURCE"] = str(source)
+
+
+def test_a_personal_skill_the_teams_copilot_also_reads_is_written_and_named(
+    tmp_path: Path,
+) -> None:
+    """#5955 D1 (record 7800080604, guarded sharing): the team is copilot, which also reads
+    .claude/skills (reader catalog); Bob's personal claude writes the review skill there.
+    With org policy admitting it (block enforcement), it is written, git-excluded and
+    never in the lock, with exactly one [i] naming the skill and copilot. The team's own
+    output and lock never move."""
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    personal = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert personal.is_file(), args
+    assert bob.git("check-ignore", "-q", str(personal), check=False).returncode == 0, args
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    told = [line for line in output.splitlines() if "copilot" in line and "'review'" in line]
+    assert len(told) == 1 and told[0].lstrip().startswith("[i]"), (told, args)
+
+
+def test_a_policy_not_admitting_the_personal_harness_writes_nothing_personal(
+    tmp_path: Path,
+) -> None:
+    """D1 regression trap (not red-first): org policy admitting only the team's copilot
+    refuses the whole install before the shared-root veto (check 11 judges a personal
+    harness like a team one, #6862 clause 8), so nothing personal lands in .claude/skills
+    and the lock does not move. The veto's own per-crossing deny cannot trigger with
+    today's policy schema; it is pinned at unit level."""
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot",))
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert "compilation target" in f"{result.stdout}\n{result.stderr}", args
+    assert not (bob.project / ".claude" / "skills").exists(), args
+    assert world.lock_bytes(bob) == lock_before, args
+
+
+def test_a_teammate_clone_gets_nothing_a_personal_skill_crossed(tmp_path: Path) -> None:
+    """D1: Bob's crossed personal skill stays in his clone. After Bob pushes and Cara pulls
+    and installs (team copilot, no personal harness), Cara has no .claude/skills and no
+    lock row for it."""
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+    assert bob.apm("install").returncode == 0
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+    assert bob.status() == [], "a personal install leaves nothing to commit"
+    cara = world.dev("cara", harness=None)
+
+    result = cara.apm("install")
+
+    args = _args(cara, result)
+    assert result.returncode == 0, args
+    assert not (cara.project / ".claude" / "skills").exists(), args
+    assert ".claude/skills" not in (world.lock_bytes(cara) or b"").decode(), args
