@@ -98,17 +98,15 @@ def test_a_tracked_marker_of_a_lock_recorded_harness_keeps_the_lock_source() -> 
         ".claude-old/x.md",
         "docs/.cursor/rules/a.mdc",
         "CLAUDE.md/nested",
+        "~/.cursor/rules/a.mdc",
+        "/home/dev/.cursor/rules/a.mdc",
+        "../.cursor/rules/a.mdc",
     ],
 )
-def test_a_path_that_only_resembles_a_marker_is_not_team(tracked: str) -> None:
-    assert infer_team_set({}, [tracked]) == InferredTeam(frozenset(), INFERRED_FROM_LOCK)
-
-
-@pytest.mark.parametrize(
-    "tracked",
-    ["~/.cursor/rules/a.mdc", "/home/dev/.cursor/rules/a.mdc", "../.cursor/rules/a.mdc"],
-)
-def test_a_home_or_out_of_repo_cursor_is_never_team(tracked: str) -> None:
+def test_a_path_that_only_resembles_a_marker_or_leaves_the_repo_is_not_team(
+    tracked: str,
+) -> None:
+    """A look-alike path, or a home or out-of-repo cursor, never joins the team."""
     assert infer_team_set({}, [tracked]) == InferredTeam(frozenset(), INFERRED_FROM_LOCK)
 
 
