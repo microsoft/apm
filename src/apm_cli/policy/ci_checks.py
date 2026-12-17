@@ -26,6 +26,7 @@ from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANE
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
 from .kept_mcp_audit import audit_claims
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
+from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
@@ -1879,8 +1880,10 @@ def run_baseline_checks(
     if _run(_check_ref_consistency(manifest, lock)):
         return result
 
-    # Check 3: Canonical deployment owner references
-    if _run(_check_deployment_ledger_owners(lock)):
+    # Check 3: Canonical deployment owner references; 3b: the legacy hash mirror agrees (#6609)
+    if _run(_check_deployment_ledger_owners(lock)) or _run(
+        check_lock_mirror(lock, user_scope=user_scope)
+    ):
         return result
 
     claim_targets = resolve_claim_targets(

@@ -632,7 +632,7 @@ class JourneyRun:
             self.world.apm_home.mkdir(parents=True)
         for edit in step.get("edit") or ():
             if "lockfile" in edit:
-                _edit_lockfile(self.world.project / edit["lockfile"], edit)
+                _edit_lockfile(_world_path(self.world, edit["lockfile"]), edit)
                 continue
             if "record" in edit:
                 _record_current_hash(self.world, edit["record"])
@@ -854,7 +854,8 @@ class JourneyRun:
         writes = bool(step.get("files")) or bool(step.get("chdir")) or bool(user_writes)
         op = operation_for(
             args,
-            scope=scope,
+            # A command run from APM_HOME acts on the user scope (#6635).
+            scope="user" if scope == "apm-home" else scope,
             forbidden={"home": ("*",)} if scope == "project" else {},
             allowed={"home": (*_HOME_ALLOWED, *user_writes)},
             mutating=mutating,

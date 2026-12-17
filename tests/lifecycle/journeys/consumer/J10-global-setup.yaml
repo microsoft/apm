@@ -146,6 +146,59 @@ steps:
           has: {$HOME/.claude/skills/p-skill/SKILL.md: [p-skill], $RELEASED_RECORD/user: ['"released"']}
           lacks: {$RELEASED_RECORD/user: ["{not json"]}
     rerun: [apm install -g]
+  # Steps 12-15 (#6635): the user lock's mirror is edited while the files are
+  # unchanged. An audit run from APM_HOME names the user-scope rewrite,
+  # 'apm install --global', which runs as printed; under CI it names
+  # 'apm install --global --no-frozen' (the user lock is not committed).
+  - n: 12
+    edit:
+      - lockfile: $APM_HOME/apm.lock.yaml
+        dependencies: {deployed_file_hashes: {.claude/skills/p-skill/SKILL.md: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+    run: [apm audit --ci]
+    scope: apm-home
+    exit: 1
+    files: []
+    key_lines:
+      - "lockfile-mirror-consistent"
+      - "Run 'apm install --global' to rewrite the lockfile mirror."
+  - n: 13
+    hint:
+      from: 12
+      advice: apm install --global
+      values: {}
+      outcome:
+        lacks: {$APM_HOME/apm.lock.yaml: ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]}
+    run: [apm install --global, apm audit --ci]
+    scope: apm-home
+    exit: 0
+    files: []
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]"]
+  - n: 14
+    edit:
+      - lockfile: $APM_HOME/apm.lock.yaml
+        dependencies: {deployed_file_hashes: {.claude/skills/p-skill/SKILL.md: "sha256:1111111111111111111111111111111111111111111111111111111111111111"}}
+    env: {CI: "true"}
+    run: [apm audit --ci]
+    scope: apm-home
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm install --global --no-frozen' to rewrite the lockfile mirror."
+  - n: 15
+    hint:
+      from: 14
+      advice: apm install --global --no-frozen
+      values: {}
+      outcome:
+        lacks: {$APM_HOME/apm.lock.yaml: ["sha256:1111111111111111111111111111111111111111111111111111111111111111"]}
+    env: {CI: "true"}
+    run: [apm install --global --no-frozen, apm audit --ci]
+    scope: apm-home
+    exit: 0
+    files: []
+    key_lines: ["check(s) passed"]
+    forbidden_lines: ["[x]"]
 harness_variants:
   targets: [pi]
   replace:
