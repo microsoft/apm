@@ -818,7 +818,14 @@ def _sealed_apm_owned_reference(root: Path, members: tuple[str, ...]) -> str | N
 
     relatives = sorted(Path(member).as_posix() for member in members)
     for name in _NATIVE_SURFACES:
-        for relative in (r for r in relatives if r == name or r.startswith(f"{name}/")):
+        # Case-folded: on a case-insensitive filesystem 'Hooks/' is the 'hooks' surface,
+        # and folding can only widen what is classified. The sealed spelling is read.
+        surface = name.casefold()
+        for relative in (
+            r
+            for r in relatives
+            if r.casefold() == surface or r.casefold().startswith(f"{surface}/")
+        ):
             data = sealed(root / relative)
             if data is None:
                 data = verified_bytes(root / relative)

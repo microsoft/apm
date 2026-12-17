@@ -35,8 +35,9 @@
     "tests/unit/security/test_trust_admission.py::test_a_hook_swapped_benign_for_the_live_read_is_still_classified_sealed",
     "tests/unit/security/test_trust_admission.py::test_a_hook_hidden_while_the_plugin_is_listed_is_still_classified_sealed",
     "tests/unit/security/test_trust_admission.py::test_an_image_sealed_plugin_is_classified_on_its_verified_members",
-    "tests/unit/security/test_trust_admission.py::test_a_sealed_member_without_sealed_bytes_is_refused_not_skipped"
+    "tests/unit/security/test_trust_admission.py::test_a_sealed_member_without_sealed_bytes_is_refused_not_skipped",
+    "tests/unit/security/test_trust_admission.py::test_a_sealed_surface_spelled_in_another_case_is_still_classified"
   ],
-  "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route; the deny oracle read the live tree after sealing, so no cell varied bytes between the seal and the classification; no cell sealed a plugin already under an image seal, whose members carry no bytes of their own, so a member without sealed bytes was skipped (fail-open)",
+  "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route; the deny oracle read the live tree after sealing, so no cell varied bytes between the seal and the classification; no cell sealed a plugin already under an image seal, whose members carry no bytes of their own, so a member without sealed bytes was skipped (fail-open); the sealed surface match compared names case-sensitively, so a 'Hooks/' member on a case-insensitive filesystem escaped classification",
   "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_non_interactive_install_parks_without_a_question"
 }

@@ -1523,3 +1523,22 @@ def test_a_sealed_member_without_sealed_bytes_is_refused_not_skipped(tmp_path: P
     assert hook.read_text(encoding="utf-8") == "exec true\n"
     assert verdict.allowed is False, verdict
     assert "sealed bytes missing for" in (verdict.detail or ""), verdict
+
+
+def test_a_sealed_surface_spelled_in_another_case_is_still_classified(tmp_path: Path) -> None:
+    """#6910 review (QL: SEC): on a case-insensitive filesystem a sealed
+    ``Hooks/run-hook.cmd`` is the harness's ``hooks`` surface; classification matches
+    surfaces case-insensitively (it can only widen), so its .apm/ reference parks."""
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    (plugin / "hooks").rename(plugin / "Hooks")
+    hook = plugin / "Hooks" / "run-hook.cmd"
+    hook.write_text(_SEALED_HOOK, encoding="utf-8")
+    effective = materialize_exec_map(_ctx(_plugin_grant(native_plugin_fingerprint(plugin))))
+
+    verdict = _admit_sealed(plugin, effective)
+
+    assert hook.read_text(encoding="utf-8") == _SEALED_HOOK
+    assert (verdict.allowed, verdict.reason) == (False, "apm-owned-reference"), verdict
+    assert verdict.detail == "Hooks/run-hook.cmd references '.apm/run.sh'"
