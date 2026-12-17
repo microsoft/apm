@@ -599,14 +599,15 @@
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_native_transition_preserves_retained_target_hook_state[owned]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_cursor_target_merge_hook_state_reconciled_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_target_merge_hook_state_reconciled_fail_safe"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_target_merge_hook_state_reconciled_fail_safe",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_personal_install_keeps_the_inferred_teams_merged_hook_config"
       ],
       "conformance_class": "consumer",
       "id": "req-lk-021",
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 8,
+      "test_count": 9,
       "tests": [
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_native_transition_preserves_retained_target_hook_state[malformed-config]",
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_native_transition_preserves_retained_target_hook_state[malformed-sidecar]",
@@ -615,7 +616,8 @@
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_native_transition_preserves_retained_target_hook_state[owned]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_cursor_target_merge_hook_state_reconciled_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_target_merge_hook_state_reconciled_fail_safe"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_target_merge_hook_state_reconciled_fail_safe",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_personal_install_keeps_the_inferred_teams_merged_hook_config"
       ]
     },
     {
@@ -3201,7 +3203,8 @@
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[kiro]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[opencode]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[pi]",
-        "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[windsurf]"
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[windsurf]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_the_inferred_team_is_what_the_committed_lock_records"
       ],
       "conformance_class": "consumer",
       "id": "req-tg-001",
@@ -3209,7 +3212,7 @@
       "partial": "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; team targets still activate only by registered predicates",
       "section": "8.4",
       "status": "partial",
-      "test_count": 12,
+      "test_count": 13,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_target_detection_predicate_binding",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_explicit_only_targets_are_never_auto_detected_or_in_all",
@@ -3222,7 +3225,8 @@
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[kiro]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[opencode]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[pi]",
-        "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[windsurf]"
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[windsurf]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_the_inferred_team_is_what_the_committed_lock_records"
       ]
     },
     {
