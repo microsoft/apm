@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import errno
 import io
 import os
@@ -9,6 +10,7 @@ from collections.abc import Callable, MutableSequence, MutableSet
 from pathlib import Path
 
 from apm_cli.core.remediation import ROOT_CONTEXT_HAND_AUTHORED
+from apm_cli.core.target_detection import get_dedup_rules_dir
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.primitives.models import Instruction, PrimitiveCollection
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within, open_regular_file
@@ -189,6 +191,88 @@ def install_delivered_instructions(
                 i for i in delivered if not routes_to_agents_md(i.apply_to, base_dir, cache=cache)
             ]
     return frozenset(i.file_path for i in delivered)
+
+
+def _detect_deployed_instructions(
+    rules_dir: Path,
+    base_dir: Path,
+    warn_fn: Callable[[str], None],
+    expected_filenames: set[str] | None = None,
+) -> bool:
+    """Return True when rules_dir contains at least one rule file safely inside base_dir.
+
+    Shared by the Claude, Copilot, and Antigravity compile paths: each passes
+    its own target-specific rules directory (.claude/rules/, .github/instructions/,
+    or .agents/rules/) so the detection logic stays in one place (R0801 guard).
+    """
+    if not rules_dir.is_dir():
+        return False
+    try:
+        ensure_path_within(rules_dir, base_dir)
+    except PathTraversalError:
+        warn_fn(f"{rules_dir} is a symlink outside the project root -- ignoring")
+        return False
+
+    if expected_filenames is not None:
+        return any((rules_dir / name).is_file() for name in expected_filenames)
+    return any(rules_dir.glob("*.md"))
+
+
+def dedup_rule_instructions(
+    base_dir: Path,
+    config,
+    primitives: PrimitiveCollection,
+    *,
+    info: Callable[[str], None],
+    warn: Callable[[str], None],
+) -> tuple[PrimitiveCollection, bool, str]:
+    """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
+
+    With declared targets the omitted instructions are exactly those install
+    delivers as native rules, decided from the sources (#6981); a legacy project
+    keeps the check of the rules directory on disk.
+    """
+    dedup_coverage = "deployed rules already cover this target"
+    if config.no_dedup:
+        info("Including instructions in AGENTS.md (--force-instructions overrides deduplication)")
+        return primitives, False, dedup_coverage
+    dedup_rules = get_dedup_rules_dir(config.target)
+    if dedup_rules is None:
+        return primitives, False, dedup_coverage
+    rules_dir_rel, target_key = dedup_rules
+    log_dep_dir = f"{rules_dir_rel}/"
+    dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
+    declared = declared_rule_target(base_dir, target_key)
+    if declared is None:
+        skip_instructions = _detect_deployed_instructions(
+            base_dir / rules_dir_rel,
+            base_dir,
+            warn,
+            expected_filenames=_build_expected_rule_filenames(target_key, primitives),
+        )
+        if skip_instructions:
+            info(
+                f"Instructions already in {log_dep_dir} -- omitting from"
+                " AGENTS.md to avoid duplicate context"
+            )
+        return primitives, skip_instructions, dedup_coverage
+    delivered = (
+        install_delivered_instructions(target_key, primitives.instructions, base_dir)
+        if declared
+        else frozenset()
+    )
+    if not delivered:
+        return primitives, False, dedup_coverage
+    info(
+        f"Instructions install deploys to {log_dep_dir} -- omitting them from"
+        " AGENTS.md to avoid duplicate context"
+    )
+    remaining = [i for i in primitives.instructions if i.file_path not in delivered]
+    if not remaining:
+        return primitives, True, dedup_coverage
+    filtered = copy.copy(primitives)
+    filtered.instructions = remaining
+    return filtered, False, dedup_coverage
 
 
 def root_context_filename(compile_family: str | None) -> str | None:

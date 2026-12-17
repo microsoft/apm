@@ -5,17 +5,15 @@ full content assembly. This keeps repeated compiles byte-identical when source
 primitives & constitution are unchanged.
 """
 
-import copy
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple  # noqa: UP035
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..core import remediation as _advice
 from ..core.target_catalog import accepted_target_values, get_target_capability
 from ..core.target_detection import (
     CompileTargetType,
-    get_dedup_rules_dir,
     should_compile_agents_md,
     should_compile_claude_md,
     should_compile_copilot_instructions_md,
@@ -57,12 +55,12 @@ from .managed_section import ManagedSectionError
 from .output_writer import output_error_message, refuse_unsafe_output
 from .root_context_protection import (
     _build_expected_rule_filenames,
+    _detect_deployed_instructions,  # noqa: F401 -- re-exported for callers
     _get_deployed_instruction_filenames,
     _instruction_rule_filename,
     compile_outside_declared_team,
-    declared_rule_target,
+    dedup_rule_instructions,
     hand_authored_root_context_blocks_write,
-    install_delivered_instructions,
 )
 from .template_builder import (
     TemplateData,
@@ -94,33 +92,6 @@ _AGENTS_ROOT_GENERATED_MARKERS = (
 )
 # Compatibility alias for callers that imported the former module constant.
 _COPILOT_ROOT_GENERATED_MARKER = AGENTS_MD_GENERATED_MARKER
-
-
-def _detect_deployed_instructions(
-    rules_dir: Path,
-    base_dir: Path,
-    warn_fn: Callable[[str], None],
-    expected_filenames: set[str] | None = None,
-) -> bool:
-    """Return True when rules_dir contains at least one rule file safely inside base_dir.
-
-    Shared by the Claude, Copilot, and Antigravity compile paths: each passes
-    its own target-specific rules directory (.claude/rules/, .github/instructions/,
-    or .agents/rules/) so the detection logic stays in one place (R0801 guard).
-    """
-    if not rules_dir.is_dir():
-        return False
-    from ..utils.path_security import PathTraversalError, ensure_path_within
-
-    try:
-        ensure_path_within(rules_dir, base_dir)
-    except PathTraversalError:
-        warn_fn(f"{rules_dir} is a symlink outside the project root -- ignoring")
-        return False
-
-    if expected_filenames is not None:
-        return any((rules_dir / name).is_file() for name in expected_filenames)
-    return any(rules_dir.glob("*.md"))
 
 
 # Compiler families allowed inside a multi-target frozenset (built by
@@ -313,6 +284,9 @@ class AgentsCompiler:
         self._deploy_inventory: CompileInventory | None = None
         self._protected_root_context_paths: set[Path] = set()
         self._agents_md_outputs: set[Path] = set()
+        self.planned_agents_md: dict[
+            Path, str
+        ] = {}  # dry run: AGENTS.md path -> bytes a compile writes (#6981 --check)
         self._claude_consumes_agents_md = False
 
     def _log(self, method: str, message: str, **kwargs):
@@ -369,6 +343,7 @@ class AgentsCompiler:
         self.errors.clear()
         self._protected_root_context_paths.clear()
         self._agents_md_outputs.clear()
+        self.planned_agents_md.clear()
         self._logger = logger
         # Placement is valid only for this invocation's primitive snapshot.
         self._distributed_placement = None
@@ -553,65 +528,6 @@ class AgentsCompiler:
 
         return self._maybe_emit_copilot_root_instructions(config, primitives, result)
 
-    def _dedup_rule_instructions(
-        self, config: CompilationConfig, primitives: PrimitiveCollection
-    ) -> tuple[PrimitiveCollection, bool, str]:
-        """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
-
-        With declared targets the omitted instructions are exactly those install
-        delivers as native rules, decided from the sources (#6981); a legacy project
-        keeps the check of the rules directory on disk.
-        """
-        dedup_coverage = "deployed rules already cover this target"
-        if config.no_dedup:
-            self._log(
-                "progress",
-                "Including instructions in AGENTS.md (--force-instructions overrides deduplication)",
-                symbol="info",
-            )
-            return primitives, False, dedup_coverage
-        dedup_rules = get_dedup_rules_dir(config.target)
-        if dedup_rules is None:
-            return primitives, False, dedup_coverage
-        rules_dir_rel, target_key = dedup_rules
-        log_dep_dir = f"{rules_dir_rel}/"
-        dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
-        declared = declared_rule_target(self.base_dir, target_key)
-        if declared is None:
-            skip_instructions = _detect_deployed_instructions(
-                self.base_dir / rules_dir_rel,
-                self.base_dir,
-                lambda msg: self._log("warning", msg),
-                expected_filenames=_build_expected_rule_filenames(target_key, primitives),
-            )
-            if skip_instructions:
-                self._log(
-                    "progress",
-                    f"Instructions already in {log_dep_dir} -- omitting from"
-                    " AGENTS.md to avoid duplicate context",
-                    symbol="info",
-                )
-            return primitives, skip_instructions, dedup_coverage
-        delivered = (
-            install_delivered_instructions(target_key, primitives.instructions, self.base_dir)
-            if declared
-            else frozenset()
-        )
-        if not delivered:
-            return primitives, False, dedup_coverage
-        self._log(
-            "progress",
-            f"Instructions install deploys to {log_dep_dir} -- omitting them from"
-            " AGENTS.md to avoid duplicate context",
-            symbol="info",
-        )
-        remaining = [i for i in primitives.instructions if i.file_path not in delivered]
-        if not remaining:
-            return primitives, True, dedup_coverage
-        filtered = copy.copy(primitives)
-        filtered.instructions = remaining
-        return filtered, False, dedup_coverage
-
     def _compile_distributed(
         self, config: CompilationConfig, primitives: PrimitiveCollection
     ) -> CompilationResult:
@@ -654,8 +570,12 @@ class AgentsCompiler:
         # AGENTS.md for instructions, so dedup must not fire for those
         # targets (issue #1678).
         # --force-instructions / --no-dedup lets users opt out entirely.
-        primitives, skip_instructions, dedup_coverage = self._dedup_rule_instructions(
-            config, primitives
+        primitives, skip_instructions, dedup_coverage = dedup_rule_instructions(
+            self.base_dir,
+            config,
+            primitives,
+            info=lambda msg: self._log("progress", msg, symbol="info"),
+            warn=lambda msg: self._log("warning", msg),
         )
 
         # Prepare configuration for distributed compilation
@@ -811,6 +731,7 @@ class AgentsCompiler:
         distributed_result.stats["root_context_files_protected"] = protected_agents_count
         if config.dry_run:
             self._agents_md_outputs.update(pending_outputs)
+            self.planned_agents_md.update(pending_outputs)
             distributed_result.stats["agents_files_generated"] = len(pending_outputs)
             distributed_result.stats["nested_git_placements_skipped"] = nested_git_skips
             return CompilationResult(
@@ -908,6 +829,10 @@ class AgentsCompiler:
         written = len(self.errors) == errors_before
         if not write_blocked and written and output_file.name == "AGENTS.md":
             self._agents_md_outputs.add(output_file)
+            if config.dry_run:
+                self.planned_agents_md[output_file] = self._prepare_output_content_with_config(
+                    output_path, content, config
+                )
             if not config.dry_run and self._claude_consumes_agents_md:
                 record_compiled_instructions(
                     self.base_dir, {output_file: list(primitives.instructions)}
