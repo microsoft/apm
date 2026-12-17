@@ -17,13 +17,17 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.scenarios.test_team_overlay import _args, _team_project
-from tests.lifecycle.team_world import Dev, TeamWorld
+from tests.lifecycle.team_world import Dev, TeamWorld, harness_home_dir
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5")]
 
 _CLAUDE_ONLY = (
     'name: claude-only\nversion: "1.0"\nenforcement: block\n'
     "compilation:\n  target:\n    allow:\n      - claude\n"
+)
+_ENFORCE_CLAUDE = (
+    'name: enforce-claude\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    enforce: claude\n"
 )
 _CLAUDE_OPENCODE = (
     'name: claude-opencode\nversion: "1.0"\nenforcement: block\n'
@@ -203,3 +207,28 @@ def test_a_harness_the_policy_refuses_is_never_recommended_or_recorded_as_hinted
     state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     assert "cursor" not in (state.get("hinted") or ()), (state.get("hinted"), args)
     assert "opencode" in (state.get("choice") or ()), (state.get("choice"), args)
+
+
+def test_a_harness_the_policy_allows_beside_the_team_is_still_hinted(tmp_path: Path) -> None:
+    # #6915 review (overlay_withhold:894): the team is [claude] and the blocking rule
+    # enforces claude. A developer with Claude Code and Cursor (saved as the clone's
+    # choice) later installs OpenCode; the next install names OpenCode once and records it
+    # as hinted, because [claude, opencode] passes the rule. Judging OpenCode without the
+    # team's claude would refuse it.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness=("claude", "cursor"))
+    _with_policy(bob, tmp_path, _ENFORCE_CLAUDE)
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    saved = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert "cursor" in (saved.get("choice") or ()), (saved.get("choice"), _args(bob, first))
+    (bob.home / harness_home_dir("opencode")).mkdir(parents=True, exist_ok=True)
+
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0, args
+    assert "targets add opencode" in again.stdout + again.stderr, args
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert "opencode" in (state.get("hinted") or ()), (state.get("hinted"), args)
