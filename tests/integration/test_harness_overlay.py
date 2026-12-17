@@ -1741,6 +1741,13 @@ def _no_ci(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def _committed(warn, ctx) -> None:
+    """Run *warn*, then the personal steps a committed install publishes (#6840 I7)."""
+    warn(ctx)
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()
+
+
 def _warn_ctx(root: Path, lines: list[str]):
     from types import SimpleNamespace
 
@@ -1807,11 +1814,11 @@ def test_a_sibling_projects_install_keeps_the_warned_edit_of_another(
     overlay.save_receipt(b, {rel: _written(b, rel)})
     (a / rel).write_text("mine, edited\n", encoding="utf-8")
     state = repo / ".git" / "apm" / "harness-overlay.json"
-    warn_personal_at_risk(_warn_ctx(a, []))
+    _committed(warn_personal_at_risk, _warn_ctx(a, []))  # the record lands at commit (I7)
     recorded = json.loads(state.read_text(encoding="utf-8")).get("at_risk", {}).get("files", {})
     assert list(recorded) == [f"a/{rel}"], recorded
 
-    warn_personal_at_risk(_warn_ctx(b, []))
+    _committed(warn_personal_at_risk, _warn_ctx(b, []))
 
     after = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
     assert after == recorded
