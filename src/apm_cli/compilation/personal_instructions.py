@@ -18,6 +18,7 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
+from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
 from apm_cli.install.overlay_state import (
     RetireResult,
     _read_state,
@@ -79,6 +80,11 @@ def compile_personal_instructions(
     """
     if dry_run or not personal_compile_applies(project_root):
         return []
+    from apm_cli.install.overlay_state_file import name_unreadable, unreadable_state
+
+    if (unreadable := unreadable_state(project_root)) is not None:
+        name_unreadable(unreadable, warn)  # nothing personal is written until it reads
+        return []
     personal = _personal_harnesses(project_root, manifest_target, explicit_target)
     if not personal:
         return []
@@ -101,7 +107,7 @@ def compile_personal_instructions(
     if not section:
         # No instruction left to render: an old section must not stay active.
         _name_kept(
-            retire_personal_instructions(project_root, personal).kept_edited,
+            retire_personal_instructions(project_root, personal),
             "the team has no instructions left for it",
             warn,
         )
@@ -139,10 +145,14 @@ def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -
         tracked = _tracked(project_root, mine) if mine else frozenset()
     except _TrackingUnknown:
         return RetireResult((), tuple(mine))  # tracking unknown: keep every file and record
+    try:  # an unreadable lock is unknown team ownership, never "no claims"
+        claimed = lock_claimed(project_root, mine, strict=True) if mine else frozenset()
+    except LockUnreadableError as unknown:
+        return RetireResult((), (), tuple(mine), str(unknown), lock=True)
     for name in mine:
         row = rows[name]
         path = project_root / name
-        if name in tracked or name in lock_claims(project_root):
+        if name in tracked or name in claimed:
             del rows[name]  # the team's file now: never edited by a personal retirement
             continue
         text = _read(path) if contained_file(project_root, name) else None
@@ -176,18 +186,18 @@ def promote_personal_instructions(project_root: Path, harnesses: Iterable[str]) 
     from apm_cli.utils.console import _rich_warning
 
     _name_kept(
-        retire_personal_instructions(project_root, harnesses).kept_edited,
+        retire_personal_instructions(project_root, harnesses),
         "that harness is now the team's",
         lambda message: _rich_warning(message, symbol="warning"),
     )
 
 
-def _name_kept(names: Iterable[str], why: str, warn) -> None:
+def _name_kept(retired: RetireResult, why: str, warn) -> None:
     """Name each personal file a retirement kept (an edited section, an unreadable
-    file, or tracking git could not report)."""
+    file, tracking git could not report, or an unreadable apm.lock.yaml)."""
     from apm_cli.core.remediation import kept_note
 
-    for name in names:
+    for name in retired.kept_edited:
         warn(
             kept_note(
                 f"your {name}",
@@ -195,6 +205,8 @@ def _name_kept(names: Iterable[str], why: str, warn) -> None:
                 "Remove the section yourself if you no longer want it.",
             )
         )
+    for line in retired.unknown_lines():
+        warn(line)
 
 
 def _personal_harnesses(project_root: Path, manifest_target, explicit_target) -> tuple[str, ...]:
@@ -312,7 +324,10 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
     rows = _rows(project_root)
     seen = _token(path)  # the file as read: publication is refused if it changes
     existing = _read(path)
-    block = f"{MARK_START}\n{section}{MARK_END}\n"
+    from apm_cli.compilation.build_id import stabilize_build_id
+
+    # Only APM's section is stabilized, and hashed as published; your text is yours.
+    block = stabilize_build_id(f"{MARK_START}\n{section}{MARK_END}\n")
     if existing is None and os.path.lexists(path):
         from apm_cli.core.remediation import kept_note
 
@@ -343,20 +358,15 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             return False
         content = parts[0] + block + parts[2]
         created = bool((rows.get(name) or {}).get("created"))
-    from apm_cli.compilation.build_id import stabilize_build_id
-
-    # The section is hashed as published: the writer stabilizes a Build ID line.
-    content = stabilize_build_id(content)
-    published = _split(content)
     previous = dict(rows)
     rows[name] = {
         "harness": harness,
-        "section_sha256": _digest(published[1] if published else block),
+        "section_sha256": _digest(block),
         "created": created,
     }
     try:  # git excludes the file before it exists, so git add -A never stages it
         _save(project_root, rows)
-    except (OSError, UnicodeError) as exc:
+    except (OSError, UnicodeError, ValueError) as exc:  # ValueError: a linked exclude
         _store(project_root, previous)
         warn(
             f"Not writing {name} for your {harness}: git's exclude file could not be "
@@ -375,7 +385,14 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
         _save(project_root, previous)
         warn(f"Not writing {name} for your {harness}: {stageable}")
         return False
-    if content != existing and _token(path) != seen:
+    if content == existing:
+        return True
+    try:  # published only over the file as read, checked once the output is staged
+        published = _write_file(project_root, path, content, unchanged_since=seen)
+    except BaseException:
+        _store(project_root, previous)
+        raise
+    if not published:
         from apm_cli.core.remediation import kept_note
 
         _save(project_root, previous)
@@ -386,14 +403,7 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
                 "Your edit is kept; the next compile writes the team's instructions there.",
             )
         )
-        return False
-    if content != existing:
-        try:
-            _write_file(project_root, path, content)
-        except BaseException:
-            _store(project_root, previous)
-            raise
-    return True
+    return published
 
 
 def _split(text: str) -> tuple[str, str, str] | None:
@@ -416,10 +426,30 @@ def _read(path: Path) -> str | None:
         return None
 
 
-def _write_file(project_root: Path, path: Path, content: str) -> None:
+_ANY = object()
+
+
+def _write_file(project_root: Path, path: Path, content: str, *, unchanged_since=_ANY) -> bool:
+    """Write *content* (its APM section already stabilized; the rest is the user's);
+    with *unchanged_since*, only over the file whose stat token that is."""
     from apm_cli.compilation.output_writer import CompiledOutputWriter
 
-    CompiledOutputWriter(project_root).write(path, content, preserve_line_endings=True)
+    declined: list[bool] = []
+
+    def unchanged() -> bool:
+        if _token(path) == unchanged_since:
+            return True
+        declined.append(True)
+        return False
+
+    CompiledOutputWriter(project_root).write(
+        path,
+        content,
+        preserve_line_endings=True,
+        stabilize=False,
+        before_publish=None if unchanged_since is _ANY else unchanged,
+    )
+    return not declined
 
 
 def _token(path: Path) -> tuple[int, ...] | None:

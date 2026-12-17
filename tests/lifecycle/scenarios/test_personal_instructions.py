@@ -59,7 +59,8 @@ def _tracked(dev: Dev) -> dict[str, str]:
 
 def _exclude_block(dev: Dev) -> list[str]:
     exclude = dev.project / ".git" / "info" / "exclude"
-    lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.is_file() else []
+    text = exclude.read_bytes().decode("utf-8", "surrogateescape") if exclude.is_file() else ""
+    lines = text.splitlines()
     # Each worktree's block is keyed: "<start marker>: <worktree path>".
     starts = [i for i, line in enumerate(lines) if line.startswith(_BLOCK_START)]
     if not starts:
@@ -556,15 +557,21 @@ def test_an_unreadable_personal_file_stays_excluded_and_named_on_removal(
     assert _LOCAL in removed.stdout + removed.stderr, args
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_the_personal_file_is_never_written_before_git_excludes_it(tmp_path: Path) -> None:
-    # An exclude file APM cannot update (not UTF-8): the personal file is not written,
-    # so there is never a moment where git add -A would stage it.
+    # An exclude file APM refuses to update (a link, FN7M0): the personal file is not
+    # written, so there is never a moment where git add -A would stage it. The compile
+    # still succeeds and names the file; the linked file keeps its bytes.
     world = TeamWorld(tmp_path)
     _team(world)
     bob = world.dev("bob", harness="claude")
     exclude = bob.project / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
-    exclude.write_bytes(b"# mine \xff\xfe\n")
+    elsewhere = tmp_path / "elsewhere-exclude"
+    elsewhere.write_bytes(b"# mine\n")
+    if exclude.exists():
+        exclude.unlink()
+    exclude.symlink_to(elsewhere)
     tracked = _tracked(bob)
 
     result = bob.apm("compile")
@@ -572,9 +579,32 @@ def test_the_personal_file_is_never_written_before_git_excludes_it(tmp_path: Pat
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert not (bob.project / _LOCAL).exists(), args
-    assert exclude.read_bytes() == b"# mine \xff\xfe\n", args
+    assert elsewhere.read_bytes() == b"# mine\n", args
+    assert exclude.is_symlink(), args
     assert _tracked(bob) == tracked, args
     assert _LOCAL in result.stdout + result.stderr, args
+
+
+def test_foreign_bytes_in_the_exclude_file_are_kept_and_the_personal_file_excluded(
+    tmp_path: Path,
+) -> None:
+    # Non-UTF-8 lines in the exclude file are someone else's: they keep every byte, and
+    # APM's block is still added, so the personal file is written and stays out of git.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    exclude = bob.project / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_bytes(b"# mine \xff\xfe\n")
+
+    result = bob.apm("compile")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / _LOCAL).is_file(), args
+    assert exclude.read_bytes().startswith(b"# mine \xff\xfe\n"), args
+    assert exclude_pattern(_LOCAL) in _exclude_block(bob), args
+    assert not [line for line in bob.status() if _LOCAL in line], (bob.status(), args)
 
 
 def test_watch_mode_refuses_a_personal_target(tmp_path: Path) -> None:

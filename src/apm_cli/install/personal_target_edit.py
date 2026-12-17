@@ -59,5 +59,6 @@ def remove_personal_target(
         kept_unknown=retired.kept_unknown + section.kept_unknown,
         unknown=retired.unknown or section.unknown,
         kept_moved=retired.kept_moved + section.kept_moved,
+        lock=retired.lock or section.lock,
     )
     return updated, unchanged, merged

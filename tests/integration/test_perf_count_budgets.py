@@ -733,11 +733,6 @@ def test_the_native_journey_s_next_install_is_a_verified_state_record_hit(
     assert observed["fs.hash_objects"] <= writer["fs.hash_objects"], (observed, writer)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#6332 stat-token-proved tree follow-up (#6824 body): a native hit re-hashes "
-    "its install tree until each member's stat token proves it unchanged",
-)
 def test_the_native_journey_s_next_install_hit_is_within_the_old_hash_budget(
     native_next_install: tuple[dict, tuple],
 ) -> None:
