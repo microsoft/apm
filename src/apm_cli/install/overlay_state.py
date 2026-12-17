@@ -181,15 +181,34 @@ def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
 def _checkout(project_root: Path):
     """This project's checkout, read without running git; ``None`` outside git or on a link.
 
-    The ``.git`` walk is kept once per command by its owner
-    (:func:`apm_cli.core.git_checkout.find_git_checkout`).
+    The ``.git`` walk is kept once per command by :func:`~apm_cli.core.git_checkout.find_git_checkout`.
     """
     from apm_cli.personal.store import ProfileError, find_checkout
 
     try:
         return find_checkout(project_root)
-    except ProfileError:
+    except ProfileError as exc:
+        _name_moved_worktree(project_root, exc)
         return None
+
+
+def _name_moved_worktree(project_root: Path, exc: Exception) -> None:
+    """One [i] per command for a worktree moved without git: no personal writes or exclude edits."""
+    from apm_cli.core.git_checkout import MovedWorktreeError
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.console import _rich_info
+
+    named = invocation_memo("moved-worktree-named")
+    if not isinstance(exc.__cause__, MovedWorktreeError) or (named is not None and named):
+        return
+    if named is not None:
+        named[True] = project_root
+    _rich_info(
+        "This worktree was moved without git, so its link to the repository is broken and "
+        "your personal harness files are not managed here. Run 'git worktree repair' "
+        "(or move it back and use 'git worktree move').",
+        symbol="info",
+    )
 
 
 def in_git_checkout(project_root: Path) -> bool:
