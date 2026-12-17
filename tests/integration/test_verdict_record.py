@@ -809,6 +809,25 @@ def test_a_native_source_exec_bit_change_misses(project: Path, capsys) -> None:
     assert capsys.readouterr().out == ""
 
 
+def test_an_empty_bin_dir_in_a_native_source_misses(project: Path, capsys) -> None:
+    """Copilot review on 7f6b648b (a regression trap; green there): the full run refuses
+    to replay a native source with a bin/ (registrar.project_replay_refusal: its
+    executables' trust is this invocation's decision). The key's apm_modules listing
+    names every directory, an empty bin/ included, so the hit misses."""
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW.replace("- claude", "- copilot"))
+    source = project / "apm_modules" / "o" / "p"
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    (source / "bin").mkdir()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_linked_claude_registry_misses_for_a_copilot_only_native_row(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
@@ -1088,6 +1107,31 @@ def test_a_claude_install_path_through_a_linked_dotdot_never_records(
     )
     _record()
     capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_a_claude_install_path_over_a_removed_dotdot_dir_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot review on 7f6b648b (red there: replay True): installPath
+    <plugins>/alias/../cache/... names no folder once the ordinary directory alias is
+    removed, while a lexical normalization still names the hashed tree; it misses."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    (plugins / "alias").mkdir()
+    dotdot = str(plugins / "alias" / ".." / "cache" / "m" / "x" / "1.0.0")
+    _edit_json(
+        plugins / "installed_plugins.json",
+        lambda d: _set_key(d["plugins"]["x@m"][0], ("installPath",), dotdot),
+    )
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    (plugins / "alias").rmdir()
 
     assert verdict_record.replay(["install"]) is False
     assert capsys.readouterr().out == ""

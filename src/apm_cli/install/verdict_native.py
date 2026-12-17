@@ -233,6 +233,8 @@ def _key_install_tree(digest: Any, plugins: str, install_path: Any) -> None:
     # hide a linked component, so the key would hash a tree Claude does not load.
     if has_symlink_component(Path(plugins), Path(install_path)):
         raise ValueError("claude install path link")
+    if not _dotdot_resolves(install_path):
+        raise ValueError("claude install path")  # a folder Claude cannot load through
     tree = os.path.normpath(install_path)
     if tree == plugins or os.path.commonpath([tree, plugins]) != plugins:
         raise ValueError("claude install path")
@@ -253,6 +255,26 @@ def _key_install_tree(digest: Any, plugins: str, install_path: Any) -> None:
             mode = entry.stat(follow_symlinks=False).st_mode & 0o7777
             digest.put(f"{here}/{entry.name}:mode", b"%o" % mode)
             digest.file(f"{here}/{entry.name}", entry.path)
+
+
+def _dotdot_resolves(path: str) -> bool:
+    """Whether every folder a ``..`` in the RAW *path* steps back over is a folder.
+
+    The OS resolves ``a/..`` only through an existing ``a``, so a registered path
+    over a removed folder names nothing, while a lexical normalization (and Windows'
+    own) still names the hashed tree. One stat per ``..``; none for a path without one.
+    """
+    from pathlib import PurePath
+
+    here = ""
+    for part in PurePath(path).parts:
+        if part != "..":
+            here = os.path.join(here, part) if here else part
+        elif not os.path.isdir(here):
+            return False
+        else:
+            here = os.path.dirname(here)
+    return True
 
 
 def key_modes(digest: Any, here: str, files: list[os.DirEntry[str]]) -> None:
