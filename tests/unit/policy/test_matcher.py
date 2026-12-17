@@ -245,11 +245,61 @@ _SUBPATH = "contoso/skills/skills/lint"
         "allow-other-subpath",
     ],
 )
-def test_a_deny_matches_the_repository_of_a_subpath_package(rule, allowed) -> None:
+def test_a_deny_matches_the_repository_of_a_subpath_package(rule, allowed, monkeypatch) -> None:
     """req-pl-018 (a): a deny matches a package at a virtual path by its full path or by
     its repository coordinate; an allow matches the full path only."""
+    monkeypatch.delenv("GITHUB_HOST", raising=False)
     policy = DependencyPolicy(**rule)
 
     verdict, reason = check_dependency_allowed(DependencyReference.parse(_SUBPATH), policy)
 
     assert verdict is allowed, reason
+
+
+_LEGACY = "contoso.visualstudio.com"
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        f"{_LEGACY}/contoso/P/R",
+        f"{_LEGACY}/contoso/P/R/skills/lint",
+        f"{_LEGACY}/P/_git/R",
+        f"{_LEGACY}/P/_git/R/skills/lint",
+    ],
+    ids=["org-path", "org-path-subpath", "git-form", "git-form-subpath"],
+)
+@pytest.mark.parametrize(
+    "deny", ["contoso/P/R", f"{_LEGACY}/contoso/P/R"], ids=["hostless", "host"]
+)
+@pytest.mark.parametrize("judged", ["declared", "locked"])
+def test_a_deny_on_a_legacy_azure_devops_repository_matches_every_spelling(
+    declared: str, deny: str, judged: str
+) -> None:
+    """The organization a legacy host serves is part of the identity in every spelling,
+    so a deny naming the repository matches the package, declared or read from the lock
+    (as a transitive dependency, install --frozen and audit --ci read it)."""
+    from apm_cli.deps.lockfile import LockedDependency
+
+    reference = DependencyReference.parse(declared)
+    if judged == "locked":
+        reference = LockedDependency.from_dependency_ref(
+            reference, resolved_commit="a" * 40, depth=2, resolved_by=None
+        ).to_dependency_ref()
+
+    allowed, reason = check_dependency_allowed(reference, DependencyPolicy(deny=(deny,)))
+
+    assert not allowed, (reference.get_canonical_dependency_string(), reason)
+
+
+@pytest.mark.parametrize(
+    "declared", [f"{_LEGACY}/zz/P/R", f"{_LEGACY}/P/R/skills/lint"], ids=["other-org", "no-org"]
+)
+def test_a_legacy_azure_devops_path_naming_another_organization_is_refused(declared: str) -> None:
+    with pytest.raises(
+        ValueError, match=r"serves the Azure DevOps organization 'contoso'"
+    ) as raised:
+        DependencyReference.parse(declared)
+
+    assert f"'{_LEGACY}/contoso/<project>/<repo>[/<path>]'" in str(raised.value)
+    assert f"'{_LEGACY}/<project>/_git/<repo>[/<path>]'" in str(raised.value)
