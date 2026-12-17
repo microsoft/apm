@@ -282,13 +282,20 @@ def _hint_project_compile_needed(ctx: InstallContext) -> None:
         return
 
     if not routed_to_agents_md:
-        if not _has_dep_instruction_files(ctx):
-            return
-        target_names, families = _compile_hint_targets(
-            ctx.targets, user_scope=False, exclude_families=_RULES_FED_FAMILIES
+        apm_modules = ctx.apm_modules_dir or (ctx.project_root / "apm_modules")
+        files = frozenset(
+            _iter_dep_instruction_files(apm_modules, getattr(ctx, "diagnostics", None))
         )
-        if not target_names:
+        if not files:
             return
+        if not (
+            families & _RULES_FED_FAMILIES and _claude_pending(apm_modules, files, ctx.project_root)
+        ):
+            target_names, families = _compile_hint_targets(
+                ctx.targets, user_scope=False, exclude_families=_RULES_FED_FAMILIES
+            )
+            if not target_names:
+                return
 
     if ctx.logger:
         hint = _project_compile_hint(target_names, families, "installed", ctx.project_root)
@@ -340,25 +347,68 @@ def snapshot_compile_inputs(
     )
 
 
+def _dep_instruction_scopes(apm_modules: Path, files: frozenset[str]) -> Iterator[tuple]:
+    """``(relative, (applyTo, body))`` per dependency instruction; ``None`` when unreadable."""
+    from apm_cli.integration.instruction_integrator import InstructionIntegrator
+    from apm_cli.utils.sealed_probe import read_package_text
+
+    for relative in sorted(files):
+        try:
+            metadata, body = InstructionIntegrator._parse_frontmatter(
+                read_package_text(apm_modules / relative)
+            )
+        except Exception:
+            yield relative, None
+            continue
+        yield relative, (metadata.get("applyTo"), body)
+
+
+def _claude_pending(apm_modules: Path, files: frozenset[str], project_root: Path) -> bool:
+    """Whether a compile would add one of *files* to what Claude reads (G4/G9 S3).
+
+    True for an instruction install routes to AGENTS.md that no compiled AGENTS.md
+    Claude loads carries yet, whichever install deployed it; never when a
+    hand-authored root keeps every instruction in ``.claude/rules/``. An unreadable
+    one counts. cost: one frontmatter read per dependency instruction, only when a
+    Claude target is active.
+    """
+    from apm_cli.compilation.claude_agents_md import (
+        CompiledCoverage,
+        claude_agents_md_blocker,
+        routes_to_agents_md,
+    )
+
+    cache: dict = {}
+    if claude_agents_md_blocker(project_root, cache) is not None:
+        return False
+    coverage = CompiledCoverage(project_root)
+    for _relative, scope in _dep_instruction_scopes(apm_modules, files):
+        if scope is None:
+            return True
+        apply_to, body = scope
+        if routes_to_agents_md(apply_to, project_root, cache=cache) and not coverage.has(
+            apply_to, body
+        ):
+            return True
+    return False
+
+
 def _claude_carried(apm_modules: Path, files: frozenset[str], project_root: Path) -> frozenset[str]:
     """The *files* a compiled file Claude loads carries: a routed instruction in a
-    compiled ``AGENTS.md``, or any one in your personal ``CLAUDE.local.md``."""
+    compiled ``AGENTS.md``, or any one in your personal instruction file."""
     from apm_cli.compilation.claude_agents_md import CompiledCoverage, routes_to_agents_md
-    from apm_cli.integration.instruction_integrator import InstructionIntegrator
+    from apm_cli.compilation.personal_instructions import instruction_paths
 
-    if (project_root / "CLAUDE.local.md").is_file():
+    try:
+        personal = bool(instruction_paths(project_root))
+    except Exception:  # unreadable personal state: keep the remedy rather than guess
+        personal = True
+    if personal:
         return files
     coverage = CompiledCoverage(project_root)
     carried: set[str] = set()
-    for relative in sorted(files):
-        try:
-            text = (apm_modules / relative).read_text(encoding="utf-8")
-            metadata, body = InstructionIntegrator._parse_frontmatter(text)
-        except Exception:  # unreadable: keep the remedy rather than guess
-            carried.add(relative)
-            continue
-        apply_to = metadata.get("applyTo")
-        if routes_to_agents_md(apply_to) and coverage.has(apply_to, body):
+    for relative, scope in _dep_instruction_scopes(apm_modules, files):
+        if scope is None or (routes_to_agents_md(scope[0]) and coverage.has(*scope)):
             carried.add(relative)
     return frozenset(carried)
 
