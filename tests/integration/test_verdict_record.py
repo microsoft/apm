@@ -809,7 +809,6 @@ def test_a_native_source_exec_bit_change_misses(project: Path, capsys) -> None:
     assert capsys.readouterr().out == ""
 
 
-
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_linked_claude_registry_misses_for_a_copilot_only_native_row(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
