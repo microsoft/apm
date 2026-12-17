@@ -1044,7 +1044,25 @@ class APMPackage:
             generation_snapshot = _apm_yml_cache_generation
             _apm_yml_in_flight[resolved.name] = _apm_yml_in_flight.get(resolved.name, 0) + 1
         try:
-            result = cls._parse_manifest_file(apm_yml_path, resolved_source, create_config)
+            from .manifest_io import load_manifest
+
+            # A DuplicateManifestKeyError (ValueError) propagates as-is: its
+            # message already names the file, key and lines.
+            try:
+                data = load_manifest(apm_yml_path)
+            except yaml.YAMLError as e:
+                raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
+
+            if not isinstance(data, dict):
+                raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
+
+            result = cls.from_mapping(
+                data,
+                package_path=apm_yml_path.parent,
+                source_path=resolved_source,
+                manifest_path=apm_yml_path,
+                create_config=create_config,
+            )
             with _apm_yml_cache_lock:
                 if _apm_yml_cache_generation == generation_snapshot:
                     _apm_yml_cache[cache_key] = result
@@ -1056,30 +1074,6 @@ class APMPackage:
                 else:
                     del _apm_yml_in_flight[resolved.name]
         return result
-
-    @classmethod
-    def _parse_manifest_file(
-        cls, apm_yml_path: Path, resolved_source: Path | None, create_config: bool
-    ) -> "APMPackage":
-        from .manifest_io import load_manifest
-
-        # A DuplicateManifestKeyError (ValueError) propagates as-is: its
-        # message already names the file, key and lines.
-        try:
-            data = load_manifest(apm_yml_path)
-        except yaml.YAMLError as e:
-            raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
-
-        if not isinstance(data, dict):
-            raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
-
-        return cls.from_mapping(
-            data,
-            package_path=apm_yml_path.parent,
-            source_path=resolved_source,
-            manifest_path=apm_yml_path,
-            create_config=create_config,
-        )
 
     def get_apm_dependencies(self) -> list[DependencyReference]:
         """Get list of APM dependencies."""
