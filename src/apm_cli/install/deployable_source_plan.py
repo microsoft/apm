@@ -581,14 +581,11 @@ def _with_receipt_children(candidates: list[Path], source_root: Path, selected: 
     """A root-skill plugin's children: its receipt's sources replace same-name
     candidates, and a declared child outside skills/ (``.apm/authored/x``) joins
     them (#5838: a raw-hashed local install writes no .apm/skills mirror)."""
-    from apm_cli.deps.plugin_parser import (
-        _PLUGIN_SKILL_SOURCES_FILE,
-        normalized_plugin_skill_sources,
-    )
+    from apm_cli.deps.plugin_parser import receipt_skill_children
 
-    if not (source_root / ".apm" / _PLUGIN_SKILL_SOURCES_FILE).is_file():
+    receipt = receipt_skill_children(source_root)  # the native root is never a child
+    if not receipt:
         return candidates
-    receipt, _declared = normalized_plugin_skill_sources(source_root)
     by_name = {path.name: path for path in candidates}
     for name, path in receipt.items():
         if selected is None or name in selected:

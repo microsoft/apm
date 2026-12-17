@@ -249,3 +249,29 @@ def test_a_root_skill_plugin_deploys_each_child_from_its_receipt_source(
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
         deployed = isolated.home / ".agents" / "skills" / "child" / "SKILL.md"
         assert deployed.read_bytes() == child.read_bytes()
+
+
+def test_a_root_declared_native_skill_deploys_no_generated_file(apm_engine_command) -> None:
+    """Copilot deployable_source_plan:595: skills: ["./"] with a root SKILL.md maps the
+    root itself in the receipt; it is the native skill, never a child, so neither the
+    generated apm.yml nor the receipt is planned or deployed."""
+    work = Path(os.path.realpath(tempfile.mkdtemp(prefix="apm-5838-rootdecl-")))
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        plugin = _root_skill_plugin(isolated.package_root)
+        (plugin / ".claude-plugin" / "plugin.json").write_text(
+            '{"name": "plug", "skills": ["./"]}\n', "utf-8"
+        )
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+
+        result = _install_g(apm_engine_command, isolated, env, plugin)
+
+        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+        skills = isolated.home / ".agents" / "skills"
+        assert (skills / "plug" / "SKILL.md").read_bytes() == (plugin / "SKILL.md").read_bytes()
+        deployed = sorted(p.relative_to(skills).as_posix() for p in skills.rglob("*"))
+        assert not [p for p in deployed if p.endswith(("apm.yml", ".plugin-skill-sources.json"))], (
+            deployed
+        )
+        assert not [p for p in deployed if "/.apm" in p or p.startswith(".apm")], deployed

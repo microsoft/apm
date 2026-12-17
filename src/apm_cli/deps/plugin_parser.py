@@ -388,10 +388,24 @@ def deployable_skill_dirs(package_path: Path) -> dict[str, Path]:
     found: dict[str, Path] = {}
     if skills.is_dir() and not skills.is_symlink():
         found = {child.name: child for child in sorted(skills.iterdir()) if child.is_dir()}
+    return {**found, **receipt_skill_children(package_path)}
+
+
+def receipt_skill_children(package_path: Path) -> dict[str, Path]:
+    """A normalized plugin's receipt sources that deploy as their own skills.
+
+    The one owner for every reader (selection, the source plan, disclosure and
+    counts). A native root (a root ``SKILL.md``) deploys itself, so a receipt
+    entry for the root (``skills: ["./"]``) is not a child: its tree holds the
+    generated ``apm.yml`` and receipt. Reads the receipt only when it exists.
+    """
     if not (package_path / ".apm" / _PLUGIN_SKILL_SOURCES_FILE).is_file():
-        return found  # not a normalized plugin: one stat, no path resolution
+        return {}
     sources, _ = normalized_plugin_skill_sources(package_path)
-    return {**found, **sources}
+    if sources and (package_path / "SKILL.md").is_file():
+        root = package_path.resolve()
+        sources = {name: path for name, path in sources.items() if path != root}
+    return sources
 
 
 def _retire_legacy_skill_copy(
