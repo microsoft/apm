@@ -258,6 +258,14 @@ pages:
     cli: [apm approve, apm audit, apm deps, apm deps list, apm find, apm install]
     flags: [--pending, --skill, --target]
     schemas: [.codex-plugin/plugin.json, SKILL.md, apm-policy.yml, apm.lock.yaml, apm.yml, plugin.json, settings.local.json]
+- path: docs/src/content/docs/consumer/install-from-oci-registries.md
+  title: Install from OCI registries
+  persona: consumer
+  promise: 1
+  documents_symbols:
+    cli: [apm install, apm trust add, apm trust list]
+    flags: [--digest, --evidence, --fingerprint, --frozen, --key, --override, --reason, --root, --scope, --verbose]
+    schemas: [apm.lock.yaml, apm.yml, oci.yml]
 - path: docs/src/content/docs/consumer/installing-from-marketplaces.md
   title: Install from a marketplace
   persona: consumer

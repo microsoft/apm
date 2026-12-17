@@ -1,0 +1,106 @@
+---
+title: Install from OCI registries
+description: Install skills and plugins from an OCI registry by digest, verify their signatures before anything is written, and replay them from a mirror.
+---
+
+Use this page when your organisation already distributes artifacts through an
+OCI registry (ACR, ECR, GAR, GHCR, Artifactory, Harbor, Quay, Zot or NGC) and
+you want agent skills and plugins to come from there too. APM reads Agent
+Package Specification artifacts (`application/vnd.agentpackage.skill.v1` and
+`.plugin.v1`). It installs them into every agent your project targets and pins
+each one by digest in `apm.lock.yaml`.
+
+APM only reads from registries. Publish with [ORAS](https://oras.land) or your
+registry's own tools.
+
+## Trust a publisher, once
+
+APM installs nothing from OCI unless a trust rule covers the repository. Rules
+live in your user policy, never in the project, so a cloned repository cannot
+trust a new key by itself:
+
+```bash frame="terminal"
+apm trust add "registry.example.com/team/*" --evidence manifest --key publisher-cosign.pub --scope user
+apm trust list
+```
+
+`--evidence manifest` (the default) requires a cosign or Notation signature
+over the artifact's manifest. APM checks it before downloading any content.
+
+Some publishers sign only the files inside the payload; NVIDIA's NGC skills,
+for example, carry an OpenSSF Model Signing signature. To accept that weaker,
+content-only evidence for one registry path, pin the publisher's root by
+fingerprint:
+
+```bash frame="terminal"
+apm trust add "nvcr.io/nvidia/skills/*" --evidence oms-payload \
+  --root nv-agent-root-cert.pem --fingerprint sha256:6f1bb875b77aea3fc878a7a3237497235c53657601375c0ef4bdcde69e843782
+```
+
+APM prints what that rule does and does not authenticate. The ledger records
+every install made under it.
+
+## Add a dependency
+
+Write the reference with its digest. The tag is only a readable label:
+
+```yaml
+dependencies:
+  apm:
+    - oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+```
+
+A reference without `@sha256:` is refused. Get the digest with
+`oras resolve <ref>` or from your registry's UI.
+
+```bash frame="terminal"
+apm install
+```
+
+If the signature is missing, a byte is wrong, or the signer is not trusted,
+the install stops and nothing is written.
+
+## Replay in CI, and use a mirror
+
+`apm install --frozen` fetches each OCI dependency by its locked digest and
+never reads the tag. To pull through an internal mirror, add it to
+`$APM_HOME/oci.yml`; the project and its lockfile do not change:
+
+```yaml
+mirrors:
+  nvcr.io: [https://mirror.example.com]
+fallback_to_origin: false
+```
+
+APM looks for the signature again at the mirror. A copy that lost its
+signature (for example, `oras cp` without `-r`) is refused.
+
+## Withdrawn versions
+
+When a status source is configured, a digest reported as withdrawn is
+refused, even when pinned and under `--frozen`. Status is checked on every
+install. The source is configured under `status:` in `oci.yml`; this release
+reads signed status records from a local `records_dir` mirror. A record that
+is stale, rolled back, or signed by an authority not entitled to its state
+also blocks. When status cannot be fetched, APM reports `unknown`, never
+clear, and `on_unknown: warn | block` decides what happens next.
+
+To reproduce an incident with a withdrawn version, override that one digest:
+
+```bash frame="terminal"
+apm install --override withdrawn --digest sha256:... --reason "reproduce run 42"
+```
+
+APM records who, when, which digest and why in
+`.apm-local/oci-receipts.jsonl`, before installing. The override never goes
+into `apm.yml` or the lockfile.
+
+## Outcome codes
+
+Each OCI dependency writes its outcome to `.apm-local/oci-outcomes.json`.
+`apm install --verbose` also prints it as one `oci-outcome` line. Its
+`pilot_code` uses the vocabulary of the CNCF pilot proposed in
+[cncf/toc#2377](https://github.com/cncf/toc/issues/2377): `withdrawn`,
+`unknown`, `missing-evidence` or `override-recorded`. `apm install` exits `0`
+when everything is allowed, `1` when anything is blocked, and `2` on invalid
+input.
