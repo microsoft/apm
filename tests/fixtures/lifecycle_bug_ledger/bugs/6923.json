@@ -13,7 +13,8 @@
     "ownership.preserve_unowned"
   ],
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_edited_tracked_leftover_is_kept_and_named_once_per_install"
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_edited_tracked_leftover_is_kept_and_named_once_per_install",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_an_edited_leftover_after_the_last_dependency_is_named_on_each_install"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says"
 }

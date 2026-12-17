@@ -880,7 +880,8 @@ class InstallLogger(CommandLogger):
         count = super().receipt_orphan_cleanup(cleanup)
         self._stale_cleaned_total += count
         # An edited leftover cleanup kept and named: the summary never says unchanged.
-        self.record_kept_edited(cleanup.skipped_user_edit)
+        unreadable = set(cleanup.unreadable)
+        self.record_kept_edited(p for p in cleanup.skipped_user_edit if p not in unreadable)
         return count
 
     def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:

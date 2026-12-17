@@ -454,10 +454,11 @@ def test_removing_the_last_dependency_still_cleans_up(
     assert world.run("audit", "--ci").returncode == 0
 
 
-def test_an_edited_leftover_after_the_last_dependency_leaves_a_fast_no_op(
+def test_an_edited_leftover_after_the_last_dependency_is_named_on_each_install(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Once its edited leftover is kept, the next install is the no-op and names nothing."""
+    """An edited leftover is kept with its receipt and named on each install, as when a
+    dependency survives (req-lk-024, #6923 rule e: it was named once, then silent)."""
     world = _installed(tmp_path, apm_binary_path)
     _write(world.root / "apm.yml", _manifest_for("claude"))
     lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
@@ -467,20 +468,23 @@ def test_an_edited_leftover_after_the_last_dependency_leaves_a_fast_no_op(
     _write(world.root / _BETA, "My edit.\n")
     first = world.run("install")
     assert f"Kept {_BETA}" in first.stdout + first.stderr, _evidence(first)
-    tree = world.tree()
+    tree, claims = world.tree(), world.destinations()
 
     again = world.run("install")
 
-    assert world.tree() == tree
+    assert world.tree() == tree and world.destinations() == claims
     output = again.stdout + again.stderr
-    assert "No changes" in output and _BETA not in output, _evidence(again)
+    assert [line for line in output.splitlines() if _BETA in line] == [
+        line for line in (first.stdout + first.stderr).splitlines() if _BETA in line
+    ], _evidence(again)
+    assert "No changes" not in output, _evidence(again)
     # I3: the kept edit is the user's; neither gate counts it as a leftover.
     frozen = world.run("install", "--frozen", ok=False)
     audit = world.run("audit", "--ci", ok=False)
     assert frozen.returncode == audit.returncode == 0, (_evidence(frozen), _evidence(audit))
     assert f"orphaned: {_BETA}" not in frozen.stdout + frozen.stderr + audit.stdout + audit.stderr
     assert _BETA not in frozen.stdout + frozen.stderr, _evidence(frozen)
-    assert world.tree() == tree
+    assert world.tree() == tree and world.destinations() == claims
 
 
 def test_a_skipped_update_of_the_survivor_still_cleans_up(

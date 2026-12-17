@@ -2256,6 +2256,7 @@ def test_an_unedited_tracked_leftover_is_retired_and_neither_gate_names_it_after
     assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
 
 
+@pytest.mark.lifecycle_smoke  # the PR lane runs it (Copilot on #6923)
 def test_an_edited_tracked_leftover_is_kept_and_named_once_per_install(
     tmp_path: Path,
 ) -> None:
