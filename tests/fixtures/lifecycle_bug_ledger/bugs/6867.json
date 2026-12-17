@@ -1,0 +1,20 @@
+{
+  "issue": 6867,
+  "pr": 6905,
+  "fixed_in": "Unreleased",
+  "summary": "In a clone holding several APM projects (web/, api/), the personal harness choice is saved once for the clone. Promoting a harness to the team in one project (apm targets add cursor in web/) removed it from that clone-wide choice, so the next apm install in a sibling project whose team never adopted it (api/) treated it as no longer wanted and silently removed api's personal cursor copies. Promotion now hides the harness for the promoting project only: the overlay state keeps a per-project list of harnesses each project's team adopted, read_saved_choice subtracts only the reading project's entry, and siblings keep the harness personal.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay_siblings.py::test_promoting_a_harness_in_one_project_keeps_the_siblings_personal_copies",
+    "tests/lifecycle/scenarios/test_team_overlay_siblings.py::test_the_promoting_project_owns_its_copies_once_and_api_keeps_its_choice",
+    "tests/lifecycle/scenarios/test_team_overlay_siblings.py::test_a_later_adoption_in_the_sibling_converges_as_in_the_first",
+    "tests/lifecycle/scenarios/test_team_overlay_siblings.py::test_a_single_project_clone_promotes_as_before"
+  ],
+  "why_missed": "promotion oracles only ran single-project worlds, so no cell observed a sibling project's saved choice after a promotion elsewhere in the same clone",
+  "negative_control": "ops-v3/t4b-frozen 6510506d src: test_promoting_a_harness_in_one_project_keeps_the_siblings_personal_copies fails (api's install prints 'Removed 1 personal file(s) of cursor: no --target names it now and it is not saved for this clone' and api/.agents/skills/api-kit/SKILL.md is gone)"
+}
