@@ -3322,7 +3322,7 @@ def test_an_unreadable_overlay_record_withholds_every_personal_file_under_one_li
     warned = _warned(result)
     assert result.returncode == 0, args
     assert len(warned) == 1 and "harness-overlay.json" in warned[0], (warned, args)
-    assert "`mv " in warned[0] and ".bak`" in warned[0], (warned, args)
+    assert "`mv " in warned[0] and re.search(r"\.bak-\d{14}(-\d+)?`", warned[0]), (warned, args)
     assert state.read_bytes() == _CORRUPT[kind], args
     assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
     assert not (bob.project / ".agents").exists(), args
@@ -3356,7 +3356,9 @@ def test_targets_and_list_name_an_unreadable_overlay_record_and_keep_its_bytes(
     assert team and team[0][:2] == ["review", "skill"], (team, args)
     said = _warned(listed)  # the listing wraps its own lines: the path is read unwrapped
     assert len(said) == 1 and "personal overlay receipt" in said[0], (said, args)
-    assert "harness-overlay.json.bak`" in "".join(listed.stdout.split()), args
+    assert re.search(
+        r"harness-overlay\.json\.bak-\d{14}(-\d+)?`", "".join(listed.stdout.split())
+    ), args
     assert state.read_bytes() == _CORRUPT["invalid-json"], args
 
 
