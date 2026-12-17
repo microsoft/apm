@@ -34,7 +34,7 @@
       "id": "immutable-dependency-requirements",
       "decision": "Commit-based compatibility of immutable dependency edges and frozen lock pins before hoisting",
       "owner": "deps/immutable_requirements.py (ImmutableRequirements)",
-      "selectors": ["src/apm_cli/deps/immutable_requirements.py"],
+      "selectors": ["src/apm_cli/deps/immutable_requirements.py", "src/apm_cli/deps/range_selection.py"],
       "guards": ["install-deployment-immutable-requirements"]
     },
     {
