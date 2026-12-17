@@ -16,6 +16,15 @@ edges) and compares the resolver's outcome (success with its final releases, or
 clause 2) with the reference. Every Copilot counterexample from #6803's review rounds
 is an explicit example. A mutant of the reference that drops the carried-constraint
 check must disagree with the resolver on a seed: the oracle can see that class.
+
+Domain (QL rulings i and ii): generated worlds are ACYCLIC (edges point only to later
+identities) and their root edges name DISTINCT identities. Outside it:
+- Cycles: the explicit seeds keep self-edges (``_AB``: a@2 requires a ``<2.0.0``),
+  and the cycle rule is pinned by
+  test_immutable_requirement_conflicts.py::test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install
+  (a named residual: detection runs on the final pass's traversal tree).
+- Aliased roots (one identity declared twice at the root): the same residual cell, and
+  the root-literal cells in tests/lifecycle/scenarios/test_graph_version.py.
 """
 
 from __future__ import annotations

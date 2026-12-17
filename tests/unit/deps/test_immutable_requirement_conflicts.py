@@ -1369,3 +1369,22 @@ def test_an_unverifiable_literal_queued_after_the_excluding_edge_is_discarded_un
     assert graph.is_valid(), graph.resolution_errors
     shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2"
+
+
+def test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install(tmp_path) -> None:
+    """Named residual (#6797, QL ruling i; #6809 Cycles paragraph): the root declares
+    org/a ``>=1.0.0`` and ``v1.0.0``; a@3, fetched for the range edge whose node loses
+    to the literal, requires a itself. Cycle detection runs on the final pass's
+    traversal tree, so that losing subtree's cycle refuses the install although the
+    final selection (a@1, no edges) is acyclic. main applies the same rule."""
+    deps = {
+        ("org/a", "v1.0.0"): [],
+        ("org/a", "v2.0.0"): [],
+        ("org/a", "v3.0.0"): ["org/a#>=1.0.0"],
+    }
+
+    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v1.0.0"], deps)
+
+    assert not graph.is_valid()
+    assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/a"]]
+    assert not (tmp_path / "apm.lock.yaml").exists()

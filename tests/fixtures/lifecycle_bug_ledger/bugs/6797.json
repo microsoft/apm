@@ -57,7 +57,8 @@
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_restart_drops_a_pick_made_under_a_discarded_range",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_denied_edge_discarded_by_a_restart_refuses_nothing",
     "tests/unit/deps/test_range_restart_differential.py::test_the_resolver_matches_the_adopted_restart_text",
-    "tests/unit/deps/test_range_restart_differential.py::test_the_oracle_sees_a_dropped_carried_constraint"
+    "tests/unit/deps/test_range_restart_differential.py::test_the_oracle_sees_a_dropped_carried_constraint",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
 }
