@@ -1222,6 +1222,28 @@ def test_personal_files_rendered_for_another_revision_never_replay(
     assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
 
 
+def test_personal_files_rendered_for_another_selection_never_replay(tmp_path: Path) -> None:
+    """#6616 (Copilot diff_apply_personal:73): the clone switched its personal harness
+    from cursor to codex, and a named install left this package's cursor-rendered note
+    untouched. A shared cache holding the package's team+codex record must not let the
+    note and cursor's receipted files prove a no-op that never deployed it to codex."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    lock, targets, _ = _overlay_replay(tmp_path)
+    save_choice(tmp_path, ["codex"])
+    record = _team_only_record()
+
+    def package_record(_url, _commit, _hash, keyed, *_rest):
+        names = sorted(str(getattr(t, "name", t)) for t in keyed)
+        return record if names == ["claude", "codex"] else None
+
+    with pytest.raises(Decline, match="selection"):
+        diff_apply._package_records(
+            lock, targets, SimpleNamespace(package_record=package_record), tmp_path
+        )
+    assert not (tmp_path / ".codex").exists()
+
+
 def _team_only_record():
     raw = hashlib.sha256(b"team\n").hexdigest()
     return {"v": 1, "files": {_TEAM_FILE: [raw, raw]}, "ascii_only": True, "body": []}
