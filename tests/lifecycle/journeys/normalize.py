@@ -289,16 +289,22 @@ def golden_problems(text: str, allow: Iterable[str] = ()) -> list[str]:
     if not text.isascii():
         bad = sorted({hex(ord(char)) for char in text if ord(char) > 0x7E})[:5]
         problems.append(f"non-ASCII characters {bad}")
-    command: list[str] = []
+    streams: dict[str, list[str]] = {"stdout": [], "stderr": []}
+    stream = "stdout"
     helps = False
     for line in [*text.split("\n"), "$ <end>"]:
         if line.startswith("$ "):
-            # A command whose whole output is one JSON document is machine output (#6734).
-            if not helps and not is_json_document("\n".join(command)):
+            # A whole-JSON stdout is machine output (#6734 ruling A); stderr stays checked.
+            out, err = streams["stdout"], streams["stderr"]
+            checked = err if is_json_document("\n".join(out)) else out + err
+            if not helps:
                 problems.extend(
-                    f"duplicate line {dup!r}" for dup in duplicate_lines(command, allow)
+                    f"duplicate line {dup!r}" for dup in duplicate_lines(checked, allow)
                 )
-            command, helps = [], asks_apm_help(line.split())
+            streams, stream = {"stdout": [], "stderr": []}, "stdout"
+            helps = asks_apm_help(line.split())
+        elif line in ("--- stdout", "--- stderr"):
+            stream = line[4:]
         elif not line.startswith(("--- ", "[exit ", "#")):
-            command.append(line)
+            streams[stream].append(line)
     return problems

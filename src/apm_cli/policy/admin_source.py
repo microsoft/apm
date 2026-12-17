@@ -967,23 +967,29 @@ def _identity_of(reads, chain_of) -> tuple[str, ...]:
 def _admin_unmanaged_floor(admin, lower, merged):
     """A lower layer never widens the admin layer's ``unmanaged_files`` rule (#6734).
 
-    The generic merge unions a child's ``exclude``, which only relaxes a rule. When
+    The generic merge unions a child's ``exclude`` and lets a child's
+    ``directories`` replace "every default root", which both relax a rule. When
     the admin layer governs unmanaged files (``warn`` or ``deny``), most restrictive
     wins: the merged exclusions are those both layers exclude, never more than the
-    admin's own.
+    admin's own, and an admin rule with no directories keeps every default root,
+    with the lower layer's directories added on top.
     """
     from dataclasses import replace
 
     rule = getattr(admin, "unmanaged_files", None)
     if merged is None or rule is None or rule.action in (None, "ignore"):
         return merged
+    floor = merged.unmanaged_files
     lower_rule = getattr(lower, "unmanaged_files", None)
-    lower_exclude = None if lower_rule is None else lower_rule.exclude
-    if lower_exclude is None:
-        return merged
-    allowed = set(lower_exclude)
-    kept = tuple(glob for glob in (rule.exclude or ()) if glob in allowed)
-    return replace(merged, unmanaged_files=replace(merged.unmanaged_files, exclude=kept))
+    if lower_rule is not None and lower_rule.exclude is not None:
+        allowed = set(lower_rule.exclude)
+        floor = replace(floor, exclude=tuple(g for g in (rule.exclude or ()) if g in allowed))
+    if not rule.directories and floor.directories:
+        from apm_cli.integration.targets import default_governance_dirs
+
+        roots = dict.fromkeys([*default_governance_dirs(), *floor.directories])
+        floor = replace(floor, directories=tuple(roots))
+    return replace(merged, unmanaged_files=floor)
 
 
 def _merge_admin(parent: PolicyFetchResult, child: PolicyFetchResult) -> PolicyFetchResult:
