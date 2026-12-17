@@ -30,11 +30,15 @@ def personal_state_present(project_root: Path) -> bool:
     """Whether this clone has an overlay state file (one stat, no read): only then can a
     receipt name a personal file at risk when no personal harness is selected."""
     from apm_cli.install.overlay_state import state_path
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
     from apm_cli.integration.write_seam import is_previewing
 
     if is_previewing():  # the warning names nothing in a preview, and spawns no git
         return False
-    path = state_path(project_root)
+    try:
+        path = state_path(project_root)
+    except OverlayStateUnreadable:  # already named once; never blocks the team install
+        return False
     return path is not None and path.is_file()
 
 
@@ -84,21 +88,31 @@ def warn_personal_at_risk(ctx) -> None:
     from apm_cli.install.harness_overlay import _after_commit
     from apm_cli.install.overlay_state import (
         _bytes_held,
+        _offset,
         contained_file,
         file_digest,
         load_receipt,
         save_receipt,
         tracked_if_known,
     )
-    from apm_cli.install.overlay_state_file import _read_state, _write_state
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, _read_state, _write_state
     from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.lens.ci_scope import is_ci
 
     root = ctx.project_root
-    if ctx.logger is None or is_previewing():  # a preview spawns no git and writes nothing
+    if ctx.logger is None or is_previewing() or is_ci():  # personal runs outside CI only
         return
-    state = _read_state(root)
+    if getattr(ctx, "personal_exclude_refused", None):
+        return  # the personal layer is off and already named; the team install goes on
+    try:
+        state = _read_state(root)
+    except OverlayStateUnreadable:  # a personal-layer failure never aborts the team install
+        return
     receipt = load_receipt(root, state=state)
-    recorded = _warned(state)
+    every = _warned(state)  # keyed by worktree path: sibling projects share the file
+    prefix = "" if (offset := _offset(root)) == "." else offset + "/"
+    recorded = {k[len(prefix) :]: v for k, v in every.items() if k.startswith(prefix)}
+    recorded = {k: v for k, v in recorded.items() if k in receipt}
     present = {  # a deleted file is missing, not edited: the install restores it
         name for name in receipt if contained_file(root, name) and (root / name).is_file()
     }
@@ -108,7 +122,7 @@ def warn_personal_at_risk(ctx) -> None:
         for name in present & set(recorded)
         if name not in changed and file_digest(root / name) != recorded[name]
     }
-    if not changed and not lost and not recorded.keys() & set(receipt):
+    if not changed and not lost and not recorded:
         return
     replaced = sorted(tracked_if_known(root, changed | lost)) if changed | lost else []
     for name in replaced:
@@ -117,10 +131,15 @@ def warn_personal_at_risk(ctx) -> None:
     for name in at_risk:
         owner = receipt[name].owner or "the package that deployed it"
         ctx.logger.warning(PERSONAL_OVERWRITE_RISK.format(path=name, owner=owner))
-    others = {k: v for k, v in recorded.items() if k not in receipt}
+    others = {
+        k: v
+        for k, v in every.items()
+        if k[len(prefix) :] not in recorded or k[: len(prefix)] != prefix
+    }
     keep = {name: recorded[name] for name in replaced if name in recorded}
-    named = {**others, **keep, **{name: file_digest(root / name) or "" for name in at_risk}}
-    if named != recorded:
+    mine = {**keep, **{name: file_digest(root / name) or "" for name in at_risk}}
+    named = {**others, **{prefix + k: v for k, v in mine.items()}}
+    if named != every:
 
         def record() -> None:
             _write_state(root, _WARNED, {"files": named})
@@ -131,9 +150,9 @@ def warn_personal_at_risk(ctx) -> None:
 
         def forget() -> None:
             save_receipt(root, {k: v for k, v in load_receipt(root).items() if k not in replaced})
-            left = _warned(_read_state(root))
-            if left.keys() & set(replaced):
-                kept = {k: v for k, v in left.items() if k not in replaced}
+            left, gone = _warned(_read_state(root)), {prefix + name for name in replaced}
+            if left.keys() & gone:
+                kept = {k: v for k, v in left.items() if k not in gone}
                 _write_state(root, _WARNED, {"files": kept})
 
         _after_commit(ctx, forget)

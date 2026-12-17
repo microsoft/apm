@@ -663,10 +663,10 @@ def personal_replay_refusal(
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: the cached ``.git`` walk; three state-file reads; one stat per personal receipt
-    row; with no saved choice, the config read, one stat per known harness home and, when a
-    harness folder no lock or receipt records is present, one batched git ls-files; nothing
-    more.
+    cost: the cached ``.git`` walk; three state-file reads; one lstat per personal receipt
+    row (its aged stat token proves the bytes; a hash only while it is unaged); with no
+    saved choice, the config read, one stat per known harness home and, when a harness
+    folder no lock or receipt records is present, one batched git ls-files; nothing more.
     """
     from apm_cli.install.overlay_state_file import unreadable_state
 
@@ -712,8 +712,15 @@ def _readable_replay_refusal(
         return None
     if policy_constrains:
         return "policy judges a personal harness"
-    if any(not os.path.lexists(project_root / path) for path in receipt):
-        return "personal output missing"
+    from apm_cli.install.overlay_state import _bytes_held
+
+    for path, entry in receipt.items():  # one lstat each: missing, then the same owner
+        try:  # an edit is never replayed: the full run names its pull risk (#6840)
+            status = os.lstat(project_root / path)
+        except OSError:
+            return "personal output missing"
+        if not _bytes_held(project_root / path, entry, status):
+            return "personal file edited"
     return None
 
 

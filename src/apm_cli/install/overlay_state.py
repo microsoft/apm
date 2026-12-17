@@ -476,12 +476,13 @@ def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
     return found
 
 
-def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
-    """Whether *path* still holds *entry*'s bytes: an aged, unchanged stat token, else a hash."""
+def _bytes_held(path: Path, entry: ReceiptEntry, status=None) -> bool:
+    """Whether *path* still holds *entry*'s bytes: an aged, unchanged stat token (from
+    *status*, the caller's own lstat, when given), else a hash."""
     from apm_cli.utils.stat_token import stamp_of, trusted
 
     try:
-        status = os.lstat(path)
+        status = os.lstat(path) if status is None else status
     except OSError:
         return False
     if trusted(entry.stamp, entry.verified_at) and stamp_of(status) == tuple(entry.stamp):
