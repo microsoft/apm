@@ -485,6 +485,34 @@ def test_audit_ci_accepts_the_whole_claude_plugin_lock_install_wrote(
     assert audit.returncode == 0, audit.stdout + audit.stderr
 
 
+def test_a_stale_whole_pin_parks_a_claude_only_plugin_and_the_lock_says_so(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review (FcO65): the native verdict owns a whole-only package's lock row.
+
+    The yes pins the whole plugin and its hook file. A later change outside the hook
+    file leaves the hook pin matching but the whole-plugin pin stale, so the native
+    plan parks the plugin: nothing is registered, and the lock must not keep the
+    split gate's ``deployed``. Unchanged, the same plugin records ``deployed``.
+    """
+    cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+    run = _answering(apm_binary_path, ("install",), cwd, env, b"y\n", (_QUESTION,), _HOLD_S)
+    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
+    assert run.code == 0, text
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") == "deployed", row  # negative control: unchanged
+
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "clawd", "version": "1.0.1"}', encoding="ascii"
+    )
+    again = _apm(apm_binary_path, cwd, env, "install")
+
+    output = again.stdout + again.stderr
+    assert "Parked native plugin" in " ".join(output.split()), output
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") == "gated_pending_approval", row
+
+
 def test_a_hook_parked_at_the_write_never_downgrades_a_deny_in_the_lock(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
