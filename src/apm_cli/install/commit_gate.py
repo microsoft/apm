@@ -876,10 +876,8 @@ def _planned_keeps(
 def check_before_lockfile(ctx: InstallContext, lockfile: LockFile | None) -> None:
     """Run every check on the built lockfile before it is written."""
     from apm_cli.install.integrity import enforce_installed_hash_policy
-    from apm_cli.install.trust_question import persist_trust_after_commit
 
     enforce_installed_hash_policy(ctx, lockfile)
-    persist_trust_after_commit()  # a trust "yes" is saved only if this install commits
 
 
 def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None:

@@ -126,10 +126,3 @@ def persist_staged_trust() -> None:
 
         save_user_executables(*staged)
         _rich_info(f"Updated {config.CONFIG_FILE}.", symbol="info")
-
-
-def persist_trust_after_commit() -> None:
-    """Persist a staged "yes" once what this install staged is committed (#6825 review)."""
-    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
-
-    after_lockfile_commit(persist_staged_trust)
