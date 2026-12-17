@@ -1705,12 +1705,13 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                     " The package was already removed from apm.yml."
                 )
             elif isinstance(cleanup_error, MCPUninstallCleanupError):
-                # A kept entry's refusal already names its one remedy (#4864 R-U).
+                # A kept entry's refusal already names its one remedy (#4864 R-U); a
+                # kept edit is released, so its lock claim is not retained either.
                 recovery = (
                     ""
                     if cleanup_error.remedied
                     else f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
-                ) + " Lock ownership was retained."
+                ) + ("" if cleanup_error.released_only else " Lock ownership was retained.")
             logger.error(
                 "Uninstall incomplete: package removal completed, but MCP cleanup failed: "
                 f"{cleanup_error}{recovery}"
@@ -1750,7 +1751,13 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         # from that locked state: only APM's own rows disappear, user bytes never do.
         _persist_lock_then_resync_native(
             lock_changed=bool(lockfile and (lockfile_updated or profile_lock_updated)),
-            persist_allowed=bool(lockfile_ready and mcp_cleanup_error is None),
+            persist_allowed=bool(
+                lockfile_ready
+                and (
+                    mcp_cleanup_error is None
+                    or getattr(mcp_cleanup_error, "released_only", False)  # owned progress
+                )
+            ),
             lockfile=lockfile,
             lockfile_path=lockfile_path,
             logger=logger,

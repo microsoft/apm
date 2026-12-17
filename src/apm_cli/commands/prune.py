@@ -1086,19 +1086,28 @@ def _cleanup_stale_server_configs(
     """
     if not pruned_keys:
         return None
+    mcp_error = None
     if lockfile.mcp_servers or lockfile.mcp_target_servers:
         from .uninstall.engine import _cleanup_stale_mcp
+        from .uninstall.engine_support import MCPUninstallCleanupError
 
-        _cleanup_stale_mcp(
-            apm_package,
-            lockfile,
-            lockfile_path,
-            set(lockfile.mcp_servers),
-            modules_dir=apm_modules_dir,
-            project_root=project_root,
-            scope=InstallScope.PROJECT,
-            persist=False,
-        )
+        try:
+            _cleanup_stale_mcp(
+                apm_package,
+                lockfile,
+                lockfile_path,
+                set(lockfile.mcp_servers),
+                modules_dir=apm_modules_dir,
+                project_root=project_root,
+                scope=InstallScope.PROJECT,
+                persist=False,
+            )
+        except MCPUninstallCleanupError as exc:
+            if not exc.released_only:
+                raise
+            # Kept and released (#4864): the lock persists; prune still exits 1.
+            logger.error(f"Prune incomplete: {exc}")
+            mcp_error = exc
     # Only lock-owned entries of packages no survivor declares go.
     from .uninstall.cli import _cleanup_stale_lsp
 
@@ -1113,7 +1122,7 @@ def _cleanup_stale_server_configs(
         logger=logger,
         command="Prune",
     )
-    return error
+    return error or mcp_error
 
 
 def _warn_retained_rows(decision, lockfile, logger) -> None:

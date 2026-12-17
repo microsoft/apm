@@ -22,6 +22,17 @@ if TYPE_CHECKING:
     pass
 
 
+class KeptEditedMcpEntries(RuntimeError):
+    """User-edited MCP entries a removal kept in their file and released (#4864)."""
+
+    def __init__(self, runtime: str, names: set[str]) -> None:
+        shown = ", ".join(f"'{name}'" for name in sorted(names))
+        super().__init__(
+            f"Kept your edited MCP server {shown} entry in the {runtime} config; it is "
+            "yours now and APM no longer manages it"
+        )
+
+
 class MCPUninstallCleanupError(RuntimeError):
     """Aggregate target-specific MCP cleanup failures."""
 
@@ -29,7 +40,14 @@ class MCPUninstallCleanupError(RuntimeError):
         self.failures = tuple(failures)
         #: Every failure already names its one remedy (a kept entry's), so the
         #: caller adds none of its own (#4864 R-U).
-        self.remedied = all(_names_kept_remedy(error) for _runtime, error in failures)
+        #: Every failure is a user-edited entry kept and released (#4864): the lock
+        #: may persist, since its claim is gone and the next command converges.
+        self.released_only = bool(failures) and all(
+            isinstance(error, KeptEditedMcpEntries) for _runtime, error in failures
+        )
+        self.remedied = self.released_only or all(
+            _names_kept_remedy(error) for _runtime, error in failures
+        )
         noun = "target" if len(failures) == 1 else "targets"
         details = "; ".join(f"{runtime}: {error}" for runtime, error in failures)
         super().__init__(f"MCP cleanup failed for {len(failures)} {noun}: {details}")
