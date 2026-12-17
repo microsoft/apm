@@ -67,7 +67,7 @@ def deployed_native_fingerprint(ctx: Any, dep_key: str) -> str | None:
     restoring it, and a non-interactive run writes no ``bin/`` without this
     invocation's ``--trust-bin`` (OpenAPM req-sc-014), so admission parks instead.
 
-    cost: one per-machine hash of the deployed root, asked only for a non-interactive
+    cost: one lock-digest hash of the deployed root, asked only for a non-interactive
     run without ``--trust-bin`` of a plugin that ships ``bin/``.
     """
     existing = getattr(ctx, "existing_lockfile", None)
@@ -78,11 +78,19 @@ def deployed_native_fingerprint(ctx: Any, dep_key: str) -> str | None:
         return None
     from pathlib import Path
 
-    from apm_cli.utils.content_hash import compute_native_plugin_hash
+    from apm_cli.claude_plugins.admission import (
+        ClaudeNativePluginError,
+        fingerprint_native_claude_source,
+    )
+    from apm_cli.core.scope import is_user_scope
 
     deployed = Path(project_root).absolute() / record.root
+    # The lock's own digest for this scope, as the registrar records and compares it.
+    portable = not is_user_scope(getattr(ctx, "scope", None))
     try:
-        intact = deployed.is_dir() and compute_native_plugin_hash(deployed) == record.fingerprint
-    except (OSError, ValueError):
+        intact = deployed.is_dir() and (
+            fingerprint_native_claude_source(deployed, portable=portable) == record.fingerprint
+        )
+    except (ClaudeNativePluginError, OSError, ValueError):
         intact = False
     return record.fingerprint if intact else None
