@@ -735,7 +735,7 @@ Add to req-tg-001:
 > copy or at `HEAD`, targets the user names explicitly for the install
 > are the team set. Outside a git working copy, and whenever `targets:`
 > or `target:` is declared (`targets: []` included), selection is
-> unchanged. Personal targets are selected as amendment 0.1.94 states.
+> unchanged.
 
 **Requirement-level revision history.** req-tg-001 (Section 8.4,
 consumer, MUST): for a project without `targets:` or `target:` in a git
