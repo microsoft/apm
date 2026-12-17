@@ -3873,3 +3873,63 @@ def test_a_personal_copy_a_teammate_commit_replaced_on_pull_is_named_once(tmp_pa
     assert _said(result, _OVERWRITE_RISK) == [], args
     again = bob.apm("install")
     assert again.returncode == 0 and _said(again, _REPLACED) == [], _args(bob, again)
+
+
+@pytest.mark.parametrize("case", ["edited-same-bytes", "edited-other-bytes", "unedited-control"])
+def test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it(
+    tmp_path: Path, case: str
+) -> None:
+    """#5955 [edited-other-owner] (QL 04:47): the team's tracked file can hold APM's own
+    render of the skill (a package moved to another owner renders the same bytes), so
+    after the pull nothing on disk proves Bob's edit; the edit the run before the pull
+    warned about does. That run warns once; the run after names the replaced copy once,
+    and the next run names nothing. Control: unedited, no [!] before or after."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    render = personal.read_text(encoding="utf-8")
+    edited = case.startswith("edited-")
+    if edited:
+        personal.write_text(render + "my edit\n", encoding="utf-8")
+    team = "---\nname: review\ndescription: Team\n---\nThe team's copy.\n"
+    team = team if case == "edited-other-bytes" else render
+    before_pull = bob.apm("install")
+    args = _args(bob, before_pull)
+    assert before_pull.returncode == 0, args
+    assert len(_said(before_pull, _OVERWRITE_RISK)) == int(edited), args
+    ana.write(rel, team)
+    ana.commit_push("team commits the same path")
+    bob.pull()
+    assert personal.read_text(encoding="utf-8") == team  # git overwrote the excluded copy
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_text(encoding="utf-8") == team, args
+    output = (result.stdout + result.stderr).splitlines()
+    named = [line for line in output if "[!]" in line and rel in line]
+    replaced = _said(result, _REPLACED)
+    assert named == replaced and len(replaced) == int(edited), (named, args)
+    again = bob.apm("install")
+    output = (again.stdout + again.stderr).splitlines()
+    assert again.returncode == 0, _args(bob, again)
+    assert [line for line in output if "[!]" in line and rel in line] == [], _args(bob, again)
+    assert personal.read_text(encoding="utf-8") == team, _args(bob, again)
+
+
+@pytest.mark.parametrize("record", [[], {"files": "junk"}, {"files": {"x": 1}}])
+def test_a_malformed_warned_edit_record_reads_as_none(tmp_path: Path, record) -> None:
+    """#5955 (QL 04:47): an overlay state whose warned-edit record is missing a field or
+    malformed reads as no warned set: the install succeeds and names nothing."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text("utf-8"))
+    state.write_text(json.dumps({**data, "at_risk": record}), encoding="utf-8")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert [ln for ln in (result.stdout + result.stderr).splitlines() if "[!]" in ln] == [], args
