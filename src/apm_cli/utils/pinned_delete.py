@@ -11,10 +11,13 @@ left between the two is a named residual.
 The file is opened non-blocking and read only when it is a regular file (#6397),
 and just before the delete the name must still be that file with the stat token
 the hash saw: a file swapped in after the hash is kept as moved, the same inode
-rewritten in place (size, mtime or ctime changed) is kept as edited.
+rewritten in place (size, mtime or ctime changed) is kept as edited. A delete the
+OS refuses (a folder APM may not write, a read-only file on Windows) is kept as
+denied, so a retirement never stops partway (FU-6865a).
 
 Cost (POSIX): one open and one close per path component, one open, fstat and
-hashed read of the file, one fstatat and one unlinkat, per retired file.
+hashed read of the file, one fstatat and one unlinkat, per retired file. A refused
+unlink costs nothing more.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from pathlib import Path
 
 from apm_cli.utils.stat_token import stamp_of
 
-_DELETED, _MISSING, _EDITED, _MOVED = "deleted", "missing", "edited", "moved"
+_DELETED, _MISSING, _EDITED, _MOVED, _DENIED = "deleted", "missing", "edited", "moved", "denied"
 
 
 def folder_identity(folder: Path) -> object | None:
@@ -47,8 +50,9 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
     """Delete *relative* when it still holds the *expected* sha256.
 
     Returns ``"deleted"``, ``"missing"`` (no such regular file), ``"edited"``
-    (other bytes, or not a regular file; kept) or ``"moved"`` (a folder on the way
-    is a link, or the name changed while it was checked; kept).
+    (other bytes, or not a regular file; kept), ``"moved"`` (a folder on the way
+    is a link, or the name changed while it was checked; kept) or ``"denied"`` (the
+    OS refused the delete; kept).
     """
     if os.name == "nt":
         return _retire_windows(project_root / relative, expected)
@@ -71,7 +75,12 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
             return _MOVED  # another file took the name after the hash
         if stamp_of(named) != token:
             return _EDITED  # the hashed file was rewritten in place after the hash
-        os.unlink(name, dir_fd=parent)
+        try:
+            os.unlink(name, dir_fd=parent)
+        except FileNotFoundError:
+            return _MISSING
+        except OSError:  # a folder APM may not write: kept and named, never an abort
+            return _DENIED
         return _DELETED
     finally:
         os.close(parent)
@@ -139,7 +148,12 @@ def _retire_windows(path: Path, expected: str) -> str:
         return _MOVED
     if (changed := _changed_since(path, token)) is not None:
         return changed
-    path.unlink()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return _MISSING
+    except OSError:  # a read-only file: kept and named, never an abort
+        return _DENIED
     return _DELETED
 
 

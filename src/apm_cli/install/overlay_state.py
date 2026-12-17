@@ -343,6 +343,7 @@ class RetireResult:
     kept_unknown: tuple[str, ...] = ()  # kept because git could not say what it tracks
     unknown: str = ""
     kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
+    kept_denied: tuple[str, ...] = ()  # the OS refused the delete (FU-6865a)
     lock: bool = False  # kept because apm.lock.yaml cannot be read, not because of git
 
     def unknown_lines(self) -> list[str]:
@@ -354,9 +355,21 @@ class RetireResult:
             if self.lock
             else f"git could not say whether it is tracked ({self.unknown})"
         )
-        return [kept_note(path, why) for path in self.kept_unknown] + [
-            kept_note(path, "its folder changed while APM checked it") for path in self.kept_moved
-        ]
+        return (
+            [kept_note(path, why) for path in self.kept_unknown]
+            + [
+                kept_note(path, "its folder changed while APM checked it")
+                for path in self.kept_moved
+            ]
+            + [
+                kept_note(
+                    path,
+                    "APM may not delete it (permission denied)",
+                    "Make it and its folder writable, then run the install again.",
+                )
+                for path in self.kept_denied
+            ]
+        )
 
 
 def _root_identity(project_root: Path) -> list:
@@ -834,6 +847,7 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     deleted: list[str] = []
     edited: list[str] = []
     moved: list[str] = []
+    denied: list[str] = []
     from apm_cli.install.overlay_rehome import keep_orphaned
 
     wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
@@ -853,13 +867,15 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
         if outcome == "missing":
             continue
         if outcome != "deleted":
-            (edited if outcome == "edited" else moved).append(name)
+            {"edited": edited, "denied": denied}.get(outcome, moved).append(name)
             remaining[name] = entry
             continue
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
     save_receipt(project_root, remaining)
-    return RetireResult(tuple(deleted), tuple(edited), kept_moved=tuple(moved))
+    return RetireResult(
+        tuple(deleted), tuple(edited), kept_moved=tuple(moved), kept_denied=tuple(denied)
+    )
 
 
 def live_owners(lockfile) -> set[str]:
