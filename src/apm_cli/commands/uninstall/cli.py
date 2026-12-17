@@ -1583,7 +1583,13 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             if not data["devDependencies"] and not had_dev_section:
                 del data["devDependencies"]
         try:
-            stage_manifest(apm_yml_path, data, modules_dir, user_scope=scope is InstallScope.USER)
+            stage_manifest(
+                apm_yml_path,
+                data,
+                modules_dir,
+                user_scope=scope is InstallScope.USER,
+                packages=packages,
+            )
             logger.success(f"Updated {manifest_display}")
         except Exception as e:
             logger.error(f"Failed to write {manifest_display}: {e}")

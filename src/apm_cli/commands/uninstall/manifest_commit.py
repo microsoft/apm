@@ -18,23 +18,34 @@ from typing import Any
 _PENDING: list[tuple[Any, bytes]] = []
 
 
-def stage_manifest(apm_yml_path: Path, data: Any, modules_dir: Path, *, user_scope: bool) -> None:
+def stage_manifest(
+    apm_yml_path: Path, data: Any, modules_dir: Path, *, user_scope: bool, packages: Any = ()
+) -> None:
     """Stage *data* as apm.yml under a manifest journal; written by :func:`bind_to_lock_commit`."""
-    from ...install.manifest_journal import (
-        ManifestJournal,
-        _regular_or_none,
-        retry_options,
-        write_manifest,
-    )
+    from ...install.manifest_journal import ManifestJournal, _regular_or_none, retry_options
 
     prior = _regular_or_none(apm_yml_path)
     if prior is not None:
         workspace = Path(os.path.abspath(modules_dir)).parent
         options, _ = retry_options(user_scope=user_scope, dev=False)
-        # A record a kill leaves names 'apm install': it restores apm.yml and redeploys.
-        journal = ManifestJournal(apm_yml_path, workspace, prior, [], (options, []))
+        # A record a kill leaves names this uninstall; the install that replays it restores apm.yml.
+        journal = ManifestJournal(
+            apm_yml_path, workspace, prior, list(packages), (options, []), command="uninstall"
+        )
         _PENDING.append((journal, prior))
     write_manifest(apm_yml_path, data)
+
+
+def write_manifest(path: Path, data: Any) -> None:
+    """Write round-trip *data* to apm.yml *path* (journaled or direct), then drop parsed
+    apm.yml memos so this command's later reads see the new bytes (#6966)."""
+    from ...install.manifest_journal import _forget_manifest_reads, publish_journaled_manifest
+
+    if not publish_journaled_manifest(path, data):
+        from ...utils.yaml_io import dump_yaml_roundtrip
+
+        dump_yaml_roundtrip(data, path)
+    _forget_manifest_reads()
 
 
 def bind_to_lock_commit(logger: Any) -> None:

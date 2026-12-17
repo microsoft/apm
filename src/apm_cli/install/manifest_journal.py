@@ -269,16 +269,6 @@ def publish_journaled_manifest(path: Path, data: Any) -> bool:
     return True
 
 
-def write_manifest(path: Path, data: Any) -> None:
-    """Write round-trip *data* to apm.yml *path* (journaled or direct), then drop parsed
-    apm.yml memos so this command's later reads see the new bytes (#6966)."""
-    if not publish_journaled_manifest(path, data):
-        from apm_cli.utils.yaml_io import dump_yaml_roundtrip
-
-        dump_yaml_roundtrip(data, path)
-    _forget_manifest_reads()
-
-
 class ManifestJournal:
     """The pre-install ``apm.yml`` of one attempt, kept on disk until its lock commits."""
 
@@ -646,7 +636,7 @@ def _load(path: Path, workspace: Path) -> dict[str, Any]:
     return record
 
 
-_COMMANDS = ("install", "update")
+_COMMANDS = ("install", "update", "uninstall")  # uninstall: its edit rides the lock (#6966)
 
 
 _LISTS = ("written", "packages", "options", "bootstrap_options")
@@ -786,7 +776,7 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
     current = _regular_or_none(target)
     retry = _retry(record)
     fix = _interrupted(record)
-    update = record["command"] == "update"
+    update = record["command"] != "install"  # an update or uninstall changed it
     change = "changed in" if update else "added to"
     retry_advice = (
         INTERRUPTED_UPDATE_RETRY.with_command(fix).sentence()
@@ -863,12 +853,15 @@ def unfinished_manifest_advice(
         from apm_cli.install.unfinished_marker import refused_record
 
         return refused_record(path, exc)
+    from apm_cli.core.remediation import INTERRUPTED_ADD_KEPT as KEPT
     from apm_cli.core.remediation import INTERRUPTED_ADD_RETRY, INTERRUPTED_UPDATE_RETRY
 
-    fix = _interrupted(record)
-    retry = (
-        INTERRUPTED_UPDATE_RETRY.with_command(fix)
-        if record["command"] == "update"
+    fix, kind = _interrupted(record), record["command"]
+    retry = (  # an uninstall's record is replayed by the install that restores apm.yml
+        KEPT.with_command(shell_words(["apm", "install", *_scope_prefix(record["options"])]))
+        if kind == "uninstall"
+        else INTERRUPTED_UPDATE_RETRY.with_command(fix)
+        if kind == "update"
         else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
     )
     source = os.path.realpath(os.path.dirname(record["manifest"]))  # never through apm.yml
@@ -882,7 +875,8 @@ def unfinished_manifest_advice(
 
         retry = replace(retry, before=f"change to {printable_ascii_text(source)}")
     stopped = ", so this command stopped without reading it" if stops else ""
-    return f"An interrupted install ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
+    kind = "uninstall" if kind == "uninstall" else "install"
+    return f"An interrupted {kind} ('{fix}') left its record{stopped}; nothing was lost. {retry.sentence()}"
 
 
 def restore_manifest_from_snapshot(
