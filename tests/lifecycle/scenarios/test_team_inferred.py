@@ -351,3 +351,24 @@ def test_a_lock_recorded_harness_deploys_beside_a_tracked_folder(tmp_path: Path)
     oracles.harness_receives(bob, "claude", ["review"], args=args)
     lock = (bob.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert "target: claude" in lock, (lock, args)
+
+
+def test_a_dry_run_says_it_previews_without_the_inferred_team(tmp_path: Path) -> None:
+    """QL on #6616: inference needs git, which a preview never spawns; the dry run says
+    so once instead of silently showing another selection, and writes nothing."""
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    bob = world.dev("bob")
+    before = bob.snapshot()
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    said = [
+        line
+        for line in f"{result.stdout}\n{result.stderr}".splitlines()
+        if "inferred from git at install time" in line
+    ]
+    assert len(said) == 1 and said[0].startswith("[i]"), (said, args)
+    assert bob.snapshot() == before, args
