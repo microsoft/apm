@@ -1,0 +1,8 @@
+{
+  "id": "team.detect_antigravity_never_auto",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "antigravity is never selected automatically from a project or home folder; only an explicit request selects it.",
+  "forward": "#5955",
+  "negative_control": "mutation: src/apm_cli/install/harness_overlay.py:198 replace 'tuple(sorted(SIGNAL_SCAN_ORDER))' with 'tuple(sorted({*SIGNAL_SCAN_ORDER, \"antigravity\"}))' in _known_harnesses -> tests/integration/test_detect_engine_rows.py::test_detect_antigravity_never_auto 'assert \"antigravity\" not in world.personal().harnesses' fails"
+}

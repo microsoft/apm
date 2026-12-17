@@ -1,0 +1,8 @@
+{
+  "id": "team.detect_no_ambiguity_error",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "Several harnesses never cause an ambiguity error: they are all selected.",
+  "forward": "#5955",
+  "negative_control": "mutation: src/apm_cli/install/harness_overlay.py:273 replace 'PersonalChoice(in_home, SOURCE_HOME)' with 'PersonalChoice(in_home[:1], SOURCE_HOME)' in detected_choice -> tests/integration/test_detect_engine_rows.py::test_detect_several_personal_harnesses_are_all_selected 'assert world.personal() == overlay.PersonalChoice((\"claude\", \"codex\", \"cursor\"), overlay.SOURCE_HOME)' fails (only one of several is selected)"
+}
