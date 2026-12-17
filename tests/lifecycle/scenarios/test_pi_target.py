@@ -1018,7 +1018,8 @@ def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
     lifecycle_world: World, scope: str
 ) -> None:
     """Uninstall removes only entries that still match what APM wrote: an installed
-    server whose command the user edited is preserved, byte for byte, and named."""
+    server whose command the user edited is preserved, byte for byte, named, and
+    released, so the next install converges (#4864)."""
     scene, roots = _mcp_scene(lifecycle_world, scope)
     config = _mcp_path(roots, scope)
     _seed(config)
@@ -1032,7 +1033,19 @@ def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
-    assert "Preserved MCP connection" in output and MCP_SERVER in output, output
+    assert result.returncode == 1, output
+    assert f"Kept your edited MCP server '{MCP_SERVER}'" in output and "yours now" in output
+    assert "Lock ownership was retained" not in output, output
+
+    # The kept edit is the user's now (#4864): APM releases its claim, so the next
+    # install converges instead of failing until the user deletes their own edit.
+    after = driver.run(lifecycle_world, ("install",), scope=scope)
+
+    output = " ".join(f"{after.stdout}\n{after.stderr}".split())
+    assert after.returncode == 0, output
+    assert "Preserved MCP connection" not in output, output
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
