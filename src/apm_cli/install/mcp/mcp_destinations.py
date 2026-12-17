@@ -103,16 +103,22 @@ def mcp_runtime_selection(
     runtime.
     """
     if decision is None:
+        from apm_cli.core.errors import TargetResolutionError
         from apm_cli.core.target_detection import resolve_effective_target_decision
         from apm_cli.models.apm_package import package_target_selection
 
-        decision = resolve_effective_target_decision(
-            project_root,
-            explicit_target=None,
-            manifest_target=None if manifest is None else package_target_selection(manifest),
-            user_scope=user_scope,
-            create_config=False,
-        )
+        try:
+            decision = resolve_effective_target_decision(
+                project_root,
+                explicit_target=None,
+                manifest_target=None if manifest is None else package_target_selection(manifest),
+                user_scope=user_scope,
+                create_config=False,
+            )
+        except TargetResolutionError:
+            # No harness, or several: that install stops before any cleanup, so no
+            # entry is retired; read as every runtime, an entry is never promised away.
+            return None
     return decision.runtime_targets_for_scope(user_scope=user_scope)
 
 
