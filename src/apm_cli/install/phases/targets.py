@@ -520,12 +520,15 @@ def run(ctx: InstallContext) -> None:
 
         _explicit = list(expand_all("install"))
     from apm_cli.install.harness_overlay import select_personal_targets
-    from apm_cli.install.overlay_withhold import warn_personal_at_risk
+    from apm_cli.install.overlay_withhold import personal_state_present, warn_personal_at_risk
 
-    select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
-    if ctx.scope is not InstallScope.USER:
+    personal = select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    if ctx.scope is not InstallScope.USER and (
+        personal or personal_state_present(ctx.project_root)
+    ):
         # Before any write: a pull can destroy an edit (#5955), also one a local remove
-        # kept after its harness stopped being selected (#6840).
+        # kept after its harness stopped being selected (#6840). With no personal
+        # harness and no overlay state file, nothing is read (one stat).
         warn_personal_at_risk(ctx)
 
     # ------------------------------------------------------------------

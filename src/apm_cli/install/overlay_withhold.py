@@ -910,6 +910,18 @@ PERSONAL_REPLACED = (
 )
 
 
+def personal_state_present(project_root: Path) -> bool:
+    """Whether this clone has an overlay state file (one stat, no read): only then can a
+    receipt name a personal file at risk when no personal harness is selected."""
+    from apm_cli.install.overlay_state import state_path
+    from apm_cli.integration.write_seam import is_previewing
+
+    if is_previewing():  # the warning names nothing in a preview, and spawns no git
+        return False
+    path = state_path(project_root)
+    return path is not None and path.is_file()
+
+
 def warn_personal_at_risk(ctx) -> None:
     """Name, before any write, the personal files a pull can destroy or already did (#5955).
 
