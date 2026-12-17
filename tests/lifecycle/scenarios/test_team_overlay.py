@@ -2951,11 +2951,29 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
         assert "[compilation-target]" in result.stdout, args
 
 
+def _clause8_team(world: TeamWorld, case: str) -> None:
+    """The clause 8 team: claude, plus (shared-root case) copilot on .agents/skills and a
+    cursor-only package whose "solo" skill only a personal cursor writes there."""
+    if case != "receipted-shared-root":
+        _team_project(world)
+        return
+    ana = _team_project(world, declared=("claude", "copilot"))
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.write("packages/solo/.apm/skills/solo/SKILL.md", _SKILL.replace("review", "solo"))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/solo\n")
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("a cursor-only package")
+
+
 _PERSONAL_TARGET_POLICIES = {
     "warn-control": 'name: claude-only\nversion: "1.0"\nenforcement: warn\n'
     "compilation:\n  target:\n    allow:\n      - claude\n",
     "allowed-control": 'name: claude-cursor\nversion: "1.0"\nenforcement: block\n'
     "compilation:\n  target:\n    allow:\n      - claude\n      - cursor\n",
+    "receipted-shared-root": 'name: claude-copilot\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n      - copilot\n",
     "receipted-by-flag-with-allowed-other": 'name: claude-opencode\nversion: "1.0"\n'
     "enforcement: block\ncompilation:\n  target:\n    allow:\n      - claude\n      - opencode\n",
 }
@@ -2972,6 +2990,7 @@ _PERSONAL_TARGET_POLICIES = {
         "receipted",
         "receipted-by-flag",
         "receipted-by-flag-with-allowed-other",
+        "receipted-shared-root",
         "cursor-file",
         "cursor-link",
     ],
@@ -2991,9 +3010,11 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     # with no saved choice, is withheld too, never retired, even while another personal
     # harness the policy allows deploys. Copilot review (policy_target_check.py:61): a
     # project .cursor file or outside link must not fail the withheld harness's root.
+    # Copilot review (receipt_orphans.py:411): a receipted cursor-only skill under the
+    # shared .agents/skills root is never team-orphan-cleaned through copilot.
     other = case == "receipted-by-flag-with-allowed-other"
     world = TeamWorld(tmp_path)
-    _team_project(world)
+    _clause8_team(world, case)
     bob = world.dev("bob", harness=("cursor", "opencode") if other else "cursor")
     if case.startswith("receipted"):
         flag = ("--target", "cursor") if case.startswith("receipted-by-flag") else ()
@@ -3010,6 +3031,8 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         (outside / "keep.txt").write_bytes(b"outside\n")
         collision.symlink_to(outside, target_is_directory=True)
     kept = {p: p.read_bytes() for p in _receipted(bob, "cursor")} if receipted else {}
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert (case != "receipted-shared-root") or solo in kept, kept
     receipt_before, exclude_before = _receipt_digests(bob), _exclude_block(bob)
     policy = tmp_path / "org-policy.yml"
     policy.write_text(
