@@ -232,7 +232,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 - deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency reference itself names a registry proxy route (an explicit Artifactory reference) is exempt from the reachability verification even without a consumer proxy configuration, where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and documented by #6057, and pinned by tests/unit/deps/test_github_downloader_single_file_sha.py::TestProxyRouteResidual
 
 ### req-tg-001
-- amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; team targets still activate only by registered predicates
+- amendment-ahead 0.1.94: beside a team target set declared in apm.yml `targets:` in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; without a declaration the install keeps legacy inference and no overlay; team targets still activate only by registered predicates
 
 ### req-tg-008
 - amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected

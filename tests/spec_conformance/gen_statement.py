@@ -122,9 +122,10 @@ PARTIAL_CONFORMANCE = {
     ),
     # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.94 before adoption.
     "req-tg-001": (
-        "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working "
-        "copy, a personal harness chosen by a saved choice, config default, home session or home "
-        "folder deploys outside the lockfile; team targets still activate only by registered "
+        "amendment-ahead 0.1.94: beside a team target set declared in apm.yml `targets:` in a "
+        "git working copy, a personal harness chosen by a saved choice, config default, home "
+        "session or home folder deploys outside the lockfile; without a declaration the install "
+        "keeps legacy inference and no overlay; team targets still activate only by registered "
         "predicates"
     ),
     # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
