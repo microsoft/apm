@@ -297,7 +297,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
             Ev(
                 "src/apm_cli/claude_plugins/admission.py",
                 "plan_native_claude_plugin",
-                "elif ships_bin and skip_bin:",
+                "its bin/ executables are not trusted in this run",
             ),
             Ev("src/apm_cli/native_plugins/record.py", "PLUGINS_RELATIVE", ".agents/plugins"),
             Ev(
