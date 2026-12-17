@@ -349,9 +349,10 @@ def _git_identity(project_root: Path) -> list:
     if checkout is None:
         return []
     own = checkout.git_dir
-    try:
-        pointer = (own / "commondir").read_text(encoding="utf-8")
-        pointer = pointer.strip()
+    try:  # non-blocking and regular-only: a FIFO or device raises OSError, never hangs
+        from apm_cli.utils.path_security import read_regular_file
+
+        pointer = read_regular_file(own / "commondir").decode("utf-8").strip()
         common = (own / pointer).resolve() if pointer else own
     except OSError:
         common = own
@@ -813,12 +814,15 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
         # reused inode) keeps its receipt, never overwritten by an empty save.
         roots[project_root.resolve().as_posix()] = identity
     live = {entry.get("project", ".") for entry in merged.values()}
+    owners = [entry.get("root") for entry in merged.values()]  # a moved sibling's too
     payload = {
         # A project whose receipt is empty leaves the map; the others keep theirs.
         "roots": {
-            root: identity
-            for root, identity in sorted(roots.items())
-            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
+            root: ident
+            for root, ident in sorted(roots.items())
+            if root == project_root.resolve().as_posix()
+            or _root_offset(project_root, root) in live
+            or ident in owners
         },
         "files": dict(sorted(merged.items())),
     }

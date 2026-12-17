@@ -27,27 +27,25 @@ class OverlayStateUnreadable(Exception):
         self.remedy = remedy
 
 
-def _aside_name(path: Path) -> str:
-    """A name beside *path* that nothing holds yet: ``<path>.bak-<local time>``, then
-    ``-2``, ``-3`` and so on, so the move never replaces an earlier copy."""
-    from datetime import datetime
-
-    stem = f"{os.fspath(path)}.bak-{datetime.now().strftime('%Y%m%d%H%M%S')}"
-    name, count = stem, 1
-    while _taken(name):
-        count += 1
-        name = f"{stem}-{count}"
-    return name
+_ASIDE_ATTEMPTS = 100
 
 
-def _taken(name: str) -> bool:
-    try:
-        os.lstat(name)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True  # cannot be examined: never offered as the target
-    return True
+def _aside_name(path: Path) -> str | None:
+    """The first name beside *path* that nothing holds yet: ``<path>.bak``, then
+    ``.bak-2``, ``.bak-3`` and so on, so the move never replaces an earlier copy.
+    Never the clock: the same world prints the same remedy (#6628). Bounded: after
+    100 taken names, or a name that cannot be examined (a file where a folder
+    should be, an unsearchable folder), there is no safe name: ``None``."""
+    stem = f"{os.fspath(path)}.bak"
+    for count in range(1, _ASIDE_ATTEMPTS + 1):
+        name = stem if count == 1 else f"{stem}-{count}"
+        try:
+            os.lstat(name)
+        except FileNotFoundError:
+            return name
+        except OSError:
+            return None
+    return None
 
 
 def unreadable_remedy(error: OverlayStateUnreadable) -> str:
@@ -56,7 +54,10 @@ def unreadable_remedy(error: OverlayStateUnreadable) -> str:
     if error.remedy:
         return error.remedy
     shown = shlex.quote(os.fspath(error.path))
-    return f"move it aside with `mv {shown} {shlex.quote(_aside_name(error.path))}`, then rerun"
+    aside = _aside_name(error.path)
+    if aside is None:  # nothing beside it can be checked: no command is offered
+        return f"move {shown} out of the way (APM found no free name beside it), then rerun"
+    return f"move it aside with `mv {shown} {shlex.quote(aside)}`, then rerun"
 
 
 def unreadable_line(error: OverlayStateUnreadable) -> str:
