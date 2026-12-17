@@ -166,10 +166,14 @@
       "reference_cells": [
         "tests/unit/install/test_frozen_trust_question.py::test_consent_changed_under_a_versioned_alias_refuses_its_replacement"
       ],
-      "notes": "#6940; params [versioned-alias-revoked|deny-under-versioned-alias]; R4 = H1 3edaade3 ver/consent-covers-deploy",
-      "status": "pending-law:R4",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "notes": "#6940; params [versioned-alias-revoked|deny-under-versioned-alias]; R4 = H1 3edaade3 ver/consent-covers-deploy; law I11 CONSENT-COVERS-DEPLOY (tests/lifecycle/consent_law.py), branch ver/consent-covers-deploy",
+      "status": "blocking",
+      "cells": [
+        "tests/lifecycle/security/test_consent_while_question_open.py::test_consent_changed_while_the_question_is_open_is_what_the_stores_keep[versioned-alias-revoke]",
+        "tests/lifecycle/security/test_consent_while_question_open.py::test_consent_changed_while_the_question_is_open_is_what_the_stores_keep[versioned-alias-deny]"
+      ],
+      "oracle_ref": "1cdc252365614bf0c74e51100cc772aab983c1f6",
+      "expected_red": "I11 (consent covers deploy"
     },
     {
       "id": "12-forged-receipt-hides-bin",
@@ -181,10 +185,13 @@
       "reference_cells": [
         "tests/unit/security/test_exec_vocab_unification.py::test_a_skill_sources_receipt_never_hides_a_deployable_skill_bin"
       ],
-      "notes": "#6940 (cells moved c48a5763); param [forged-receipt]; bugs/6802.json",
-      "status": "pending-law:R4",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "notes": "#6940 (cells moved c48a5763); param [forged-receipt]; bugs/6802.json; law I11 CONSENT-COVERS-DEPLOY (tests/lifecycle/consent_law.py), branch ver/consent-covers-deploy",
+      "status": "blocking",
+      "cells": [
+        "tests/lifecycle/security/test_consent_covers_deploy.py::test_every_deployed_skill_bin_is_disclosed_and_approved[forged-receipt]"
+      ],
+      "oracle_ref": "1cdc252365614bf0c74e51100cc772aab983c1f6",
+      "expected_red": "I11 (consent covers deploy"
     },
     {
       "id": "13-symlinked-skills-bin",
@@ -196,9 +203,13 @@
       "reference_cells": [
         "tests/unit/security/test_exec_vocab_unification.py::test_a_symlinked_apm_skills_folder_discloses_the_bin_it_deploys"
       ],
-      "status": "pending-law:R4",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "status": "blocking",
+      "cells": [
+        "tests/lifecycle/security/test_consent_covers_deploy.py::test_every_deployed_skill_bin_is_disclosed_and_approved[symlinked-apm-skills]"
+      ],
+      "oracle_ref": "1cdc252365614bf0c74e51100cc772aab983c1f6",
+      "expected_red": "I11 (consent covers deploy",
+      "notes": "law I11 CONSENT-COVERS-DEPLOY (tests/lifecycle/consent_law.py), branch ver/consent-covers-deploy"
     },
     {
       "id": "14-malformed-receipt-root",
