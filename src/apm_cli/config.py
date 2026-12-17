@@ -268,7 +268,7 @@ def unset_temp_dir() -> None:
     _unset_config_key("temp_dir")
 
 
-_SET_TARGET_COMMAND = "apm config set target"
+_SET_TARGET_COMMAND = "apm config set target {target}"
 
 
 def get_install_target(*, create_config: bool = True) -> str | list[str] | None:

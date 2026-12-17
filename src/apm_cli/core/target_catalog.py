@@ -116,11 +116,16 @@ def removed_flag_target_alias(value: object) -> str | None:
 
 
 def removed_flag_target_alias_message(flag: str = "--target") -> str:
-    """Return the refusal for ``<flag> agents``, naming both replacements."""
+    """Return the refusal for ``<flag> agents``, naming both replacements.
+
+    *flag* is an option (``--target``) or a command template whose ``{target}``
+    slot takes the value (``apm config set target {target}``).
+    """
+    spell = flag if "{target}" in flag else flag + " {target}"
     return (
-        f"'{flag} agents' was removed in v1.0.0: it meant 'copilot' (.github/), not "
-        f"'.agents/'. Use '{flag} copilot' for .github/ or '{flag} agent-skills' for "
-        ".agents/skills/."
+        f"'{spell.format(target='agents')}' was removed in v1.0.0: it meant 'copilot' "
+        f"(.github/), not '.agents/'. Use '{spell.format(target='copilot')}' for .github/ "
+        f"or '{spell.format(target='agent-skills')}' for .agents/skills/."
     )
 
 
