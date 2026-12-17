@@ -11,10 +11,9 @@ Implements the read side of the Agent Package Specification
   the config inventory and the payload specification --
   :func:`extract_payload`.
 
-No network, no filesystem. Archive safety reuses :mod:`apm_cli.utils.archive`
-(bounded gzip stream, member path checks, duplicate and case-fold claims); the
-in-memory read, the ``payload/`` rule and the ratio cap are local. Every
-refusal raises :class:`~apm_cli.deps.oci.outcomes.OciError`.
+No network, no filesystem. Archive safety is owned by :mod:`apm_cli.utils.archive`
+(``open_tar_gz`` and ``read_tar_members``); the ``payload/`` rule, the inventory
+and the ratio cap are local. Every refusal raises :class:`~apm_cli.deps.oci.outcomes.OciError`.
 """
 
 from __future__ import annotations
@@ -27,18 +26,16 @@ import tarfile
 import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import PureWindowsPath
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
 from apm_cli.deps.oci.outcomes import OciError, OciOutcome
 from apm_cli.utils.archive import (
-    ArchiveError,
-    _bounded_members,
-    _check_archive_member,
-    _MemberClaims,
     open_tar_gz,
     portable_name_problem,
+    read_tar_members,
 )
 
 OCI_MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json"
@@ -359,15 +356,12 @@ def parse_manifest(manifest_bytes: bytes) -> tuple[dict[str, Any], Descriptor, D
 
 def _path_problem(path: str, *, is_dir: bool = False) -> str | None:
     """Why *path* breaks the APS 8.3 path rules, or None."""
-    if "\\" in path:
-        return "a backslash"
-    try:
-        _check_archive_member(path)
-    except ArchiveError as exc:
-        return str(exc)
-    segments = path.split("/")
-    if any(segment in ("", ".") for segment in segments):
-        return "an empty or '.' component"
+    if "\\" in path or "\x00" in path:
+        return "a backslash or NUL"
+    if path.startswith("/") or PureWindowsPath(path).drive:
+        return "an absolute path or drive prefix"
+    if any(segment in ("", ".", "..") for segment in path.split("/")):
+        return "an empty, '.' or '..' component"
     problem = portable_name_problem(path)
     if problem is not None:
         return problem
@@ -458,12 +452,18 @@ def validate_config(
     return config
 
 
-class _LimitHit(Exception):
-    """Archive limit raised by the shared archive helpers."""
+class _UnsafeArchive(Exception):
+    """One-argument ``error_type`` adapter for :mod:`apm_cli.utils.archive`."""
+
+    outcome = OciOutcome.UNSAFE_ARCHIVE
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        raise OciError(self.outcome, message)
 
 
-class _UnsafeHit(Exception):
-    """Unsafe member raised by the shared archive helpers."""
+class _ArchiveLimit(_UnsafeArchive):
+    outcome = OciOutcome.LIMIT_EXCEEDED
 
 
 def _byte_cap(layer_size: int, limits: PayloadLimits) -> tuple[int, str]:
@@ -473,43 +473,18 @@ def _byte_cap(layer_size: int, limits: PayloadLimits) -> tuple[int, str]:
     return limits.max_uncompressed_bytes, f"{limits.max_uncompressed_bytes} uncompressed bytes"
 
 
-def _check_member_kind(member: tarfile.TarInfo) -> None:
-    if member.issym() or member.islnk():
-        raise _unsafe(f"payload entry {member.name!r} is a link")
-    if not (member.isdir() or member.isreg()):
-        raise _unsafe(f"payload entry {member.name!r} is a device, FIFO or special file")
-    if member.size < 0:
-        raise _unsafe(f"payload entry {member.name!r} has a negative size")
-
-
-def _read_members(
-    tar: tarfile.TarFile, cap: tuple[int, str], limits: PayloadLimits
+def _collect(
+    members: list[tuple[tarfile.TarInfo, bytes | None]],
 ) -> tuple[dict[str, bytes], set[str]]:
-    """Walk *tar* once, refusing unsafe entries; return file bytes and executables."""
-    byte_cap, cap_label = cap
-    claims = _MemberClaims()
+    """Apply the APS path rules; return file bytes and executable paths."""
     files: dict[str, bytes] = {}
     executable: set[str] = set()
-    total = 0
-    for count, member in enumerate(_bounded_members(tar, _LimitHit), start=1):
-        if count > limits.max_entries:
-            raise OciError(
-                OciOutcome.LIMIT_EXCEEDED, f"payload has more than {limits.max_entries} entries"
-            )
-        _check_member_kind(member)
-        problem = _path_problem(member.name, is_dir=member.isdir())
+    for member, data in members:
+        problem = _path_problem(member.name, is_dir=data is None)
         if problem is not None:
             raise _unsafe(f"payload entry {member.name!r} is unsafe: {problem}")
-        claims.claim(member.name, is_dir=member.isdir(), error_type=_UnsafeHit)
-        if member.isdir():
+        if data is None:
             continue
-        total += member.size
-        if total > byte_cap:
-            raise OciError(OciOutcome.LIMIT_EXCEEDED, f"payload exceeds {cap_label}")
-        handle = tar.extractfile(member)
-        data = handle.read() if handle is not None else b""
-        if len(data) != member.size:
-            raise _unsafe(f"payload entry {member.name!r} is truncated")
         files[member.name] = data
         if member.mode & _EXECUTABLE_BITS:
             executable.add(member.name)
@@ -517,18 +492,25 @@ def _read_members(
 
 
 def _open_and_read(layer_bytes: bytes, limits: PayloadLimits) -> tuple[dict[str, bytes], set[str]]:
-    cap = _byte_cap(len(layer_bytes), limits)
+    byte_cap, label = _byte_cap(len(layer_bytes), limits)
     try:
         with open_tar_gz(
-            fileobj=io.BytesIO(layer_bytes), max_uncompressed=cap[0], error_type=_LimitHit
+            fileobj=io.BytesIO(layer_bytes), max_uncompressed=byte_cap, error_type=_ArchiveLimit
         ) as tar:
-            return _read_members(tar, cap, limits)
-    except _LimitHit as exc:
-        raise OciError(OciOutcome.LIMIT_EXCEEDED, f"payload exceeds {cap[1]}: {exc}") from exc
-    except _UnsafeHit as exc:
-        raise _unsafe(str(exc)) from exc
+            members = read_tar_members(
+                tar,
+                max_entries=limits.max_entries,
+                max_uncompressed=byte_cap,
+                error_type=_UnsafeArchive,
+                limit_error_type=_ArchiveLimit,
+            )
+    except OciError as exc:
+        if exc.outcome is OciOutcome.LIMIT_EXCEEDED:
+            raise OciError(exc.outcome, f"payload exceeds {label}: {exc.detail}") from exc
+        raise
     except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
         raise _unsafe(f"payload layer is not a readable tar+gzip archive: {exc}") from exc
+    return _collect(members)
 
 
 def _verify_inventory(

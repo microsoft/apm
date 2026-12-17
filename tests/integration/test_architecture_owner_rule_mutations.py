@@ -105,6 +105,18 @@ def _shared_linter_session() -> Iterator[LinterSession]:
             id="extract-skips-the-portable-name-check",
         ),
         pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "        claims.claim(name, is_dir=member.isdir(), error_type=error_type)\n",
+            "",
+            id="in-memory-tar-read-skips-duplicate-claims",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/oci/profile.py",
+            "            members = read_tar_members(\n",
+            "            members = [(m, tar.extractfile(m).read()) for m in tar] or read_tar_members(\n",
+            id="oci-payload-reads-members-directly",
+        ),
+        pytest.param(
             "src/apm_cli/bundle/unpacker.py",
             "            or portable_name_problem(rel_path) is not None\n",
             "",

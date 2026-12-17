@@ -292,15 +292,10 @@ _ZIP_SYMLINK = 0xA000
 _ZIP_ALLOWED_FILE_TYPES = frozenset({0, 0x4000, 0x8000})
 
 
-def _archive_member_target(
-    member_name: str,
-    dest_root: Path,
-    *,
-    error_type: type[_ErrorT],
-) -> Path | None:
-    """Return a safe extraction target for an archive member, or None for empty dirs."""
+def _check_member_name(member_name: str, *, error_type: type[_ErrorT]) -> bool:
+    """Refuse an unsafe archive member name; False for the archive root itself."""
     if not member_name or member_name in (".", "/", "./"):
-        return None
+        return False
     if "\x00" in member_name:
         _raise(error_type, f"Refusing to extract entry with a null byte: {member_name!r}")
     if (
@@ -316,6 +311,18 @@ def _archive_member_target(
     problem = portable_name_problem(member_name)
     if problem is not None:
         _raise(error_type, f"Refusing to extract entry with {problem}: {member_name!r}")
+    return True
+
+
+def _archive_member_target(
+    member_name: str,
+    dest_root: Path,
+    *,
+    error_type: type[_ErrorT],
+) -> Path | None:
+    """Return a safe extraction target for an archive member, or None for empty dirs."""
+    if not _check_member_name(member_name, error_type=error_type):
+        return None
     target = dest_root / member_name
     try:
         ensure_path_within(target, dest_root)
@@ -337,21 +344,33 @@ def _stream_member(
     Counts bytes actually read from the decompressed stream, never the
     member size an archive header declares.
     """
-    total = running_total
     with open(target, "wb") as fh:
-        while True:
-            chunk = src.read(_COPY_CHUNK_BYTES)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_uncompressed:
-                limit_mb = max_uncompressed // (1024 * 1024)
-                actual_mb = total // (1024 * 1024)
-                _raise(
-                    error_type,
-                    f"Archive uncompressed size exceeds size limit: {actual_mb} MB > {limit_mb} MB",
-                )
-            fh.write(chunk)
+        return _copy_capped(src, fh.write, running_total, max_uncompressed, error_type=error_type)
+
+
+def _copy_capped(
+    src: IO[bytes],
+    write: Callable[[bytes], object],
+    running_total: int,
+    max_uncompressed: int,
+    *,
+    error_type: type[_ErrorT],
+) -> int:
+    """Copy *src* to *write* in chunks, refusing once the running total passes the cap."""
+    total = running_total
+    while True:
+        chunk = src.read(_COPY_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_uncompressed:
+            limit_mb = max_uncompressed // (1024 * 1024)
+            actual_mb = total // (1024 * 1024)
+            _raise(
+                error_type,
+                f"Archive uncompressed size exceeds size limit: {actual_mb} MB > {limit_mb} MB",
+            )
+        write(chunk)
     return total
 
 
@@ -394,6 +413,97 @@ def _is_vcs_member(name: str) -> bool:
     return has_vcs_metadata_part(name)
 
 
+def _admit_tar_member(
+    member: tarfile.TarInfo,
+    entries: tuple[int, int],
+    sizes: tuple[int, int],
+    *,
+    error_type: type[_ErrorT],
+    limit_error_type: type[Exception],
+) -> int:
+    """Apply the per-entry tar guards; return the new declared size total.
+
+    *entries* is (entry number, entry cap) and *sizes* is (declared total so
+    far, uncompressed cap). Advancing a compressed tar to the next header
+    decompresses the current member's data, so the declared sizes are capped
+    before each advance.
+    """
+    count, entry_limit = entries
+    declared_total, size_limit = sizes
+    if count > entry_limit:
+        _raise(
+            limit_error_type, f"Archive has more than {entry_limit} entries (limit {entry_limit})"
+        )
+    if member.issym() or member.islnk():
+        _raise(error_type, f"Symlinks and hard links are not supported: {member.name!r}")
+    if not (member.isdir() or member.isreg()):
+        _raise(error_type, f"Refusing to extract special file: {member.name!r}")
+    # A negative size would move the next header read backward, forever.
+    if member.size < 0:
+        _raise(error_type, f"Refusing to extract entry with a negative size: {member.name!r}")
+    declared_total += member.size
+    if declared_total > size_limit:
+        _raise(
+            limit_error_type,
+            f"Archive uncompressed size exceeds size limit: {size_limit // (1024 * 1024)} MB",
+        )
+    return declared_total
+
+
+def read_tar_members(
+    tar: tarfile.TarFile,
+    *,
+    max_entries: int | None = None,
+    max_uncompressed: int | None = None,
+    error_type: type[_ErrorT] = ValueError,
+    limit_error_type: type[Exception] | None = None,
+) -> list[tuple[tarfile.TarInfo, bytes | None]]:
+    """Read every member of *tar* into memory under the shared archive limits.
+
+    The in-memory twin of :func:`safe_extract_tar`: the same entry-count cap,
+    declared and streamed uncompressed-size caps, and refusal of links,
+    special files, absolute or traversing paths, non-portable names and
+    duplicate or conflicting entries. Version-control metadata is skipped as
+    in extraction. Nothing is written to disk. Returns ``(member, data)`` in
+    archive order; *data* is ``None`` for directories. Limit refusals raise
+    *limit_error_type* when given, every other refusal raises *error_type*.
+    Open *tar* with :func:`open_tar_gz` so headers stay bounded too.
+    """
+    entry_limit = MAX_ZIP_ENTRIES if max_entries is None else max_entries
+    size_limit = _MAX_UNCOMPRESSED_BYTES if max_uncompressed is None else max_uncompressed
+    limit_type = limit_error_type or error_type
+    claims = _MemberClaims()
+    declared_total = 0
+    read_total = 0
+    members: list[tuple[tarfile.TarInfo, bytes | None]] = []
+    for count, member in enumerate(_bounded_members(tar, limit_type), start=1):
+        declared_total = _admit_tar_member(
+            member,
+            (count, entry_limit),
+            (declared_total, size_limit),
+            error_type=error_type,
+            limit_error_type=limit_type,
+        )
+        name = member.name
+        if _is_vcs_member(name) or not _check_member_name(name, error_type=error_type):
+            continue
+        claims.claim(name, is_dir=member.isdir(), error_type=error_type)
+        if member.isdir():
+            members.append((member, None))
+            continue
+        sink = io.BytesIO()
+        src = tar.extractfile(member)
+        if src is not None:
+            try:
+                read_total = _copy_capped(
+                    src, sink.write, read_total, size_limit, error_type=limit_type
+                )
+            except _TarStreamLimit as exc:
+                _raise(limit_type, str(exc))
+        members.append((member, sink.getvalue()))
+    return members
+
+
 def safe_extract_tar(
     tar: tarfile.TarFile,
     dest_root: Path,
@@ -416,24 +526,14 @@ def safe_extract_tar(
     declared_total = 0
     dirs: list[Path] = []
     plan: list[tuple[Path, str, Callable[[], IO[bytes] | None], int]] = []
-    # Advancing a compressed tar to the next header decompresses the current
-    # member's data, so the declared sizes are capped before each advance.
     for count, member in enumerate(_bounded_members(tar, error_type), start=1):
-        if count > entry_limit:
-            _raise(error_type, f"Archive has more than {entry_limit} entries (limit {entry_limit})")
-        if member.issym() or member.islnk():
-            _raise(error_type, f"Symlinks and hard links are not supported: {member.name!r}")
-        if not (member.isdir() or member.isreg()):
-            _raise(error_type, f"Refusing to extract special file: {member.name!r}")
-        # A negative size would move the next header read backward, forever.
-        if member.size < 0:
-            _raise(error_type, f"Refusing to extract entry with a negative size: {member.name!r}")
-        declared_total += member.size
-        if declared_total > size_limit:
-            _raise(
-                error_type,
-                f"Archive uncompressed size exceeds size limit: {size_limit // (1024 * 1024)} MB",
-            )
+        declared_total = _admit_tar_member(
+            member,
+            (count, entry_limit),
+            (declared_total, size_limit),
+            error_type=error_type,
+            limit_error_type=error_type,
+        )
         if _is_vcs_member(member.name):
             continue
         target = _archive_member_target(member.name, dest_root, error_type=error_type)
