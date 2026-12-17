@@ -137,7 +137,7 @@ def warn_personal_at_risk(ctx) -> None:
         ctx.logger.warning(PERSONAL_REPLACED.format(path=name))
     # A harness promoted to the team this run is named by the promotion path (one line).
     promoted = set(getattr(ctx, "promoted_claims", None) or ())
-    at_risk = sorted(_excluded(root, changed - set(replaced) - promoted))
+    at_risk = sorted(_excluded(root, changed - set(replaced) - promoted - _dead(ctx, receipt)))
     for name in at_risk:
         owner = receipt[name].owner or "the package that deployed it"
         ctx.logger.warning(PERSONAL_OVERWRITE_RISK.format(path=name, owner=owner))
@@ -170,6 +170,17 @@ def warn_personal_at_risk(ctx) -> None:
                 _write_state(root, _WARNED, {"files": kept})
 
         _after_commit(ctx, _unfailing(ctx, root, forget))
+
+
+def _dead(ctx, receipt) -> set[str]:
+    """Edited files of packages the lock no longer installs: no source package is left
+    to edit, so no pull-risk advice names one; the retirement keeps and names them (G9)."""
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    if lockfile is None:
+        return set()
+    from apm_cli.install.overlay_retire import dead_personal
+
+    return set(dead_personal(ctx.project_root, lockfile, receipt))
 
 
 def _unfailing(ctx, root: Path, write):

@@ -82,6 +82,10 @@ class InstallContext:
     promoted_render: dict[str, str] = field(default_factory=dict)
     # Receipt-owned personal files the developer edited: kept per file, never retired (G4).
     kept_edits: frozenset[str] = frozenset()
+    # The overlay state existed (or a personal harness was selected) at the targets phase.
+    overlay_state_seen: bool = False
+    # route_personal_records ran: its publish retires dead owners itself.
+    personal_routed: bool = False
     # Personal files this run wrote, receipted when it commits (unmanaged_files counts them).
     personal_outputs: frozenset[str] = frozenset()
     personal_source: str = ""

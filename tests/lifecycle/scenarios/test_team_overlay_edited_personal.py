@@ -100,7 +100,8 @@ def test_an_edited_personal_file_is_kept_alone_and_each_retired_file_is_named(
         assert result.returncode == 0, args
         assert all((bob.project / path).is_file() for path in _LIVE_PERSONAL), args
         assert set(_LIVE_PERSONAL) <= set(_receipt(bob)), args
-        assert not any(p in result.stdout + result.stderr for p in _LIVE_PERSONAL), args
+        left = [ln for ln in result.stdout.splitlines() if "Left 2 personal files" in ln]
+        assert len(left) == 1 and all(p in left[0] for p in _LIVE_PERSONAL), args
         kept = [ln for ln in result.stdout.splitlines() if f"edited personal file {_EDITED}" in ln]
         assert len(kept) == 1, args
     # The kept edit keeps its bytes, its receipt row and its exclude line, so git
@@ -110,3 +111,90 @@ def test_an_edited_personal_file_is_kept_alone_and_each_retired_file_is_named(
     assert _EDITED in _excluded(bob), args
     status = bob.git("status", "--porcelain", "--untracked-files=all").stdout
     assert ".claude/" not in status, (status, args)
+
+
+def _state_bytes(dev: Dev) -> dict[str, bytes]:
+    """The clone's overlay state and this user's deployment ledger, byte for byte."""
+    roots = (dev.project / ".git" / "apm", dev.home / ".apm" / "deployment-receipts")
+    return {
+        str(path): path.read_bytes()
+        for root in roots
+        if root.is_dir()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_prune_after_a_pull_retires_a_dropped_packages_personal_files(tmp_path) -> None:
+    # G9/J38: a teammate drops live and bob pulls (the lock row is already gone), then
+    # runs only `apm prune`. The dead-owner set comes from the receipt vs the current
+    # lock, so the dry run names live's personal files and prune retires the unedited
+    # one, keeps the edited one and names both; the next install is a byte no-op.
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    rule, skill = (bob.project / path for path in _LIVE_PERSONAL)
+    edited = rule.read_bytes() + b"\nmine\n"
+    rule.write_bytes(edited)
+    manifest = (ana.project / "apm.yml").read_text("utf-8")
+    ana.write("apm.yml", manifest.replace("    - path: ./packages/live\n", ""))
+    drop = ana.apm("install")
+    assert drop.returncode == 0, _args(ana, drop)
+    ana.commit_push("team: drop live")
+    bob.pull()
+
+    preview = bob.apm("prune", "--dry-run")
+    args = _args(bob, preview)
+    assert preview.returncode == 0 and skill.is_file(), args
+    assert f"retire personal file {_LIVE_PERSONAL[1]}" in preview.stdout, args
+    assert f"keep your edited personal file {_LIVE_PERSONAL[0]}" in preview.stdout, args
+    pruned = bob.apm("prune")
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert not skill.exists() and rule.read_bytes() == edited, args
+    assert f"Removed 1 personal file APM no longer deploys: {_LIVE_PERSONAL[1]}" in pruned.stdout
+    kept = [ln for ln in pruned.stdout.splitlines() if f"personal file {_LIVE_PERSONAL[0]}" in ln]
+    assert len(kept) == 1 and "APM did not write" not in kept[0], args
+    assert _LIVE_PERSONAL[0] in _excluded(bob), args
+    before = _state_bytes(bob)
+    again = bob.apm("install")
+    assert again.returncode == 0, _args(bob, again)
+    assert _state_bytes(bob) == before, _args(bob, again)  # I2: prune left nothing to clean
+
+
+def test_the_last_dependency_dropped_retires_its_personal_files(tmp_path) -> None:
+    # J35 S5: an empty team (targets: []), ana's own claude, one dependency. Bob
+    # uninstalls it and commits; ana pulls and installs: the dropped package's personal
+    # files retire and are named, never "No changes" with the files left behind.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/live/apm.yml", "name: live\nversion: 1.0.0\n")
+    ana.write("packages/live/.apm/skills/live/SKILL.md", _LIVE)
+    ana.write("packages/live/.apm/instructions/live.instructions.md", _RULE)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: []\n"
+        "dependencies:\n  apm:\n    - path: ./packages/live\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team: live, no team harness")
+    assert set(_LIVE_PERSONAL) <= set(_receipt(ana)), _args(ana, setup)
+    bob = world.dev("bob")
+    dropped = bob.apm("uninstall", "./packages/live")
+    assert dropped.returncode == 0, _args(bob, dropped)
+    bob.commit_push("drop live")
+    ana.pull()
+
+    result = ana.apm("install")
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    assert not any((ana.project / path).exists() for path in _LIVE_PERSONAL), args
+    lines = result.stdout.splitlines()
+    for path in _LIVE_PERSONAL:  # each retired file is named exactly once
+        assert len([ln for ln in lines if path in ln]) == 1, (path, args)
+    assert "No changes" not in result.stdout, args
+    assert not set(_LIVE_PERSONAL) & set(_receipt(ana)), args

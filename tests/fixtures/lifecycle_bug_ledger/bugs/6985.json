@@ -1,0 +1,22 @@
+{
+  "issue": 6985,
+  "pr": 6985,
+  "fixed_in": "Unreleased",
+  "summary": "Personal files of a package the lock no longer installs retired only incidentally. prune retired them only when it pruned a lock row itself, so after a pull (the row already gone) it never retired, its dry run never previewed them, and the next install retired them silently. When the last dependency was dropped, an install replayed 'No changes' and left them. A kept edit was named twice with a false 'APM did not write its bytes'. One dead-owner computation (the receipt vs the current lock) now serves install, prune and uninstall, previews in prune --dry-run, names every retired and kept file once, and leaves nothing for the next install to clean",
+  "failure_modes": [
+    "cleanup",
+    "observation",
+    "idempotency"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "retirement keyed on the lock rows a command itself removed, never on the receipt vs the current lock, and no oracle crossed a dependency removal arriving by pull with prune, a later install or the last dependency; the replay proof never asked whether a full run owed a retirement",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay_edited_personal.py::test_prune_after_a_pull_retires_a_dropped_packages_personal_files",
+    "tests/lifecycle/scenarios/test_team_overlay_edited_personal.py::test_the_last_dependency_dropped_retires_its_personal_files",
+    "tests/lifecycle/scenarios/test_team_overlay_edited_personal.py::test_an_edited_personal_file_is_kept_alone_and_each_retired_file_is_named[uninstall]"
+  ],
+  "negative_control": "all three cells are red at b8a8b7fd (the #6972 install fix alone): prune --dry-run names no personal file and prune retires none, the last-dependency install replays 'No changes' with the files left, and uninstall names no dead owner it leaves; J38 (steps 6, 7, 9) and J35 step 12 fail the same way with their known cells removed"
+}

@@ -846,7 +846,8 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             continue
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
-    save_receipt(project_root, remaining)
+    if remaining != receipt:  # a kept edit alone changes no byte: repeats converge (I2)
+        save_receipt(project_root, remaining)
     return RetireResult(
         tuple(deleted), tuple(edited), kept_moved=tuple(moved), kept_denied=tuple(denied)
     )
@@ -875,51 +876,6 @@ def committed_live_owners(project_root: Path) -> set[str]:
         return live_owners(LockFile.read(get_lockfile_path(project_root)))
     except Exception:
         return {"."}
-
-
-def retired_line(deleted: Iterable[str]) -> str:
-    """The one line naming each personal file a retirement deleted (G4: never silent)."""
-    names = sorted(deleted)
-    noun = "file" if len(names) == 1 else "files"
-    return f"Removed {len(names)} personal {noun} APM no longer deploys: {', '.join(names)}"
-
-
-def retire_uninstalled(
-    project_root: Path, lockfile, *, before: set[str] | None = None, named=None
-) -> list[str]:
-    """Retire the personal files of packages *lockfile* no longer installs (uninstall
-    removes what install deployed, personal outputs included); returns one kept
-    note per edited file left in place. With *before* (the owners the lock installed
-    before this command), only the packages this command removed retire: another
-    package's dead entry is the next install's to name and retire (G4). *named*
-    receives the line naming the files deleted."""
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.core.scope import is_user_scope_root
-
-    if is_user_scope_root(project_root):
-        return []  # user scope selects no personal harness, so it holds no receipt
-    alive = live_owners(lockfile)
-    receipt = load_receipt(project_root)
-    keep = {
-        path
-        for path, entry in receipt.items()
-        if not entry.owner
-        or entry.owner in alive
-        or (before is not None and entry.owner not in before)
-    }
-    if keep == set(receipt):
-        return []
-    result = retire_personal(project_root, keep)
-    if result.deleted and named is not None:
-        named(retired_line(result.deleted))
-    return [
-        kept_note(
-            f"your edited personal file {path}",
-            "APM did not write its bytes",
-            "Delete it yourself if you no longer need it.",
-        )
-        for path in result.kept_edited
-    ] + result.unknown_lines()
 
 
 def _lock_roots(project_root: Path) -> frozenset[str]:

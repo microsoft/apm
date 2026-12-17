@@ -364,7 +364,7 @@ def _persist_uninstall_lockfile(
 
 def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger, before=None) -> None:
     """A removed package's personal-harness files go too (#5955 S4); edits are kept."""
-    from ...install.overlay_state import retire_uninstalled
+    from ...install.overlay_retire import retire_uninstalled
     from ...install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
     try:
