@@ -117,3 +117,35 @@ def test_the_printed_retry_retires_the_last_packages_personal_files(tmp_path: Pa
     args = (_args(uninstalled), _args(retried))
     assert retried.returncode == 0, args
     assert not personal.exists(), args
+
+
+def test_an_unreadable_personal_record_never_aborts_a_dependency_free_install(
+    tmp_path: Path,
+) -> None:
+    # Copilot on #6913: once the last package is gone, a dependency-free install probes
+    # the personal receipt for retirement work. An unreadable harness-overlay.json is
+    # named once and keeps its bytes; the install still completes.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _skill("review"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        "    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    uninstalled = bob.apm("uninstall", "./packages/review")
+    assert uninstalled.returncode == 0, _args(uninstalled)
+    record = bob.project / ".git" / "apm" / "harness-overlay.json"
+    record.write_bytes(b"{not json")
+
+    installed = bob.apm("install")
+
+    output = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, _args(installed)
+    assert output.count("Ignoring this clone's personal harness record") == 1, output
+    assert record.read_bytes() == b"{not json", output
