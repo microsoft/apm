@@ -655,7 +655,17 @@ def test_the_chain_workflow_splits_read_and_write_inside_the_lock() -> None:
         "attempt": "${{ jobs.budget.outputs.attempt }}",
         "complete": "${{ jobs.budget.outputs.complete }}",
         "published": "${{ jobs.upload.outputs.published }}",
+        "attached": "${{ jobs.upload.outputs.attached }}",
     }
+
+
+def test_a_measured_red_budget_that_published_sends_no_missing_notice() -> None:
+    # perf-budget's result also fails on a fully measured FAIL or INCONCLUSIVE verdict;
+    # that row is in the scorecard, so only an unfinished upload counts as missing.
+    notify = workflow_job(_load(_RELEASE), "perf-budget-notify")
+
+    assert "needs.perf-budget.result == 'failure'" not in notify["if"]
+    assert "needs.perf-budget.outputs.attached != 'true'" in notify["if"]
 
 
 @pytest.mark.parametrize("caller_file", sorted(_CALLERS))

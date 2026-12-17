@@ -244,3 +244,31 @@ def test_a_retried_upload_of_this_runs_files_keeps_the_scorecard_row(caller_file
     assert result.returncode == 0, result.stdout + result.stderr
     assert "published=true" in (tmp_path / "output").read_text(encoding="utf-8").split()
     assert "release upload" not in (tmp_path / "gh.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("on_release", "run_id", "attached"),
+    [
+        ((), "77", True),
+        (("json", "md"), "78", True),
+        (("json", "md"), "77", True),
+        (("other",), "77", False),
+    ],
+    ids=["uploaded", "carried-by-another-run", "retried", "refused"],
+)
+def test_the_chain_reports_attached_only_when_the_upload_finished(
+    on_release, run_id, attached, tmp_path
+) -> None:
+    # The release notify reads attached, not the chain's result (which carries the verdict).
+    env, step = _upload(tmp_path, "build-release.yml", "upload", run_id=run_id)
+    for kind in on_release:
+        name = "perf-budget-v0.42.0.json" if kind == "other" else f"perf-budget-v0.42.0.{kind}"
+        source = (tmp_path / "asset" / name).read_bytes() if kind != "other" else b"{}"
+        (tmp_path / "published" / name).write_bytes(source)
+
+    result = _run(step, tmp_path, env)
+
+    output = tmp_path / "output"
+    lines = output.read_text(encoding="utf-8").split() if output.exists() else []
+    assert (result.returncode == 0) is attached, result.stdout + result.stderr
+    assert ("attached=true" in lines) is attached
