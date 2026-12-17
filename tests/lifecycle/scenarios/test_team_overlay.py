@@ -1926,6 +1926,47 @@ def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer
     assert not (foreign / "harness-overlay.json").exists(), args
 
 
+@pytest.mark.parametrize("worktree", ["moved-without-git", "healthy"])
+def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
+    tmp_path: Path, worktree: str
+) -> None:
+    # #6608 C3i S2 (QL, J's real-binary finding): a plain `mv` of a linked worktree is
+    # still a git checkout whose tracking is unknown, never "no git": the team split
+    # applies, --target cursor stays personal and is withheld under ONE [!] naming
+    # `git worktree repair`; the lock and .gitattributes keep their bytes. Control: a
+    # healthy linked worktree deploys cursor as personal, lock unchanged.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    linked = tmp_path / "linked"
+    bob.git("worktree", "add", "--quiet", str(linked))
+    if worktree == "moved-without-git":
+        os.rename(linked, tmp_path / "moved")
+        linked = tmp_path / "moved"
+    bob.project = linked
+    lock = (linked / "apm.lock.yaml").read_bytes()
+    attributes = linked / ".gitattributes"
+    before = attributes.read_bytes() if attributes.exists() else None
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    lines = (result.stdout + result.stderr).splitlines()
+    repair = [ln for ln in lines if "git worktree repair" in ln]
+    assert result.returncode == 0, args
+    assert (linked / "apm.lock.yaml").read_bytes() == lock, args
+    assert (attributes.read_bytes() if attributes.exists() else None) == before, args
+    assert (linked / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
+    if worktree == "healthy":
+        assert repair == [] and personal.is_file(), (repair, args)
+        return
+    assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
+    noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
+    assert noted == repair, (noted, args)
+    assert not personal.exists() and not (linked / ".cursor").exists(), args
+
+
 # Kills the install at its first post-commit state write (the saved choice), after
 # the personal files are written and before the publish settles the exclude block.
 _CRASH_BEFORE_SETTLE = """
