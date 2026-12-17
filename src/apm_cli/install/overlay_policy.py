@@ -76,7 +76,9 @@ def cleanup_withheld(ctx) -> tuple[str, ...]:
     """The personal harnesses whose receipted files team orphan cleanup leaves to the
     overlay: those policy withheld, or every harness when this command withheld all
     personal writes (an unreadable record or exclude block: the overlay retires nothing)."""
-    if getattr(ctx, "personal_exclude_refused", None):
+    from apm_cli.install.overlay_withhold import personal_writes_withheld
+
+    if personal_writes_withheld(ctx):
         from apm_cli.integration.targets import KNOWN_TARGETS
 
         return tuple(KNOWN_TARGETS)

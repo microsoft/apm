@@ -434,13 +434,19 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     return None
 
 
+def personal_writes_withheld(ctx) -> bool:
+    """Whether this command withheld every personal write: its exclude block was refused
+    up front, or by a later personal write (one predicate for publish and team cleanup)."""
+    from apm_cli.core.deployment_personal import exclude_refused
+
+    return bool(getattr(ctx, "personal_exclude_refused", None) or exclude_refused())
+
+
 def publish_established(ctx) -> None:
     """Publish this run's personal state once its lockfile commits, unless its exclude
     block was never established: then no personal file was written and the receipt,
     saved choice and exclude file stay as they were (#6608 FN7M0, FPpIu)."""
-    from apm_cli.core.deployment_personal import exclude_refused
-
-    if getattr(ctx, "personal_exclude_refused", None) or exclude_refused():
+    if personal_writes_withheld(ctx):
         ctx.personal_publish = []
         return
     from apm_cli.install.harness_overlay import publish_personal
