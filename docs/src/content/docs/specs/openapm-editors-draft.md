@@ -23,11 +23,12 @@ sequence of OpenAPM v0.1 until the next cut.
 
 | Number | Issue | Class | Requirement IDs affected | Status |
 |--------|-------|-------|--------------------------|--------|
+| 0.1.48 | #3223 | Substantive, not behavior-neutral (Section 9.2): structural validator outcomes change; prose requirement text unchanged | [req-mf-011](/apm/specs/openapm-v01/#req-mf-011), [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) (validator outcomes only) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.87 | #5772 | Substantive, not behavior-neutral (Section 9.2) | req-mf-005, req-tg-008, req-tg-001 (verdicts only, no text change) | Proposed, not adopted |
 | 0.1.88 | #5542 | Additive: optional policy field `mcp.require_pinned_version` | None (no requirement ID, keyword or statement count changes) | Proposed; pending editor decision, not adopted |
 | 0.1.91 | #6300 | Errata, behavior-neutral (Section 9.4) | None (informative note after Section 8.3.1) | Adopted by the editor, 2026-12-15 |
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
-| 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
+| 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.94 | #6608 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-tg-001 (revised in place); one new consumer statement in Section 8.4; consistent with proposed 0.1.89 req-mf-030 | Proposed, not adopted; amendment-ahead in APM |
 | 0.1.95 | #6659 (#3703) | Substantive, not behavior-neutral (Section 9.2) | [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) (revised in place); [req-pl-021](/apm/specs/openapm-v01/#req-pl-021), [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) cited | Proposed, not adopted; amendment-ahead in APM |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
@@ -35,9 +36,38 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.98 | #3703 ([scope record](https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195)) | Normative addition, non-breaking (Section 9.2: composition order of the 0.1.97 layer and a path rule for an optional block) | 0.1.97's machine policy statement (composition beneath every source); Section 6.3.5 `unmanaged_files.directories` (client roots outside the scope root); [req-pl-006](/apm/specs/openapm-v01/#req-pl-006) and [req-pl-015](/apm/specs/openapm-v01/#req-pl-015) text unchanged | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
-| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Proposed: Section 9.3 panel and public comment pending |
+| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 
 ## Amendment text
+
+### 0.1.48: corrected manifest schema candidate
+
+Amendment for issue #3223 (scope record
+https://github.com/microsoft/apm/issues/3223#issuecomment-6303079384).
+Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
+2026-12-16. Review panels are not run before 1.0, so no Section 9.3
+panel or public comment period was held for it. The resource it selects,
+[`schemas/manifest-v0.1.48.schema.json`](/apm/specs/schemas/manifest-v0.1.48.schema.json),
+is already published and keeps its bytes. The OpenAPM 1.0.0-rc.2 cut
+carried it marked "pending Section 9.3 panel; not adopted".
+
+Amendment text, as recorded in OpenAPM v0.1 Appendix D (proposed
+2026-10-21):
+
+Schema correction candidate for issue #3223; existing prose requirement text (req-mf-011, req-mf-012) and statement count are unchanged. The structural validator validation outcomes change as described below. Selects a distinct manifest resource for Sections 4.3.2, 4.3.6 and 4.4. Compared with the old structural validators, Git plus subpath, registry ID plus registry/version, registry MCP objects and valid self-defined MCP objects can newly pass; incomplete registry identities, empty source fields, invalid MCP field types and missing transport/command/URL or whitespace-command violations can newly fail. Git/id conflicts remain rejected. These are observable validator changes, not behavior-neutral schema errata under Section 9.4. The old v0.1 and 0.1.41 URLs, IDs and bytes remain unchanged; no field or feature is removed from the prose contract. Existing requirements, statement count (129: 124 MUST, 5 SHOULD), working-draft behavior and runtime safeguards are unchanged. Section 9.3 non-author review and the subsequent 14-day public comment period remain pending; product scope acceptance is not ratification. Section 9.2 classification of this correction is pending human determination under the Section 9.3 amendment process. In-tree selection proves neither public deployment nor released CLI support.
+
+At adoption the editor records what the panel would have determined:
+
+- Class: substantive under Section 9.2, because structural validator
+  outcomes change in both directions. The prose requirement text, every
+  requirement verdict and the statement count are unchanged, so a
+  consumer that conforms to the req-mf-011 and req-mf-012 prose is
+  unaffected, and the Section 9.5 migration window does not apply.
+- The Appendix D row above reads, at the cut, with its sentences on
+  pending Section 9.3 review and pending classification replaced by this
+  adoption status.
+- A later withdrawal is no longer open for 1.0.0; `manifest-v0.1.48`
+  keeps its bytes and its `$id`.
 
 ### 0.1.87 (proposed): Section 4.2.1 canonical target set
 
@@ -182,12 +212,10 @@ described in [OpenAPM 1.0.0-rc.2 notes](#openapm-100-rc2-notes).
 
 Proposed amendment for accepted issue #2818 (scope record
 https://github.com/microsoft/apm/issues/2818#issuecomment-6278511521).
-Status: proposed. The Section 9.3 panel of two qualified non-author
-reviewers (implementation, and consumer and integrator experience) and
-the 14-day public comment period are pending; neither is waived, and
-issue-scope acceptance is not specification adoption. OpenAPM v0.1
-keeps the current req-mf-016 text until a published version adopts
-this amendment.
+Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
+2026-12-16. Review panels are not run before 1.0, so no Section 9.3
+panel or public comment period was held for it. OpenAPM v0.1 keeps the
+current req-mf-016 text; OpenAPM 1.0.0 final carries this amendment.
 
 Proposed replacement for Section 4.3.5 of OpenAPM v0.1:
 
@@ -789,82 +817,157 @@ with consequential edits to req-rs-010, req-lk-009 and req-rs-004; clause
 3 (nest mode) is unchanged. Class: substantive under Section 9.2, because
 it restates which release is selected when ranges meet, which chain
 `resolved_by` names, when a multi-chain row is replayed, and the
-fail-closed diagnostic. The statement count is unchanged. The scope record
-asks for its Section 9.3 panel before OpenAPM 1.0.0 final, so the rc.2 cut
-carries it as held.
+fail-closed diagnostic. The statement count is unchanged.
+
+Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
+2026-12-16. Review panels are not run before 1.0, so no Section 9.3
+panel or public comment period was held for it. Under Section 9.2 the
+change is additive for installs that work today: they resolve the same
+releases, commits and deployments, only installs that fail today may now
+succeed, and a lockfile row may have its `resolved_by`, `constraint` or
+`depth` repaired. It removes nothing and makes no succeeding install
+fail, so the Section 9.5 migration window does not apply.
+
+Determinism check, done by the editor in place of the panel: (a) for a
+fresh resolution (no lockfile), or for identical lockfile state, and for
+a given root manifest (with its declaration order), release manifests and
+candidate tag lists, clause 1 fixes every pass, its excluding edge, each selection, the final pass's chain order and the attributable chain, so two conforming
+implementations record identical selected releases and identical
+`resolved_by` values; a different declaration order can select
+differently through re-selection, and Replay keeps a locked release that
+a fresh resolution might not select, both by design; (b) an OpenAPM
+v0.1 `apm.lock.yaml` replays under `--frozen` with the same result,
+because Replay forbids remote re-resolution and a frozen failure solely
+on a `resolved_by`, `constraint` or `depth` that differs; (c) a deeper
+bounding range that is not recorded cannot make a frozen replay differ:
+replay rebuilds the considered constraints from the manifests of the
+locked releases, which still declare that range, and the locked release
+satisfies it because it was selected under it.
 
 Clauses 1 and 2 of req-rs-001 to read:
 
 > 1. **Intersection-pick (default).** The constraints considered for an
 >    identity are the version ranges on every edge to it that the install
->    has seen, including an edge declared by a release later re-selected
->    away or by an identity outside the final resolution. A range, once
->    seen, stays considered for the rest of the install. A release is a
->    candidate tag (Section 7.3, [req-rs-002](/apm/specs/openapm-v01/#req-rs-002)).
->    The consumer MUST list an identity's candidate tags
->    at most once per install and MUST use that one list for its first
->    selection and for every re-selection. A pre-release candidate
->    satisfies a constraint only when that constraint's own edge opts in
->    under the Section 7.3.1 pre-release rule;
->    one edge's opt-in does not extend to another edge.
->    When at least one release satisfies every considered constraint, the
->    consumer MUST select the highest such release (Section 7.3.1
->    precedence, with ties broken per
->    [req-rs-014](/apm/specs/openapm-v01/#req-rs-014)).
+>    has seen in any pass, including an edge declared by a release later
+>    re-selected away or by an identity outside the final resolution. A
+>    range, once seen, stays considered for the rest of the install. For
+>    an identity that at least one range edge reaches, a release is a
+>    candidate tag (Section 7.3,
+>    [req-rs-002](/apm/specs/openapm-v01/#req-rs-002)). An identity
+>    reached only by literal requirements lists no candidate tags: it
+>    resolves as a git literal does, to the commit its literals name (a
+>    tag, including a non-semver tag, or a commit no tag names), and
+>    literals that name one commit select that commit. The consumer MUST
+>    list an identity's candidate tags at most once per install and MUST
+>    use that one list for its first selection and for every re-selection.
+>    A pre-release candidate satisfies a constraint only when that
+>    constraint's own edge opts in under the Section 7.3.1 pre-release
+>    rule; one edge's opt-in does not extend to another edge. When at
+>    least one release satisfies every considered constraint, the consumer
+>    MUST select the highest such release (Section 7.3.1 precedence, with
+>    ties broken per [req-rs-014](/apm/specs/openapm-v01/#req-rs-014)).
 >
->    **Traversal.** The install is a breadth-first traversal over
->    one first-in, first-out queue of edges. The root manifest's edges are
->    enqueued first, in declaration order. An edge, and its range,
->    is seen when the traversal dequeues it. When the dequeued edge
->    reaches an identity with no selected release, the consumer MUST
->    select that identity at that point, from the constraints considered
->    so far, and enqueue the selected release's manifest edges, in
->    declaration order, at the tail of the queue. The queue order, and so
->    the order in which edges are seen,
->    MUST NOT depend on fetch completion order or concurrency. The
->    traversal ends when the queue is empty.
+>    **Traversal.** The install runs as one or more passes. Each pass is a
+>    breadth-first traversal over one first-in, first-out queue of edges,
+>    starting from the root manifest's edges, which are enqueued first in
+>    declaration order. When a dequeued edge reaches an identity with no
+>    selected release in the pass, the consumer MUST select that identity
+>    at that point from the constraints considered so far, or, for an
+>    identity re-selected in an earlier pass, MUST take its re-selected
+>    release; it then enqueues the selected release's manifest edges, in
+>    declaration order, at the tail of the queue. A pass ends when its
+>    queue is empty. The queue order MUST NOT depend on fetch completion
+>    order or concurrency. After a pass, the consumer checks the pass's
+>    range and literal edges in queue order: the first edge whose range or
+>    literal excludes its identity's selected release is the pass's
+>    **excluding edge**. An edge is **seen** in a pass when its queue
+>    position is at or before the pass's excluding edge, or, in a pass
+>    with no excluding edge, when the pass dequeues it; an edge after the
+>    excluding edge is not seen in that pass. Note (informative):
+>    exclusions are checked after each pass, so an unavailable dependency
+>    of a release that a later re-selection would drop fails the install
+>    closed; checking exclusions as edges are dequeued is a possible
+>    additive loosening after 1.0.
 >
->    **Re-selection.** When an edge seen after an identity was selected
->    under this clause carries a range that excludes the selected release,
->    the consumer MUST re-select that identity alone: it selects the
->    highest release satisfying every considered constraint and enqueues
->    the new release's manifest edges, in declaration order, at the tail
->    of the queue; edges the previous release declared that are still
->    queued are removed from the queue unseen.
->    Because the candidate tag list is fixed for the install, the
->    considered constraints only grow and the previous release is now
->    excluded, each re-selection selects a strictly lower release. A
->    release replayed from the lockfile
+>    **Cycles.** Cycle detection applies to the traversal, not to the
+>    final selection: when the final pass's traversal reaches, along any
+>    chain it builds (including the subtree of a node for an edge to an
+>    identity whose selection another edge's node wins), an identity
+>    already on that chain, the consumer MUST refuse the install with a
+>    diagnostic naming the cycle, even when the final resolution is
+>    acyclic. The traversal does not expand an identity already selected,
+>    so the consumer MUST also refuse when the final pass's edges among the
+>    selected releases form a cycle, as when two root-declared identities
+>    each require the other although no chain repeats an identity. A cycle
+>    that appears only in an earlier pass does not refuse.
+>
+>    **Literal requirements.** An edge that names a tag or a commit
+>    instead of a range is a literal requirement on the identity; once
+>    seen in any pass, it stays considered like a range. It admits only
+>    the release that tag names, or the release whose commit it names
+>    (compared by commit). Every selection and re-selection MUST honour
+>    every literal requirement seen so far as well as every considered
+>    range. When no candidate satisfies all of them, or the literals on an
+>    identity reached only by literals name different commits, the install
+>    MUST fail closed under clause 2, naming each range and literal with
+>    its chain.
+>
+>    **Re-selection.** When a pass has an excluding edge, the consumer
+>    MUST re-select that edge's identity alone: it selects the highest
+>    release satisfying every considered constraint, that is, every range
+>    and literal seen in this pass and in every earlier pass, and that
+>    release is strictly lower than the previous selection. The consumer
+>    then MUST start a new pass from the root manifest's edges, with every
+>    identity re-selected so far held at its re-selected release. After a
+>    pass with no excluding edge, the consumer MUST also check every
+>    selection against every range considered from earlier passes, and a
+>    selection such a range excludes is re-selected the same way. A
+>    release selected under a literal requirement, and any release in a
+>    frozen install, is never re-selected: an excluding edge for it fails
+>    the install closed under clause 2. Because the candidate tag list is
+>    fixed for the install, the considered constraints only grow and the
+>    previous release is now excluded, each re-selection selects a
+>    strictly lower release. A release replayed from the lockfile
 >    ([req-lk-009](/apm/specs/openapm-v01/#req-lk-009)) is not selected
->    under this clause: when a range seen later excludes it, its replay
->    ends (see Replay), and a non-frozen install then selects the identity
->    under this clause, which can select a higher release. That happens at
->    most once per identity, and every later re-selection is strictly
->    lower, so the install terminates and never loops. Re-selection does
->    not search another identity's releases; another identity is
->    re-selected only when, by this same rule, a range on an edge seen
->    later excludes its selected release. Each selection and re-selection
->    applies the Section 7.3.1 selection function to the constraints
->    considered at that point.
->    Under this schedule, for a given root manifest, release manifests and
+>    under this clause: when an excluding edge or a considered range
+>    excludes it, its replay ends (see Replay), and a non-frozen install
+>    then selects the identity under this clause, which can select a
+>    higher release. That happens at most once per identity, and every
+>    later re-selection is strictly lower, so the passes terminate and
+>    never loop. Re-selection does not search another identity's releases;
+>    another identity is re-selected only when, by this same rule, it is
+>    the identity of a later pass's excluding edge. The install ends with
+>    the first pass that has no excluding edge and in which every
+>    selection satisfies every considered constraint, so every range and
+>    literal edge of that **final pass** admits its identity's selected
+>    release. Each selection and re-selection applies the Section 7.3.1
+>    selection function to the constraints considered at that point. Under
+>    this schedule, for a given root manifest, release manifests and
 >    candidate tag lists, the selected releases, and whether the install
 >    succeeds, MUST NOT depend on fetch order or on the spelling of
 >    equivalent ranges; this covers selection under this clause, while
 >    replay equality (below) compares ranges character by character, as
->    req-rs-004 does. Note (informative):
->    declaration order can change which ranges are seen, through
->    re-selection, and so can change the outcome.
+>    req-rs-004 does. Note (informative): restarting from the roots
+>    differs from continuing one queue. With root ranges `>=1.0.0` on A
+>    and then B, where A@2 requires A `<2.0.0`, A@1 requires B `<2.0.0`
+>    and B@2 requires A `>=2.0.0`, the first pass re-selects A to A@1, the
+>    second pass re-selects B to B@1 (its excluding edge, A@1's B
+>    `<2.0.0`, comes before B@2's A `>=2.0.0`, which is not seen), and the
+>    third pass ends the install with A@1 and B@1. Declaring B first
+>    instead fails closed under clause 2: B@2's A `>=2.0.0` and A@2's A
+>    `<2.0.0` leave no release of A that satisfies every range (`>=1.0.0`,
+>    `>=2.0.0`, `<2.0.0`). Declaration order can change which edges are
+>    seen, and so the outcome: with root ranges `>=1.0.0` on A and B,
+>    where A@2 requires B `<2.0.0` and B@2 requires A `<2.0.0`, declaring
+>    A first selects A@2 and B@1, and declaring B first selects A@1 and
+>    B@2.
 >
->    **Final resolution.** When the traversal ends, the **final
->    resolution** is the smallest set of identities that contains every
->    identity a root manifest edge reaches and every identity reached by
->    an edge that the selected release of a member declares, each at its
->    selected release. A chain is **live** when every edge on it is
->    declared by the root manifest or by the selected release of an
->    identity in the final resolution; a range on an edge that is on no
->    live chain is a **discarded range**. An identity selected during the
->    install but outside the final resolution MUST NOT be deployed,
->    MUST NOT be recorded in the lockfile and
+>    **Final resolution.** The **final resolution** is the set of
+>    identities the final pass reaches, each at its selected release. A
+>    chain is **live** when every edge on it is an edge of the final pass;
+>    a range on an edge that is on no live chain is a **discarded range**.
+>    An identity selected in an earlier pass but not reached by the final
+>    pass MUST NOT be deployed, MUST NOT be recorded in the lockfile and
 >    MUST NOT be named as any row's `resolved_by`. Every range seen,
 >    including a discarded range and a range an excluded identity's
 >    release declared, stays considered for selection. Note (informative):
@@ -872,70 +975,84 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    under clause (2).
 >
 >    **Forcing chain.** Chain order is the order in which the traversal
->    above dequeues each chain's final edge, over every chain whose final
->    edge was seen, and "shallowest, then first" names the earliest chain
->    in that order. Only live chains are attributed, and of those only the
->    **attributable chains** of an entry: the live chains whose final edge
->    is declared by the selected release of an identity whose `depth` is
->    one less than the entry's `depth`, so that following `resolved_by`
->    from any entry reaches a root-declared entry
->    ([req-pl-018](/apm/specs/openapm-v01/#req-pl-018) clause (g)), even
->    in a cyclic graph. Let N be the lowest-precedence release above the
->    selected release that satisfies the final-edge range of at least one
->    attributable chain. The **forcing chain** is the
->    shallowest, then first, live chain whose final-edge range excludes N,
->    counting only attributable chains; when no such N exists, or no
->    attributable chain's final-edge range excludes it, it is the
+>    above dequeues each chain's final edge (for attribution, in the final
+>    pass), over every chain whose final edge was seen, and "shallowest,
+>    then first" names the earliest chain in that order. Only live chains
+>    are attributed, and of those only the **attributable chains** of an
+>    entry: the live chains whose final edge is declared by the selected
+>    release of an identity whose `depth` is one less than the entry's
+>    `depth`, so that following `resolved_by` from any entry reaches a
+>    root-declared entry ([req-pl-018](/apm/specs/openapm-v01/#req-pl-018)
+>    clause (g)), even in a cyclic graph. Let N be the lowest-precedence
+>    release above the selected release that satisfies the final-edge
+>    range of at least one attributable chain. The **forcing chain** is
+>    the shallowest, then first, live chain whose final-edge range
+>    excludes N, counting only attributable chains; when no such N exists,
+>    or no attributable chain's final-edge range excludes it, it is the
 >    shallowest, then first, attributable chain. A discarded range
 >    constrains selection but MUST NOT be recorded as `constraint`, and
->    its chain MUST NOT be the forcing chain. Only the forcing chain,
->    never the selected release, depends on chain order. For a transitive
+>    its chain MUST NOT be the forcing chain. Choosing the forcing chain
+>    never changes the selected release: the forcing-chain rule decides
+>    attribution only, and the selected release is deterministic given the
+>    declaration order (see the note under Re-selection). For a transitive
 >    entry the consumer MUST record the forcing chain's parent `repo_url`
 >    as `resolved_by` (Section 5.2) and the forcing chain's final-edge
 >    range, verbatim, as `constraint`, so that the two name the same
 >    chain. A root-declared entry records no `resolved_by` and records as
 >    `constraint` the range of its first root manifest edge in queue order
 >    (its own declared range), even when a deeper range forces the
->    selected release. In both cases `depth` (Section 5.2) is the
->    identity's shallowest reach in the final resolution, not the forcing
->    chain's depth. Note (informative):
->    a discarded range can hold a release below what the attributable
->    chains alone would select, and so can a range on a deeper chain; the
->    row then names an attributable chain that admits the release.
+>    selected release. A row selected under a literal requirement keeps
+>    the git-literal lock shape of Section 5.6 (its ref, with no
+>    `constraint` and no `resolved_by`), whatever ranges also admit the
+>    release; the recording rules above apply only to a range-selected
+>    row. In both cases `depth` (Section 5.2) is the identity's shallowest
+>    reach in the final resolution, not the forcing chain's depth. Note
+>    (informative): a discarded range can hold a release below what the
+>    attributable chains alone would select, and so can a range on a
+>    deeper chain; the row then names an attributable chain that admits
+>    the release.
 >
 >    **Replay** ([req-lk-009](/apm/specs/openapm-v01/#req-lk-009),
 >    [req-rs-004](/apm/specs/openapm-v01/#req-rs-004)): on replay, the
 >    considered constraints for an identity are rebuilt from the root
 >    manifest and the manifests of the releases the install selects,
->    locked or newly selected;
->    ranges discarded by the install that wrote the lockfile are not reconstructed.
->    For an identity reached by more than one chain, the locked
->    `constraint` equals the current constraint when it is character-equal
->    to the final-edge range of some live chain and the locked
->    `resolved_tag` satisfies every considered constraint. A replayed
->    row's locked `resolved_tag` is its identity's selected release; when
->    a range seen later in the same install excludes it, the row is not
->    replayed: a non-frozen install re-selects the identity under this
->    clause, and a frozen install
+>    locked or newly selected; ranges discarded by the install that wrote
+>    the lockfile are not reconstructed. For an identity reached by more
+>    than one chain, the locked `constraint` equals the current constraint
+>    when it is character-equal to the final-edge range of some live chain
+>    and the locked `resolved_tag` satisfies every considered constraint.
+>    A replayed row's locked `resolved_tag` is its identity's selected
+>    release; when a range seen later in the same install excludes it, the
+>    row is not replayed: a non-frozen install re-selects the identity
+>    under this clause, and a frozen install
 >    ([req-lk-006](/apm/specs/openapm-v01/#req-lk-006)) MUST fail closed.
 >    A consumer MUST NOT re-resolve against the remote, and a frozen
 >    install MUST NOT fail, solely because a locked row's `resolved_by`,
->    `constraint` or `depth` differs from what this clause records. When
->    such a row is replayed (req-lk-009 otherwise holds for it), a
->    non-frozen install that writes the lockfile MUST keep its
->    `resolved_tag`, `resolved_commit` and `resolved_at` unchanged and
->    MUST repair its other fields from the lockfile and manifests alone,
->    without the candidate tag list: a pair that already names one
->    attributable chain is kept, even if another chain would also qualify
->    as the forcing chain; any other transitive pair, including one that
->    names two different chains or one live chain that is not
->    attributable, takes `constraint` from the
->    shallowest, then first, live chain whose parent is the locked
->    `resolved_by` and that is attributable, or, when no attributable
->    chain has that parent, is rewritten to the shallowest, then first,
->    attributable chain; a root-declared row drops `resolved_by` and takes
->    the range of its first root manifest edge in queue order; `depth`
->    becomes the shallowest reach. N-based attribution applies when the
+>    `constraint` or `depth` differs from what this clause records.
+>    [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) continues to govern
+>    root manifest entries: a root-declared range that is not
+>    character-equal to the locked constraint is drift and is re-resolved;
+>    this clause's no-re-resolution rule applies to the constraint
+>    recorded for an identity reached only transitively, or recorded from
+>    a chain other than the first root edge. When such a row is replayed
+>    (req-lk-009 otherwise holds for it), a non-frozen install that writes
+>    the lockfile MUST keep its `resolved_tag`, `resolved_commit` and
+>    `resolved_at` unchanged and MUST repair its other fields from the
+>    lockfile and manifests alone, without the candidate tag list: a pair
+>    that already names one attributable chain is kept, even if another
+>    chain would also qualify as the forcing chain; any other transitive
+>    pair, including one that names two different chains or one live chain
+>    that is not attributable, takes `constraint` from the shallowest,
+>    then first, live chain whose parent is the locked `resolved_by` and
+>    that is attributable, or, when no attributable chain has that parent,
+>    is rewritten to the shallowest, then first, attributable chain; a
+>    root-declared row drops `resolved_by` and takes the range of its
+>    first root manifest edge in queue order; `depth` becomes the
+>    shallowest reach. These repair rules apply only to a range-selected
+>    row; a literal-selected row keeps the git-literal lock shape of
+>    Section 5.6. A frozen replay checks every considered range against
+>    the locked release, a literal-selected row included, and a mismatch
+>    fails closed under clause 2. N-based attribution applies when the
 >    identity is resolved, not when it is replayed. A row that is not
 >    replayed is resolved and recorded as this clause states.
 >
@@ -949,9 +1066,9 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    considered constraint, at the first selection or at a re-selection,
 >    the install MUST fail with a diagnostic stating that no release
 >    satisfies every range and naming every considered range with its
->    root-to-conflict chain, in chain order, and
->    marking each discarded range as discarded with the release that
->    declared it, as `<owner>/<repo>@<tag>`
+>    root-to-conflict chain, in chain order, and marking each discarded
+>    range as discarded with the release that declared it, as
+>    `<owner>/<repo>@<tag>`
 >    ([req-rs-010](/apm/specs/openapm-v01/#req-rs-010)). Because the
 >    diagnostic can be required before the traversal ends, "discarded" in
 >    it means declared by a release that, at the point of failure, is no
@@ -974,7 +1091,8 @@ transitive two-chain case (per req-rs-001 clause (1), `resolved_by` and
 # Tags: v1.7.4, v1.8.0. The ^1.5.0 edge is dequeued first: acme/foo is
 # first selected at v1.8.0, then the ~1.7.0 edge excludes it and it is
 # re-selected. Intersection: [>=1.7.0, <1.8.0); select v1.7.4.
-# acme/foo v1.8.0's own edges, if any, are discarded while still queued.
+# A new pass starts from the roots with acme/foo held at v1.7.4, so
+# acme/foo v1.8.0's own edges, if any, are not edges of the final pass.
 # The next higher release, v1.8.0, satisfies ^1.5.0 but not ~1.7.0,
 # so the forcing chain is the one through acme/qux (depth 1).
 # depth is the shallowest reach (2).
@@ -1009,14 +1127,11 @@ solver or backtracking across packages,
 level-complete (all-edges-first) selection, and ranges for dependencies
 without version tags.
 
-Requirements-manifest note for req-rs-001, carried at the cut. Clause 1: a
-breadth-first traversal sees edges in queue order, never in fetch order.
+Requirements-manifest note for req-rs-001, carried at the cut. Clause 1: each pass is a breadth-first traversal from the roots that sees edges in queue order, never in fetch order.
 An identity is selected when its first edge is dequeued. Every range seen
 stays considered. The selected release is the highest satisfying every
-considered range (per-edge pre-release opt-in; req-rs-014 ties). A later
-range that excludes it re-selects that identity alone, to a strictly lower
-release. Candidate tags are listed once per install, so the install
-terminates. Only the final resolution is deployed and locked. A transitive
+considered range (per-edge pre-release opt-in; req-rs-014 ties). A later range that excludes it re-selects that identity alone, to a strictly lower release, and a new pass starts from the roots with it held there. Candidate tags are listed once per install, so the install
+terminates. Only the final resolution, the identities the final pass reaches, is deployed and locked. A transitive
 entry records the forcing chain, an attributable live chain whose parent
 is one level shallower, as `resolved_by` and `constraint`. A root-declared
 entry records its own range and no `resolved_by`. `depth` is the
@@ -1089,7 +1204,8 @@ recorded on that row.
 - **To settle:** a v0.1 Appendix D row still marked (proposed) names it,
   and the editor has not yet ruled on that row. In the PROPOSED column a
   ruled row carries its ruling: (adopted), (experimental appendix) or
-  (held for panel); rulings are recorded on issue #6299. Every v0.1
+  (held for panel, until the 2026-12-16 decision below); rulings are
+  recorded on issue #6299. Every v0.1
   PROPOSED row is now ruled (ruling sheets
   https://github.com/microsoft/apm/issues/6299#issuecomment-7764437687 and
   https://github.com/microsoft/apm/issues/6299#issuecomment-7764976008), so
@@ -1101,13 +1217,12 @@ recorded on that row.
   appendix or withdrawn.
 - **Withdrawn:** the requirement is retired at the cut; its ID is never
   reassigned.
-- **Held for its Section 9.3 panel:** a row whose scope record demands
-  the Section 9.3 panel and public comment: 0.1.48 (panel #6759),
-  0.1.93 (panel #4660) and 0.1.101 (PR #6799; Section 9.3 panel not
-  yet convened). Such a row reads "held: pending Section 9.3 panel
-  (#N); not adopted". The rc.2 cut
-  carries it marked "pending Section 9.3 panel; not adopted", and
-  OpenAPM 1.0.0 is not cut until its panel adopts or withdraws it.
+- **Held for its Section 9.3 panel:** a row whose scope record demanded
+  the Section 9.3 panel and public comment. The rc.2 cut carried 0.1.48,
+  0.1.93 and 0.1.101 marked "pending Section 9.3 panel; not adopted". By
+  maintainer decision of 2026-12-16, review panels are not run before
+  1.0, so all three are adopted for OpenAPM 1.0.0 final without a Section
+  9.3 panel or comment period, and no row is held at the final cut.
 - **Experimental appendix:** adopted into the appendix outside the
   compatibility guarantee (0.1.54, source replacements); readers keep
   their current behavior.
@@ -1219,6 +1334,16 @@ adopted in 1.0.0".
     (e)(3));
   - frozen anchor recompute (clause (h)).
 
+req-mf-030 (0.1.89) is partial for a different reason: APM falls short of
+the amendment's own text rather than shipping ahead of it. If 0.1.89 is
+adopted before #6885 lands, the conformance statement carries this
+deviation text: "APM does not meet req-mf-030 clause (e) for compile
+output: under an empty team (`targets: []`), `apm compile --local-only`
+for a harness the developer selects writes `CLAUDE.md` or `AGENTS.md` to a
+path version control can stage." The strict known failure
+`tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable`
+pins the gap until the fix (#6885) lands.
+
 OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published), so the req-mf-005 and
 req-tg-008 texts keep their clauses about singular `target:` at the 1.0.0
 cut. At the release that removes it, the editor recomputes both texts
@@ -1239,10 +1364,10 @@ Seed totals:
 |---|---:|
 | carried unchanged | 131 |
 | to settle | 0 |
-| revised | 8 |
+| revised | 13 |
 | revised; to settle | 0 |
-| carried; verdict note | 3 |
-| held for its Section 9.3 panel | 7 |
+| carried; verdict note | 5 |
+| held for its Section 9.3 panel | 0 |
 | experimental appendix | 4 |
 | new | 4 |
 | Total | 157 |
@@ -1259,12 +1384,12 @@ Seed totals:
 | [req-mf-008](/apm/specs/openapm-v01/#req-mf-008) | MUST | 4.3.3 | consumer | - | - | carried unchanged |
 | [req-mf-009](/apm/specs/openapm-v01/#req-mf-009) | MUST | 4.3.4 | consumer | - | - | carried unchanged |
 | [req-mf-010](/apm/specs/openapm-v01/#req-mf-010) | MUST | 4.3.2 | consumer | - | - | carried unchanged |
-| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | 0.1.48 (held: pending Section 9.3 panel (#6759); not adopted) | held for its Section 9.3 panel |
-| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | 0.1.48 (held: pending Section 9.3 panel (#6759); not adopted) | held for its Section 9.3 panel |
+| [req-mf-011](/apm/specs/openapm-v01/#req-mf-011) | MUST | 4.3.2 | consumer | - | 0.1.48 (adopted without a panel, 2026-12-16; validator outcomes only) | carried; verdict note |
+| [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) | MUST | 4.3.6 | consumer | - | 0.1.48 (adopted without a panel, 2026-12-16; validator outcomes only) | carried; verdict note |
 | [req-mf-013](/apm/specs/openapm-v01/#req-mf-013) | MUST | 4.5 | consumer | - | - | carried unchanged |
 | [req-mf-014](/apm/specs/openapm-v01/#req-mf-014) | MUST | 4.2.3 | producer | - | - | carried unchanged |
 | [req-mf-015](/apm/specs/openapm-v01/#req-mf-015) | MUST | 4.2.3 | producer | - | - | carried unchanged |
-| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | MUST | 4.3.5 | consumer | 0.1.93 pending registry entry (PR #4660): changed MUST | - | held for its Section 9.3 panel |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | MUST | 4.3.5 | consumer | 0.1.93: changed MUST | - | revised |
 | [req-mf-017](/apm/specs/openapm-v01/#req-mf-017) | MUST | 4.7 | producer | - | - | carried unchanged |
 | [req-mf-018](/apm/specs/openapm-v01/#req-mf-018) | MUST | 4.6.1 | consumer | - | - | carried unchanged |
 | [req-mf-019](/apm/specs/openapm-v01/#req-mf-019) | MUST | 4.2.4 | consumer | - | 0.1.67 (adopted) | carried unchanged |
@@ -1289,7 +1414,7 @@ Seed totals:
 | [req-lk-006](/apm/specs/openapm-v01/#req-lk-006) | MUST | 5.5 | consumer | - | 0.1.56 (adopted), 0.1.80 (adopted) | carried unchanged |
 | [req-lk-007](/apm/specs/openapm-v01/#req-lk-007) | SHOULD | 5.5 | consumer | - | - | carried unchanged |
 | [req-lk-008](/apm/specs/openapm-v01/#req-lk-008) | MUST | 5.6 | consumer | - | - | carried unchanged |
-| [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) | MUST | 5.6 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, multi-chain replay | - | held for its Section 9.3 panel |
+| [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) | MUST | 5.6 | consumer | 0.1.101: revised MUST, multi-chain replay | - | revised |
 | [req-lk-010](/apm/specs/openapm-v01/#req-lk-010) | MUST | 5.6 | consumer | - | - | carried unchanged |
 | [req-lk-011](/apm/specs/openapm-v01/#req-lk-011) | MUST | 5.2 | consumer | - | - | carried unchanged |
 | [req-lk-012](/apm/specs/openapm-v01/#req-lk-012) | MUST | 5.2 | consumer | - | 0.1.56 (adopted), 0.1.77 (adopted), 0.1.80 (adopted) | carried unchanged |
@@ -1328,16 +1453,16 @@ Seed totals:
 | [req-pl-020](/apm/specs/openapm-v01/#req-pl-020) | MUST | 6.8.1 | governance | - | 0.1.42 (adopted) | carried unchanged |
 | [req-pl-021](/apm/specs/openapm-v01/#req-pl-021) | MUST | 6.1 | governance | - | 0.1.55 (adopted), 0.1.85 (adopted) | carried unchanged |
 | [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) | MUST | 6.1 | governance | - | 0.1.85 (adopted) | carried unchanged |
-| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, clauses 1 and 2 | - | held for its Section 9.3 panel |
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | MUST | 7.2 | consumer | 0.1.101: revised MUST, clauses 1 and 2; Cycles evidence (PR #6803): an earlier-pass-only cycle does not refuse, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_the_cross_required_ab_graph_installs_a_consistent_pair[a-first]`; a cycle in a losing duplicate's subtree refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install`; self-edge seed `@example(world=_AB)` of `tests/unit/deps/test_range_restart_differential.py::test_the_resolver_matches_the_adopted_restart_text`; a cycle among root-declared identities refuses, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cycle_among_root_declared_identities_refuses_the_install`. Literal-only evidence: agreeing literals on one untagged commit install, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_only_diamond_on_one_untagged_commit_installs`; on one non-semver tag, with no tag listing, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_identical_requirements_need_no_remote_check`; different commits fail closed, `tests/unit/deps/test_immutable_requirement_conflicts.py::test_conflicting_commit_requirements_fail_with_both_chains` | - | revised |
 | [req-rs-002](/apm/specs/openapm-v01/#req-rs-002) | MUST | 7.3 | consumer | - | - | carried unchanged |
 | [req-rs-003](/apm/specs/openapm-v01/#req-rs-003) | MUST | 7.3 | consumer | - | - | carried unchanged |
-| [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, multi-chain replay | 0.1.79 (adopted) | held for its Section 9.3 panel |
+| [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) | MUST | 7.5 | consumer | 0.1.101: revised MUST, multi-chain replay | 0.1.79 (adopted) | revised |
 | [req-rs-005](/apm/specs/openapm-v01/#req-rs-005) | MUST | 7.6 | consumer | - | - | carried unchanged |
 | [req-rs-006](/apm/specs/openapm-v01/#req-rs-006) | MUST | 7.2 | consumer | - | - | carried unchanged |
 | [req-rs-007](/apm/specs/openapm-v01/#req-rs-007) | MUST | 7.3 | consumer | 0.1.96 (errata, text unchanged) | - | carried; verdict note |
 | [req-rs-008](/apm/specs/openapm-v01/#req-rs-008) | MUST | 7.1 | consumer | - | - | carried unchanged |
 | [req-rs-009](/apm/specs/openapm-v01/#req-rs-009) | MUST | 7.5.1 | consumer | - | - | carried unchanged |
-| [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) | MUST | 7.2 | consumer | 0.1.101 pending registry entry (PR #6799): revised MUST, every range named | - | held for its Section 9.3 panel |
+| [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) | MUST | 7.2 | consumer | 0.1.101: revised MUST, every range named | - | revised |
 | [req-rs-011](/apm/specs/openapm-v01/#req-rs-011) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-012](/apm/specs/openapm-v01/#req-rs-012) | MUST | 7.7 | consumer | - | - | carried unchanged |
 | [req-rs-013](/apm/specs/openapm-v01/#req-rs-013) | MUST | 7.2 | consumer | - | - | carried unchanged |
@@ -1745,3 +1870,50 @@ resource is not listed in its release-ledger entry, the cut's policy ships
 under a new `$id`, and this `$id` is never reassigned. Until the rc.2 cut
 publishes its prose, the 0.1.92 amendment as revised in this draft is the
 prose this resource's description calls authoritative.
+
+## OpenAPM 1.0.0 final cut: conformance sweep (2026-12-16)
+
+One line for every MUST row that the APM conformance statement reports
+as partial on main at 6bc5a94b, plus req-lk-018 (a SHOULD), req-tg-001,
+which PR #6613 makes partial (0.1.94), and req-mf-030, the new requirement
+0.1.89 adds, which APM meets only in part. Each line names the change that
+discharges the partial: a landed fix, a fix PR, or a PR that states the
+requirement's final-cut deviation text. Status is landed, approved and
+awaiting merge, or open. The last column says whether the row holds the
+1.0.0 final cut.
+
+| Requirement | Fix or deviation-text PR | Status | Blocks the final cut |
+|---|---|---|---|
+| [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) | Fix #6803 (resolver); amendment 0.1.101 text #6799, adopted at the cut | #6803 open; #6799 approved, awaiting merge, paired with #6803 | y until #6803 and #6799 land (no panel; adopted at the cut) |
+| [req-rs-015](/apm/specs/openapm-v01/#req-rs-015) | Deviation text #6796 (named proxy-route exemption; the req-rs-015 text states it at the cut) | Approved, awaiting merge | n |
+| [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Fix #6781 (clause (e) non-zero exit, clause (e)(4) kind classification); 0.1.93 text #4660; deviation text #6806 for the remaining clause (e)(2), (e) and (h) gaps | #6781 approved, awaiting merge; #4660 landed; #6806 open; 0.1.93 adopted at the cut | y until #6781 lands and either #6806 (its deviation text) or the clause (e)(2), (e) and (h) fixes land (the clause (e) exit closes before the cut; no panel) |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | 0.1.87: deviation text #6806; 0.1.89: amendment #6613 and adoption path #6805 (R-6613) | All open; #6805 lands paired with #6613 | n |
+| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open | n |
+| [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open | n |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; final-cut fallback deviation text in its 0.1.94 entry (218bc4cb) | Open | y until #6613 lands with the fallback text (text needed) |
+| req-mf-030 (new, 0.1.89) | Fix #6885: clause (e) is unmet for compile output, since under `targets: []` `apm compile --local-only --target claude` writes a stageable `CLAUDE.md`, and `AGENTS.md` has the same gap; pinned by the strict known failure `tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable` (PR #6613) | Open; milestone pending the maintainer's call (1.0.x recommended) | n once its deviation text (under "Final-cut deviation texts") is carried; y only if the maintainer puts #6885 in 1.0.0 |
+| [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n (a SHOULD, outside the no-unexplained-partial rule) |
+
+Every MUST row now has a fix or a deviation-text PR. req-mf-030's fix
+#6885 has no milestone yet, and its deviation text is stated under
+"Final-cut deviation texts" above. "Approved,
+awaiting merge" means review is complete; "landed" means the change is
+on main.
+
+**Adoption basis for the amendments held for Section 9.3.** By
+maintainer decision of 2026-12-16, review panels are not run before 1.0:
+0.1.48, 0.1.93 and 0.1.101 are adopted for OpenAPM 1.0.0 final without a
+Section 9.3 panel or comment period, and none of them gates the cut on a
+panel. The 0.1.48, 0.1.93 and 0.1.101 registry rows above carry this status, and
+the ledger rows and seed totals above give their dispositions. The
+registry rows the editor applies at the cut (0.1.48's row and entry are
+folded in from PR #6759, which closes unmerged):
+
+| Amendment | Issue | Class | Requirements affected | Status |
+|--------|-------|-------|--------------------------|--------|
+| 0.1.48 | #3223 | Substantive, not behavior-neutral (Section 9.2): structural validator outcomes change; prose requirement text unchanged | [req-mf-011](/apm/specs/openapm-v01/#req-mf-011), [req-mf-012](/apm/specs/openapm-v01/#req-mf-012) (validator outcomes only) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text folded from PR #6759) |
+| 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text PR #4660; record https://github.com/microsoft/apm/issues/2818#issuecomment-7781376821) |
+| 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) (text PR #6799; record https://github.com/microsoft/apm/issues/6797#issuecomment-7781387133) |
+
+Each amendment's Appendix D row cites the same decision in place of a
+panel approval.
