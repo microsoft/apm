@@ -299,7 +299,9 @@ def _untracked(deploy_root: Path, user_scope: bool, orphans):
     """
     if not orphans or user_scope:
         return list(orphans)
-    kept = _force_added_personal(deploy_root, [orphan.path for orphan in orphans])
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps  # the one predicate
+
+    kept = cleanup_keeps(deploy_root, [orphan.path for orphan in orphans])
     return [orphan for orphan in orphans if orphan.path not in kept]
 
 
@@ -466,17 +468,31 @@ def remove_receipt_orphans(
     return result
 
 
-def _force_added_personal(project_root: Path, paths: list[str]) -> frozenset[str]:
-    """The *paths* this clone's personal receipt claims that git tracks, or might: when
-    git cannot say, every claimed path. An unreadable personal record (read past the
-    naming memo) claims every path, so then each tracked path is kept, as before."""
-    from apm_cli.install.overlay_state import load_receipt, tracked_or_all
-    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+def release_team_replaced(project_root: Path, paths: list[str]) -> frozenset[str]:
+    """Forget APM's deployment records of personal outputs a teammate commit replaced
+    (#5955 t5a): APM no longer treats those files as its own, so no later cleanup
+    retires the team's tracked file, whatever bytes it holds.
 
+    A path the team lock claims keeps its records: the lock wins, so J29 still retires
+    the team's leftover once the team drops the package. An unreadable lock releases
+    nothing (fail closed: a kept record never deletes a file the predicate keeps).
+
+    Returns the *paths* whose personal claim may drop: those released, and those the
+    lock claims (the lock wins). After an unreadable lock, none: every claim stays."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
+
+    if not paths:
+        return frozenset()
     try:
-        unreadable = unreadable_state(project_root) is not None
-        claimed = frozenset(paths) if unreadable else frozenset(load_receipt(project_root))
-    except OverlayStateUnreadable:
-        claimed = frozenset(paths)
-    claimed = claimed.intersection(paths)
-    return tracked_or_all(project_root, claimed) if claimed else frozenset()
+        team = lock_claimed(project_root, paths, strict=True)
+    except LockUnreadableError:
+        return frozenset()
+    own = [path for path in paths if path not in team]
+    if not own:
+        return frozenset(paths)
+    session = _bound_session(project_root, InstallScope.PROJECT)
+    if session is None:  # the records cannot be read: only the lock-claimed claims drop
+        return frozenset(team)
+    session.retire([project_root / path for path in own])
+    return frozenset(paths)
