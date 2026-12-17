@@ -235,8 +235,10 @@ def test_policy_status_names_a_failing_project_selection_with_its_state(
 
 def test_policy_status_without_a_user_key_still_names_none(lifecycle_world: World) -> None:
     """Control: with no ``policy-source`` configured the user key layer says none."""
-    layers = _layers(lifecycle_world, "-g")
+    status = driver.run(lifecycle_world, ["policy", "status", "--json", "-g"])
 
+    assert status.returncode == 0, _output(status)
+    layers = json.loads(status.stdout)["layers"]
     assert [(layer["layer"], layer["source"]) for layer in layers] == [("user key", "none")], layers
 
 
