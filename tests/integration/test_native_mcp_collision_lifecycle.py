@@ -1737,6 +1737,51 @@ def test_a_retained_only_install_holds_a_bundle_entry_only_where_it_writes(
     assert removed, output
 
 
+_NO_OP = "No changes -- install state already up to date"
+
+
+@pytest.mark.parametrize("world", ["proven", "held", "edited"])
+def test_a_pending_row_settles_then_the_next_install_is_a_no_op(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    world: str,
+) -> None:
+    """#6655 no-op fold (QL): a lock with a pending MCP retirement is never a no-op,
+    and settling it converges. proven: install #1 retires claude's entry through the
+    full pipeline, install #2 is the no-op. held (a target-less declaration renders
+    the same entry): install #1 settles the row and keeps the entry, install #2 is
+    the no-op. edited (ownership refused; audit fails kept-mcp-entries): install keeps
+    and names the entry, the row stays pending, and the fold leaves its no-op status
+    exactly as it was (verified identical with src at 6feaf1bd and 9736cccb: both
+    runs report "No changes" beside the Kept line)."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    if world != "edited":
+        scenario.edit("claude", "notes", original)
+    if world == "held":
+        scenario.declare([_http(), {**_http(_UPDATED), "targets": ["codex"]}])
+        scenario.declare([{**_http(), "targets": ["claude", "codex"]}])
+
+    first = scenario.install()
+    second = scenario.install()
+
+    one = " ".join((first.stdout + first.stderr).split())
+    two = " ".join((second.stdout + second.stderr).split())
+    assert first.returncode == 0 and second.returncode == 0, (one, two)
+    pending = scenario.lock()._pending_mcp_retirements.get("claude")
+    if world == "edited":
+        assert scenario.servers("claude")["notes"] != original, two
+        assert pending == {"notes"}, (one, two)
+        for run in (one, two):
+            assert "Kept MCP server 'notes'" in run, run
+            assert _NO_OP in run, run  # the pre-fold status, unchanged by the fold
+        return
+    assert _NO_OP not in one, one
+    assert not pending, (one, two)
+    assert ("notes" in scenario.servers("claude")) is (world == "held"), (one, two)
+    assert _NO_OP in two, two
+
+
 @pytest.mark.parametrize("shape", ["proven", "edited"])
 def test_a_user_ledger_without_codex_never_retires_a_codex_entry_held_by_a_target_less_server(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
