@@ -85,3 +85,26 @@ def test_a_forced_ref_listing_fallback_is_recorded_with_its_reason(apm_engine_co
     assert network.get("git.ls-remote", 0) > 0, network
     reasons = {reason.split(": ", 1)[1] for reason in fallbacks}
     assert reasons == {"GIT_HTTP_USER_AGENT is set"}, fallbacks
+
+
+def test_an_inherited_transport_variable_never_reaches_the_world(
+    apm_engine_command, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Guard for the strip: every variable that sends the ref listing to git, set in
+    the parent, is absent from the world, and update takes no fallback."""
+    from apm_cli.deps.anonymous_ref_listing import _FALLBACK_ENV
+    from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+
+    for name in _FALLBACK_ENV:
+        monkeypatch.setenv(name, "apm-inherited-probe")
+
+    world_env = IsolatedApmEnvironment.create(
+        tmp_path / "iso", base_env=os.environ
+    ).subprocess_env()
+    assert sorted(name for name in _FALLBACK_ENV if name in world_env) == []
+
+    [(result, network, fallbacks)] = _update_counts(list(apm_engine_command), runs=1)
+
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    assert fallbacks == {}, fallbacks
+    assert network.get("git.ls-remote", 0) == 0, network
