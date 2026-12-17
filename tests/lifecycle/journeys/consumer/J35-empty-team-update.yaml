@@ -1,0 +1,155 @@
+# J35 Empty team x apm update: developer, update bots and preview, nightly (G3, NEW-2).
+# Schema: test_journeys.py. Twins (twins_consumer_a.py): acme/release-kit has tags
+# v1.0.0 (pinned below by SHA) and v1.1.0 (changes review, adds triage, drops legacy);
+# acme/live-kit tracks #main. The team declares targets: [] (it commits no harness
+# files). This developer has claude at home, so her claude copies are personal: kept
+# out of git and never locked (P-LAW-team.lock_follows_team_intent_only).
+# A journey shares one HOME across its clones. CLAUDE_CONFIG_DIR set to a relative
+# value selects no claude home (integration/targets.py user_root_exists), which is how
+# the hosted bot and CI runners below have no harness; the self-hosted runner of
+# steps 2-4 keeps the developer's ~/.claude. Each actor with its own HOME, and the
+# dependency that itself declares targets: [], are in
+# tests/lifecycle/scenarios/test_team_empty_update.py.
+schema: 1
+id: J35
+persona: consumer
+title: Empty team updates with bots, a preview and a teammate
+docs: [consumer/update-and-refresh.mdx, reference/cli/targets.md]
+world:
+  project: empty
+  git: init
+  home_harnesses: [claude]
+  setup:
+    - sh -c "mkdir -p $HOME/.claude"
+    - "apm init -y --target claude"
+    - apm targets remove claude
+    - apm install acme/release-kit#6a2b9bdb90792fcee80ecbbb345b368446506e71
+    - apm install acme/live-kit#main
+    - git add -A
+    - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: empty target set"'
+steps:
+  - n: 1
+    run: [apm outdated]
+    exit: 0
+    files: []
+    key_lines: ["[!] 1 outdated dependency found"]
+  # Steps 2-4: a self-hosted update runner (CI=true) on a machine that has claude.
+  - n: 2
+    edit:
+      - {serve: acme/live-kit, path: .apm/instructions/live.instructions.md, text: "---\napplyTo: '**'\n---\nlive kit, bot bump\n"}
+    run: [git clone -q . ../runner]
+    exit: 0
+    chdir: ../runner
+    fresh_home: true
+    cold_cache: true
+    note: acme/live-kit moves upstream; the runner checks out the team commit
+  - n: 3
+    run: [apm update --dry-run --format json acme/live-kit]
+    exit: 0
+    env: {CI: "true"}
+    files: []
+    key_lines: ['"outcome": "preview"', '"package": "acme/live-kit"', '"unchanged": 1']
+    forbidden_lines: ['"package": "acme/release-kit"']
+    note: the preview selects only the named dependency (release-kit also has an update)
+  - n: 4
+    run: [apm update --yes acme/live-kit]
+    exit: 0
+    env: {CI: "true"}
+    chdir: ../project
+    files: [apm.lock.yaml, apm_modules/]
+    key_lines:
+      - "[i] Targets: none, the team commits no harness files  (source: apm.yml targets: [])"
+      - "Updated 1 APM dependency."
+    forbidden_lines: ["[i] Targets:   ("]
+    note: >-
+      CI routes nothing personal, so the run only locks the graph: the lock moves,
+      apm.yml and every harness folder stay. This runner clone is discarded.
+  # Steps 5-7: a hosted update bot (CI=true, no harness) bumps and commits.
+  - n: 5
+    run: [git clone -q . ../bot]
+    exit: 0
+    chdir: ../bot
+    fresh_home: true
+    cold_cache: true
+  - n: 6
+    run: [apm update --yes acme/live-kit]
+    exit: 0
+    env: {CI: "true", CLAUDE_CONFIG_DIR: no-harness-home}
+    files: [apm.lock.yaml, apm_modules/]
+    key_lines:
+      - "[i] Targets: none, the team commits no harness files  (source: apm.yml targets: [])"
+      - "Updated 1 APM dependency."
+  - n: 7
+    run:
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "bot: bump acme/live-kit"'
+      - git status --porcelain
+    exit: 0
+    git_clean: true
+    chdir: ../project
+  # Step 8: the developer pulls the bot's commit; her personal copies follow it.
+  - n: 8
+    run: [git pull -q --ff-only ../bot main, apm install, git status --porcelain]
+    exit: 0
+    git_clean: true
+    files: [apm.lock.yaml, apm_modules/, .claude/rules/live.md]
+  - n: 9
+    run: [apm update --yes, sh -c "! grep -n claude apm.lock.yaml"]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .claude/skills/*]
+    key_lines: ["claude yours"]
+  - n: 10
+    run:
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "update acme/release-kit"'
+      - git status --porcelain
+      - git clone -q . ../teammate
+    exit: 0
+    git_clean: true
+    chdir: ../teammate
+  - n: 11
+    run:
+      - apm uninstall acme/live-kit
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "drop acme/live-kit"'
+    exit: 0
+    chdir: ../project
+  - n: 12
+    edit:
+      - {append: .claude/skills/live/SKILL.md, text: "mine\n"}
+    run: [git pull -q --ff-only ../teammate main, apm update --yes, git status --porcelain]
+    exit: 0
+    git_clean: true
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .claude/rules/live.md, .claude/skills/live/SKILL.md]
+  - n: 13
+    run: [git clone -q . ../ci]
+    exit: 0
+    chdir: ../ci
+    fresh_home: true
+    cold_cache: true
+  - n: 14
+    run: [apm install --frozen, apm audit --ci]
+    exit: 0
+    env: {CI: "true", CLAUDE_CONFIG_DIR: no-harness-home}
+    files: [apm_modules/]
+    key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
+# Strict until fixed (QL 22:00, R2 seed): with ~/.claude present, CI=true routes no
+# personal harness, yet empty_team.lock_only (install/empty_team.py:128) reads home
+# detection without that CI gate, so the run is neither lock-only nor deploying: it
+# prints a blank team line and "Updated 1 APM dependency." while the lock stays put.
+known_cells:
+  - id: ci-runner-with-a-home-harness-prints-a-blank-team-line
+    law: KEY
+    tracking: "#0"
+    step: 4
+    match: "Targets: none, the team commits no harness files"
+  - id: ci-runner-with-a-home-harness-names-no-target
+    law: FORBID
+    tracking: "#0"
+    step: 4
+    match: "Targets:   \\("
+  - id: ci-runner-with-a-home-harness-reports-an-update-it-never-locks
+    law: O9
+    tracking: "#0"
+    step: 4
+    match: 'expected change (apm\.lock\.yaml|apm_modules/) did not happen'
