@@ -96,7 +96,9 @@ def test_a_script_the_bundle_does_not_ship_names_a_repack_not_the_native_route(
     skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
 
     (line,) = logger.lines
-    assert "it runs bin/absent.sh from ${CLAUDE_PLUGIN_ROOT}, which the bundle does not ship" in line
+    assert (
+        "it runs bin/absent.sh from ${CLAUDE_PLUGIN_ROOT}, which the bundle does not ship" in line
+    )
     assert "Get a bundle that includes it, or ask its publisher to repack it." in line
     assert "Declare the bundle folder natively." not in line
 
