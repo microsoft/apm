@@ -1003,6 +1003,32 @@ def test_the_claude_key_imports_no_target_registry(project: Path) -> None:
     assert result.stdout.strip() == "False", result.stdout + result.stderr
 
 
+def test_a_claude_install_path_through_a_linked_dotdot_never_records(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """L1/QL on a35219c1 (red there: replay True): installPath <plugins>/alias/../cache/...
+    with alias a link resolves outside Claude's plugins folder, to other bytes, while a
+    lexical normalization names the folder the record would hash; it never records."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    outside = project.parent / "outside"
+    other = outside / "cache" / "m" / "x" / "1.0.0" / "skills" / "s"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text("---\nname: s\n---\nOther bytes.\n", encoding="utf-8")
+    (outside / "sub").mkdir()
+    (plugins / "alias").symlink_to(outside / "sub")
+    dotdot = str(plugins / "alias" / ".." / "cache" / "m" / "x" / "1.0.0")
+    _edit_json(
+        plugins / "installed_plugins.json",
+        lambda d: _set_key(d["plugins"]["x@m"][0], ("installPath",), dotdot),
+    )
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
 def test_claude_rewriting_an_unrelated_entry_keeps_the_hit(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

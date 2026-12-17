@@ -198,6 +198,14 @@ def _key_install_tree(digest: Any, plugins: str, install_path: Any) -> None:
 
     if not isinstance(install_path, str) or not os.path.isabs(install_path):
         raise ValueError("claude install path")
+    from pathlib import Path
+
+    from apm_cli.utils.path_security import has_symlink_component
+
+    # On the RAW path, before any normalization: a lexical collapse of "alias/.." would
+    # hide a linked component, so the key would hash a tree Claude does not load.
+    if has_symlink_component(Path(plugins), Path(install_path)):
+        raise ValueError("claude install path link")
     tree = os.path.normpath(install_path)
     if tree == plugins or os.path.commonpath([tree, plugins]) != plugins:
         raise ValueError("claude install path")
