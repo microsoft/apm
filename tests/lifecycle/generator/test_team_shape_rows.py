@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.generator import team_shape as ts
-from tests.lifecycle.generator.team_shape_exec import execute
+from tests.lifecycle.generator.team_shape_exec import execute, policy_refuses
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
 
@@ -55,10 +55,12 @@ _UNINSTALL_LOCK_COMMIT = KnownFailure(
     r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
     r"names no remedy)|exit 1 but printed '\[\*\] Uninstall complete",
 )
-_EMPTY_TEAM_PASSES_ENFORCE = KnownFailure(
+# A declared targets: [] passes enforce, and allow is never judged once enforce is set
+# (policy_checks.py:954).
+_TARGET_POLICY = KnownFailure(
     "#6968",
-    "a declared targets: [] passes compilation.target.enforce",
-    r"POLICY=enforce with TEAM=empty exited 0, not refused",
+    "compilation.target passes a declared [] under enforce and skips allow under enforce",
+    r"POLICY=enforce(-and-allow)? with TEAM=\S+ exited 0, not refused",
 )
 
 
@@ -66,11 +68,8 @@ def _known(row: ts.TsRow) -> KnownFailure | None:
     cell = row.cell
     if (cell["OP"], cell["FAULT"]) == ("uninstall", "lock-write"):
         return _UNINSTALL_LOCK_COMMIT
-    if (cell["TEAM"], cell["POLICY"], cell["OP"]) in {
-        ("empty", "enforce", "install"),
-        ("empty", "enforce", "update"),
-    }:
-        return _EMPTY_TEAM_PASSES_ENFORCE
+    if policy_refuses(row):
+        return _TARGET_POLICY
     return None
 
 

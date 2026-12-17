@@ -90,6 +90,7 @@ def policy_text(policy: str, member: str) -> str | None:
         "none": None,
         "allow-list": f"allow:\n      - {member}\n",
         "enforce": f"enforce: {member}\n",
+        "enforce-and-allow": f"enforce: {member}\n    allow:\n      - {team_harnesses()[1]}\n",
     }
     if rule[policy] is None:
         return None
@@ -224,14 +225,27 @@ _POLICY_RULING = {
     ("omitted", "enforce"): False,  # an undeclared selection passes
     ("legacy-null", "enforce"): False,
     ("empty", "allow-list"): False,  # the personal harness is judged by allow only
+    # allow is judged under enforce too: the member is selected but not allowed
+    **{
+        (team, "enforce-and-allow"): True
+        for team in ("explicit", "empty", "omitted", "legacy-null")
+    },
 }
+
+
+def policy_refuses(row: TsRow) -> bool | None:
+    """The ruling for *row*'s measured command: True refuse, False succeed, None no ruling."""
+    refuses = _POLICY_RULING.get((row.cell["TEAM"], row.cell["POLICY"]))
+    ops = ("install", "update") if refuses else ("install",)
+    if refuses is None or row.cell["FAULT"] != "none" or row.cell["OP"] not in ops:
+        return None
+    return refuses
 
 
 def policy_ruling(row: TsRow, exit_code: int) -> list[str]:
     """compilation.target policy against the team shape (QL ruling, #6968)."""
-    refuses = _POLICY_RULING.get((row.cell["TEAM"], row.cell["POLICY"]))
-    ops = ("install", "update") if refuses else ("install",)
-    if refuses is None or row.cell["FAULT"] != "none" or row.cell["OP"] not in ops:
+    refuses = policy_refuses(row)
+    if refuses is None:
         return []
     if refuses and exit_code == 0:
         return [f"POLICY={row.cell['POLICY']} with TEAM={row.cell['TEAM']} exited 0, not refused"]
@@ -284,7 +298,8 @@ def _given(ana: Dev, row: TsRow, outcome: TsOutcome) -> None:
         return
     result = ana.apm("install")
     outcome.given.append((("install",), result.returncode))
-    if row.cell["TEAM"] == "explicit":  # a non-empty team set installs on every ref
+    refused = _POLICY_RULING.get(("explicit", row.cell["POLICY"]))
+    if row.cell["TEAM"] == "explicit" and not refused:  # a team set installs on every ref
         assert result.returncode == 0, (row.key, result.stdout[-800:], result.stderr[-800:])
     if row.cell["OP"] == "prune":
         kept = [name for name in PACKAGES if name != DROPPED]

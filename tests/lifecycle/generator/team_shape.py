@@ -55,8 +55,9 @@ TS_FACTORS: Mapping[str, tuple[str, ...]] = {
     "NAMED": ("none", "member", "outsider"),
     # lock-write: the lockfile commit fails (ENOSPC on its atomic rename).
     "FAULT": ("none", "lock-write"),
-    # The org policy's compilation.target: none, allow: [<member>], enforce: <member>.
-    "POLICY": ("none", "allow-list", "enforce"),
+    # The org policy's compilation.target: none, allow: [<member>], enforce: <member>,
+    # or enforce: <member> with allow: [<outsider>] (allow is still judged under enforce).
+    "POLICY": ("none", "allow-list", "enforce", "enforce-and-allow"),
 }
 TS_ORDER = tuple(TS_FACTORS)
 TS_TRIPLES: Mapping[str, tuple[str, str, str]] = {
@@ -122,6 +123,10 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
             "missing = [name for name in required if name not in target_list]",
         ),
         Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
+    ),
+    # policy_checks.py:954 (train cd966c07) -- with enforce set, the allow branch is skipped.
+    ("POLICY", "enforce-and-allow"): (
+        Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
     ),
     # deps/lockfile.py:1757 -- the lockfile lands by one atomic rename.
     ("FAULT", "lock-write"): (
