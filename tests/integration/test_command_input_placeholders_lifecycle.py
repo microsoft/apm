@@ -102,6 +102,25 @@ def test_a_target_without_argument_placeholders_keeps_the_text_and_says_so_once(
     assert said.count("[!]") == 1 and "${input:ticket}" in said and "cursor" in said, said
 
 
+def test_a_repeat_install_still_names_the_kept_placeholder_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A later install that re-integrates the package finds p's command already holding
+    the rendered output and skips that write; the kept placeholder is still named once,
+    never dropped silently (the package gained an unrelated prompt)."""
+    body = "Look up ${input:ticket}."
+    project, _first = _install(tmp_path, apm_binary_path, "cursor", "input: [ticket]\n", body)
+    write(tmp_path / "pkg/.apm/prompts/q.prompt.md", "---\ndescription: y\n---\nSay hi.\n")
+
+    again = Scenario.create(tmp_path / "again", apm_binary_path).run(*INSTALL, cwd=project)
+
+    said = output(again)
+    assert again.returncode == 0, said
+    assert said.count("[!]") == 1 and "${input:ticket}" in said, said
+    assert (project / ".cursor/commands/p.md").read_text(encoding="utf-8").strip().endswith(body)
+    assert (project / ".cursor/commands/q.md").is_file(), said
+
+
 def test_claude_commands_keep_named_arguments(tmp_path: Path, apm_binary_path: Path) -> None:
     """Control: Claude Code expands named ``$name`` from its ``arguments:`` list."""
     project, result = _install(
