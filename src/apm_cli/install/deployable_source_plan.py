@@ -369,6 +369,8 @@ class DeployableSourcePlan:
                 candidates = _bundle_skill_candidates(
                     package_info, source_root, selected, has_root_skill, source_directory
                 )
+                if is_marketplace_plugin:
+                    candidates = _with_receipt_children(candidates, source_root, selected)
 
             for skill_dir in _unshadowed(candidates, shadowed_skills):
                 if not (
@@ -611,6 +613,22 @@ def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
     from apm_cli.integration.skill_bundle_routes import promoted_skill_name
 
     return [path for path in candidates if promoted_skill_name(path.name) not in shadowed]
+
+
+def _with_receipt_children(candidates: list[Path], source_root: Path, selected: Any) -> list[Path]:
+    """A root-skill plugin's children: its receipt's sources replace same-name
+    candidates, and a declared child outside skills/ (``.apm/authored/x``) joins
+    them (#5838: a raw-hashed local install writes no .apm/skills mirror)."""
+    from apm_cli.deps.plugin_parser import receipt_skill_children
+
+    receipt = receipt_skill_children(source_root)  # the native root is never a child
+    if not receipt:
+        return candidates
+    by_name = {path.name: path for path in candidates}
+    for name, path in receipt.items():
+        if selected is None or name in selected:
+            by_name[name] = path
+    return list(by_name.values())
 
 
 def _bundle_skill_candidates(

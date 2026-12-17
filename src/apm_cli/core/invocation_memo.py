@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -64,11 +65,15 @@ def invocation_scope() -> Iterator[None]:
         with _lock:
             _generation += 1
             _depth -= 1
-            if _depth == 0:
+            ended = _depth == 0
+            if ended:
                 _memos, _overlapped = None, False
                 registry = loaded_sealed_files()  # install may have loaded it meanwhile
                 if registry is not None:
                     registry.reset()
+        journal = sys.modules.get("apm_cli.install.manifest_journal")
+        if ended and journal is not None:  # what one command kept for apm.yml (#6467)
+            journal.forget_invocation_state()
         release_held()
 
 
