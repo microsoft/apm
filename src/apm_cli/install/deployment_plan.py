@@ -428,6 +428,7 @@ def prepare_package_deployment(  # noqa: PLR0913
                 0
             ],
             policy=org_policy,
+            bin_trusted_by_pin=trust_bin is None,
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
         )

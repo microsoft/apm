@@ -612,6 +612,7 @@ def plan_native_claude_plugin(
     admit: Callable[[], Any],
     skip_bin: bool,
     policy: Any = None,
+    bin_trusted_by_pin: bool = False,
     bin_denied: str | None = None,
     transitive: bool = False,
 ) -> ClaudeNativePlugin | None:
@@ -688,7 +689,9 @@ def plan_native_claude_plugin(
         parked = parked_plugin_message(
             package_name, str(verdict.reason), verdict.detail, user_scope=user_scope
         )
-    elif ships_bin and skip_bin:
+    elif ships_bin and skip_bin and not (bin_trusted_by_pin and getattr(verdict, "pin", None)):
+        # An approved whole-plugin pin matching the sealed bytes is the user's trust in
+        # this bin/: the run's default posture never parks it, --no-trust-bin does (#6825).
         return park(
             "its bin/ executables are not trusted in this run",
             (
