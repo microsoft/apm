@@ -309,11 +309,11 @@ def _archive_member_target(
         or PureWindowsPath(member_name).drive
         or PureWindowsPath(member_name).is_absolute()
     ):
-        _raise(error_type, f"Refusing to extract path-traversal entry: {member_name}")
+        _raise(error_type, f"Refusing to extract path-traversal entry: {_shown(member_name)}")
     try:
         validate_path_segments(member_name, context="zip member")
     except PathTraversalError:
-        _raise(error_type, f"Refusing to extract path-traversal entry: {member_name}")
+        _raise(error_type, f"Refusing to extract path-traversal entry: {_shown(member_name)}")
     problem = portable_name_problem(member_name)
     if problem is not None:
         _raise(error_type, f"Refusing to extract entry with {problem}: {member_name!r}")
@@ -321,7 +321,7 @@ def _archive_member_target(
     try:
         ensure_path_within(target, dest_root)
     except PathTraversalError:
-        _raise(error_type, f"Refusing to extract path-traversal entry: {member_name}")
+        _raise(error_type, f"Refusing to extract path-traversal entry: {_shown(member_name)}")
     return target
 
 
@@ -404,6 +404,12 @@ def _tree_path(name: str) -> str:
     return "/".join(part for part in name.split("/") if part not in ("", "."))
 
 
+def _shown(name: str) -> str:
+    from apm_cli.utils.diagnostics import shown_name
+
+    return shown_name(name)
+
+
 def _bounded_link_text(stream: IO[bytes] | None, error_type: type[_ErrorT]) -> bytes:
     if stream is None:
         return b""
@@ -427,6 +433,7 @@ class _LinkTable:
         self.sources: dict[str, tuple[Path, int]] = {}
         self.links: dict[str, Callable[[], bytes]] = {}
         self.planned: list[str] = []
+        self.heads: dict[str, str] = {}
 
     def file(self, name: str, target: Path, size: int, mode: int) -> None:
         path = _tree_path(name)
@@ -473,7 +480,9 @@ class _LinkTable:
         from .git_sparse import LinkMemberError, plan_member_links
 
         try:
-            plans = plan_member_links(self.modes, self.planned, lambda p: self.links[p]())
+            plans = plan_member_links(
+                self.modes, self.planned, lambda p: self.links[p](), self.heads
+            )
         except LinkMemberError as exc:
             shown = describe(exc.member) if describe else "Refusing to extract symlink"
             _raise(error_type, f"{shown}: {exc.reason}")
@@ -571,9 +580,20 @@ def safe_extract_tar(
         if target is None:
             continue
         if linked:
+            # The zip bound, for a tar link whose PAX header can name any length.
+            if len(os.fsencode(member.linkname)) > _MAX_LINK_TEXT:
+                _raise(
+                    error_type,
+                    f"Refusing link target longer than {_MAX_LINK_TEXT} bytes: "
+                    f"{_shown(member.name)}",
+                )
             text = os.fsencode(member.linkname)
             if member.islnk():
                 text = _hard_link_text(member.name, member.linkname)
+                table.heads[_tree_path(member.name)] = (
+                    f"Hard link '{_shown(_tree_path(member.name))}' "
+                    f"targets '{_shown(member.linkname)}'"
+                )
             table.link(member.name, lambda t=text: t, error_type)
             continue
         claims.claim(member.name, is_dir=member.isdir(), error_type=error_type)

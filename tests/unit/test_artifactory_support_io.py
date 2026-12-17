@@ -342,11 +342,9 @@ class TestArtifactoryArchiveDownload:
         assert cause.endswith(expected)
         assert "HTTP 404" not in message
         if "symbolic link" in expected:
-            # The one action names the member and the package; no proxy-only bypass.
-            assert hint == (
-                "  Ask the package author to replace 'link' with a regular file in owner/repo, "
-                "or install this dependency without PROXY_REGISTRY_URL if your policy allows."
-            )
+            # The one action names the member and the package; git refuses the
+            # same link, so no direct-git route is offered.
+            assert hint == "  Ask the package author to repair the link 'link' in owner/repo."
 
     @pytest.mark.parametrize(
         ("bodies", "expected"),
@@ -400,11 +398,9 @@ class TestArtifactoryArchiveDownload:
         assert cause.endswith(expected)
         assert "HTTP 404" not in message
         if "symbolic link" in expected:
-            # The one action names the member and the package; no proxy-only bypass.
-            assert hint == (
-                "  Ask the package author to replace 'link' with a regular file in owner/repo, "
-                "or install this dependency without PROXY_REGISTRY_URL if your policy allows."
-            )
+            # The one action names the member and the package; git refuses the
+            # same link, so no direct-git route is offered.
+            assert hint == "  Ask the package author to repair the link 'link' in owner/repo."
 
     def test_rejected_archive_then_valid_archive_succeeds(self):
         """A later valid archive still wins after an earlier archive is rejected."""

@@ -183,6 +183,8 @@ class _LinkResolver:
         self._load_texts = load_texts
         self._texts: dict[str, bytes] = {}
         self._writes = 0
+        # How a refusal names a link and its target, when not as a symlink.
+        self.heads: dict[str, str] = {}
 
     def preload(self, links: list[str]) -> None:
         self._texts.update(self._load_texts(sorted({self._entries[link].oid for link in links})))
@@ -279,27 +281,26 @@ class _LinkResolver:
         try:
             return self._expand(link, link, ())
         except _Unresolvable as outcome:
-            from .diagnostics import printable_ascii_text
+            from .diagnostics import shown_name
 
-            # A repository or archive names its own links: never let one forge a line.
-            text = printable_ascii_text(self._text(link))
-            link = printable_ascii_text(link)
+            # A repository or archive names its own links: never let one forge
+            # a line or flood the output.
+            head = self.heads.get(link) or (
+                f"Symlink '{shown_name(link)}' targets '{shown_name(self._text(link))}'"
+            )
             if outcome.kind in {"escape", "unsafe"}:
                 where = (
                     "resolves outside the repository's checked-out commit"
                     if outcome.kind == "escape"
                     else "reaches a path that is not portable to every host"
                 )
-                raise PathTraversalError(
-                    f"Symlink '{link}' targets '{text}', which {where}."
-                ) from None
+                raise PathTraversalError(f"{head}, which {where}.") from None
             reason = {
                 "cycle": "forms a cycle",
                 "too-large": f"expands to more than {_MAX_LINK_WRITES} entries",
             }.get(outcome.kind, "is not a tracked file or directory in the checked-out commit")
             raise RuntimeError(
-                f"Symlink '{link}' targets '{text}', which {reason}; "
-                "repair its target in the package repository."
+                f"{head}, which {reason}; repair its target in the package repository."
             ) from None
 
 
@@ -316,6 +317,7 @@ def plan_member_links(
     modes: dict[str, str],
     links: list[str],
     read_link: Callable[[str], bytes],
+    heads: dict[str, str] | None = None,
 ) -> dict[str, list[_LinkWrite]]:
     """Plan archive link members with the resolver Git installs use (#3110).
 
@@ -326,7 +328,8 @@ def plan_member_links(
     filesystem, with the POSIX semantics of :func:`materialize_tracked_symlinks`.
     The first link (by path) that escapes, is broken, loops or expands too
     far raises :class:`LinkMemberError` with the resolver's reason, before
-    anything is written.
+    anything is written. *heads* words a refusal for a link that is not a
+    symbolic link (a tar hard link names its stored target).
     """
     entries: dict[str, _TreeEntry] = {}
     for path in modes:
@@ -336,6 +339,7 @@ def plan_member_links(
     for path, mode in modes.items():
         entries[path] = _TreeEntry(mode, "tree" if mode == _TREE_MODE else "blob", path)
     resolver = _LinkResolver(entries, lambda oids: {oid: read_link(oid) for oid in oids})
+    resolver.heads.update(heads or {})
     plans: dict[str, list[_LinkWrite]] = {}
     for link in sorted(links):
         try:

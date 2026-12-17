@@ -194,12 +194,12 @@ def test_rejected_proxy_archive_is_reported_instead_of_later_404(
     assert LINK_CAUSE.format(member=".apm/instructions/alias.instructions.md") in flat, _text(
         refused
     )
-    # The one action: fix the link in the package; proxy-only mode offers no git route.
+    # The one action: the author repairs the link; git refuses the same link,
+    # so no other route is offered.
     assert (
-        "Askthepackageauthortoreplace'.apm/instructions/alias.instructions.md'"
-        "witharegularfileinacme/linked."
-        "AdirectgitinstallisnotavailablebecausePROXY_REGISTRY_ONLYisset."
+        "Askthepackageauthortorepairthelink'.apm/instructions/alias.instructions.md'inacme/linked."
     ) in flat, _text(refused)
+    assert "PROXY_REGISTRY_URL" not in flat and "directgit" not in flat, _text(refused)
     assert "Lasterror:HTTP404" not in flat, _text(refused)
     # Every later fallback URL was tried and answered 404.
     statuses = {r.path: r.status for r in proxy.requests_to(PROXY_HOST)}

@@ -189,6 +189,15 @@ def test_every_transport_lands_the_same_package(
             assert any(member.islnk() for member in archive.getmembers())
 
     assert transport_parity(outcomes) == []
+    # Durable state on disk, read here: copies are regular files; a refusal
+    # leaves nothing behind.
+    for root in (tmp_path / "git", tmp_path / "zip", tmp_path / "tar"):
+        assert not any(path.is_symlink() for path in root.rglob("*"))
+        if outcomes["git"].refusal is None:
+            assert (root / "CLAUDE.md").read_bytes() == b"# agents\n"
+            assert compute_package_hash(root) == outcomes["git"].content_hash
+        else:
+            assert not root.exists() or not any(root.rglob("*"))
     expected = {"escape", "absolute", "broken", "loop", "hard-link-escape"}
     assert (outcomes["git"].refusal is not None) == (shape in expected), outcomes["git"]
     if shape in {"absolute", "hard-link-escape"}:
@@ -235,4 +244,7 @@ def test_a_selected_subfolder_lands_the_same_package(tmp_path: Path) -> None:
 
     outcomes = {"git": _observe(git_root / "pkg", None), "zip": _observe(zip_root / "pkg", None)}
     assert transport_parity(outcomes) == []
-    assert outcomes["zip"].files["x.md"] == (b"y\n", False)
+    copy = zip_root / "pkg" / "x.md"
+    assert copy.read_bytes() == (git_root / "pkg" / "x.md").read_bytes() == b"y\n"
+    assert not copy.is_symlink()
+    assert compute_package_hash(zip_root / "pkg") == compute_package_hash(git_root / "pkg")

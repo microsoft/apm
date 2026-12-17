@@ -1015,8 +1015,11 @@ def test_archive_container_size_and_entry_count_capped():
         "100 MB",
         "10,000",
         "counted as\nentries are read",
-        "any symbolic or hard\nlink, and any duplicate entry path",
-        "The same limit set, (b) through (d),\napplies identically to `tar.gz` and `zip`.",
+        "any absolute path and any duplicate entry\npath",
+        "MUST NOT create a\nsymbolic or hard link",
+        "is materialized as a\ncopy of that content at the link's path",
+        "caps in (b) and (c) count materialized content",
+        "The same limit set, (b) through (d), applies identically to\n`tar.gz` and `zip`.",
     )
 
 

@@ -981,3 +981,55 @@ def test_a_left_out_link_with_a_nul_in_its_stored_name_is_refused(tmp_path: Path
             materialize_links=True,
         )
     assert not (tmp_path / "out").exists()
+
+
+def test_a_tar_link_target_longer_than_the_bound_is_refused_with_a_short_line(
+    tmp_path: Path,
+) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT) as tf:
+        link = tarfile.TarInfo("x" * 300)
+        link.type, link.linkname = tarfile.SYMTYPE, "a/" * 200_000
+        tf.addfile(link)
+    with (
+        tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf,
+        pytest.raises(ArchiveError, match="longer than 4096 bytes") as refused,
+    ):
+        archive_mod.safe_extract_tar(
+            tf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    assert len(str(refused.value)) < 300
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_hard_link_refusal_names_the_hard_link_and_its_stored_target(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        link = tarfile.TarInfo("a/h")
+        link.type, link.linkname = tarfile.LNKTYPE, "../t"
+        tf.addfile(link)
+    with (
+        tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf,
+        pytest.raises(ArchiveError) as refused,
+    ):
+        archive_mod.safe_extract_tar(
+            tf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    message = str(refused.value)
+    assert "Hard link 'a/h' targets '../t', which resolves outside" in message
+    assert "Symlink" not in message and "../../t" not in message
+
+
+def test_a_traversal_refusal_cannot_forge_an_output_line(tmp_path: Path) -> None:
+    zf = _linked_zip({"pkg/sub/a.md": b"a\n"}, {"../x\n\x1b[2K[+] Installed": "a.md"})
+    with pytest.raises(ArchiveError, match="path-traversal") as refused:
+        archive_mod.safe_extract_zip(
+            zf,
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+            materialize_links=True,
+        )
+    message = str(refused.value)
+    assert "\x1b" not in message and "\n" not in message
+    assert "../x??[2K[+] Installed" in message

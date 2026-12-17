@@ -109,17 +109,12 @@ def _close_git_file_transports(transports: dict[object, object]) -> None:
 
 
 def _refused_link_hint(member: str, owner: str, repo: str) -> str:
-    """The one action a user can take on a proxy archive's link member (#3110)."""
-    from .artifactory_orchestrator import ArtifactoryRouter
+    """The one action a user can take on a refused proxy archive link (#3110).
 
-    fix = f"Ask the package author to replace '{member}' with a regular file in {owner}/{repo}"
-    if ArtifactoryRouter.is_registry_only():
-        return (
-            f"\n  {fix}. A direct git install is not available because PROXY_REGISTRY_ONLY is set."
-        )
-    return (
-        f"\n  {fix}, or install this dependency without PROXY_REGISTRY_URL if your policy allows."
-    )
+    Git refuses the same escaping, broken or looping link, so only the
+    package author can repair it.
+    """
+    return f"\n  Ask the package author to repair the link '{member}' in {owner}/{repo}."
 
 
 class DownloadDelegate:
