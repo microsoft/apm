@@ -766,3 +766,18 @@ class DeploymentReconciler:
             failed=failed,
             changed=False,
         )
+
+
+def drop_deployed_harness_output(lock: Any) -> None:
+    """Drop every deployed harness output record, with its hash entry, from *lock*.
+
+    The empty-team migration (req-mf-030 clause (d), #6613) calls this once it has
+    deleted the team files the deployment evidence proves are its own: the
+    lockfile then records no deployed file, deployed root or native plugin.
+    """
+    for dependency in lock.dependencies.values():
+        dependency.deployed_files = []
+        dependency.deployed_file_hashes = {}
+        dependency.native_plugin = None
+    lock.local_deployed_files = []
+    lock.local_deployed_file_hashes = {}

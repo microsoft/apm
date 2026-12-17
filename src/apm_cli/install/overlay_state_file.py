@@ -107,22 +107,26 @@ def _warning(line: str) -> None:
 
 
 def name_unreadable(
-    error: OverlayStateUnreadable, warn: Callable[[str], None] | None = _warning
+    error: OverlayStateUnreadable,
+    warn: Callable[[str], None] | None = _warning,
+    *,
+    shown: bool = True,
 ) -> None:
     """Name *error* once per command through *warn* (``None``: the caller shows it).
 
     Once named, a read of the same file in this command sees no state; a write still
-    refuses, so the file keeps its bytes.
+    refuses, so the file keeps its bytes. A silent preview (*shown* False) only holds
+    the reads: the first caller that does show it still prints the line once.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_NAMED)
     key = os.fspath(error.path)
     if memo is not None:
-        if key in memo:
+        if memo.get(key) is True:
             return
-        memo[key] = True
-    if warn is not None:
+        memo[key] = shown or memo.get(key, False)
+    if warn is not None and shown:
         warn(unreadable_line(error))
 
 
