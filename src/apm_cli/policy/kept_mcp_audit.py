@@ -39,7 +39,10 @@ def audit_claims(
     from ..install.mcp.pending_retirement import pending_mcp_verdicts
     from .ci_checks import audit_mcp_view
 
-    # A pending row's config that cannot be read is reported, never read as absence.
+    modules_root = prepared_replay.modules_root if prepared_replay is not None else None
+    view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
+    # A pending row's config that cannot be read is reported, never read as absence;
+    # an entry a current declaration selects is held, as the next install holds it.
     unreadable: list[tuple[str, str, str, str]] = []
     pending = pending_mcp_verdicts(
         lock,
@@ -47,11 +50,26 @@ def audit_claims(
         user_scope=user_scope,
         unreadable=unreadable,
         selected_runtimes=selected_runtimes,
+        declared_configs=view.configs,
+    )
+    from functools import partial
+
+    from ..install.mcp.mcp_destinations import held_destinations
+
+    held = partial(
+        held_destinations,
+        lock.mcp_target_servers,
+        lock.mcp_configs,
+        project_root,
+        user_scope=user_scope,
+        selected_runtimes=selected_runtimes,
+        manifest_targets=lock.manifest_targets,
+        declared_configs=view.configs,
     )
     if not lock.mcp_target_servers:
-        return ClaimVerdict(user_scope=user_scope, pending=pending, unreadable=unreadable)
-    modules_root = prepared_replay.modules_root if prepared_replay is not None else None
-    view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
+        return ClaimVerdict(
+            user_scope=user_scope, pending=pending, unreadable=unreadable, held=held
+        )
     verdict = claim_verdict(
         lock,
         view.configs,
@@ -60,6 +78,7 @@ def audit_claims(
         undecided=undecided_servers(view, lock),
     )
     verdict.pending = pending
+    verdict.held = held
     verdict.unreadable.extend(unreadable)
     return verdict
 
@@ -103,7 +122,11 @@ def kept_mcp_entries(
                 else "it there and cannot confirm it is the entry APM wrote"
             )
             for write, config, retirable in unclaimed_mcp_writes(
-                project_root, user_scope=user_scope, claimed=claimed, configs=lock.mcp_configs
+                project_root,
+                user_scope=user_scope,
+                claimed=claimed,
+                configs=lock.mcp_configs,
+                held=claims.held if claims is not None else None,
             )
         )
     # Without a lockfile, unusable evidence keeps every entry it lists, so it is

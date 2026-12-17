@@ -127,6 +127,7 @@ def pending_mcp_verdicts(
     user_scope: bool,
     unreadable: list[tuple[str, str, str, str]] | None = None,
     selected_runtimes: Any = UNKNOWN_RUNTIMES,
+    declared_configs: Mapping[str, Any] | None = None,
 ) -> list[tuple[str, str, str, bool]]:
     """Read-only: ``(runtime, name, config, proven)`` of each pending row whose entry is present.
 
@@ -150,6 +151,7 @@ def pending_mcp_verdicts(
         declared_on=lock._pending_mcp_retirements,
         selected_runtimes=selected_runtimes,
         manifest_targets=lock.manifest_targets,
+        declared_configs=declared_configs,
     )
     verdicts: list[tuple[str, str, str, bool]] = []
     for runtime, names in sorted(lock._pending_mcp_retirements.items()):

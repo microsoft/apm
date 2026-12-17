@@ -65,6 +65,9 @@ class ClaimVerdict:
     # The lockfile's pending retirements present in their configs (#4864):
     # (runtime, name, config, proven), from pending_retirement.pending_mcp_verdicts.
     pending: list[tuple[str, str, str, bool]] = field(default_factory=list)
+    # runtimes -> the destinations a current claim or declaration holds (#6655):
+    # this machine's write records never report an entry there as retirable.
+    held: Any = None
 
     @property
     def kept_names(self) -> set[str]:

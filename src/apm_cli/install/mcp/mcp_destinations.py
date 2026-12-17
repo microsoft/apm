@@ -30,6 +30,7 @@ def active_mcp_destinations(
     declared_on: Iterable[str] = (),
     selected_runtimes: Any = UNKNOWN_RUNTIMES,
     manifest_targets: Iterable[str] | None = None,
+    declared_configs: Mapping[str, Any] | None = None,
 ) -> set[tuple[str, str]]:
     """``(config file, native key)`` of every active MCP claim, on every runtime.
 
@@ -46,13 +47,43 @@ def active_mcp_destinations(
     """
     selected = target_less_selection(selected_runtimes, manifest_targets)
     claims = {runtime: set(names) for runtime, names in target_servers.items()}
+    # The declarations this run deploys (audit: apm.yml's, before install records them).
+    current = configs if declared_configs is None else declared_configs
+    declared: dict[str, set[str]] = {}
     for runtime in declared_on:
-        claims.setdefault(runtime, set()).update(
+        declared.setdefault(runtime, set()).update(
             name
-            for name, declaration in configs.items()
+            for name, declaration in current.items()
             if _selects(declaration, runtime, selected)
         )
-    return _destinations(claims, configs, project_root, user_scope=user_scope)
+    return _destinations(claims, configs, project_root, user_scope=user_scope) | _destinations(
+        declared, current, project_root, user_scope=user_scope
+    )
+
+
+def held_destinations(
+    target_servers: Mapping[str, Iterable[str]],
+    configs: Mapping[str, Any],
+    project_root: Path,
+    runtimes: Iterable[str],
+    *,
+    user_scope: bool,
+    selected_runtimes: Any = UNKNOWN_RUNTIMES,
+    manifest_targets: Iterable[str] | None = None,
+    declared_configs: Mapping[str, Any] | None = None,
+) -> set[tuple[str, str]]:
+    """:func:`active_mcp_destinations` judged on *runtimes* (the ones a caller's
+    entries sit on), so "every runtime" covers each of them (#6655)."""
+    return active_mcp_destinations(
+        target_servers,
+        configs,
+        project_root,
+        user_scope=user_scope,
+        declared_on=set(runtimes),
+        selected_runtimes=selected_runtimes,
+        manifest_targets=manifest_targets,
+        declared_configs=declared_configs,
+    )
 
 
 def mcp_runtime_selection(
