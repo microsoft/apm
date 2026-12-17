@@ -74,6 +74,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "target to targets:, then apm compile -g writes ~/.codex/AGENTS.md",
     "executables-parked": "printed only by the interactive executables approval prompt",
     "local-package-unreadable": _ROOT,
+    "cowork-personal-user-scope": "executed as printed by journey J10 step 18 (#6912): the "
+    "--local refusal's user-scope install of APM packages deploys the skill to Cowork",
     "cowork-target-user-scope": "a user-scope Cowork skill deployment to a configured "
     "directory is refused by the containment check in the hermetic home",
     "agent-source-unreadable": _ROOT,

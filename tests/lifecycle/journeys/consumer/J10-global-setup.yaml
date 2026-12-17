@@ -233,11 +233,11 @@ steps:
     files: []
     key_lines:
       - "The 'copilot-cowork' target requires --global (user scope)"
-      - "Run 'apm install --target copilot-cowork --global' to deploy to Copilot Cowork at user scope."
+      - "Run 'apm install --target copilot-cowork --global --only=apm' to deploy its skills to Copilot Cowork at user scope."
     remediate:
-      - advice: apm install --target copilot-cowork --global
+      - advice: apm install --target copilot-cowork --global --only=apm
         outcome: {has: {$HOME/cowork-skills/p-skill/SKILL.md: [p-skill]}}
-    rerun: [apm install --target copilot-cowork --global]
+    rerun: [apm install --target copilot-cowork --global --only=apm]
 harness_variants:
   targets: [pi]
   replace:

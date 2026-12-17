@@ -277,16 +277,6 @@ def remove(names: tuple[str, ...], local: bool) -> None:
     _edit_team_targets("remove", names)
 
 
-def _excluded_defaults(project_root: Path) -> list[tuple[str, str]]:
-    """Inherited default harnesses this edit will not save for the clone (#6912 review)."""
-    from apm_cli.core.target_detection import excluded_personal_defaults
-    from apm_cli.install import harness_overlay
-
-    if harness_overlay.read_saved_choice(project_root) is not None:
-        return []
-    return excluded_personal_defaults(harness_overlay.personal_choice(project_root).harnesses)
-
-
 def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.install import harness_overlay
@@ -298,13 +288,15 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
         raise SystemExit(2)
     project_root = Path.cwd()
     try:
-        excluded = _excluded_defaults(project_root)
+        excluded: list[tuple[str, str]] = []
         if action == "add":
-            harnesses, unchanged = harness_overlay.add_personal_target(project_root, names)
+            harnesses, unchanged = harness_overlay.add_personal_target(
+                project_root, names, excluded
+            )
             retired = None
         else:
             harnesses, unchanged, retired = harness_overlay.remove_personal_target(
-                project_root, names
+                project_root, names, excluded
             )
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
         _rich_error(str(exc), symbol="error")

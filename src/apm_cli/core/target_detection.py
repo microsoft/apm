@@ -1260,7 +1260,7 @@ def personal_target_problem(token: str) -> str | None:
 def validate_personal_targets(tokens: list[str]) -> None:
     """:func:`validate_manifest_targets`, then refuse each :func:`personal_target_problem`."""
     from apm_cli.core.errors import TargetResolutionError
-    from apm_cli.core.remediation import COWORK_TARGET_USER_SCOPE
+    from apm_cli.core.remediation import COWORK_PERSONAL_USER_SCOPE
 
     validate_manifest_targets(tokens)
     for token in tokens:
@@ -1268,7 +1268,7 @@ def validate_personal_targets(tokens: list[str]) -> None:
         if problem == "user-scope only":
             raise TargetResolutionError(
                 f"The '{token}' target requires --global (user scope); a --local harness "
-                "deploys into this project. " + COWORK_TARGET_USER_SCOPE.sentence()
+                "deploys into this project. " + COWORK_PERSONAL_USER_SCOPE.sentence()
             )
         if problem:
             raise TargetResolutionError(

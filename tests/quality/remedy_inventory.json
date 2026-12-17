@@ -3255,14 +3255,14 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/target_detection.py::validate_personal_targets | apm install --target copilot-cowork --global",
-      "command": "apm install --target copilot-cowork --global",
+      "id": "src/apm_cli/core/target_detection.py::validate_personal_targets | apm install --target copilot-cowork --global --only=apm",
+      "command": "apm install --target copilot-cowork --global --only=apm",
       "placeholders": [],
       "catalog": [
-        "cowork-target-user-scope"
+        "cowork-personal-user-scope"
       ],
       "step": "J10:18",
-      "outcome": "the printed user-scope install deploys p-skill into the Cowork skills folder: $HOME/cowork-skills/p-skill/SKILL.md holds p-skill"
+      "outcome": "the printed user-scope install of APM packages deploys p-skill into the Cowork skills folder: $HOME/cowork-skills/p-skill/SKILL.md holds p-skill"
     },
     {
       "id": "src/apm_cli/deps/egress_route.py::EgressSurface | apm self-update",

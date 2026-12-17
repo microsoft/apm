@@ -1497,7 +1497,7 @@ journeys:
     oracles:
     - O5
   - n: 18
-    cmd: apm experimental enable copilot-cowork; apm targets add copilot-cowork --local; follow 'apm install --target copilot-cowork --global'
+    cmd: apm experimental enable copilot-cowork; apm targets add copilot-cowork --local; follow 'apm install --target copilot-cowork --global --only=apm'
     argv:
     - - apm
       - experimental
