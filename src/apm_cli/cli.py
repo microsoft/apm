@@ -570,11 +570,11 @@ def cli(ctx, verbose: bool) -> None:
     from apm_cli.core.output_mode import (
         configure_output_mode,
         detect_output_mode,
-        short_value_options,
+        value_options,
     )
 
     raw_argv = ctx.meta.get("apm_raw_args", sys.argv[1:])
-    output_mode = detect_output_mode(raw_argv, takes_value=short_value_options(ctx, raw_argv))
+    output_mode = detect_output_mode(raw_argv, takes_value=value_options(ctx, raw_argv))
     configure_output_mode(output_mode)
     ctx.obj["output_mode"] = output_mode
 

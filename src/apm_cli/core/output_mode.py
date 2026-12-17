@@ -24,7 +24,10 @@ def _option_has_value(
     takes_value: frozenset[str] = frozenset(),
 ) -> bool:
     """Return whether a Click option carries one of the requested values."""
+    consumed = _consumed(args, takes_value)
     for index, arg in enumerate(args):
+        if index in consumed:  # another option's separated value, never an option
+            continue
         lower = arg.lower()
         if lower in {long_name, short_name}:
             if index + 1 < len(args) and args[index + 1].lower() in values:
@@ -60,12 +63,13 @@ def _grouped_short_value(
     return None
 
 
-def short_value_options(ctx: Any, argv: Sequence[str]) -> frozenset[str]:
-    """The short options that take a value on the command path *argv* invokes, read
-    from the Click commands' own params, the one owner of each option's arity."""
+def value_options(ctx: Any, argv: Sequence[str]) -> frozenset[str]:
+    """The options that take a value on the command path *argv* invokes: short letters
+    (``o``) and long names (``--output``), read from the Click commands' own params, the
+    one owner of each option's arity."""
     import click
 
-    letters: set[str] = set()
+    names: set[str] = set()
     command = ctx.command
     for token in (None, *argv):
         if token is not None:
@@ -80,12 +84,39 @@ def short_value_options(ctx: Any, argv: Sequence[str]) -> frozenset[str]:
             command = found
         for param in command.params:
             if isinstance(param, click.Option) and not param.is_flag and not param.count:
-                letters.update(
-                    opt[1]
-                    for opt in (*param.opts, *param.secondary_opts)
-                    if len(opt) == 2 and opt[0] == "-" and opt[1] != "-"
-                )
-    return frozenset(letters)
+                for opt in (*param.opts, *param.secondary_opts):
+                    if opt.startswith("--"):
+                        names.add(opt)
+                    elif len(opt) == 2 and opt[0] == "-":
+                        names.add(opt[1])
+    return frozenset(names)
+
+
+def _consumed(args: tuple[str, ...], takes_value: frozenset[str]) -> frozenset[int]:
+    """The indices of the tokens value-taking options read as their separated value
+    (``-o X``, ``-go X``, ``--output X``), as Click parses them."""
+    taken: set[int] = set()
+    index = 0
+    while index < len(args) and args[index] != "--":
+        if _reads_next(args[index], takes_value):
+            taken.add(index + 1)
+            index += 1
+        index += 1
+    return frozenset(taken)
+
+
+def _reads_next(arg: str, takes_value: frozenset[str]) -> bool:
+    """Whether option token *arg* takes the next token as its value."""
+    if arg.startswith("--"):
+        return "=" not in arg and arg in takes_value
+    if not arg.startswith("-") or len(arg) < 2:
+        return False
+    for position in range(1, len(arg)):
+        if arg[position] in takes_value:
+            return position == len(arg) - 1
+        if not arg[position].isalpha():
+            return False
+    return False
 
 
 def _contains_command(args: tuple[str, ...], command: tuple[str, ...]) -> bool:
@@ -99,11 +130,13 @@ def detect_output_mode(
 ) -> OutputMode:
     """Detect machine output from the complete command-line intent.
 
-    *takes_value* names the short options that take a value on the invoked command
-    path (:func:`short_value_options`), so grouped short options read as Click reads them.
+    *takes_value* names the options that take a value on the invoked command path
+    (:func:`value_options`), so grouped short options and separated values read as
+    Click reads them.
     """
     args = tuple(argv)
-    if "--json" in args:
+    consumed = _consumed(args, takes_value)
+    if any(arg == "--json" for index, arg in enumerate(args) if index not in consumed):
         return OutputMode(machine_readable=True)
     if _option_has_value(args, "--format", "-f", _MACHINE_FORMATS, takes_value):
         return OutputMode(machine_readable=True)

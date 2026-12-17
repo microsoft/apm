@@ -124,9 +124,9 @@ def test_an_attached_option_value_never_reads_as_grouped_flags(
     import click
 
     from apm_cli.cli import cli
-    from apm_cli.core.output_mode import detect_output_mode, short_value_options
+    from apm_cli.core.output_mode import detect_output_mode, value_options
 
     with click.Context(cli) as ctx:
-        takes_value = short_value_options(ctx, argv)
+        takes_value = value_options(ctx, argv)
 
     assert detect_output_mode(argv, takes_value=takes_value).machine_readable is machine
