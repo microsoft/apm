@@ -1313,8 +1313,8 @@ def test_pi_pack_bundle_installs_back_for_pi(lifecycle_world: World) -> None:
     """HC-PACK-01: a packed bundle carries the skill and command, and installing it,
     as the printed share line says, deploys both to Pi's dirs (skill Step 9).
 
-    The line names the declared route (#6823): the bundle entry to add under
-    dependencies.apm, then the command to run.
+    The line names the declared route (#6823): the block to paste into the
+    consumer's apm.yml, then the command to run.
     """
     world = lifecycle_world
     use_policy(world, "allow")
@@ -1335,7 +1335,7 @@ def test_pi_pack_bundle_installs_back_for_pi(lifecycle_world: World) -> None:
     members = {p.relative_to(bundles[0]).as_posix() for p in bundles[0].rglob("*") if p.is_file()}
     # The block is multi-line, so it is read from the raw output, not the joined one.
     share = re.search(
-        r"apm\.yml:\n  dependencies:\n    apm:\n      - (?P<entry>\S+)\n"
+        r"apm\.yml:\n(?P<block>dependencies:\n  apm:\n    - [^\n]+)\n"
         r"then run '(?P<command>apm install)' to install the bundle\.$",
         f"{packed.stdout}\n{packed.stderr}",
         re.MULTILINE,
@@ -1344,11 +1344,11 @@ def test_pi_pack_bundle_installs_back_for_pi(lifecycle_world: World) -> None:
 
     consumer = PiWorld(world, "project", producer_root)
     consumer.set_targets(TARGET)
-    # The entry is relative to the producer; the consumer declares where it is.
+    # The block pastes as printed: its entry is the bundle's absolute path.
     consumer_manifest = consumer.manifest_root / "apm.yml"
     data = yaml.safe_load(consumer_manifest.read_text(encoding="utf-8")) or {}
     declared = (data.get("dependencies") or {}).get("apm") or []
-    entry = str((producer_root / share["entry"]).resolve())
+    entry = yaml.safe_load(share["block"])["dependencies"]["apm"][0]
     data["dependencies"] = {**(data.get("dependencies") or {}), "apm": [*declared, entry]}
     consumer_manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     before = consumer.snapshot()

@@ -310,7 +310,7 @@ def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     result = world.apm(producer, "pack", "--format", "claude-plugin")
     packed = result.stdout + result.stderr  # output() joins lines; the block is multi-line
     share = re.search(
-        r"apm\.yml:\n  dependencies:\n    apm:\n      - (\S+)\nthen run '(apm install)' to install "
+        r"apm\.yml:\n(dependencies:\n  apm:\n    - [^\n]+)\nthen run '(apm install)' to install "
         r"the bundle\.$",
         packed,
         re.MULTILINE,
@@ -319,8 +319,7 @@ def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
 
     consumer = world.isolated.work_root / "bare-consumer"
     (consumer / ".claude").mkdir(parents=True)
-    entry = Path(share.group(1))
-    bundle = (entry if entry.is_absolute() else producer / entry).resolve()
+    bundle = Path(yaml.safe_load(share.group(1))["dependencies"]["apm"][0]).resolve()
     (consumer / "apm.yml").write_text(
         f"name: bare-consumer\nversion: 1.0.0\ndependencies:\n  apm:\n    - {bundle}\n",
         encoding="utf-8",
