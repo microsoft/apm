@@ -526,19 +526,22 @@ class TestRenderBundleResult:
         entry = str(Path("build/release #1/my-bundle").resolve())
         assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
 
-    def test_a_bundle_path_with_a_newline_stays_one_line_in_the_share_block(self) -> None:
-        """#6826 Fgix5: a POSIX path may hold a newline; the entry is escaped in a
-        double-quoted scalar on its one line, so the pasted block names the path."""
-        import yaml
+    @pytest.mark.parametrize("control", ["\n", "\t"])
+    def test_a_bundle_path_apm_yml_cannot_declare_names_the_move(self, control: str) -> None:
+        """#6826 Fgix5, Fhjrm: the dependency parser rejects a control character, so a
+        bundle path holding one never gets a declare recipe that fails; the line names
+        the move, and a path the parser accepts still gets the recipe."""
+        from apm_cli.models.dependency.reference import DependencyReference
 
         logger = _RecordingLogger()
-        result = _pack_result(files=["file.md"], bundle_path="build/two\nlines/my-bundle")
+        result = _pack_result(files=["file.md"], bundle_path=f"build/two{control}parts/my-bundle")
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
-        block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
-        entry = str(Path("build/two\nlines/my-bundle").resolve())
-        assert len(block.splitlines()) == 3, block
-        assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
+
+        assert share.startswith("Share with: move or repack the bundle"), share
+        assert "dependencies:" not in share, share
+        with pytest.raises(ValueError, match="control characters"):
+            DependencyReference.parse(str(Path(f"build/two{control}parts/my-bundle").resolve()))
 
     def test_a_directory_named_like_an_archive_is_declared_not_extracted(self) -> None:
         """#6826 FZzvp: a version such as 1.2.3-rc.zip names a directory without --archive;
