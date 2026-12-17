@@ -1,0 +1,21 @@
+{
+  "issue": 6975,
+  "pr": [
+    6975
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "A personal 'apm compile --clean' deleted the team's committed AGENTS.md under targets: [] (routing fixed separately). Defense in depth at the owner: the compile --clean orphan scan claims a git-tracked AGENTS.md only on a team compile and only while it is APM's unmodified output (its Build ID still matches its bytes); a personal compile never claims a tracked file, and an edited tracked file is kept and named with 'git rm <path>'.",
+  "failure_modes": [
+    "ownership",
+    "cleanup"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_compile_clean_tracked_files.py::test_clean_deletes_a_tracked_agents_md_only_when_apm_owns_it_unchanged",
+    "tests/integration/test_compile_clean_tracked_files_e2e.py::test_clean_keeps_an_edited_agents_md_the_team_committed"
+  ],
+  "why_missed": "the orphan scan judged existence and the generated-marker header, not ownership: it never asked whether git tracks the file, whether the compile served the team or a personal harness, or whether the bytes were still APM's.",
+  "negative_control": "tests/integration/test_compile_clean_tracked_files.py::test_clean_deletes_a_tracked_agents_md_only_when_apm_owns_it_unchanged[team-unmodified-output-deleted] (a team --clean still removes APM's unmodified stale output)"
+}

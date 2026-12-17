@@ -1,0 +1,24 @@
+{
+  "issue": 6981,
+  "pr": [
+    6981
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "Part 1: the APM-owned AGENTS.md depended on which native rule files sat on disk. Compile left an instruction out of AGENTS.md when its .claude/rules/ or .github/instructions/ copy existed, so a fresh clone, the author after apm install, and a clone with foreign rule files compiled different bytes. For Claude it also looped: install kept a routed always-on rule until a compiled AGENTS.md carried it, and compile kept omitting it because the rule existed, so the printed 'apm compile' never converged. Under declared targets the omission is now decided from the sources and the declaration (root_context_protection.install_delivered_instructions); a project without targets: keeps the on-disk check.",
+  "failure_modes": [
+    "portability",
+    "outcome"
+  ],
+  "properties": [
+    "portability.byte_deterministic",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/unit/compilation/test_agents_md_determinism.py::test_agents_md_bytes_do_not_depend_on_install_state",
+    "tests/integration/test_claude_agents_md_lifecycle.py::test_claude_install_then_compile_routes_instructions_to_agents_md",
+    "tests/integration/test_claude_agents_md_lifecycle.py::test_hand_authored_claude_md_keeps_rules_until_it_imports_agents_md",
+    "tests/integration/test_install_compile_copilot_dedup_e2e.py::test_compile_before_install_already_leaves_out_what_install_deploys"
+  ],
+  "why_missed": "the dedup was written as a filesystem contract (#1445, #1550: 'any .md file under the rules directory triggers the skip'), and its tests compiled once per install state; no cell compared AGENTS.md bytes across install states, and the Claude lifecycle test deleted the routed rules by hand before compiling, which hid the loop.",
+  "negative_control": "tests/unit/compilation/test_agents_md_determinism.py::test_an_undeclared_project_keeps_instructions_install_never_delivered and the mixed-team-never-omits shape (a team with an AGENTS.md-only reader keeps every instruction)"
+}
