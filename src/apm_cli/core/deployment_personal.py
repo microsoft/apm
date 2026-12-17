@@ -346,7 +346,8 @@ def tracked_personal_refusal(
         held = "leaves existing files alone" if present else "writes no file git cannot vouch for"
         return (
             f"Not writing {key}: git could not report which files it tracks ({reason}), "
-            f"so a personal harness {held}."
+            f"so a personal harness {held}. Repair the git index (run `git status` to see "
+            "the error), then re-run."
         )
     elif not _marked(memo["paths"], key):
         return None
