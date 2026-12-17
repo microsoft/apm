@@ -467,9 +467,14 @@ def test_every_env_rooted_target_outside_home_admits_its_skills_only(
     assert [f for f in findings if f["status"] == "unsafe"] == [], findings
     assert [f for f in findings if "outside the home folder" in f["reason"]] == [], findings
     # Matched by the dependency path: CI redacts an outside root's finding path.
-    outside = [f for f in findings if f["dependency"] and str(external) in str(f["dependency"])]
+    # package_entry spells a global dependency path with forward slashes.
+    outside = [
+        f
+        for f in findings
+        if f["dependency"] and f["dependency"]["path"].startswith(external.as_posix())
+    ]
     assert [f["status"] for f in outside] == ["supported"], findings
-    assert outside[0]["dependency"]["path"] == str(external / "skills" / "remote"), outside
+    assert outside[0]["dependency"]["path"] == (external / "skills" / "remote").as_posix(), outside
     assert {f["path"]: f["status"] for f in findings}.get(".agents/skills/kept") == "supported"
     applied = runner.run(
         ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env

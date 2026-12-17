@@ -357,9 +357,9 @@ def test_an_outside_env_root_is_read_only_through_the_harness_layout(
     found = {
         f["dependency"]["path"]: f["status"]
         for f in report["findings"]
-        if f["dependency"] and str(opt) in f["dependency"]["path"]
-    }
-    assert found == {str(skill): "supported"}, report["findings"]
+        if f["dependency"] and f["dependency"]["path"].startswith(opt.as_posix())
+    }  # package_entry spells a global dependency path with forward slashes
+    assert found == {skill.as_posix(): "supported"}, report["findings"]
 
 
 @pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
@@ -423,6 +423,32 @@ def test_an_env_root_that_is_a_junction_is_refused(
     assert [f for f in report["findings"] if f["status"] == "supported"] == [], report
     named = [f["reason"] for f in report["findings"] if f["reason"].startswith("hermes ")]
     assert len(named) == 1 and named[0].endswith("is not a real directory"), named
+
+
+def test_one_skill_reached_through_an_alias_of_home_is_recorded_once(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784 review: HERMES_HOME=/alias/.claude with /alias -> HOME reaches HOME's own
+    claude skill a second time. Both paths pass their own checks, and the one source is
+    recorded once, so --apply never refuses it as an install-identity collision."""
+    skill = home / ".claude" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(home, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+    monkeypatch.setenv("HERMES_HOME", str(alias / ".claude"))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert [f for f in report["findings"] if f["status"] == "unsafe"] == [], report["findings"]
+    assert len(report["additions"]) == 1, report["findings"]
+    assert Path(report["additions"][0]["path"]).resolve() == skill.resolve(), report["additions"]
 
 
 def test_an_env_root_inside_the_project_is_left_to_the_project_scan(

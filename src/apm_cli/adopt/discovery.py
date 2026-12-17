@@ -159,6 +159,27 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str, Path]]:
 _LEFT_TO_PROJECT = "inside-project"
 
 
+def _one_per_source(supported: list, root: Path) -> list:
+    """One candidate per resolved source (#6784): a folder reached twice, under the
+    scan root and through an alias (HERMES_HOME=/alias/.claude, /alias -> HOME), passed
+    each path's own checks and is recorded once, at its path under the scan root."""
+    chosen: dict[Path, tuple] = {}
+    for candidate in sorted(supported, key=lambda item: not item[1].is_relative_to(root)):
+        chosen.setdefault(candidate[1].resolve(), candidate)
+    out = []
+    for candidate in supported:
+        first = chosen[candidate[1].resolve()]
+        if first is candidate:
+            out.append(candidate)
+        else:
+            candidate[0].update(
+                status="unsupported",
+                dependency=None,
+                reason=f"The same folder as {first[0]['path']}, recorded once there.",
+            )
+    return out
+
+
 def _source_boundary(configured: Path | None, root: Path) -> tuple[Path | None, str]:
     """A configured user root outside *root* as the boundary it is read within, or why not.
 
@@ -393,6 +414,7 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                 status="unsafe",
                 reason=f"{type(exc).__name__}: package/path rejected. Repair it and retry.",
             )
+    supported = _one_per_source(supported, root)
     by_slot: dict[Path, list[dict[str, Any]]] = {}
     for finding, path, slot in supported:
         by_slot.setdefault(slot, []).append(finding)
