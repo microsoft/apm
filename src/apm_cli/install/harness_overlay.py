@@ -644,7 +644,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
         kept = eligible_personal_targets(personal.harnesses)  # never a disabled default
-        _after_commit(ctx, lambda h=kept: save_choice(ctx.project_root, h))
+        if kept:  # an empty save would override the config default even once enabled
+            _after_commit(ctx, lambda h=kept: save_choice(ctx.project_root, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
         return ()
