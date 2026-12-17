@@ -4715,15 +4715,27 @@ def _team_with_extra(world: TeamWorld, team: str, files: dict[str, str]) -> Dev:
 
 
 @pytest.mark.parametrize(
-    ("team", "files", "withheld", "reader"),
+    ("team", "files", "withheld", "said"),
     [
-        ("cursor", {".apm/agents/helper.agent.md": _AGENT}, ".claude/agents/helper.md", "cursor"),
-        ("copilot", {".apm/hooks/hooks.json": _HOOKS_JSON}, ".claude/settings.json", "copilot"),
+        (
+            "cursor",
+            {".apm/agents/helper.agent.md": _AGENT},
+            ".claude/agents/helper.md",
+            ("Not deploying", "cursor reads .claude/agents"),
+        ),
+        # Regression trap (green before D1): claude hooks merge into the shared
+        # .claude/settings.json, which APM never edits for one developer.
+        (
+            "copilot",
+            {".apm/hooks/hooks.json": _HOOKS_JSON},
+            ".claude/settings.json",
+            ("Not writing your claude hooks", ".claude/settings.json"),
+        ),
     ],
     ids=["agents-read-by-cursor", "hooks-read-by-copilot"],
 )
 def test_other_personal_content_a_team_harness_cross_reads_is_withheld(
-    tmp_path: Path, team: str, files: dict[str, str], withheld: str, reader: str
+    tmp_path: Path, team: str, files: dict[str, str], withheld: str, said: tuple[str, str]
 ) -> None:
     """#5955 D1 (QL option 2): only personal SKILLS are guarded-shared; other personal
     content whose folder a team harness reads through the reader catalog (claude agents
@@ -4742,7 +4754,7 @@ def test_other_personal_content_a_team_harness_cross_reads_is_withheld(
     assert result.returncode == 0, args
     target = bob.project / withheld
     assert not target.exists() or "personal-hook" not in target.read_text("utf-8"), args
-    named = [line for line in output.splitlines() if "Not deploying" in line and reader in line]
+    named = [line for line in output.splitlines() if all(part in line for part in said)]
     assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
 

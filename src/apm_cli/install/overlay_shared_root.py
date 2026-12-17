@@ -53,8 +53,7 @@ class SharedRootVeto:
             planned = {r.rstrip("/") for r, on in ((skill_root, skills), (root, other)) if on}
             if shared := planned & team_roots:
                 drop[target.name] = shared
-        if skills:
-            self._cross_reads(key, plan, package_info, drop)
+        self._cross_reads(key, plan, package_info, drop, skills=skills)
         if not drop:
             return plan
         for name, shared in drop.items():
@@ -63,7 +62,7 @@ class SharedRootVeto:
         kept = tuple(t for t in selection.targets if t.name not in drop)
         return replace(plan, target_selection=replace(selection, targets=kept))
 
-    def _cross_reads(self, key: str, plan, package_info, drop: dict) -> None:
+    def _cross_reads(self, key: str, plan, package_info, drop: dict, *, skills: bool) -> None:
         """D1 guarded sharing: a personal skill in a folder a team harness reads through
         the reader catalog (not its own root) is written only when org policy allows it
         for every reading team harness; otherwise that harness is withheld, named."""
@@ -79,7 +78,15 @@ class SharedRootVeto:
             if target.name in drop:
                 continue
             folder = _skill_folder(target)
-            readers = cross.get(folder)
+            if other := self._other_cross_read(target, plan, cross):
+                folder_read, who = other
+                drop[target.name] = {folder_read}
+                self.denied.setdefault(target.name, {})[key] = (
+                    f"your team's {', '.join(sorted(who))} reads {folder_read}, and only "
+                    "personal skills are shared there"
+                )
+                continue
+            readers = cross.get(folder) if skills else None
             if not readers:
                 continue
             denial = self.judge(self.ctx, package_info, readers)
@@ -89,6 +96,25 @@ class SharedRootVeto:
                 continue
             entry = self.crossed.setdefault((target.name, folder), (set(), readers))
             entry[0].update(self._skill_names(package_info) or {key})
+
+    @staticmethod
+    def _other_cross_read(target, plan, cross: dict) -> tuple[str, frozenset[str]] | None:
+        """The first non-skill folder this package would deploy to for *target* that a
+        team harness reads through the reader catalog (D1: only skills are shared)."""
+        source = plan.source_plan
+        if source is None:
+            return None
+        kinds = {source.primitive_of(path) for path in source.paths} - {None}
+        for kind in sorted(kinds):
+            primitive = kind if kind in target.primitives else None
+            if primitive is None and kind == "prompts" and "commands" in target.primitives:
+                primitive = "commands"
+            if primitive is None:
+                continue
+            folder = _primitive_folder(target, primitive)
+            if folder in cross:
+                return folder, cross[folder]
+        return None
 
     def _skill_names(self, package_info) -> set[str]:
         if self.skill is None or package_info is None:
@@ -136,7 +162,12 @@ class SharedRootVeto:
 
 def _skill_folder(target) -> str:
     """The project folder *target* deploys skills to (``.claude/skills``)."""
-    mapping = target.primitives.get("skills")
+    return _primitive_folder(target, "skills")
+
+
+def _primitive_folder(target, primitive: str) -> str:
+    """The project folder *target* deploys *primitive* to, from its integrator map."""
+    mapping = target.primitives.get(primitive)
     base = (getattr(mapping, "deploy_root", None) or target.root_dir or "").rstrip("/")
     subdir = str(getattr(mapping, "subdir", "") or "").strip("/")
     return f"{base}/{subdir}" if subdir else base
@@ -155,6 +186,7 @@ def cross_read_denial(ctx, package_info, readers: frozenset[str]) -> str | None:
         return None
     if getattr(policy, "enforcement", "block") != "block":
         return None
+    from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.policy.policy_checks import (
         _check_compilation_target,
         _check_dependency_allowlist,
@@ -164,7 +196,15 @@ def cross_read_denial(ctx, package_info, readers: frozenset[str]) -> str | None:
     dependency = getattr(package_info, "dependency_ref", None)
     refused: dict[str, list[str]] = {}
     for reader in sorted(readers):
-        rules = [("compilation.target", _check_compilation_target((reader,), policy.compilation))]
+        rules = [
+            (
+                "compilation.target",
+                _check_compilation_target(
+                    EffectiveTargetDecision(reader, "team reader").canonical_targets,
+                    policy.compilation,
+                ),
+            )
+        ]
         if dependency is not None:
             rules.append(
                 (
