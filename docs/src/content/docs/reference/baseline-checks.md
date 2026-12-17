@@ -136,7 +136,9 @@ the [policy schema](../policy-schema/).
 - **Fails when.** A mirror hash was edited, added or dropped so that it
   disagrees with `deployments`. Each finding names the file, the mirror
   hash and the `deployments` hash. A lockfile without a `deployments`
-  ledger is not compared.
+  ledger is not compared. It never stops the run under fail-fast: the
+  checks after it still report, so a mirror finding never hides a
+  `content-integrity` one.
 - **Remediation.** Restore `apm.lock.yaml` from version control, or run
   the rewrite the check prints for its scope. It rewrites the mirror from
   the `deployments` ledger:
@@ -264,7 +266,7 @@ your own changes in a separate hook entry.
 
 The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `lockfile-mirror-consistent`, `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `native-mcp-ownership`, `native-mcp-drift` (only when reported), `kept-mcp-entries` (only when reported), `shared-mcp-entries` (only when reported), `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
 
-With fail-fast on (the default), the runner stops at the first failing check. `apm audit --ci --no-fail-fast` evaluates every check so the report lists every problem at once.
+With fail-fast on (the default), the runner stops at the first failing check, except `lockfile-mirror-consistent`, which reports and lets the run continue. `apm audit --ci --no-fail-fast` evaluates every check so the report lists every problem at once.
 
 ## Related
 
