@@ -48,6 +48,7 @@ _MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
 _NEVER_COPIED = frozenset({"apm.lock.yaml", "apm.yml"})
 _HOOKS = "hooks"
 _MCP = "mcp"
+_LSP = "lsp"
 
 
 class BundleNativeError(RuntimeError):
@@ -62,7 +63,7 @@ class NativeBundlePlan:
     name: str
     key: str | None
     approved: frozenset[str]
-    """Executable types present and approved (``hooks``, ``mcp``)."""
+    """Executable types present and approved (``hooks``, ``mcp``, ``lsp``)."""
     withheld: frozenset[str]
     """Executable types present and not approved: absent from the projection."""
     loose_targets: list[Any]
@@ -91,7 +92,7 @@ def plan_bundle_native(
     """
     from apm_cli.native_plugins.record import is_safe_plugin_name
 
-    if not native_eligible(bundle_info, targets):
+    if not native_eligible(bundle_info, targets, user_scope=user_scope):
         return None
     source = bundle_info.source_dir
     files = _bundle_files(bundle_info) or {}
@@ -109,6 +110,7 @@ def plan_bundle_native(
         return NativeBundlePlan(
             slug, name, approval_key, frozenset(), frozenset(), loose, True, files
         )
+    _warn_loose_hooks(slug, targets, user_scope=user_scope, logger=logger)
     approved = frozenset(t for t in present if _approved(allow_executables, approval_key, t))
     withheld = frozenset(present) - approved
     if approval_key is not None:
@@ -122,19 +124,54 @@ def plan_bundle_native(
     return NativeBundlePlan(slug, name, approval_key, approved, withheld, loose, False, files)
 
 
-def native_eligible(bundle_info: Any, targets: list[Any]) -> bool:
+def uninstall_by_name_remedy(*, user_scope: bool) -> Any:
+    """The one remedy that uninstalls an installed local bundle by its name, per scope."""
+    from apm_cli.core.remediation import LOCAL_BUNDLE_UNINSTALL_BY_NAME
+
+    if user_scope:
+        return LOCAL_BUNDLE_UNINSTALL_BY_NAME.with_command("apm uninstall -g <installed-name>")
+    return LOCAL_BUNDLE_UNINSTALL_BY_NAME
+
+
+def _warn_loose_hooks(slug: str, targets: list[Any], *, user_scope: bool, logger: Any) -> None:
+    """Name an earlier loose install's Claude hooks: with the native plugin they load twice.
+
+    Retiring them on this transition is a carry-over (#6823); until then one
+    line names the step that removes them.
+    """
+    from apm_cli.install.local_bundle_hook_trust import deployed_bundle_hook_keys
+
+    claude = [target for target in targets if getattr(target, "name", None) == _CLAUDE]
+    root = Path.home() if user_scope else Path.cwd()
+    try:
+        loose = slug in deployed_bundle_hook_keys(root, claude)
+    except (OSError, ValueError):
+        return
+    if not loose:
+        return
+    remedy = uninstall_by_name_remedy(user_scope=user_scope)
+    logger.warning(
+        f"Local bundle '{slug}' still has Claude hooks from an earlier install; with its "
+        f"native plugin they would run twice. {remedy.sentence()} Then install it again."
+    )
+
+
+def native_eligible(bundle_info: Any, targets: list[Any], *, user_scope: bool) -> bool:
     """Whether Claude needs this bundle registered: content the loose route cannot load.
 
     A complete Claude plugin (``.claude-plugin/plugin.json``, verified digests)
     with an MCP server run from ``${CLAUDE_PLUGIN_ROOT}``, or a hook command
     whose plugin-root reference the loose route cannot rewrite. Every other
-    bundle keeps the loose route unchanged.
+    bundle keeps the loose route unchanged, as does a project install rooted at
+    HOME, whose plugins root and settings are the user scope's own.
     """
     from apm_cli.deps.plugin_root_render import contains_plugin_root
     from apm_cli.install.hook_script_refs import hook_commands
     from apm_cli.install.local_bundle_hook_roots import hook_command_rewritable
 
     if not any(getattr(target, "name", None) == _CLAUDE for target in targets):
+        return False
+    if not user_scope and Path.cwd().resolve() == Path.home().resolve():
         return False
     source = getattr(bundle_info, "source_dir", None)
     files = _bundle_files(bundle_info)
@@ -165,9 +202,15 @@ class _Quiet:
 
 
 def guarded_servers(
-    servers: list[Any], bundle_info: Any, targets: list[Any], *, bundle_arg: str, logger: Any
+    servers: list[Any],
+    bundle_info: Any,
+    targets: list[Any],
+    *,
+    bundle_arg: str,
+    user_scope: bool,
+    logger: Any,
 ) -> tuple[list[Any], list[Any] | None]:
-    """``(loose servers, servers policy judges or None)`` for a bundle's parsed MCP servers.
+    """``(loose servers, servers policy and the pending record judge, or None)``.
 
     The loose route never gets a plugin-root server (``refuse_plugin_root_servers``);
     a native-eligible bundle ships them in its plugin, so org policy judges every
@@ -179,18 +222,20 @@ def guarded_servers(
         servers,
         bundle_arg=bundle_arg,
         archive=bundle_info.is_archive,
-        logger=guard_logger(bundle_info, targets, logger),
+        logger=guard_logger(bundle_info, targets, logger, user_scope=user_scope),
     )
-    return loose, (list(servers) if native_eligible(bundle_info, targets) else None)
+    eligible = native_eligible(bundle_info, targets, user_scope=user_scope)
+    return loose, (list(servers) if eligible else None)
 
 
-def guard_logger(bundle_info: Any, targets: list[Any], logger: Any) -> Any:
+def guard_logger(bundle_info: Any, targets: list[Any], logger: Any, *, user_scope: bool) -> Any:
     """The logger the plugin-root guard names skips with (#6823).
 
     A Claude-only install of a native-eligible bundle registers the plugin, so
     the guard's "registers no plugin" skip would be false: it is not printed.
     """
-    return _Quiet() if only_claude(targets) and native_eligible(bundle_info, targets) else logger
+    native = only_claude(targets) and native_eligible(bundle_info, targets, user_scope=user_scope)
+    return _Quiet() if native else logger
 
 
 def _approved(allow_map: Any, key: str | None, exec_type: str) -> bool:
@@ -231,13 +276,19 @@ def _hooks_file(files: dict[str, str], manifest: dict) -> str | None:
 
 
 def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[str, Any]:
-    """The executable declarations present: ``{"hooks": doc, "mcp": servers}``."""
+    """The executable declarations present: ``{"hooks": doc, "mcp": servers, "lsp": ...}``.
+
+    Hooks include any Markdown primitive whose frontmatter declares ``hooks``:
+    the plugin would run them as hooks too.
+    """
     present: dict[str, Any] = {}
     hooks_file = _hooks_file(files, manifest)
     if hooks_file is not None or isinstance(manifest.get("hooks"), dict):
         present[_HOOKS] = (
             manifest["hooks"] if isinstance(manifest.get("hooks"), dict) else None
         ) or _json(source / hooks_file)
+    if _HOOKS not in present and _markdown_hooks(source, files):
+        present[_HOOKS] = {}
     servers = dict(manifest.get("mcpServers") or {}) if isinstance(manifest, dict) else {}
     if ".mcp.json" in files:
         document = _json(source / ".mcp.json")
@@ -245,7 +296,25 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
             servers.update(document["mcpServers"])
     if servers:
         present[_MCP] = servers
+    lsp = dict(manifest.get("lspServers") or {}) if isinstance(manifest, dict) else {}
+    if ".lsp.json" in files:
+        document = _json(source / ".lsp.json")
+        if isinstance(document, dict):
+            lsp.update(document.get("lspServers", document) if isinstance(document, dict) else {})
+    if lsp:
+        present[_LSP] = lsp
     return present
+
+
+def _markdown_hooks(source: Path, files: dict[str, str]) -> frozenset[str]:
+    """Bundle Markdown files whose frontmatter declares ``hooks`` (the loose route's test)."""
+    from apm_cli.install.local_bundle_paths import markdown_declares_hooks
+
+    return frozenset(
+        relative
+        for relative in files
+        if relative.endswith(".md") and markdown_declares_hooks(source / relative)
+    )
 
 
 def _declared_natively(name: str, *, user_scope: bool) -> bool:
@@ -277,8 +346,8 @@ class _Receipt:
     plugins: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, deploy_root: Path) -> _Receipt:
-        """The receipt bound to *deploy_root*'s real path; empty when there is none.
+    def load(cls, deploy_root: Path, *, user_scope: bool) -> _Receipt:
+        """The receipt bound to *deploy_root*'s real path and scope; empty when there is none.
 
         Read without following a link and only as a regular file. A receipt that
         cannot be read, or that names another root, raises: nothing is removed.
@@ -287,7 +356,8 @@ class _Receipt:
         from apm_cli.utils.path_security import read_regular_file
 
         root = str(Path(deploy_root).resolve())
-        digest = hashlib.sha256(root.encode("utf-8")).hexdigest()[:16]
+        scope = "user" if user_scope else "project"
+        digest = hashlib.sha256(f"{scope}:{root}".encode()).hexdigest()[:16]
         path = get_apm_home() / "bundle-native" / f"{digest}.json"
         receipt = cls(path, root)
         if not os.path.lexists(path):
@@ -390,10 +460,10 @@ def publish_bundle_native(
     logger: Any,
 ) -> None:
     """Copy the approved projection, register it for Claude, and record the receipt."""
-    from apm_cli.native_plugins.layout import deploy_plugin, discard_replaced, restore_replaced
+    from apm_cli.native_plugins.layout import deploy_plugin, discard_replaced
     from apm_cli.utils.content_hash import compute_native_plugin_hash
 
-    receipt = _Receipt.load(deploy_root)
+    receipt = _Receipt.load(deploy_root, user_scope=user_scope)
     receipt.verify(deploy_root, user_scope=user_scope)
     if plan.declared:
         if plan.slug in receipt.plugins:
@@ -405,7 +475,18 @@ def publish_bundle_native(
                 reason="apm.yml declares it",
             )
         return
+    claimed = sorted(
+        slug
+        for slug, record in receipt.plugins.items()
+        if record.get("name") == plan.name and slug != plan.slug
+    )
+    if claimed:
+        raise BundleNativeError(
+            f"native plugin '{plan.name}' is already registered from local bundle "
+            f"'{claimed[0]}'; uninstall that bundle first. Nothing was written."
+        )
     root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
+    fresh = not (root / plan.name).exists()
     staging = Path(tempfile.mkdtemp(prefix="apm-bundle-native-"))
     try:
         _project(plan, Path(bundle_info.source_dir), staging, slug=plan.slug)
@@ -415,11 +496,12 @@ def publish_bundle_native(
         )
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+    undo = _Undo(receipt, root, plan.name, deploy_root=deploy_root, user_scope=user_scope)
     try:
         _declare(receipt, plan, fingerprint, root, deploy_root=deploy_root, user_scope=user_scope)
     except Exception:
-        if deployment.replaced is not None:
-            restore_replaced(root, plan.name, deployment.replaced)
+        # One unit: the copy, the catalog and the settings go back as they were.
+        undo.restore(deployment, fresh=fresh)
         raise
     if deployment.replaced is not None:
         discard_replaced(root, deployment.replaced)
@@ -454,6 +536,57 @@ def publish_or_refuse(
     except (BundleNativeError, NativeLayoutError, NativeSettingsError, OSError) as exc:
         logger.error(f"Native plugin '{plan.name}' from local bundle '{plan.slug}': {exc}")
         raise InstallFailureAlreadyRendered(str(exc)) from exc
+    if not user_scope and not plan.declared:
+        from apm_cli.install.local_bundle_handler import _bootstrap_project_manifest
+
+        # A native-only install deploys no loose file, yet uninstall needs apm.yml.
+        _bootstrap_project_manifest(logger)
+
+
+class _Undo:
+    """What :func:`publish_bundle_native` restores when its declaration fails."""
+
+    def __init__(
+        self, receipt: _Receipt, root: Path, name: str, *, deploy_root: Path, user_scope: bool
+    ) -> None:
+        from apm_cli.native_plugins.settings import snapshot_settings
+
+        self.root, self.name = root, name
+        self.marketplace = receipt.marketplace
+        self.names = receipt.names()
+        self.settings = (
+            Path(receipt.settings)
+            if receipt.plugins
+            else _settings_file(deploy_root, user_scope=user_scope)
+        )
+        self.snapshot = snapshot_settings(self.settings)
+        self.copilot: Path | None = None
+        if not user_scope:
+            from apm_cli.native_plugins.scopes import COPILOT, settings_path
+
+            self.copilot = settings_path(COPILOT, user_scope=False, project_root=Path(deploy_root))
+            self.copilot_snapshot = snapshot_settings(self.copilot)
+
+    def restore(self, deployment: Any, *, fresh: bool) -> None:
+        from apm_cli.native_plugins.layout import prune_empty, restore_replaced, write_catalog
+        from apm_cli.native_plugins.settings import restore_settings
+        from apm_cli.utils.path_security import safe_rmtree
+
+        restore_settings(self.settings, self.snapshot)
+        if self.copilot is not None:
+            restore_settings(self.copilot, self.copilot_snapshot)
+        if self.marketplace:
+            write_catalog(self.root, self.marketplace, self.names, owned=True)
+        elif fresh:
+            catalog = self.root / ".claude-plugin" / "marketplace.json"
+            if catalog.is_file() and not catalog.is_symlink():
+                catalog.unlink()
+        if deployment.replaced is not None:
+            restore_replaced(self.root, self.name, deployment.replaced)
+        elif fresh and deployment.changed and (self.root / self.name).is_dir():
+            safe_rmtree(self.root / self.name, self.root)
+        if self.root.is_dir():
+            prune_empty(self.root)
 
 
 def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) -> None:
@@ -464,12 +597,22 @@ def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) 
     manifest = _json(source / ".claude-plugin" / "plugin.json") or {}
     hooks_file = _hooks_file(plan.files, manifest)
     withheld_files: set[str] = set()
-    if _HOOKS in plan.withheld and hooks_file is not None:
-        withheld_files.add(hooks_file)
-        document = _json(source / hooks_file)
-        withheld_files.update(_scripts(document, plan.files))
+    if _HOOKS in plan.withheld:
+        withheld_files.update(_markdown_hooks(source, plan.files))
+        if hooks_file is not None:
+            withheld_files.add(hooks_file)
+            retained = json.dumps(
+                {t: v for t, v in _executables(source, plan.files, manifest).items() if t != _HOOKS}
+            )
+            withheld_files.update(
+                script
+                for script in _scripts(_json(source / hooks_file), plan.files)
+                if _unshared(script, retained)
+            )
     if _MCP in plan.withheld:
         withheld_files.add(".mcp.json")
+    if _LSP in plan.withheld:
+        withheld_files.add(".lsp.json")
     sealed_files.seal_image(source, {}, dict(plan.files), owner=slug, key=f"native-bundle:{slug}")
     try:
         for relative in sorted(plan.files):
@@ -508,12 +651,19 @@ def _scripts(document: Any, files: dict[str, str]) -> set[str]:
     return found
 
 
+def _unshared(script: str, retained: str) -> bool:
+    """Whether no retained declaration (an approved server) runs *script*: withhold it."""
+    return script not in retained
+
+
 def _projected_manifest(data: bytes, withheld: frozenset[str]) -> bytes:
     document = json.loads(data.decode("utf-8"))
     if _HOOKS in withheld:
         document.pop("hooks", None)
     if _MCP in withheld:
         document.pop("mcpServers", None)
+    if _LSP in withheld:
+        document.pop("lspServers", None)
     return (json.dumps(document, indent=2) + "\n").encode("utf-8")
 
 
@@ -543,6 +693,9 @@ def _declare(
         else _settings_file(deploy_root, user_scope=user_scope)
     )
     _write_settings(settings, marketplace, path, names, owned or None)
+    _suppress_copilot(
+        deploy_root, marketplace, path, names, owned, user_scope=user_scope, first=not owned
+    )
     receipt.marketplace, receipt.marketplace_path, receipt.settings = (
         marketplace,
         path,
@@ -555,6 +708,45 @@ def _declare(
         "types": sorted(plan.approved),
     }
     receipt.save()
+
+
+def _suppress_copilot(
+    deploy_root: Path,
+    marketplace: str,
+    path: str,
+    names: frozenset[str],
+    owned: frozenset[str],
+    *,
+    user_scope: bool,
+    first: bool = False,
+) -> None:
+    """Switch the Claude-only plugins off for Copilot, which also reads .claude/settings.json.
+
+    Through the declared route's one suppression owner (``copilot_suppression``):
+    an APM-owned ``false`` in ``.github/copilot/settings.json`` at project scope.
+    """
+    if user_scope:
+        return
+    from apm_cli.claude_plugins.registrar import copilot_suppression
+    from apm_cli.native_plugins.scopes import CLAUDE, COPILOT, settings_path
+    from apm_cli.native_plugins.settings import SettingsDeclaration, write_declaration
+
+    paths = {
+        harness: settings_path(harness, user_scope=False, project_root=Path(deploy_root))
+        for harness in (CLAUDE, COPILOT)
+    }
+    suppressed, managed = copilot_suppression(names, owned, paths, marketplace, user_scope=False)
+    declaration = SettingsDeclaration(
+        marketplace,
+        path,
+        frozenset(),
+        None if first else frozenset(owned),
+        None if first else (marketplace, path),
+        suppressed,
+        managed | frozenset(owned),
+        catalog=frozenset(names),
+    )
+    write_declaration(paths[COPILOT], declaration)
 
 
 def _write_settings(
@@ -607,12 +799,21 @@ def _kept(subject: str, exc: Exception) -> str:
     )
 
 
-def native_bundle_slugs(deploy_root: Path) -> frozenset[str] | None:
+def native_bundle_slugs(deploy_root: Path, *, user_scope: bool) -> frozenset[str] | None:
     """The local bundles this route registered for *deploy_root*; None when unreadable."""
     try:
-        return frozenset(_Receipt.load(deploy_root).plugins)
+        return frozenset(_Receipt.load(deploy_root, user_scope=user_scope).plugins)
     except BundleNativeError:
         return None
+
+
+def native_bundle_keys(deploy_root: Path, *, user_scope: bool) -> dict[str, str]:
+    """``{approval key: slug}`` of this route's registrations (an ``--as`` alias included)."""
+    try:
+        plugins = _Receipt.load(deploy_root, user_scope=user_scope).plugins
+    except BundleNativeError:
+        return {}
+    return {str(record["key"]): slug for slug, record in plugins.items() if record.get("key")}
 
 
 def retire_bundle_native(
@@ -623,7 +824,7 @@ def retire_bundle_native(
     from apm_cli.utils.content_hash import compute_native_plugin_hash
 
     try:
-        receipt = _Receipt.load(deploy_root)
+        receipt = _Receipt.load(deploy_root, user_scope=user_scope)
         receipt.verify(deploy_root, user_scope=user_scope)
     except BundleNativeError as exc:
         logger.warning(_kept(f"the native plugin of local bundle '{slug}'", exc))
@@ -637,6 +838,14 @@ def retire_bundle_native(
     remaining = receipt.names(without=slug)
     _write_settings(
         Path(receipt.settings), receipt.marketplace, receipt.marketplace_path, remaining, owned
+    )
+    _suppress_copilot(
+        deploy_root,
+        receipt.marketplace,
+        receipt.marketplace_path,
+        remaining,
+        owned,
+        user_scope=user_scope,
     )
     write_catalog(root, receipt.marketplace, remaining, owned=True)
     removed = retire_plugin(root, name, str(record["fingerprint"]), compute_native_plugin_hash)
@@ -664,7 +873,7 @@ def retire_unadmitted_bundle_natives(
 ) -> None:
     """Retire a registration whose key no longer grants what it ships, or that apm.yml declares."""
     try:
-        receipt = _Receipt.load(deploy_root)
+        receipt = _Receipt.load(deploy_root, user_scope=user_scope)
         receipt.verify(deploy_root, user_scope=user_scope)
     except BundleNativeError as exc:
         if logger is not None:
@@ -677,7 +886,8 @@ def retire_unadmitted_bundle_natives(
         reason = None
         if _declared_natively(str(record["name"]), user_scope=user_scope):
             reason = "apm.yml declares it"
-        elif record.get("types") and record.get("key"):
+        elif record.get("types"):
+            # A gate-off install recorded no key: once the gate is on, nothing grants it.
             allow = allow_provider() if allow is None else allow
             if not all(_approved(allow, record["key"], t) for t in record["types"]):
                 reason = "approval no longer granted"
@@ -701,7 +911,7 @@ def yield_to_declared(lockfile: Any, *, deploy_root: Path, user_scope: bool, log
     if not names:
         return
     try:
-        receipt = _Receipt.load(deploy_root)
+        receipt = _Receipt.load(deploy_root, user_scope=user_scope)
     except BundleNativeError as exc:
         logger.warning(_kept("local-bundle native plugins", exc))
         return

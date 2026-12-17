@@ -2248,23 +2248,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_by_name_remedy | apm uninstall -g <installed-name>",
-      "command": "apm uninstall -g <installed-name>",
-      "placeholders": [
-        "<installed-name>"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/uninstall/local_bundle.py::_by_name_remedy | apm uninstall <installed-name>",
-      "command": "apm uninstall <installed-name>",
-      "placeholders": [
-        "<installed-name>"
-      ],
-      "catalog": [
-        "local-bundle-uninstall-by-name"
-      ]
-    },
-    {
       "id": "src/apm_cli/commands/uninstall/local_bundle.py::_finish_records | apm uninstall",
       "command": "apm uninstall",
       "placeholders": []
@@ -3814,6 +3797,23 @@
       ],
       "catalog": [
         "bundle-hooks-retired"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/local_bundle_native.py::uninstall_by_name_remedy | apm uninstall -g <installed-name>",
+      "command": "apm uninstall -g <installed-name>",
+      "placeholders": [
+        "<installed-name>"
+      ]
+    },
+    {
+      "id": "src/apm_cli/install/local_bundle_native.py::uninstall_by_name_remedy | apm uninstall <installed-name>",
+      "command": "apm uninstall <installed-name>",
+      "placeholders": [
+        "<installed-name>"
+      ],
+      "catalog": [
+        "local-bundle-uninstall-by-name"
       ]
     },
     {

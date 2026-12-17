@@ -101,3 +101,113 @@ def test_a_file_changed_after_verification_publishes_nothing(
 
     assert _state(project, home) == before
     assert len(logger.errors) == 1 and ".mcp.json" in logger.errors[0], logger.errors
+
+
+def _plan(digests: dict[str, str], *, approved=(), withheld=()) -> NativeBundlePlan:
+    return NativeBundlePlan(
+        "rh-pack",
+        "rh-pack",
+        "rh-pack#1.0.0@sha256:x",
+        frozenset(approved),
+        frozenset(withheld),
+        [],
+        False,
+        digests,
+    )
+
+
+def _write(root: Path, files: dict[str, str]) -> dict[str, str]:
+    digests = {}
+    for relative, text in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        digests[relative] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return digests
+
+
+def test_withheld_lsp_and_markdown_hooks_are_absent_but_a_shared_script_stays(
+    tmp_path: Path,
+) -> None:
+    """LSP is an executable type; a skill whose frontmatter declares hooks goes with the
+    withheld hooks; a script an approved server also runs is kept."""
+    from apm_cli.install.local_bundle_native import _project
+
+    manifest = {"name": "rh-pack", "hooks": "./hooks.json", "lspServers": {"l": {"command": "x"}}}
+    hook = {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/scripts/shared.sh"}
+    only = {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/scripts/only.sh"}
+    source = tmp_path / "bundle"
+    digests = _write(
+        source,
+        {
+            ".claude-plugin/plugin.json": json.dumps(manifest),
+            "hooks.json": json.dumps({"hooks": {"SessionStart": [{"hooks": [hook, only]}]}}),
+            ".mcp.json": json.dumps(
+                {"mcpServers": {"s": {"command": "${CLAUDE_PLUGIN_ROOT}/scripts/shared.sh"}}}
+            ),
+            ".lsp.json": json.dumps({"l": {"command": "x"}}),
+            "scripts/shared.sh": "#!/bin/sh\n",
+            "scripts/only.sh": "#!/bin/sh\n",
+            "skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\n",
+            "agents/a.md": "---\nname: a\nhooks:\n  Stop: []\n---\n",
+        },
+    )
+    staging = tmp_path / "staging"
+
+    _project(_plan(digests, approved={"mcp"}, withheld={"hooks", "lsp"}), source, staging, slug="s")
+
+    copied = sorted(p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_file())
+    assert copied == [
+        ".claude-plugin/plugin.json",
+        ".mcp.json",
+        "scripts/shared.sh",
+        "skills/s/SKILL.md",
+    ]
+    projected = json.loads((staging / ".claude-plugin" / "plugin.json").read_text("utf-8"))
+    assert "hooks" not in projected and "lspServers" not in projected
+
+
+def test_project_and_user_scope_never_share_a_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.install.local_bundle_native import _Receipt
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    root = tmp_path / "home"
+    root.mkdir()
+
+    assert _Receipt.load(root, user_scope=True).path != _Receipt.load(root, user_scope=False).path
+
+
+def test_a_failed_declaration_rolls_back_the_copy_catalog_and_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The receipt cannot be written: nothing this publish wrote stays behind."""
+    from apm_cli.install import local_bundle_native
+
+    home = tmp_path / "apm-home"
+    monkeypatch.setenv("APM_HOME", str(home))
+    monkeypatch.setattr(local_bundle_native, "project_identity", lambda root: "p", raising=False)
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text('{"enabledPlugins": {}}\n', "utf-8")
+    source = tmp_path / "bundle"
+    digests = _bundle(source)
+
+    def refuse(self) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(local_bundle_native._Receipt, "save", refuse)
+    before = _state(project, home)
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        publish_or_refuse(
+            _plan(digests, approved={"mcp"}),
+            SimpleNamespace(source_dir=source),
+            deploy_root=project,
+            user_scope=False,
+            logger=_Logger(),
+        )
+
+    assert _state(project, home) == before
+    assert not (project / BUNDLE_PLUGINS_RELATIVE / "rh-pack").exists()

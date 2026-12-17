@@ -155,7 +155,9 @@ class _Scope:
         dump_yaml(manifest, self.manifest)
 
     def receipt(self) -> Path:
-        digest = hashlib.sha256(str(self.root.resolve()).encode("utf-8")).hexdigest()[:16]
+        scope = "user" if self.user else "project"
+        identity = f"{scope}:{self.root.resolve()}"
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
         return Path(self.world.env["APM_HOME"]) / "bundle-native" / f"{digest}.json"
 
 
@@ -444,3 +446,123 @@ def test_two_checkouts_never_share_a_receipt(tmp_path: Path, apm_binary_path: Pa
     assert _registered(first.settings) is None
     assert second.settings.read_bytes() == before
     assert _registered(second.settings) == kept and kept.is_dir()
+
+
+def _copilot_value(scope: _Scope) -> object:
+    """Copilot's enable value for rh-pack in the project's Copilot settings, if any."""
+    path = scope.root / ".github" / "copilot" / "settings.json"
+    if not path.is_file():
+        return None
+    enabled = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins", {})
+    values = [v for k, v in enabled.items() if k.startswith(f"{_PLUGIN}@")]
+    return values[0] if values else None
+
+
+def test_copilot_never_loads_a_claude_only_bundle_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot also reads .claude/settings.json: the route switches the plugin off for it, through
+    the declared route's suppression owner, and uninstall retires that value too."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+
+    assert scope.install(bundle).returncode == 0
+
+    assert _registered(scope.settings) is not None
+    assert _copilot_value(scope) is False
+    assert scope.apm("uninstall", str(bundle)).returncode == 0
+    assert _copilot_value(scope) is None
+
+
+def test_the_printed_approve_command_grants_the_native_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The pending record names the plugin-root server, so 'apm approve <key>' grants it."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(None)
+    assert scope.install(bundle).returncode == 0
+
+    approved = scope.apm("approve", key)
+
+    assert approved.returncode == 0, _evidence(approved)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None and _SERVER in _plugin_servers(plugin)
+
+
+def test_a_second_alias_of_the_same_plugin_is_refused_before_any_write(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    receipt, settings = scope.receipt().read_bytes(), scope.settings.read_bytes()
+
+    again = scope.apm("install", "--no-policy", "--target", "claude", "--as", "other", str(bundle))
+
+    assert again.returncode != 0, _evidence(again)
+    assert "already registered from local bundle 'rh-pack'" in _text(again), _evidence(again)
+    assert scope.receipt().read_bytes() == receipt
+    assert scope.settings.read_bytes() == settings
+
+
+def test_a_gate_off_install_is_retired_once_the_gate_grants_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Installed while the executables gate admitted everything (no key): turning the gate on
+    with no grant retires the registration on the next install."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+
+    scope.grant(None)
+    result = scope.apm("install", "--no-policy")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None, _evidence(result)
+    assert not plugin.exists()
+
+
+def test_an_aliased_native_bundle_uninstalls_by_path_and_by_name(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Selection reads native receipts: the --as alias by its bundle path, then by name."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle, key = world.pack()
+    for name, argument in (("by-path", None), ("by-name", "aliased")):
+        scope = _Scope(world, "project", name)
+        scope.grant(key)
+        installed = scope.apm(
+            "install", "--no-policy", "--target", "claude", "--as", "aliased", str(bundle)
+        )
+        assert installed.returncode == 0, _evidence(installed)
+
+        removed = scope.apm("uninstall", argument or str(bundle))
+
+        assert removed.returncode == 0, _evidence(removed)
+        assert _registered(scope.settings) is None
+        pending = scope.apm("approve", "--pending")
+        assert "aliased" not in _text(pending), _evidence(pending)
+
+
+def test_a_native_install_in_a_fresh_directory_bootstraps_apm_yml(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """No apm.yml before: the native-only install writes the bootstrap one, so uninstall works."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle, _key = world.pack()
+    project = world.work / "fresh"
+    (project / ".claude").mkdir(parents=True)
+
+    installed = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert (project / "apm.yml").is_file()
+    removed = world.apm(project, "uninstall", str(bundle))
+    assert removed.returncode == 0, _evidence(removed)
+    assert _registered(project / ".claude" / "settings.json") is None

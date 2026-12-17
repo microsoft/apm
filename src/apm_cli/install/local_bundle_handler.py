@@ -178,7 +178,6 @@ def install_local_bundle(  # noqa: PLR0913
         from ..bundle.local_bundle import bundle_declares_mcp
         from .local_bundle_native import guarded_servers, publish_or_refuse
 
-        # Policy judges a native bundle's plugin-root servers too (#6823).
         bundle_mcp_deps, policy_mcp_deps = guarded_servers(
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
@@ -189,6 +188,7 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_info,
             targets,
             bundle_arg=bundle_arg,
+            user_scope=global_,
             logger=logger,
         )
         bundle_lsp_deps = (
@@ -201,7 +201,7 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_info,
             str(alias or bundle_info.package_id),
             bundle_approval_key,
-            (bundle_mcp_deps, bundle_lsp_deps),
+            (bundle_mcp_deps if policy_mcp_deps is None else policy_mcp_deps, bundle_lsp_deps),
             scope_dir=None if dry_run else _bundle_lock_root(global_),
             create_config=create_config,
             policy_subjects=policy_subjects,
