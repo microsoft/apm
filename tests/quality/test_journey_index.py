@@ -1,6 +1,6 @@
 """The stable journey catalogue: tests/lifecycle/journeys/index.yaml (refs #4110).
 
-The index names all 33 consumer, producer and enterprise journeys, their
+The index names all 34 consumer, producer and enterprise journeys, their
 steps and the output oracles (O1-O13, O8 split into O8a and O8b) and normalizers (N1-N7) they use. The
 release-acceptance skill and the journey runner both read it, so its ids,
 step numbers and oracle ids are pinned here.
@@ -31,7 +31,7 @@ _ROOT = Path(__file__).parents[2]
 INDEX = _ROOT / "tests" / "lifecycle" / "journeys" / "index.yaml"
 DOCS = _ROOT / "docs" / "src" / "content" / "docs"
 PERSONA_DIRS = ("consumer", "producer", "enterprise")
-_ID = re.compile(r"^(J0[1-9]|J1[0-5]|J2[6-9]|J3[0-3]|P0[1-4]|E0[1-6])$")
+_ID = re.compile(r"^(J0[1-9]|J1[0-5]|J2[6-9]|J3[0-4]|P0[1-4]|E0[1-6])$")
 _ORACLE_ID = re.compile(r"^O([1-9]|1[0-3])$")
 _NORMALIZER_ID = re.compile(r"^N[1-7]$")
 GOLDEN = frozenset({"J01", "J02", "J03", "J05", "J06", "J07", "J26", "J27", "P01", "E01"})
@@ -65,8 +65,8 @@ def check_index(index: dict, docs_root: Path = DOCS) -> list[str]:
         problems.append(f"normalizers must be exactly N1-N7, got {sorted(normalizers)}")
     journeys = index.get("journeys") or []
     ids = [journey.get("id") for journey in journeys]
-    if len(ids) != 33 or len(set(ids)) != 33:
-        problems.append(f"expected 33 unique journey ids, got {len(set(ids))} of {len(ids)}")
+    if len(ids) != 34 or len(set(ids)) != 34:
+        problems.append(f"expected 34 unique journey ids, got {len(set(ids))} of {len(ids)}")
     problems.extend(f"bad journey id {jid!r}" for jid in ids if not _ID.match(str(jid)))
     golden = {journey.get("id") for journey in journeys if journey.get("golden") is True}
     if golden != GOLDEN:

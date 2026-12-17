@@ -1,0 +1,311 @@
+# J34 Empty-team lifecycle in the iFood shape, nightly (G1, NEW-1; #6609, #3115). Schema: test_journeys.py.
+# Twin (twins_consumer_a.py): acme/team-kit v1.0.0 and v2.0.0 ship one skill and one
+# applyTo "**" instruction. Org policy explicit-targets: require_explicit_targets plus a
+# target.allow list. One HOME with a Claude harness (a yaml journey shares one HOME, so
+# teammates with other harnesses live in the TeamWorld companion
+# tests/lifecycle/scenarios/test_team_empty_lifecycle.py). Every clone points its
+# origin at the org, so policy governs every actor.
+schema: 1
+id: J34
+persona: consumer
+title: Empty-team lifecycle with org policy, teammates, a bot and CI
+docs: [reference/cli/targets.md, reference/cli/compile.md, reference/policy-schema.md]
+world:
+  project: empty
+  git: init
+  policy: explicit-targets
+  home_harnesses: [claude]
+  setup:
+    - sh -c 'mkdir -p "$HOME/.claude"'  # A has Claude Code installed
+steps:
+  - n: 1
+    files: [apm.yml]
+    run: [apm init -y]
+    exit: 0
+    note: catalog step 1, unattended init records no team targets
+    file_lines: {apm.yml: ["# targets:"]}
+  - n: 2
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .claude/*, .gitignore, .gitattributes]
+    run: [apm install acme/team-kit#v1.0.0 --target claude]
+    exit: 0
+    note: catalog step 2, the pre-1.0 iFood way
+  - n: 3
+    files: [apm.yml]
+    run:
+      - apm targets add claude
+      - apm install
+      - git add -A
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qm "team declares claude"
+    exit: 0
+    note: catalog step 3, the team declares claude and commits .claude/
+    git_clean: true
+  - n: 4
+    files: []
+    run: [apm compile]
+    exit: 0
+    hint: {from: 3, advice: apm compile}
+    note: the hint steps 2 and 3 print, run as printed
+  - n: 5
+    files: [apm.yml]
+    edit:
+      - {replace: apm.yml, old: "targets:\n  - claude\n", new: "target: claude\n"}
+    run:
+      - apm targets add copilot
+      - apm targets remove copilot
+    exit: 0
+    git_clean: true
+    note: >-
+      catalog step 4, a legacy singular target folds into a list; adding and removing
+      copilot leaves apm.yml byte-identical to the committed list
+    file_lines: {apm.yml: ["targets:", "  - claude"]}
+  - n: 6
+    files: [apm.yml, apm.lock.yaml, .claude/*]
+    edit:
+      - {append: .claude/skills/review/SKILL.md, text: "\nMy own review notes.\n"}
+    run: [apm targets remove claude]
+    exit: 0
+    note: catalog step 5, the migration to targets []
+  - n: 7
+    files: [.claude/*]
+    run:
+      - git rm -r -q -f .claude
+      - git add -A
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qm "the team commits no harness files"
+    exit: 0
+    note: step 6 printed 'Delete it, or keep it as yours'; the team deletes it from the repository
+    git_clean: true
+  - n: 8
+    run:
+      - git clone -q . ../bob
+      - git -C ../bob remote set-url origin https://github.com/policy-explicit-targets/consumer.git
+    exit: 0
+    chdir: ../bob
+    note: teammate B clones the team repository
+  - n: 9
+    files: [.claude/*, apm_modules/]
+    run: [apm install]
+    exit: 0
+    git_clean: true
+    note: catalog step 6, a teammate's first install deploys their own harness only
+  - n: 10
+    files: [AGENTS.md]
+    run: [apm compile]
+    exit: 0
+    note: >-
+      catalog step 7 (ii): step 9 printed "Run 'apm compile' to update AGENTS.md";
+      run as printed under targets [] it must compile a committable AGENTS.md
+      (#3115 problem 1). The O5 cell is that printed hint failing (O8a cannot hold a
+      strict cell, so the hint runs as a plain step)
+  - n: 11
+    files: [AGENTS.md]
+    run:
+      - apm compile --target codex
+      - git add -A
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qm "team AGENTS.md"
+    exit: 0
+    git_clean: true
+    note: >-
+      the team commits a harness-agnostic AGENTS.md (and the .gitattributes deletion
+      step 9 left, see its known cell)
+  - n: 12
+    run: [git -C ../project pull -q ../bob main]
+    exit: 0
+    chdir: ../project
+    note: A pulls B's commit
+  - n: 13
+    files: [.claude/*]
+    run:
+      - apm install
+      - apm compile --target codex
+      - apm compile --target copilot
+      - apm compile --target claude
+    exit: 0
+    git_clean: true
+    forbidden_lines: [Orphaned AGENTS.md]
+    note: >-
+      catalog step 7 (i), A recompiles with each target; the team's AGENTS.md bytes never
+      move (O9: AGENTS.md is not in files) and it is never called orphaned
+  - n: 14
+    files: []
+    run: [apm compile --clean]
+    exit: 0
+    note: >-
+      step 13 printed "run 'apm compile --clean' to remove the orphaned AGENTS.md files";
+      run as printed under targets [] it must run
+  - n: 15
+    files: [CLAUDE.md]
+    run: [apm compile --clean --target claude]
+    exit: 0
+    note: >-
+      the printed clean with A's own harness: it may retire A's stale personal CLAUDE.md,
+      and the team's committed AGENTS.md survives (Law A)
+  - n: 16
+    run:
+      - git clone -q . ../bot
+      - git -C ../bot remote set-url origin https://github.com/policy-explicit-targets/consumer.git
+    exit: 0
+    chdir: ../bot
+    fresh_home: true
+    cold_cache: true
+    note: the update bot checks the repository out on a fresh runner
+  - n: 17
+    files: [apm.lock.yaml, apm_modules/]
+    key_lines: ["[i] Targets: none, the team commits no harness files"]
+    forbidden_lines: ["Targets:   "]
+    edit:
+      - {replace: apm.yml, old: "acme/team-kit#v1.0.0", new: "acme/team-kit#v2.0.0"}
+    run:
+      - apm install --no-frozen
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qam "bump acme/team-kit to v2.0.0"
+    exit: 0
+    env: {CI: "true"}
+    git_clean: true
+    note: catalog step 8, the bot bumps the dependency and commits no harness file
+  - n: 18
+    run:
+      - git clone -q . ../ci
+      - git -C ../ci remote set-url origin https://github.com/policy-explicit-targets/consumer.git
+    exit: 0
+    chdir: ../ci
+    note: CI checks out the bot's commit
+  - n: 19
+    files: [apm_modules/]
+    run: [apm install --frozen]
+    exit: 0
+    env: {CI: "true"}
+    key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
+    note: catalog step 10, CI replays the bot's commit
+  - n: 20
+    files: []
+    run: [apm audit --ci]
+    exit: 1
+    env: {CI: "true"}
+    key_lines: [AGENTS.md]
+    forbidden_lines: [unintegrated]
+    note: >-
+      catalog step 10 with (iii): the bump left the committed AGENTS.md stale (no one
+      recompiled), so CI fails and names it (#6609 T12); a policy that requires
+      explicit targets accepts targets [], so nothing else fails
+  - n: 21
+    run: [git -C ../project pull -q ../bot main]
+    exit: 0
+    chdir: ../project
+    note: A pulls the bot's commit
+  - n: 22
+    files: [.claude/*, apm_modules/]
+    edit:
+      - {append: .claude/skills/review/SKILL.md, text: "\nA personal note.\n"}
+    run: [apm install]
+    exit: 0
+    note: catalog step 9, the personal copies move to v2; the file A edited is kept and named
+  - n: 23
+    files: [AGENTS.md]
+    run:
+      - apm compile --target codex
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qam "recompile AGENTS.md"
+    exit: 0
+    note: the remedy for a stale AGENTS.md
+  - n: 24
+    run: [git -C ../ci pull -q ../project main]
+    exit: 0
+    chdir: ../ci
+  - n: 25
+    files: []
+    run: [apm audit --ci]
+    exit: 0
+    env: {CI: "true"}
+    note: the remedy converges, CI is green with require_explicit_targets and targets []
+  - n: 26
+    run: [mkdir ../scratch]
+    exit: 0
+    chdir: ../scratch
+  - n: 27
+    files: []
+    edit:
+      - {append: apm.yml, text: "name: scratch\nversion: 1.0.0\ntarget: null\n"}
+    run: [apm targets remove claude]
+    exit: 2
+    note: catalog step 11, a legacy null target refuses and leaves apm.yml byte-identical
+  - n: 28
+    run: [git -C ../project status --porcelain]
+    exit: 0
+    chdir: ../project
+  - n: 29
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .claude/*]
+    run:
+      - apm uninstall acme/team-kit
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qam "drop acme/team-kit"
+    exit: 0
+    note: catalog step 12, the personal outputs and the lock entry go
+  - n: 30
+    run: [git -C ../bob pull -q ../project main]
+    exit: 0
+    chdir: ../bob
+  - n: 31
+    files: [.claude/*, apm_modules/]
+    run: [apm install]
+    exit: 0
+    git_clean: true
+    note: catalog step 12, B's next install retires B's copies
+  - n: 32
+    files: []
+    run: [apm audit --ci]
+    exit: 0
+    env: {CI: "true"}
+    note: catalog step 13
+known_cells:
+  - id: personal-install-deletes-team-gitattributes
+    law: O9
+    tracking: "#0"
+    step: 9
+    match: \.gitattributes
+  - id: plain-compile-refused-under-empty-team
+    law: O5
+    tracking: "#0"
+    step: 10
+    match: "'apm compile' exited 2"
+  - id: plain-compile-writes-no-agents-md
+    law: O9
+    tracking: "#0"
+    step: 10
+    match: AGENTS\.md
+  - id: personal-claude-compile-leaves-stageable-claude-md
+    law: O9
+    tracking: "#6885"
+    step: 13
+    match: CLAUDE\.md
+  - id: team-agents-md-called-orphaned
+    law: FORBID
+    tracking: "#0"
+    step: 13
+    match: Orphaned AGENTS\.md
+  - id: printed-clean-hint-refused-under-empty-team
+    law: O5
+    tracking: "#0"
+    step: 14
+    match: "'apm compile --clean' exited 2"
+  - id: personal-clean-deletes-team-agents-md
+    law: O9
+    tracking: "#0"
+    step: 15
+    match: AGENTS\.md
+  - id: bot-targets-line-names-nothing
+    law: KEY
+    tracking: "#0"
+    step: 17
+    match: Targets
+  - id: bot-targets-line-is-blank
+    law: FORBID
+    tracking: "#0"
+    step: 17
+    match: Targets
+  - id: stale-agents-md-not-detected-by-audit-ci
+    law: KEY
+    tracking: "#0"
+    step: 20
+    match: AGENTS\.md
+  - id: audit-ci-replays-the-default-target-under-empty-team
+    law: FORBID
+    tracking: "#0"
+    step: 20
+    match: unintegrated
