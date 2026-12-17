@@ -3102,6 +3102,39 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
     assert "copilot" in result.stdout + result.stderr, args
 
 
+def test_a_target_policy_judges_a_services_only_lsp_write(tmp_path: Path) -> None:
+    # #6865 review (service_integration:100, SECURITY): the team declares only a root
+    # LSP server (no package work, so no pipeline and no target check ran). With team
+    # copilot, `--target claude` lands the LSP write on copilot (.github/lsp.json); a
+    # claude-only block policy judges that landing, so the install refuses and the
+    # disallowed file is never written.
+    from tests.lifecycle.world.packages import INERT_COMMAND
+
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n"
+        f"  lsp:\n    - name: root-lsp\n      command: {INERT_COMMAND}\n"
+        "      args: [--stdio]\n      extensionToLanguage:\n        .fixture: fixture\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with only an LSP server")
+    bob = world.dev("bob", harness="claude")
+    lsp = bob.project / ".github" / "lsp.json"
+    lsp.unlink(missing_ok=True)  # the service write must create it for this run
+    policy = tmp_path / "claude-only.yml"
+    policy.write_text(_ORG_TARGET_POLICIES["block"], encoding="utf-8")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode != 0, args
+    assert not lsp.exists(), args
+    assert "copilot" in result.stdout + result.stderr, args
+
+
 _ORG_TARGET_POLICIES = {
     "block": 'name: claude-only\nversion: "1.0"\nenforcement: block\n'
     "compilation:\n  target:\n    allow:\n      - claude\n",
