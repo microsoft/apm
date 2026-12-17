@@ -624,10 +624,13 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
     before = _tree(dotfiles)
     real_lstat = os.lstat
     replaced = []
+    deleting = []
 
     def lstat(path, *args, **kwargs):
+        # While the delete runs, every read of the hop is followed by a new link to the
+        # same target: no two reads see the same link, whatever reads it first.
         result = real_lstat(path, *args, **kwargs)
-        if not replaced and os.fspath(path) == str(hop):
+        if deleting and os.fspath(path) == str(hop):
             replaced.append(True)
             hop.unlink()
             hop.symlink_to(dotfiles, target_is_directory=True)
@@ -636,9 +639,11 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
     monkeypatch.setattr(os, "lstat", lstat)
     with invocation_scope(), following_user_links([claude]):
         with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            deleting.append(True)
             if read_first:
                 os.lstat(hop)
             write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+        deleting.clear()
         memo = invocation_memo("path-security-followed-user-link") or {}
         assert not [key for key in memo if key[0] == str(claude)]
     assert replaced
