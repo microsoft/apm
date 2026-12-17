@@ -116,6 +116,28 @@ def test_your_own_lines_survive_and_removal_takes_only_apms_section(tmp_path: Pa
     assert _RULE not in text, args
 
 
+def test_removing_a_harness_whose_only_file_is_the_instruction_reports_it(
+    tmp_path: Path,
+) -> None:
+    # #6761 review (harness_overlay.py:511): the instruction cleanup is part of the
+    # retirement result, so removing a harness whose only personal file is APM's
+    # created CLAUDE.local.md says it removed that file.
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("compile")
+    assert first.returncode == 0, _args(bob, first)
+    local = bob.project / _LOCAL
+    assert local.is_file(), _args(bob, first)
+
+    removed = bob.apm("targets", "remove", "claude", "--local")
+
+    args = _args(bob, removed)
+    assert removed.returncode == 0, args
+    assert not local.exists(), args
+    assert "Removed 1 file(s) APM wrote for you" in " ".join(removed.stdout.split()), args
+
+
 def test_an_edited_apm_section_is_kept_and_named_on_removal(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team(world)
