@@ -79,6 +79,10 @@ SERIALIZED_LIFECYCLE_ROUTES: dict[str, dict[str, str]] = {
     "src/apm_cli/commands/marketplace/plugin/set.py": {"set_cmd": "serialized_lifecycle"},
     "src/apm_cli/commands/plugin/init.py": {"init": "serialized_lifecycle"},
     "src/apm_cli/commands/prune.py": {"prune": "serialized_lifecycle_unless"},
+    "src/apm_cli/commands/targets.py": {
+        "add": "serialized_lifecycle",
+        "remove": "serialized_lifecycle",
+    },
     "src/apm_cli/commands/runtime.py": {
         "setup": "serialized_lifecycle",
         "remove": "serialized_lifecycle",

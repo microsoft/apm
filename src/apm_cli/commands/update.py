@@ -1271,11 +1271,15 @@ def _manifest_restored_on_failure(backup: list, staged: tuple = ()):
         raise
 
 
-def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run: bool) -> None:
+def _refuse_manifest_then_reconcile_hooks(
+    apm_package, scope, *, logger, dry_run: bool, target=None
+) -> None:
     """Refuse a manifest update cannot honour, then reconcile bundle hooks.
 
     The refusal runs before any hook, script or lock write (#5455); either
-    failure prints one [x] line and exits 1.
+    failure prints one [x] line and exits 1. ``--target`` (*target*) is judged as
+    install judges it: naming only disabled experimental targets prints the
+    enable hints and exits 0 with nothing written (#6328, #6608).
     """
     from apm_cli.install.local_bundle_hook_trust import (
         BundleHookRetirementIncomplete,
@@ -1283,7 +1287,13 @@ def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run
     )
 
     try:
-        reject_manifest_before_write(apm_package, logger, preview=dry_run)
+        reject_manifest_before_write(
+            apm_package,
+            logger,
+            cli_target=None if dry_run else target,
+            create_config=not dry_run,
+            preview=dry_run,
+        )
         reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
     except (BundleHookRetirementIncomplete, DirectDependencyError) as e:
         logger.error(str(e))  # one [x] line naming what was kept, as install and prune
@@ -1400,7 +1410,9 @@ def _run_dep_update_locked(
     # package must be declared even when apm.yml declares no APM dependencies
     # (#4263), so this runs before any reconcile or service-only path.
     only_packages = _resolve_only_packages(packages, project_manifest_dependencies(apm_package))
-    _refuse_manifest_then_reconcile_hooks(apm_package, scope, logger=logger, dry_run=dry_run)
+    _refuse_manifest_then_reconcile_hooks(
+        apm_package, scope, logger=logger, dry_run=dry_run, target=target
+    )
     if _handle_service_only_update(
         apm_package=apm_package,
         scope=scope,

@@ -53,7 +53,10 @@ def run(ctx: InstallContext) -> None:
     # 3. Judge the shared EffectiveTargetDecision (--target, apm.yml,
     #    apm config target, or auto-detect) through its canonical projection.
     # ------------------------------------------------------------------
-    target_decision = ctx.target_decision
+    from apm_cli.install.harness_overlay import policy_decision
+
+    # A personal harness is judged exactly like a team one (S4).
+    target_decision = policy_decision(ctx, ctx.target_decision)
     if target_decision is None or target_decision.canonical_targets is None:
         return  # no target to check -- trivially passes
 
@@ -112,3 +115,11 @@ def run(ctx: InstallContext) -> None:
         raise PolicyViolationError(
             "Install blocked by org policy (compilation target) -- see violations above"
         )
+    from apm_cli.install.overlay_withhold import policy_constrains_targets
+
+    if enforcement != "block" or not policy_constrains_targets(policy):
+        return  # a warn-only or target-free policy refuses no server landing
+    from apm_cli.install.overlay_services import publish_judged_services
+
+    # The service stage writes only the (server, target) pairs judged here (#6608 FPpH4).
+    publish_judged_services(ctx, target_decision.canonical_targets)
