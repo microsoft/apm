@@ -1387,8 +1387,6 @@ def test_a_same_bytes_save_after_the_ownership_read_keeps_a_created_apm_yml(
     text = b"name: project\nversion: 1.0.0\n"
     journal = ManifestJournal(manifest, workspace, None, ["./x"])
     journal.publish(text.decode())  # a bootstrap writes it at once
-    from apm_cli.utils import atomic_io
-
     saved: list[str] = []
 
     def editor_saves() -> None:
@@ -1398,15 +1396,22 @@ def test_a_same_bytes_save_after_the_ownership_read_keeps_a_created_apm_yml(
         os.replace(fresh, manifest)  # an editor's atomic save: the same bytes, a new file
 
     if site == "rollback":  # right after the ownership check reads the write token
-        real_status = atomic_io.published_status
+        real_open, real_fstat, opened = os.open, os.fstat, set()
 
-        def save_after_the_token(path):
-            status = real_status(path)
-            if not saved and os.fspath(path) == str(manifest):
+        def open_noting_the_manifest(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if os.fspath(path) == str(manifest):
+                opened.add(fd)
+            return fd
+
+        def save_after_the_token(fd):
+            status = real_fstat(fd)
+            if not saved and fd in opened:
                 editor_saves()
             return status
 
-        monkeypatch.setattr(atomic_io, "published_status", save_after_the_token)
+        monkeypatch.setattr(os, "open", open_noting_the_manifest)
+        monkeypatch.setattr(os, "fstat", save_after_the_token)
     else:  # replay: at the read its digest check makes
         real_open = os.open
 
