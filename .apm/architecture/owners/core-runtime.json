@@ -25,6 +25,7 @@
       "selectors": [
         "src/apm_cli/core/target_detection.py",
         "src/apm_cli/core/team_targets.py",
+        "src/apm_cli/install/empty_team.py",
         "src/apm_cli/install/phases/targets.py",
         "src/apm_cli/install/team_lock.py"
       ],
@@ -74,10 +75,11 @@
       "id": "console-construction",
       "decision": "Rich Console and Table construction: every console and table comes from one ASCII-rendering factory; the stream and wrap mode of every line (error lines on stderr, no hard wrap when not a terminal)",
       "owner": "utils/console.py (new_console, new_table, _get_console, _rich_echo) + core/json_envelope.py (the --format json envelope and its one stdout document; notices stay on stderr)",
-      "selectors": ["src/apm_cli/utils/console.py", "src/apm_cli/core/json_envelope.py"],
+      "selectors": ["src/apm_cli/utils/console.py", "src/apm_cli/core/json_envelope.py", "src/apm_cli/utils/interactive.py"],
       "guards": [
         "registry-delegation-console-construction",
         "registry-delegation-console-streams",
+        "registry-delegation-interactive-questions",
         "registry-delegation-intentional-stdout",
         "registry-delegation-json-error-source-free"
       ]

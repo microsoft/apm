@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -51,6 +52,16 @@ class PackageDeploymentPlan:
     codex_native: CodexNativePlugin | None = None
     source_plan: DeployableSourcePlan | None = None
     claude_native: ClaudeNativePlugin | None = None
+    # Re-checks hook pins against the bytes as they are when the package is written.
+    hook_recheck: Callable[[DeployableSourcePlan], DeployableSourcePlan] | None = field(
+        default=None, compare=False
+    )
+
+    def recheck_hook_pins(self, source: DeployableSourcePlan | None) -> DeployableSourcePlan:
+        """*source* with every pinned hook file re-checked just before writing (#6802)."""
+        if source is None:
+            raise RuntimeError("Selected targets require an authorized source plan")
+        return source if self.hook_recheck is None else self.hook_recheck(source)
 
     @property
     def projection_targets(self) -> list[TargetProfile]:
@@ -326,6 +337,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     from apm_cli.claude_plugins.admission import plan_native_claude_plugin
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install import empty_team
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
     from apm_cli.utils.env_prompt import stdout_is_interactive
 
@@ -336,6 +348,13 @@ def prepare_package_deployment(  # noqa: PLR0913
     if not selection.targets:
         return PackageDeploymentPlan(selection)
     native_subset = _native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    if empty_team.declared(ctx):
+        native_subset = native_subset or ("*",)  # personal skills deploy loose (req-mf-030 (f))
+    from .trust_question import ask_trust_before_deploying
+
+    allow_executables = ask_trust_before_deploying(
+        ctx, package_name, package_info, allow_executables, read_only=read_only
+    )
     approvals = check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
     hooks, bin_approved, mcp, canvas, lsp = approvals
     from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
@@ -448,26 +467,92 @@ def prepare_package_deployment(  # noqa: PLR0913
         # No pinned hook file was admitted, so the source plan never asks the
         # filter: name the parked files here. A deny is named by the skip line.
         hook_filter.admits_any()
-    if hook_filter is not None and hook_filter.parked:
-        from apm_cli.security.executables import _strip_version
-        from apm_cli.security.trust import REASON_DENIED, parked_hook_message
-
-        from .exec_gate import resolve_package_key
-
-        package = _strip_version(resolve_package_key(package_info, package_name))
-        for item, parked_reason in hook_filter.parked:
-            if not hooks and parked_reason == REASON_DENIED:
-                continue
-            message = parked_hook_message(
-                package, item, parked_reason, user_scope=is_user_scope(scope)
-            )
-            if diagnostics is not None:
-                diagnostics.warn(message)
-            elif logger is not None:
-                logger.warning(message)
-    return PackageDeploymentPlan(
-        selection, approvals, skip_bin, reason, codex_native, source_plan, native_claude_plugin
+    report = partial(
+        _report_parked_hooks,
+        package_info=package_info,
+        package_name=package_name,
+        scope=scope,
+        diagnostics=diagnostics,
+        logger=logger,
+        ctx=ctx,
     )
+    if hook_filter is not None and hook_filter.parked:
+        report(hook_filter, hooks=hooks)
+    recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
+    claude = native_claude_plugin
+    return PackageDeploymentPlan(
+        selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck
+    )
+
+
+def _report_parked_hooks(
+    hook_filter: Any,
+    *,
+    hooks: bool,
+    package_info: Any,
+    package_name: str,
+    scope: Any,
+    diagnostics: Any,
+    logger: Any,
+    ctx: Any = None,
+    at_write: bool = False,
+) -> None:
+    """Name each hook file the pin admission parked (a deny is named by the skip line).
+
+    At the write the package's lock decision is taken again by its owner on the
+    sealed bytes: a fold over every type's verdict, so a deny is never downgraded
+    and the allowed types are only those still allowed (#6802).
+    """
+    trust = getattr(ctx, "exec_trust_ctx", None)
+    if at_write and trust is not None:
+        from .exec_gate import current_exec_decision
+
+        status, allowed = current_exec_decision(lambda: trust, package_info, package_name)
+        if status is not None:
+            ctx.package_exec_status[package_name] = status
+        if allowed:
+            ctx.package_exec_allowed_types[package_name] = allowed
+        else:
+            ctx.package_exec_allowed_types.pop(package_name, None)
+    from apm_cli.security.executables import _strip_version
+    from apm_cli.security.trust import REASON_DENIED, parked_hook_message
+
+    from .exec_gate import resolve_package_key
+
+    package = _strip_version(resolve_package_key(package_info, package_name))
+    for item, parked_reason in hook_filter.parked:
+        if not hooks and parked_reason == REASON_DENIED:
+            continue
+        message = parked_hook_message(package, item, parked_reason, user_scope=is_user_scope(scope))
+        if diagnostics is not None:
+            diagnostics.warn(message)
+        elif logger is not None:
+            logger.warning(message)
+
+
+def _recheck_hook_pins(
+    hook_filter: Any, report: Callable[..., None], source: DeployableSourcePlan
+) -> DeployableSourcePlan:
+    """Drop and name every planned hook file whose bytes no longer match its pin (#6802).
+
+    Plans are built before any package is written, and a later package's trust
+    question holds the run open, so the earlier verdict on read bytes is not
+    enough: each hook file is judged again as it is when its package is written.
+    """
+    selection = source.hook_source_selection
+    if selection is None:
+        return source
+    now = hook_filter.fresh()
+    planned = [
+        path for target in selection.descriptor_files for path in selection.descriptors_for(target)
+    ]
+    if all(now(path) for path in planned):
+        return source
+    # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
+    # script a hook also runs) stays planned when the hook is dropped.
+    rebuilt = source.with_hook_admission(now)
+    report(now, hooks=True, at_write=True)
+    return rebuilt
 
 
 def carry_kept_loose_into_replay(

@@ -751,3 +751,58 @@ def test_a_result_without_an_explicit_flag_announces_a_discovered_policy() -> No
 
     assert route_discovery_outcome(fetch, logger=logger, fetch_failure_default="warn") is policy
     assert logger.policy_resolved.call_args.kwargs["explicit"] is False
+
+
+# -- schema notices for a loaded policy (#6626, #6638) -------------------------------
+
+_NEWER = "policy uses schema 0.3, newer than this APM supports (0.1); enforcement may be partial."
+_UNKNOWN_KEY = "Unknown policy key: 'mcp.bogus' (ignored)"
+
+
+def _notice_logger() -> Mock:
+    return Mock(
+        spec=["policy_resolved", "policy_discovery_miss", "warning", "policy_schema_notice"]
+    )
+
+
+def test_a_loaded_policy_announces_its_schema_notices() -> None:
+    """A policy that pins a newer schema minor, or names a key this APM does not read,
+    says so: enforcement may be partial (#6626, #6638)."""
+    logger = _notice_logger()
+    result = _result("found", policy=ApmPolicy(), warnings=[_NEWER, _UNKNOWN_KEY])
+
+    route_discovery_outcome(result, logger=logger, fetch_failure_default="warn")
+
+    announced = [call.args for call in logger.policy_schema_notice.call_args_list]
+    assert announced == [(_NEWER,), (_UNKNOWN_KEY,)]
+
+
+def test_a_result_without_a_policy_announces_no_schema_notice() -> None:
+    logger = _notice_logger()
+
+    route_discovery_outcome(
+        _result("absent", warnings=[_NEWER, _UNKNOWN_KEY]),
+        logger=logger,
+        fetch_failure_default="warn",
+    )
+
+    logger.policy_schema_notice.assert_not_called()
+    assert logger.policy_discovery_miss.call_args.kwargs["outcome"] == "absent"
+
+
+def test_a_duck_typed_result_without_a_policy_field_routes_without_a_notice() -> None:
+    from types import SimpleNamespace
+
+    logger = _notice_logger()
+    result = SimpleNamespace(
+        outcome="absent",
+        source=SRC,
+        error=None,
+        fetch_error=None,
+        discovery_hint=None,
+        warnings=[_NEWER],
+    )
+
+    assert route_discovery_outcome(result, logger=logger, fetch_failure_default="warn") is None
+    logger.policy_schema_notice.assert_not_called()
+    assert logger.policy_discovery_miss.call_args.kwargs["outcome"] == "absent"

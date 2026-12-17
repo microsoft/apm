@@ -52,6 +52,7 @@ OUTPUT_HOOKS: list[OutputHook] = []
 
 class DriverWorld(Protocol):
     project: Path
+    apm_home: Path
     env: dict[str, str]
 
 
@@ -60,6 +61,10 @@ def command_cwd(world: DriverWorld, scope: str) -> Path:
 
     ``apm approve --user`` reads the cwd's apm.yml first (commands/approve.py).
     """
+    if scope == "apm-home":
+        # A command run from APM_HOME itself (no flag): apm audit reads the user
+        # manifest there, kept apart from HOME (#6635).
+        return world.apm_home
     user_cwd = getattr(world, "user_cwd", None)
     return user_cwd if scope == "user" and user_cwd is not None else world.project
 
@@ -98,7 +103,7 @@ def command_args(argv: str | Sequence[str], *, scope: str = "project") -> tuple[
         if flag not in args and "-g" not in args:
             nested = args[0] in _SCOPE_ON_SUBCOMMAND and len(args) > 1
             args.insert(2 if nested and not args[1].startswith("-") else 1, flag)
-    elif scope != "project":
+    elif scope not in ("project", "apm-home"):
         raise ValueError(f"unknown scope {scope!r}")
     return tuple(args)
 

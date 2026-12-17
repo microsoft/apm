@@ -132,8 +132,9 @@ A failing script never aborts the APM command.
   approved hook or server may do.
 - Pins cover what APM copies. Code a hook downloads at run time (`npx`, `curl`) is not
   covered.
-- Org policy governs project installs. User-scope installs (`apm install -g`) are not
-  governed, including `deny_all`.
+- Org policy governs project installs. When the `policy-source` key is unset, user-scope
+  installs (`apm install -g`) are not governed, including `deny_all`. See
+  [Govern user-scope installs](../apm-policy/#govern-user-scope-installs).
 
 ## Related
 

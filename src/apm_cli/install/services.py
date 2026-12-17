@@ -307,8 +307,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # Compatibility-only Codex data is opaque to every loose target adapter.
     projection_targets = deployment_plan.projection_targets
     source_plan = deployment_plan.source_plan
-    if source_plan is None:
-        raise RuntimeError("Selected targets require an authorized source plan")
+    source_plan = deployment_plan.recheck_hook_pins(source_plan)
     if not _pre_deploy_security_scan(
         source_plan,
         diagnostics,

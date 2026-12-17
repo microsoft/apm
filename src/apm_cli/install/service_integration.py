@@ -131,6 +131,11 @@ def run_service_integrations(  # noqa: PLR0913
         ),
     )
     prepared_lsp.require_capable_target()
+    from apm_cli.install.overlay_services import judge_unjudged_service_targets
+
+    judge_unjudged_service_targets(
+        ctx, target_decision, writes=bool(prepared_lsp.dependencies or mcp_deps)
+    )
     if judge_unmanaged_files:
         from apm_cli.install.config_writes import refuse_unmanaged_service_writes
 

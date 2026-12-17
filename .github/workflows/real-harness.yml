@@ -381,8 +381,11 @@ jobs:
       - name: Merge and scan the records
         id: merge
         run: |
-          shopt -s nullglob
-          jobs=("$RUNNER_TEMP"/records/*/)
+          # One upload lands in the download root itself, several in a directory each.
+          # A failing lister fails the step (bash -e); it never reads as "no records".
+          sources="$(python3 scripts/real_harness/evidence_record.py sources "$RUNNER_TEMP/records")"
+          jobs=()
+          if [ -n "$sources" ]; then mapfile -t jobs <<< "$sources"; fi
           if [ "${#jobs[@]}" -eq 0 ]; then
             echo "::warning::no evidence records to attest"
             echo "subjects=0" >> "$GITHUB_OUTPUT"

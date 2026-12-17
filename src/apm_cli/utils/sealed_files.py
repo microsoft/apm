@@ -27,6 +27,8 @@ from apm_cli.utils.stat_token import trusted as stamp_trusted
 _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
+# Paths a seal recorded as absent (#6802): a file appearing there later stays absent.
+_ABSENT: set[str] = set()
 # Stamp trust lives on the invocation scope (core.invocation_memo), never here:
 # outside a scope, or while scopes overlap, nothing is trusted and every read
 # hashes. Its tables, see _trust(): member -> the (st_dev, st_ino, st_size,
@@ -103,6 +105,7 @@ def reset() -> None:
     with _LOCK:
         _FILES.clear()
         _MEMBERS.clear()
+        _ABSENT.clear()
         _ROOTS.clear()
         _SEALS.clear()
         _ROOT_MEMBERS.clear()
@@ -177,6 +180,46 @@ def seal_image(
             _ROOT_MEMBERS.setdefault(base, {}).update(bound)
             _index_directories(base, bound)
     return token
+
+
+def bind_files(files: dict[str, bytes]) -> None:
+    """Serve these exact bytes for these paths for the rest of the command (#6802).
+
+    No image root is sealed, so every other path reads as before. An approved
+    hook bundle is bound when its package is written: the pin is checked on
+    these bytes and the parse and the copy consume them.
+    """
+    import hashlib
+
+    if _trust() is None:
+        return  # outside a command's invocation scope nothing is bound (no leak)
+    with _LOCK:
+        for path, data in files.items():
+            key = _key(path)
+            if key in _MEMBERS or _sealed_root(os.path.dirname(key)) is not None:
+                continue  # an image seal already verifies it: never rebind its digest
+            _FILES[key] = data
+            _MEMBERS[key] = hashlib.sha256(data).hexdigest()
+
+
+def bind_absent(paths) -> None:
+    """Record *paths* as absent for the rest of the command (#6802).
+
+    A lookup the seal judged (which ``package.json`` governs a hook) keeps its
+    answer: a file created at one of these paths afterwards is not consulted. A
+    path a seal already verified is never recorded absent: its seal refuses it
+    once it is missing, so the lookup cannot skip it.
+    """
+    if _trust() is None:
+        return  # outside a command's invocation scope nothing is bound (no leak)
+    with _LOCK:
+        _ABSENT.update(key for key in map(_key, paths) if key not in _MEMBERS)
+
+
+def sealed_absent(path: str | Path) -> bool:
+    """Whether a seal recorded *path* as absent."""
+    with _LOCK:
+        return _key(path) in _ABSENT
 
 
 def _index_directories(base: str, keys) -> None:

@@ -22,7 +22,6 @@ the blast radius of a deeper DI rewrite.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -32,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core import remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install import local_edits, verdict_record
+from apm_cli.install.ci_frozen import ci_freezes_lockfile, ci_selects_frozen
 from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
     _changed_selections,
@@ -85,12 +85,6 @@ class FrozenDisposition:
         return self.replay
 
 
-def ci_selects_frozen(environ: Mapping[str, str] | None = None) -> bool:
-    """req-lk-018: ``CI`` is truthy when present and not ``""``, ``"0"`` or ``"false"``."""
-    value = (os.environ if environ is None else environ).get("CI")
-    return value is not None and value.lower() not in {"", "0", "false"}
-
-
 def resolve_frozen(
     frozen: bool | None,
     resolve_intent: Any,
@@ -116,7 +110,7 @@ def resolve_frozen(
         lockfile_dir = Path(root)
     else:
         lockfile_dir = get_lockfile_dir(InstallScope.USER if global_ else InstallScope.PROJECT)
-    if not (lockfile_dir / "apm.lock.yaml").is_file():
+    if not ci_freezes_lockfile(lockfile_dir, environ):
         return False
     from apm_cli.utils.console import _rich_info
 
@@ -333,7 +327,9 @@ class InstallService:
         event = self._build_event("pre-install", request)
 
         with marketplace_scope, runner.hold_pre_install(request):
-            reject_manifest_before_write(request.apm_package, request.logger)  # before scripts
+            reject_manifest_before_write(  # before scripts
+                request.apm_package, request.logger, scope=request.scope
+            )
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)

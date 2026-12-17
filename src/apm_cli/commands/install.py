@@ -1195,6 +1195,9 @@ def install(  # noqa: PLR0913
     # One CLI selection whatever its spelling (--runtime is the single-value --target):
     # every preflight and the team/personal split judge it; only --target bootstraps apm.yml.
     selection = target or runtime
+    # A lone --runtime IS the selection: the services and LSP read it through the
+    # target decision (team-projected), never again as a raw runtime filter (FX8G9).
+    runtime_filter = runtime if target else None
     frozen = resolve_frozen(frozen, update or refresh or packages or mcp_name, global_, root)
     ctx.with_resource(InstallService.frozen_writes(frozen))
     ctx.with_resource(
@@ -1592,7 +1595,7 @@ def install(  # noqa: PLR0913
                 dry_run=dry_run,
                 update=update,
                 dev=dev,
-                runtime=runtime,
+                runtime=runtime_filter,
                 exclude=exclude,
                 target=selection,
                 parallel_downloads=parallel_downloads,
@@ -1878,8 +1881,9 @@ def _install_apm_packages(ctx, outcome):
 
             preview_declared_policy(ctx, prospective_plan, logger, apm_package)
 
-        from apm_cli.install.presentation.dry_run import render_and_exit
+        from apm_cli.install.presentation.dry_run import preview_personal_mcp, render_and_exit
 
+        preview_personal_mcp(ctx, apm_package, logger, should_install_mcp)
         render_and_exit(
             logger=logger,
             plan=prospective_plan,
@@ -1895,11 +1899,12 @@ def _install_apm_packages(ctx, outcome):
     _check_insecure_dependencies(
         project_manifest_dependencies(apm_package), ctx.allow_insecure, logger
     )
+    from apm_cli.core.scope import is_user_scope, manifest_root
     from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
 
-    enforce_explicit_policy_without_deps(
-        ctx.project_root, apm_package, logger, no_policy=ctx.no_policy
-    )
+    # -g checks the source at the scope manifest root ($APM_HOME), never the deploy root.
+    policy_root = manifest_root(ctx.project_root, user_scope=is_user_scope(ctx.scope))
+    enforce_explicit_policy_without_deps(policy_root, apm_package, logger, no_policy=ctx.no_policy)
     apm_count = 0
 
     reject_manifest_before_write(  # before hooks, scripts or the lock

@@ -29,15 +29,17 @@ _STATUS = re.compile(r"^\s*\[[!ix+*>]\]")
 _SECONDS = re.compile(r"\b\d+(\.\d+)?s\b")
 
 
-def _team(world: TeamWorld, dependency: str = "    - path: ./packages/review\n") -> Dev:
-    """Ana (Claude Code) pushes the team project: ``targets: [claude]`` and one skill."""
+def _team(
+    world: TeamWorld, dependency: str = "    - path: ./packages/review\n", team: str = "claude"
+) -> Dev:
+    """Ana (Claude Code) pushes the team project: ``targets: [<team>]`` and one skill."""
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
     ana.write("CLAUDE.md", "# Team\n")
     ana.write("packages/review/SKILL.md", _SKILL)
     ana.write(
         "apm.yml",
-        f"name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n{dependency}",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\ndependencies:\n  apm:\n{dependency}",
     )
     setup = ana.apm("install")
     assert setup.returncode == 0, setup.stdout + setup.stderr
@@ -142,12 +144,14 @@ _CLAUDE_ONLY = (
 )
 
 
-def _outcome(base: Path, argv: tuple[str, ...], *, policy: bool) -> tuple:
+def _outcome(
+    base: Path, argv: tuple[str, ...], *, policy: bool, team: tuple[str, str] | None = None
+) -> tuple:
     """The run's result, then (status lines, paths and timings normalised; written paths;
-    whether the lock changed)."""
+    whether the lock changed). *team* is ``(dependencies, targets)`` for ``_team``."""
     base.mkdir()
     world = TeamWorld(base)
-    _team(world)
+    _team(world, *(team or ()))
     bob = world.dev("bob")
     if policy:
         source = base / "claude-only.yml"
@@ -199,3 +203,36 @@ def test_every_spelling_of_the_selection_gets_the_target_flag_outcome(
         assert result.returncode == 2, (spelled, outcome)
         said = (result.stdout + result.stderr, reference.stdout + reference.stderr)
         assert all("Unknown target 'bogus'" in text for text in said), (spelled, said)
+
+
+_SERVICES = (
+    "    - path: ./packages/review\n"
+    "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+    "      command: /bin/true\n"
+    "  lsp:\n    - name: root-lsp\n      command: apm-lifecycle-inert-server\n"
+    "      args: [--stdio]\n      extensionToLanguage: {.fixture: fixture}\n"
+)
+
+
+def test_a_runtime_flag_gets_the_target_flag_services_and_lsp(tmp_path: Path) -> None:
+    """#6608 FX8G9: ``install --runtime claude`` in a ``targets: [copilot]`` checkout with an
+    MCP and an LSP dependency ends as ``--target claude``: the services and LSP read the
+    one normalized selection (the team's copilot), never the raw ``--runtime`` value."""
+    reference, expected = _outcome(
+        tmp_path / "target",
+        ("install", "--target", "claude"),
+        policy=False,
+        team=(_SERVICES, "copilot"),
+    )
+    assert reference.returncode == 0, (reference.stdout, reference.stderr)
+
+    result, outcome = _outcome(
+        tmp_path / "runtime",
+        ("install", "--runtime", "claude"),
+        policy=False,
+        team=(_SERVICES, "copilot"),
+    )
+
+    said = (result.stdout[-4000:], result.stderr[-4000:])
+    assert result.returncode == reference.returncode, (outcome, expected, said)
+    assert outcome == expected, (outcome, expected, said)

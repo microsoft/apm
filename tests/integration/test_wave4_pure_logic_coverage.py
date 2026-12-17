@@ -474,7 +474,8 @@ class TestLockfileSatisfiesManifest:
         assert "missing" in reasons[0]
 
     @pytest.mark.parametrize(
-        "baseline", ["missing-entry", "missing-hash", "empty-hash", "wrong-source", "valid"]
+        "baseline",
+        ["missing-entry", "missing-hash", "empty-hash", "wrong-source", "valid", "init-pin"],
     )
     def test_local_deps_require_locked_evidence(self, baseline: str) -> None:
         """Require local locked evidence without mutating the compared inputs."""
@@ -497,6 +498,10 @@ class TestLockfileSatisfiesManifest:
                     source="git" if baseline == "wrong-source" else "local",
                     local_path="./local",
                     content_hash=content_hash,
+                    # Rule (e) #6550: an installed row carries its type and files (since
+                    # v0.8.12); a framed hash-only row is an init pin.
+                    package_type=None if baseline == "init-pin" else "apm_package",
+                    deployed_files=[] if baseline == "init-pin" else [".claude/skills/local"],
                 )
             )
             assert list(lockfile.dependencies) == [dep.get_unique_key()]
@@ -510,11 +515,10 @@ class TestLockfileSatisfiesManifest:
             assert reasons == []
         else:
             assert satisfied is False
-            expected = (
-                "  - ./local is declared in apm.yml but missing from apm.lock.yaml"
-                if baseline == "missing-entry"
-                else "  - local dependency './local' has no locked content hash"
-            )
+            expected = {
+                "missing-entry": "  - ./local is declared in apm.yml but missing from apm.lock.yaml",
+                "init-pin": "  - local dependency './local' is a pin init --discover --apply wrote, not installed",
+            }.get(baseline, "  - local dependency './local' has no locked content hash")
             assert reasons == [expected]
 
 

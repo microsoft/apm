@@ -30,7 +30,9 @@ from scripts.architecture_linter.checks.install_policy_deployment_and_ref import
 )
 from scripts.architecture_linter.checks.install_policy_explicit_source import (
     RULE_EXPLICIT_POLICY_SOURCE,
+    RULE_USER_POLICY_SOURCE_SCOPE,
     check_explicit_policy_source_owner,
+    check_user_policy_source_scope,
 )
 from scripts.architecture_linter.checks.install_policy_gitlab_and_bundle import (
     RULE_GITLAB_ADAPTER,
@@ -213,6 +215,16 @@ EXTRA_RULES: tuple[Rule, ...] = (
             "policy/explicit_source.py."
         ),
         check=check_explicit_policy_source_owner,
+    ),
+    Rule(
+        id=RULE_USER_POLICY_SOURCE_SCOPE,
+        group=GROUP,
+        guard_ids=(RULE_USER_POLICY_SOURCE_SCOPE,),
+        description=(
+            "User-scope commands read the policy-source key, and discovery picks a "
+            "scope's source, only through policy/selected_source.py."
+        ),
+        check=check_user_policy_source_scope,
     ),
     _semantic_rule(
         RULE_LOCAL_BUNDLE_PREFLIGHT,

@@ -2,22 +2,23 @@
 $ apm audit --ci
 [exit 1]
 --- stdout
-                                                                                                  [>] APM Policy Compliance
-+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| Status   | Check                    | Message                                                                                                                                                                             |
-|----------+--------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [+]      | lockfile-exists          | Lockfile present                                                                                                                                                                    |
-| [+]      | ref-consistency          | All dependency refs match lockfile                                                                                                                                                  |
-| [+]      | deployment-ledger-owners | All deployment ledger owners are valid                                                                                                                                              |
-| [+]      | deployed-files-present   | All deployed files present on disk                                                                                                                                                  |
-| [+]      | no-orphaned-packages     | No orphaned packages in lockfile                                                                                                                                                    |
-| [+]      | lockfile-targets-current | Lockfile records only declared targets                                                                                                                                              |
-| [+]      | skill-subset-consistency | Skill subset selections match lockfile                                                                                                                                              |
-| [+]      | config-consistency       | No MCP configs to check                                                                                                                                                             |
-| [+]      | native-mcp-ownership     | No unrecorded native MCP entries differ from their declarations                                                                                                                     |
-| [x]      | content-integrity        | 1 file(s) with hash drift -- move the edited files aside, then run 'apm install' to restore the locked content, or 'apm export-patch' to export the local edits as upstream patches |
-| [x]      | drift                    | drift detected: 1 file(s): .agents/skills/style-checker/SKILL.md                                                                                                                    |
-+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+                                                                                                   [>] APM Policy Compliance
++-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| Status   | Check                      | Message                                                                                                                                                                             |
+|----------+----------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [+]      | lockfile-exists            | Lockfile present                                                                                                                                                                    |
+| [+]      | ref-consistency            | All dependency refs match lockfile                                                                                                                                                  |
+| [+]      | deployment-ledger-owners   | All deployment ledger owners are valid                                                                                                                                              |
+| [+]      | lockfile-mirror-consistent | Lockfile hash mirror agrees with deployments                                                                                                                                        |
+| [+]      | deployed-files-present     | All deployed files present on disk                                                                                                                                                  |
+| [+]      | no-orphaned-packages       | No orphaned packages in lockfile                                                                                                                                                    |
+| [+]      | lockfile-targets-current   | Lockfile records only declared targets                                                                                                                                              |
+| [+]      | skill-subset-consistency   | Skill subset selections match lockfile                                                                                                                                              |
+| [+]      | config-consistency         | No MCP configs to check                                                                                                                                                             |
+| [+]      | native-mcp-ownership       | No unrecorded native MCP entries differ from their declarations                                                                                                                     |
+| [x]      | content-integrity          | 1 file(s) with hash drift -- move the edited files aside, then run 'apm install' to restore the locked content, or 'apm export-patch' to export the local edits as upstream patches |
+| [x]      | drift                      | drift detected: 1 file(s): .agents/skills/style-checker/SKILL.md                                                                                                                    |
++-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 
 
@@ -38,7 +39,7 @@ $ apm audit --ci
     - hash-drift: .agents/skills/style-checker/SKILL.md (dep=microsoft/apm-sample-package, expected=<SHA12>..., actual=<SHA12>...)
   drift details:
     - modified: .agents/skills/style-checker/SKILL.md
-[x] 2 of 11 check(s) failed
+[x] 2 of 12 check(s) failed
 $ apm install --frozen
 [exit 1]
 --- stdout

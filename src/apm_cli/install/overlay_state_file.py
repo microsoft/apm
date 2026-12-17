@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -27,36 +28,68 @@ class OverlayStateUnreadable(Exception):
         self.remedy = remedy
 
 
-def _aside_name(path: Path) -> str:
-    """A name beside *path* that nothing holds yet: ``<path>.bak-<local time>``, then
-    ``-2``, ``-3`` and so on, so the move never replaces an earlier copy."""
-    from datetime import datetime
-
-    stem = f"{os.fspath(path)}.bak-{datetime.now().strftime('%Y%m%d%H%M%S')}"
-    name, count = stem, 1
-    while _taken(name):
-        count += 1
-        name = f"{stem}-{count}"
-    return name
+_ASIDE_ATTEMPTS = 100
 
 
-def _taken(name: str) -> bool:
+def _aside_name(path: Path) -> str | None:
+    """The first name beside *path* that nothing holds yet: ``<path>.bak``, then
+    ``.bak-2``, ``.bak-3`` and so on, so the move never replaces an earlier copy.
+    Never the clock: the same world prints the same remedy (#6628). Bounded: after
+    100 taken names, or a name that cannot be examined (a file where a folder
+    should be, an unsearchable folder), there is no safe name: ``None``."""
+    stem = f"{os.fspath(path)}.bak"
+    for count in range(1, _ASIDE_ATTEMPTS + 1):
+        name = stem if count == 1 else f"{stem}-{count}"
+        try:
+            os.lstat(name)
+        except FileNotFoundError:
+            return name
+        except OSError:
+            return None
+    return None
+
+
+def _obstruction(path: Path) -> Path:
+    """What to move aside: *path*, or the nearest existing parent that is not a folder
+    (a file where ``.git/apm`` should be), since a child of a file cannot be moved."""
+    for parent in path.parents:
+        try:
+            if not stat.S_ISDIR(os.lstat(parent).st_mode):
+                return parent
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return path
+        return path
+    return path
+
+
+def _examinable(path: Path) -> bool:
+    """Whether the folder holding *path* can be searched (a name beside it probed)."""
     try:
-        os.lstat(name)
+        os.lstat(f"{os.fspath(path)}.bak")
     except FileNotFoundError:
-        return False
+        return True
     except OSError:
-        return True  # cannot be examined: never offered as the target
+        return False
     return True
 
 
 def unreadable_remedy(error: OverlayStateUnreadable) -> str:
     """The fix for *error*: its own (a moved worktree's git repair), else move the
-    record aside, so the next run starts a new one."""
+    record aside, so the next run starts a new one; an unsearchable folder is
+    repaired first (#6865 overlay_state_file:59)."""
     if error.remedy:
         return error.remedy
-    shown = shlex.quote(os.fspath(error.path))
-    return f"move it aside with `mv {shown} {shlex.quote(_aside_name(error.path))}`, then rerun"
+    target = _obstruction(error.path)
+    shown = shlex.quote(os.fspath(target))
+    aside = _aside_name(target)
+    if aside is None and not _examinable(target):  # #6865 overlay_state_file:59
+        folder = shlex.quote(os.fspath(target.parent))
+        return f"APM cannot examine {folder}: restore your access with `chmod u+rwx {folder}`, then rerun"
+    if aside is None:  # nothing beside it can be checked: no command is offered
+        return f"move {shown} out of the way (APM found no free name beside it), then rerun"
+    return f"move it aside with `mv {shown} {shlex.quote(aside)}`, then rerun"
 
 
 def unreadable_line(error: OverlayStateUnreadable) -> str:
@@ -74,22 +107,26 @@ def _warning(line: str) -> None:
 
 
 def name_unreadable(
-    error: OverlayStateUnreadable, warn: Callable[[str], None] | None = _warning
+    error: OverlayStateUnreadable,
+    warn: Callable[[str], None] | None = _warning,
+    *,
+    shown: bool = True,
 ) -> None:
     """Name *error* once per command through *warn* (``None``: the caller shows it).
 
     Once named, a read of the same file in this command sees no state; a write still
-    refuses, so the file keeps its bytes.
+    refuses, so the file keeps its bytes. A silent preview (*shown* False) only holds
+    the reads: the first caller that does show it still prints the line once.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_NAMED)
     key = os.fspath(error.path)
     if memo is not None:
-        if key in memo:
+        if memo.get(key) is True:
             return
-        memo[key] = True
-    if warn is not None:
+        memo[key] = shown or memo.get(key, False)
+    if warn is not None and shown:
         warn(unreadable_line(error))
 
 

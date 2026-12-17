@@ -17,6 +17,7 @@ from apm_cli.core.scope import manifest_file
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.locking import serialized_lifecycle, serialized_lifecycle_unless
+from apm_cli.utils import interactive
 
 # Import existing APM components
 from ...constants import APM_MODULES_DIR, APM_YML_FILENAME, SKILL_MD_FILENAME
@@ -1177,11 +1178,13 @@ def clean(dry_run: bool, yes: bool):
     # Confirmation prompt (skip if --yes provided)
     if not yes:
         try:
-            from rich.prompt import Confirm
+            from rich.prompt import (
+                Confirm,  # noqa: F401  # availability probe for the click fallback
+            )
 
-            confirm = Confirm.ask("Continue?")
+            confirm = interactive.rich_confirm("Continue?")
         except ImportError:
-            confirm = click.confirm("Continue?")
+            confirm = interactive.confirm("Continue?")
 
         if not confirm:
             logger.progress("Operation cancelled")

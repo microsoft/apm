@@ -519,3 +519,22 @@ def test_a_passing_downgrade_audit_that_deletes_a_skill_is_a_u4_finding() -> Non
         "U4b producer 'audit --ci' exit 0 but rewrote project/apm.lock.yaml"
     ]
     assert oracles.u4b_audit_certification(_step(0, after=dict(before)), before=before) == []
+
+
+def test_a_frozen_install_the_producer_refused_is_held_to_the_producer_state() -> None:
+    """#6647: past a producer refusal (#6332) the candidate's frozen install writes nothing."""
+    skill = "project/.claude/skills/s/SKILL.md"
+    state = {"project/apm.yml": b"name: p\n", skill: b"Use s.\n", "project/apm.lock.yaml": LOCK}
+    frozen = ("install", "--frozen")
+    refused = _run("0.40.3", {frozen: _step(1, oracles.RECREATED_ROOT_REFUSAL)})
+    clean = _run("candidate", {frozen: _step(0, after=dict(state))})
+    assert oracles.unreferenced_candidate(refused, clean, state) == []
+
+    corrupt = {**state, skill: b"clobbered\n"}
+    relocked = {**state, "project/apm.lock.yaml": LOCK.replace(b"c1", b"c2")}
+    for after, finding in (
+        (corrupt, f"U1 'install --frozen' bytes changed: {skill}"),
+        (relocked, "U1 'install --frozen' lock changed: project/apm.lock.yaml: dependencies"),
+    ):
+        candidate = _run("candidate", {frozen: _step(0, after=after)})
+        assert oracles.unreferenced_candidate(refused, candidate, state) == [finding]

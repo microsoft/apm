@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.remediation import (
+    DEPENDENCIES_NOT_INSTALLED,
     LOCKFILE_MISSING,
     REPLACEMENT_SOURCES_UNRECORDED,
     USER_PACKAGE_COPIES_STALE,
@@ -141,7 +142,11 @@ def prepare_ci_audit_replay(
     manifest_deps = project_manifest_dependencies(manifest)
     satisfied, reasons = lockfile_satisfies_manifest(lockfile, manifest_deps)
     if not satisfied:
-        raise CiAuditReplayError("apm.lock.yaml is out of sync with apm.yml. " + " ".join(reasons))
+        raise CiAuditReplayError(
+            "apm.lock.yaml is out of sync with apm.yml. "
+            + " ".join(reasons)
+            + f" {DEPENDENCIES_NOT_INSTALLED.sentence()}"  # e.g. an init --apply pin (#6550)
+        )
 
     scratch_root = _make_scratch_root(project_root)
     modules_root = scratch_root / "apm_modules"

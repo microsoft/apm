@@ -71,6 +71,7 @@ from apm_cli.core.remediation import (
     USER_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils import interactive
 
 from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger
@@ -1293,6 +1294,7 @@ def _refuse_manifest_then_reconcile_hooks(
             cli_target=None if dry_run else target,
             create_config=not dry_run,
             preview=dry_run,
+            scope=scope,
         )
         reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
     except (BundleHookRetirementIncomplete, DirectDependencyError) as e:
@@ -1486,7 +1488,7 @@ def _run_dep_update_locked(
 
         _refuse_unconfirmed()
 
-        proceed = click.confirm("Apply these changes?", default=False, show_default=True)
+        proceed = interactive.confirm("Apply these changes?", default=False, show_default=True)
         plan_state.proceeded = proceed
         if not proceed:
             _decline_plan()

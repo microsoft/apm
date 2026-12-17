@@ -170,3 +170,49 @@ def judged_service_writes(dependencies, decision, logger, kind: str):
                 f"target ({', '.join(landing)}); declare it in apm.yml so the policy judges it"
             )
     return kept
+
+
+def judge_unjudged_service_targets(ctx, decision, *, writes: bool) -> None:
+    """Judge where the services land when no target check published a judgment (#6865).
+
+    A services-only install runs no pipeline, and a personal ``--target`` lands the
+    team's services elsewhere (copilot), so ``compilation.target`` is judged here
+    through the same check, on the landing targets: a block refuses before any write.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_JUDGED)
+    landing = tuple((decision.canonical_targets or ()) if decision is not None else ())
+    judged = memo.get("judged", frozenset()) if memo is not None else frozenset()
+    if not writes or set(landing) <= judged or (memo is not None and "pairs" in memo):
+        return
+    from apm_cli.core.scope import get_deploy_root, is_user_scope, manifest_root
+    from apm_cli.policy.install_preflight import emit_check_violations, enforced_entry_policy
+    from apm_cli.policy.policy_checks import _check_compilation_target
+
+    user_scope = is_user_scope(ctx.scope)
+    root = manifest_root(get_deploy_root(ctx.scope), user_scope=user_scope)
+    policy = enforced_entry_policy(root, no_policy=ctx.no_policy)
+    if policy is None:
+        return
+    check = _check_compilation_target(
+        decision.canonical_targets, policy.compilation, source="service targets"
+    )
+    if check.passed:
+        return
+    severity = "block" if policy.enforcement == "block" else "warn"
+    emit_check_violations(ctx.logger, check, severity=severity, source=None)
+    if severity == "block":
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+        ctx.logger.render_summary()
+        raise InstallFailureAlreadyRendered("Install blocked by org policy (compilation target)")
+
+
+def note_judged_targets(targets) -> None:
+    """Record the targets the pipeline's target check judged this command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_JUDGED)
+    if memo is not None:
+        memo["judged"] = frozenset(memo.get("judged", ())) | frozenset(targets or ())

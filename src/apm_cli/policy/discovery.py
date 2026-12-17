@@ -368,11 +368,17 @@ def _discover_base(
     """
     selected = None if policy_override else _selected_project_source(project_root)
     if selected is not None:
-        # APM_POLICY_SOURCE replaces Git-remote discovery (#5547): the pin
-        # covers its leaf, and an unusable source blocks with no fallback.
-        result = _discover_selected_source(
-            project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
-        )
+        from apm_cli.core.scope import policy_discovery_uses_git_remote
+
+        from .selected_source import selection_origin
+
+        # APM_POLICY_SOURCE (or, at user scope, the policy-source key) replaces
+        # Git-remote discovery (#5547, #3703): the pin covers its leaf, and an
+        # unusable source blocks with no fallback.
+        with selection_origin(user_scope=not policy_discovery_uses_git_remote(project_root)):
+            result = _discover_selected_source(
+                project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
+            )
         return result, result.policy is None
     from .outcome_routing import POLICY_DISCOVERY_ERRORS, discovery_failure_result
 
@@ -395,15 +401,12 @@ _SELECTED_CHAIN: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 
 def _selected_project_source(project_root: Path) -> str | None:
-    """``APM_POLICY_SOURCE`` for a project command; user scope keeps its own rules."""
+    """The selected source for *project_root*'s scope: the variable or the user key (#3703)."""
     from apm_cli.core.scope import policy_discovery_uses_git_remote
 
-    from .selected_source import selected_policy_source
+    from .selected_source import scope_selected_source
 
-    selected = selected_policy_source()
-    if selected is None or not policy_discovery_uses_git_remote(project_root):
-        return None
-    return selected
+    return scope_selected_source(user_scope=not policy_discovery_uses_git_remote(project_root))
 
 
 def _discover_selected_source(

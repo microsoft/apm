@@ -1748,12 +1748,15 @@ class APMDependencyResolver:
             PackageType.SKILL_BUNDLE,
             PackageType.HOOK_PACKAGE,
         ):
-            validation = validate_apm_package(
+            from apm_cli.deps.resolved_package_validation import validate_resolved_package
+
+            validation = validate_resolved_package(
                 install_path,
+                dep_ref,
                 source_path=dep_source_path,
                 read_only=self._read_only,
                 create_config=self._create_config,
-                detected=detected,  # nothing is written to install_path in between (#5838)
+                detected=detected,
             )
             if not validation.is_valid:
                 self._raise_downloaded_package_error(

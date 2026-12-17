@@ -835,7 +835,7 @@ def _resolve_dependencies(
         deps_to_install,
         downloader,
         update_refs=update_refs,
-        failed_keys=callback_failures | {d.get_unique_key() for d in ctx.prefetch_policy_denials},
+        failed_keys=callback_failures | refuse_before_fetch.refused_keys(deps_to_install),
         update_keys=update_keys,
         existing_lockfile=existing_lockfile,
         semver_resolutions=ctx.git_semver_resolutions,

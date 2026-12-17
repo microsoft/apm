@@ -18,6 +18,7 @@ from apm_cli.deps.lockfile_write_authority import (
     LockfileWriter,
     after_lockfile_commit,
     before_lockfile_commit,
+    before_lockfile_write,
     flush_lockfile_writes,
     has_staged_lockfile,
     lockfile_exists,
@@ -154,6 +155,25 @@ def test_a_removal_opens_the_scope_and_runs_after_commit_actions(lock: Path) -> 
         after_lockfile_commit(lambda: ran.append(lock.exists()))
         assert ran == []
     assert ran == [False]
+
+
+def test_a_removal_after_a_flushed_commit_reports_the_lockfile_gone(
+    lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removal is what the command left: after an earlier flushed commit the
+    previous-state owner hears that the lockfile is gone, not the flushed bytes."""
+    noted: list[bytes | None] = []
+    monkeypatch.setattr(
+        "apm_cli.deps.previous_user_state.note_published",
+        lambda path, data: noted.append(data),
+    )
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+        flush_lockfile_writes()
+        remove_lockfile(lock)
+
+    assert noted == [DOC_A.encode(), None]
+    assert not lock.exists()
 
 
 def test_a_restore_discards_what_was_staged(lock: Path) -> None:
@@ -829,3 +849,64 @@ def test_a_scope_opens_once_at_its_first_write(lock: Path) -> None:
             stage_lockfile(lock, DOC_B)
             remove_lockfile(lock)
     assert seen.opened == [LockfileWriter.INSTALL]
+
+
+# -- what a commit names and leaves (#6383, #6330) ---------------------------------
+
+
+def test_the_journal_names_exactly_the_bytes_the_commit_writes(lock: Path) -> None:
+    """The deploy journal records the bytes about to be written (#6383). A CR before a
+    CRLF is normalized once, at render time, so the disk holds what the journal named."""
+    noted: list[tuple[Path, bytes]] = []
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, "lockfile_version: '4'\r\r\ndependencies: []\n")
+        before_lockfile_write(lambda path, data: noted.append((path, data)))
+
+    assert lock.read_bytes() == b"lockfile_version: '4'\r\ndependencies: []\n"
+    assert [data for _, data in noted] == [lock.read_bytes()]
+    assert os.path.samefile(noted[0][0], lock)
+
+
+def test_a_commit_records_the_bytes_it_replaced(lock: Path) -> None:
+    lock.write_bytes(DOC_A.encode())
+    replaced: list[tuple[bool, bytes | None]] = []
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_B)
+        after_lockfile_commit(lambda: replaced.append(replaced_lockfile(lock)))
+
+    assert replaced == [(True, DOC_A.encode())]
+
+
+@pytest.fixture
+def published(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, bytes | None]]:
+    noted: list[tuple[Path, bytes | None]] = []
+    monkeypatch.setattr(
+        "apm_cli.deps.previous_user_state.note_published",
+        lambda path, data: noted.append((Path(path).resolve(), data)),
+    )
+    return noted
+
+
+def test_a_commit_tells_the_previous_state_owner_only_what_it_wrote(
+    lock: Path, tmp_path: Path, published: list
+) -> None:
+    """The ``-g`` rollback keeps the previous pair from what the commit left (#6330);
+    an unchanged lockfile is not rewritten, so it is not reported."""
+    unchanged = tmp_path / "other" / "apm.lock.yaml"
+    unchanged.parent.mkdir()
+    unchanged.write_text(DOC_A, encoding="utf-8")
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_B)
+        stage_lockfile(unchanged, DOC_A)
+
+    assert published == [(lock.resolve(), DOC_B.encode())]
+    assert lock.read_bytes() == DOC_B.encode()
+
+
+def test_a_restore_tells_the_previous_state_owner_the_bytes_it_put_back(
+    lock: Path, published: list
+) -> None:
+    restore_lockfile_bytes(lock, b"a: 1\r\nb: 2\r\n")
+
+    assert published == [(lock.resolve(), b"a: 1\r\nb: 2\r\n")]
+    assert lock.read_bytes() == b"a: 1\r\nb: 2\r\n"

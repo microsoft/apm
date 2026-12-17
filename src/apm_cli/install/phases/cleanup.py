@@ -355,7 +355,11 @@ def _run_cleanup(
     # Complements the package-level orphan cleanup above, which handles
     # packages that left the manifest entirely.
     # ------------------------------------------------------------------
-    if package_deployed_files:
+    # A declared empty team preserves every prior team record (req-mf-030 (c)): only
+    # the migration or the removal of its dependency deletes one, never a stale pass.
+    from apm_cli.install import empty_team
+
+    if package_deployed_files and not empty_team.declared(ctx):
         frozen_retained: list[str] = []
         for dep_key, new_deployed in package_deployed_files.items():
             # Skip packages whose integration reported errors this run --
@@ -462,7 +466,8 @@ def _keep_linked_user_legacy(
     """
     kept = linked_user_legacy_paths(ctx, stale)
     if kept:
-        new_deployed.extend(path for path in sorted(kept) if path not in new_deployed)
+        present = set(new_deployed)  # one set: no membership scan of the growing list
+        new_deployed.extend(path for path in sorted(kept) if path not in present)
         ctx.package_cleanup_retained[dep_key] = ctx.package_cleanup_retained.get(dep_key, {}) | {
             path: prev_dep.deployed_file_hashes.get(path) for path in kept
         }
@@ -471,20 +476,17 @@ def _keep_linked_user_legacy(
 
 def linked_user_legacy_paths(ctx: InstallContext, paths: set[str]) -> set[str]:
     """The -g *paths* in a legacy skill folder a link reaches: the one verdict (#6453)."""
-    from apm_cli.install.skill_path_migration import linked_user_legacy_folders
+    from apm_cli.install.skill_path_migration import _legacy_folder, linked_user_legacy_folders
     from apm_cli.integration.skill_layout import legacy_skill_roots, legacy_skill_split
 
     roots = legacy_skill_roots(user_scope=True)
     linked = linked_user_legacy_folders(ctx.project_root, paths)
+    # The verdict keys each folder by the owner's POSIX spelling: one lookup per path
+    # (a claim keeps its own spelling), never a scan of every linked folder.
     return {
         path
         for path in paths
-        if legacy_skill_split(path, roots) is not None
-        # The verdict keys folders by their POSIX spelling; a claim keeps its own.
-        and any(
-            (posix := path.replace("\\", "/")) == folder or posix.startswith(f"{folder}/")
-            for folder in linked
-        )
+        if legacy_skill_split(path, roots) is not None and _legacy_folder(path, roots) in linked
     }
 
 

@@ -26,13 +26,18 @@ pytestmark = [
 
 
 def test_the_windows_system_path_ignores_the_programdata_variable(monkeypatch, tmp_path) -> None:
+    from apm_cli.policy import admin_windows
+
+    machine = tmp_path / "machine" / "ProgramData"
+    # The known-folder call is the OS boundary: it answers on any host this test runs on.
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(machine))
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "user-controlled"))
 
     path = admin_source.system_admin_policy_path()
 
-    assert str(tmp_path) not in str(path), path
-    assert path.parts[-2:] == ("apm", "policy.yml"), path
+    assert path == machine / "apm" / "policy.yml", path
+    assert "user-controlled" not in str(path), path
 
 
 SYSTEM = "S-1-5-18"
@@ -295,6 +300,72 @@ def test_a_squatted_folder_without_a_policy_file_warns_once_and_reads_absent(
     assert len(notices) == 1, said
     assert "[!]" in notices[0] and str(policy.parent) in notices[0], notices
     assert "ask an administrator to remove or re-own it" in notices[0], notices
+
+
+def test_an_unresolved_programdata_folder_refuses_the_machine_layer(monkeypatch, tmp_path) -> None:
+    """#6835 Copilot (security): when the known-folder API cannot name ProgramData, the
+    machine layer is refused, never read from a guessed C:\\ProgramData, so a required
+    policy that lives elsewhere still fails closed and its bypass stays refused."""
+    from apm_cli.policy import admin_windows
+
+    def unavailable() -> str:
+        raise OSError(-2147024894, "SHGetKnownFolderPath failed")
+
+    monkeypatch.setattr(admin_windows, "known_program_data", unavailable)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+
+    layer = admin_source.required_admin_file()
+    policy, failure = admin_source.discover_admin_layer(tmp_path, no_cache=True, cache_only=False)
+    refusal = admin_source.refuse_disabled_under_required_admin(no_policy=True)
+
+    assert layer is not None and layer.refused is not None, layer
+    assert "known folder cannot be resolved" in layer.refused, layer
+    assert policy is None and failure is not None, (policy, failure)
+    assert refusal is not None and "could not be loaded (" in refusal, refusal
+    assert "C:\\ProgramData" not in refusal, refusal
+    # QL: the cause and the user's own remedy, never "ask an admin".
+    assert "Restore the SYSTEMDRIVE and ALLUSERSPROFILE environment variables" in refusal, refusal
+    assert "normal Windows session" in refusal and "Only an administrator" not in refusal, refusal
+    # The failed-discovery route names the same cause and remedy (#6835, QL: both routes).
+    from apm_cli.install.errors import PolicyViolationError
+    from apm_cli.policy.outcome_routing import _block_on_explicit_source
+
+    with pytest.raises(PolicyViolationError, match="known folder cannot be resolved") as blocked:
+        _block_on_explicit_source(failure, logger=None, raise_blocking_errors=True)
+    assert "Restore the SYSTEMDRIVE and ALLUSERSPROFILE" in str(blocked.value), blocked.value
+    assert "Only an administrator" not in str(blocked.value), blocked.value
+
+
+@pytest.mark.parametrize(
+    "json_args",
+    [["--json"], ["-o", "json"], ["--output", "json"], ["--output=json"], ["-ojson"]],
+    ids=["--json", "-o json", "--output json", "--output=json", "-ojson"],
+)
+def test_policy_status_json_stays_parseable_while_an_admin_folder_is_ignored(
+    json_args, monkeypatch, tmp_path
+) -> None:
+    """#6835 Copilot (data), guard: under every JSON argv shape the CLI routes console
+    output to stderr (core/output_mode), so the ignored-folder notice never breaks the
+    JSON document (QL: the attached short form too, after #6649's -oD lesson)."""
+    import json
+
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    _programdata(monkeypatch, tmp_path, "user-squatted")
+    _as_windows(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["policy", "status", *json_args])
+
+    json.loads(result.stdout)
+    assert "is not admin-controlled" in result.stderr, result.stderr
+    assert "is not admin-controlled" not in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize(
@@ -981,3 +1052,26 @@ def test_a_mixed_separator_unc_extends_is_refused_before_any_lookup(
 )
 def test_a_plain_local_admin_extends_is_accepted(tmp_path, ref) -> None:
     assert admin_source._refuse_host_qualified_extends(tmp_path / "p.yml", {"extends": ref}) is None
+
+
+def test_a_failed_programdata_lookup_refuses_the_admin_layer(monkeypatch) -> None:
+    """#6734 SECURITY (Copilot admin_windows:101): when the ProgramData known-folder
+    lookup fails, the machine policy location is unknown. The admin layer is refused,
+    naming the failure, never guessed as C:\\ProgramData (where a relocated, required
+    machine policy would read as absent and silently stop applying)."""
+    from apm_cli.policy import admin_windows
+
+    def unavailable() -> str:
+        raise OSError("SHGetKnownFolderPath failed")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(admin_windows, "known_program_data", unavailable)
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+
+    with pytest.raises(admin_source.AdminPolicyRefused, match="ProgramData known folder"):
+        admin_source.admin_policy_files()
+    _policy, failure = admin_source.discover_admin_layer(
+        Path.cwd(), no_cache=False, cache_only=False
+    )
+    assert failure is not None and failure.policy is None, failure
+    assert "ProgramData known folder" in (failure.error or ""), failure.error

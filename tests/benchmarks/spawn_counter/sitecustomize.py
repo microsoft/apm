@@ -16,13 +16,19 @@ them are not comparable.
 ``APM_PERF_COUNT_OPENED=<basename>[,...]`` (with the fs counters) also counts reads
 of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own oracle.
 
-``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
+``APM_PERF_COUNT_JOURNAL=1`` counts every durable install-journal write
+(``calls.journal_writes``, #6383). ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls, every
+``shutil.copyfile`` (``copyfile``: each file copy, inside a copytree or not) and
 ``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
 ``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
 (every skill-folder walk, #5990) calls, the install hint's instruction walks
 (``_parsed_instructions``) and listed directories (``_hint_listing``), retired-shape renders
 (``render_retired``, #6382) and ``Path.home()`` lookups (the ``calls`` table, #5838). They are
 engine invariants, not budget rows.
+
+Always (with the log): each in-process ref listing or fetch that falls back to
+git is recorded by reason in ``fallbacks`` (not a budget row), so an over-budget
+git counter names its cause.
 
 ``APM_PERF_PIN_CLOCK=1`` makes ``time.time()`` whole seconds (rule (e)). A verdict
 record hashes ``repr()`` of its timestamps, whose width follows the clock's last
@@ -58,7 +64,9 @@ if _LOG:
     _counts = {}
     _git_verbs = {}
     _fs = {}
+    _written = []  # each path counted in files_written, so a budget can name them
     _calls = {}
+    _fallbacks = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
@@ -148,13 +156,48 @@ if _LOG:
         record["git_verbs"] = _git_verbs
         if _fs:
             record["fs"] = _fs
+        if _written:
+            record["written"] = _written
         if _calls:
             record["calls"] = _calls
+        if _fallbacks:
+            record["fallbacks"] = _fallbacks
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
     sys.addaudithook(_hook)
     atexit.register(_flush)
+
+    import logging as _logging
+
+    class _FallbackRecorder(_logging.Handler):
+        """Each in-process ref listing that ran ``git ls-remote`` instead, by reason.
+
+        Not a budget row: it names why a run took the git path (one more
+        ``git.ls-remote`` and ``http.connects``), so an over-budget line says it.
+        """
+
+        def emit(self, record):
+            message = record.getMessage()
+            head, sep, reason = message.partition(" falls back to git: ")
+            if sep:
+                _bump(_fallbacks, f"{head}: {reason}"[:120])
+            elif message.startswith("in-process fetch ") and ": " in message:
+                outcome = message.split(": ", 1)[1]  # never the URL
+                if "fallback" in outcome:
+                    _bump(_fallbacks, f"in-process fetch: {outcome}"[:120])
+                elif outcome.startswith("rate limited"):
+                    _bump(_fallbacks, "in-process fetch: skipped, rate limited")
+            # The command's own output is unchanged: a record the root would
+            # show still reaches it; the debug lines this level adds do not.
+            if record.levelno >= _logging.getLogger("apm_cli").getEffectiveLevel():
+                _logging.getLogger().handle(record)
+
+    for _name in ("apm_cli.deps.anonymous_ref_listing", "apm_cli.cache.inprocess_fetch"):
+        _recorded = _logging.getLogger(_name)
+        _recorded.setLevel(_logging.DEBUG)
+        _recorded.propagate = False
+        _recorded.addHandler(_FallbackRecorder(_logging.DEBUG))
 
     if os.environ.get("APM_PERF_COUNT_CALLS") == "1":
         import importlib.abc
@@ -176,6 +219,16 @@ if _LOG:
                 _copy_depth.n = depth
 
         shutil.copytree = _copytree
+
+        _real_copyfile = shutil.copyfile
+
+        def _copyfile(*a, **k):
+            # Every file copy, top level or inside a copytree (#5838): copy2 and
+            # copytree reach it through the module global.
+            _bump(_calls, "copyfile")
+            return _real_copyfile(*a, **k)
+
+        shutil.copyfile = _copyfile
 
         # module -> functions counted under their own name when it first loads.
         _COUNTED = {
@@ -227,6 +280,41 @@ if _LOG:
 
         pathlib.Path.home = classmethod(_home)
 
+    if os.environ.get("APM_PERF_COUNT_JOURNAL") == "1":
+        import importlib.abc
+        import importlib.machinery
+
+        # Every durable install-journal write (#6383): a deploy journal line, or a
+        # manifest record (re)write. Counted as calls.journal_writes.
+        _JOURNAL = {
+            "apm_cli.install.journal_modes": "append_held",
+            "apm_cli.install.manifest_journal": "_write",
+        }
+
+        class _JournalCounter(importlib.abc.MetaPathFinder):
+            def find_spec(self, name, path, target=None):
+                if name not in _JOURNAL:
+                    return None
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None or spec.loader is None:
+                    return spec
+                real_exec = spec.loader.exec_module
+
+                def exec_module(module):
+                    real_exec(module)
+                    real = getattr(module, _JOURNAL[name])
+
+                    def counted(*a, **k):
+                        _bump(_calls, "journal_writes")
+                        return real(*a, **k)
+
+                    setattr(module, _JOURNAL[name], counted)
+
+                spec.loader.exec_module = exec_module
+                return spec
+
+        sys.meta_path.insert(0, _JournalCounter())
+
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib
 
@@ -264,6 +352,8 @@ if _LOG:
             )
             if writing:
                 _bump(_fs, "files_written")
+                with _bump_lock:
+                    _written.append(str(path))
                 return
             _bump(_fs, "open_reads")
             base = os.path.basename(str(path))

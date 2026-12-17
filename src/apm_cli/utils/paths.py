@@ -172,26 +172,39 @@ def repository_root(base: Path) -> Path | None:
         resolved = resolve_path(base)
     except (OSError, RuntimeError):
         return None
-    return _repository_root(resolved, _resolved_home())
+    return _repository_root(resolved, _resolved_home(), _forget_epoch())
+
+
+def _forget_epoch() -> int:
+    """Bumped when user code (a lifecycle script) ran: it may have created a ``.git``."""
+    from apm_cli.core.invocation_memo import forget_epoch
+
+    return forget_epoch()
 
 
 @functools.lru_cache(maxsize=256)
-def _repository_root(resolved: Path, home: Path | None) -> Path | None:
+def _repository_root(resolved: Path, home: Path | None, _epoch: int) -> Path | None:
     candidate = nearest_git_entry(resolved)
     if candidate is not None and home is not None and is_home_or_above(candidate, home):
         return None
     return candidate
 
 
-@functools.lru_cache(maxsize=256)
 def nearest_git_entry(resolved: Path) -> Path | None:
     """The nearest folder of resolved *resolved* (itself included) holding a ``.git``
-    entry of any kind, or ``None``: one lstat per folder, walked once per process.
+    entry of any kind, or ``None``: one lstat per folder, walked once per process
+    until user code runs (``forget_invocation_memos``, #6852): a lifecycle script
+    may create a nested ``.git``, so the walk is redone after it.
 
     Callers that act on the entry lstat it again (it may be a link to refuse, or gone).
     Only a missing entry is absent: a ``.git`` that cannot be examined stops the walk
     here, so the caller's own lstat names why instead of reaching a parent checkout.
     """
+    return _nearest_git_entry(resolved, _forget_epoch())
+
+
+@functools.lru_cache(maxsize=256)
+def _nearest_git_entry(resolved: Path, _epoch: int) -> Path | None:
     for candidate in (resolved, *resolved.parents):
         try:
             os.lstat(candidate / ".git")
@@ -201,6 +214,9 @@ def nearest_git_entry(resolved: Path) -> Path | None:
             pass
         return candidate
     return None
+
+
+nearest_git_entry.cache_clear = _nearest_git_entry.cache_clear  # type: ignore[attr-defined]
 
 
 def bounded_common_ancestor(path: Path, base: Path) -> bool:

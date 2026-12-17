@@ -58,6 +58,9 @@ CLAUDE_JOURNEYS = (
     "install-local-claude-dropped",
     "install-local-claude-dropped-full",
 )
+# The install journals' success path, counted write by write (#6383): a first install
+# of one local package (the deploy journal), then adding a second (the manifest record).
+JOURNAL_JOURNEYS = ("install-local-first-journaled", "install-local-add-journaled")
 # A converged project whose lock records one Claude-format git plugin that no
 # target loads natively (opencode): it deploys loose; a repeat is the attested
 # no-op users get, and after the user adds a note of their own it replays (#6332, #6578).
@@ -78,6 +81,7 @@ JOURNEYS = (
     + PLUGIN_JOURNEYS
     + LIST_JOURNEYS
     + CLAUDE_JOURNEYS
+    + JOURNAL_JOURNEYS
     + LOOSE_PLUGIN_JOURNEYS
     + NATIVE_JOURNEYS
     + ENTRYPOINT_JOURNEYS
@@ -138,6 +142,25 @@ def load_budgets(path: Path = BUDGETS_PATH) -> dict[str, dict[str, dict]]:
     return json.loads(path.read_text(encoding="utf-8"))["journeys"]
 
 
+# Keep-alive connections the parallel ref listings and fetches open: how many
+# overlap in time is thread scheduling, not work (#6849, CI 68725bbf gave 3 or 2
+# across identical runs). Judged on a band, never on an exact count.
+POOLED_CONNECTS = "http.connects"
+
+
+def _pooled_connects(journey: str, value: int, budget: int, requests: int) -> list[str]:
+    """1 <= connects <= min(requests, budget) when the command sent any request."""
+    ceiling = min(requests, budget) if requests else budget
+    floor = 1 if requests else 0
+    if floor <= value <= ceiling:
+        return []
+    return [
+        f"{journey} {POOLED_CONNECTS}: observed {value}, outside [{floor}, {ceiling}] "
+        f"(min of {requests} requests and budget {budget}); pooled connections vary only "
+        "with scheduling inside that band, so this is a regression or a missing reuse"
+    ]
+
+
 def compare(
     journey: str, observed: Mapping[str, int], rows: Mapping[str, Mapping[str, object]]
 ) -> tuple[list[str], list[str]]:
@@ -147,6 +170,9 @@ def compare(
         value = observed.get(counter, 0)
         row = rows.get(counter)
         budget = int(row["budget"]) if row else 0
+        if counter == POOLED_CONNECTS and row is not None:
+            over += _pooled_connects(journey, value, budget, observed.get("http.requests", 0))
+            continue  # never a tighten note: a lucky schedule is not a smaller budget
         if value > budget:
             label = "unbudgeted" if row is None else f"budget {budget}"
             over.append(

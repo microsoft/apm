@@ -92,6 +92,16 @@ def _read_yaml_targets(ctx) -> list[str] | None:
     return package_target_declaration(ctx.apm_package).restriction()
 
 
+def _empty_team_targets(ctx):
+    """apm.yml ``targets: []`` selects no team target, never auto-detect (req-mf-030 (a))."""
+    from apm_cli.core.target_detection import ResolvedTargets, declares_empty_team
+
+    decision = getattr(ctx, "target_decision", None)
+    if decision is None or not declares_empty_team(decision):
+        return None
+    return ResolvedTargets(targets=[], source="apm.yml targets: []", auto_create=False)
+
+
 def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     """Return the scope-applied target profiles whose lockfile entries are legitimate.
 
@@ -422,7 +432,7 @@ def _resolve_targets_by_scope(
         return targets
 
     try:
-        _resolved = _resolve_targets_v2(
+        _resolved = _empty_team_targets(ctx) or _resolve_targets_v2(
             ctx.project_root,
             flag=_v2_flag,
             yaml_targets=_v2_yaml,
@@ -520,11 +530,19 @@ def run(ctx: InstallContext) -> None:
 
         _explicit = list(expand_all("install"))
     from apm_cli.install.harness_overlay import select_personal_targets
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
 
-    select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    personal = select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
     from apm_cli.install.target_hints import gate_personal_targets
 
     gate_personal_targets(ctx, target_decision.value if target_decision.from_flag else None)
+    if ctx.scope is not InstallScope.USER and (
+        personal or personal_state_present(ctx.project_root)
+    ):
+        # Before any write: a pull can destroy an edit (#5955), also one a local remove
+        # kept after its harness stopped being selected (#6840). With no personal
+        # harness and no overlay state file, nothing is read (one stat).
+        warn_personal_at_risk(ctx)
 
     # ------------------------------------------------------------------
     # Deprecation warning for legacy '--target agents' alias (cli-review §1)

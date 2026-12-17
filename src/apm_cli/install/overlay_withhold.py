@@ -310,10 +310,14 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
 
     roots = _primitive_roots(harnesses)
-    if (refused := establish_exclude(ctx)) is not None:
+    if (refused := establish_exclude(ctx.project_root)) is not None:
         if getattr(ctx, "logger", None):
             ctx.logger.warning(f"Not writing your personal files: {refused}.")
         ctx.personal_exclude_refused = refused
+        try:  # git itself may be what cannot answer: an existing file is named by why
+            protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
+        except TrackingUnknownError as unknown:
+            protect_tracked_personal((), harnesses, unknown=str(unknown))
         protect_tracked_personal((), harnesses, refused=refused)
         ctx.personal_missing = frozenset()
         return tuple(harnesses)
@@ -339,8 +343,8 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
 
     if (error := unreadable_state(ctx.project_root)) is None:
         return False
-    if (logger := getattr(ctx, "logger", None)) is not None:
-        name_unreadable(error, logger.warning)
+    if (logger := getattr(ctx, "logger", None)) is not None:  # a silent preview holds, never shows
+        name_unreadable(error, logger.warning, shown=getattr(logger, "discards", False) is not True)
     else:
         name_unreadable(error)
     ctx.personal_exclude_refused = unreadable_line(error)
@@ -349,7 +353,7 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
     return True
 
 
-def establish_exclude(ctx) -> str | None:
+def establish_exclude(root: Path, *, remember: bool = True) -> str | None:
     """Prove this clone's exclude block can be written before any personal write (#6608
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
     line before its bytes are written. A missing file is created; an existing one is
@@ -361,9 +365,9 @@ def establish_exclude(ctx) -> str | None:
     )
     from apm_cli.utils.atomic_io import atomic_write_text
 
-    located = exclude_target(ctx.project_root)
+    located = exclude_target(root)
     if located is None:
-        if recognized_checkout(ctx.project_root):  # git could not locate it: withheld
+        if recognized_checkout(root):  # git could not locate it: withheld
             return (
                 f"git could not locate {EXCLUDE_DISPLAY} in this checkout, so git could "
                 "stage them; make git runnable here (on PATH, the checkout readable), then retry"
@@ -383,7 +387,8 @@ def establish_exclude(ctx) -> str | None:
             _probe_writable(exclude.parent)
     except (OSError, ValueError) as error:
         return exclude_failure(error)
-    _remember_cover(Path(ctx.project_root), located, text)
+    if remember:
+        _remember_cover(Path(root), located, text)
     return None
 
 
@@ -402,12 +407,18 @@ _COVER = "personal-exclude-cover"
 
 def _remember_cover(root: Path, located, text: str) -> None:
     """The block :func:`cover_personal` grows: the receipt and the lines it holds now
-    (a killed run's over-exclusion stays until the publish settles it)."""
+    (a killed run's over-exclusion stays until the publish settles it). Every line the
+    block holds stays while the cover grows, another project's too: after a folder swap
+    the receipt still names its old folder until the publish re-homes it (#6841 review),
+    so the rows that publish will re-home are covered at their new folder too (#6858).
+    After a checkout move the block the receipt was saved under is replaced by this
+    one, so its lines (an interrupted run's covered file too) are kept as well (#6858)."""
     import re
 
     from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.install.overlay_exclude import block_patterns
-    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_exclude import block_patterns, exclude_pattern
+    from apm_cli.install.overlay_rehome import rehomed_paths
+    from apm_cli.install.overlay_state import _moved_worktrees, _root_identity, load_receipt
 
     memo = invocation_memo(_COVER)
     if memo is None:
@@ -419,7 +430,17 @@ def _remember_cover(root: Path, located, text: str) -> None:
     prefix = "" if offset == "." else offset + "/"
     lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in block_patterns(text, located[1]))
     paths = {*load_receipt(root), *(p[len(prefix) :] for p in lines if p.startswith(prefix))}
-    state = {"located": located, "paths": paths}
+    moved = _moved_worktrees(root, _root_identity(root), located[1])
+    kept = {
+        *block_patterns(text, located[1]),
+        *(pattern for old in moved for pattern in block_patterns(text, old)),
+        *map(exclude_pattern, rehomed_paths(root)),
+    }
+    # Lines the block lacks yet (a re-home, a moved block, or this project's own files at
+    # the folder it now sits in after a swap): the first cover writes them.
+    own = {exclude_pattern(prefix + path) for path in paths}
+    pending = not kept | own <= block_patterns(text, located[1])
+    state = {"located": located, "paths": paths, "kept": sorted(kept), "pending": pending}
     memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
 
 
@@ -429,19 +450,23 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     only over-exclusion, which that publish settles to the receipted lines. Never a
     folder line: it would outrank a ``.gitignore`` negation (C3d). Returns why the block
     cannot take them, else ``None``. cost: one exclude read and write per batch (a
-    skill folder, or one other file) holding a path the block lacks; none otherwise."""
+    skill folder, or one other file) holding a path the block lacks, or once while lines
+    the cover keeps are not yet in the block (#6858 review); none otherwise."""
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.install.overlay_state import sync_exclude
 
     memo = invocation_memo(_COVER) or {}
     state = memo.get(os.fspath(root)) or memo.get(os.fspath(root.resolve()))
-    if state is None or not (new := set(keys) - state["paths"]):
+    if state is None:
+        return None
+    if not (new := set(keys) - state["paths"]) and not state.get("pending"):
         return None
     state["paths"] |= new
     try:
-        sync_exclude(root, state["paths"], state["located"])
+        sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
     except (OSError, ValueError) as error:
         return exclude_failure(error)
+    state["pending"] = False
     return None
 
 
@@ -685,10 +710,12 @@ def personal_replay_refusal(
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: the cached ``.git`` walk; three state-file reads; one stat per personal receipt
-    row; one exclude read when a receipt exists; with no saved choice, the config read, one stat per known harness home and, when a
-    harness folder no lock or receipt records is present, one batched git ls-files; nothing
-    more.
+    cost: the cached ``.git`` walk; three state-file reads; one lstat per personal receipt
+    row (its aged stat token proves the bytes; a hash only while it is unaged); one exclude
+    read when a receipt exists, judged on the state already read (t4b (B): three reads saved);
+    with no saved choice, the config read, one stat per known
+    harness home and, when a harness folder no lock or receipt records is present, one
+    batched git ls-files; nothing more.
     """
     from apm_cli.install.overlay_state_file import unreadable_state
 
@@ -704,8 +731,10 @@ def _readable_replay_refusal(
 ) -> str | None:
     from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+    from apm_cli.install.overlay_state_file import _read_state
 
-    receipt = load_receipt(project_root)  # outside git: no receipt and no saved choice
+    state = _read_state(project_root)
+    receipt = load_receipt(project_root, state=state)  # outside git: none, no saved choice
     saved = read_saved_choice(project_root)
     # A verdict record keys the home roots, the config and the harness folders; outside
     # git the full run selects no personal harness either (legacy semantics).
@@ -734,17 +763,27 @@ def _readable_replay_refusal(
         return None
     if policy_constrains:
         return "policy judges a personal harness"
-    return _receipt_refusal(project_root, receipt)
+    from apm_cli.install.overlay_pull_risk import warned_pending
+
+    if warned_pending(project_root, receipt, state):
+        return "personal edit warned"  # the full run names it replaced or clears it
+    return _receipt_refusal(project_root, receipt, state)
 
 
-def _receipt_refusal(project_root: Path, receipt) -> str | None:
+def _receipt_refusal(project_root: Path, receipt, state: dict | None = None) -> str | None:
     """Why the receipted personal state on disk is not what a replay would leave: a
-    receipted file is missing, or its exclude block is not current (FWc55)."""
-    if any(not os.path.lexists(project_root / path) for path in receipt):
-        return "personal output missing"
-    from apm_cli.install.overlay_state import exclude_current
+    receipted file is missing or edited, or its exclude block is not current (FWc55)."""
+    from apm_cli.install.overlay_state import _bytes_held, exclude_current
 
-    if receipt and not exclude_current(project_root, receipt):
+    for path, entry in receipt.items():  # one lstat each: missing, then the same owner
+        try:  # an edit is never replayed: the full run names its pull risk (#6840)
+            status = os.lstat(project_root / path)
+        except OSError:
+            return "personal output missing"
+        if not _bytes_held(project_root / path, entry, status):
+            return "personal file edited"
+
+    if receipt and not exclude_current(project_root, receipt, state=state):
         return "personal exclude block missing"  # present files a removed block exposes
     return None
 

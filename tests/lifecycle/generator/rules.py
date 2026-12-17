@@ -526,7 +526,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
             Ev(
                 "docs/src/content/docs/enterprise/apm-policy.mdx",
                 "",
-                "Org policy does not govern user-scope (`-g`) installs",
+                "`update -g` and `uninstall -g` discover no org policy",
             ),
             Ev(
                 "docs/src/content/docs/enterprise/security.md",

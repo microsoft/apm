@@ -53,7 +53,7 @@ apm policy status [OPTIONS]
 | `-o`, `--output {table,json}` | Output format. Default: `table`. |
 | `--json` | Emit JSON. Alias of `-o json`. |
 | `--check` | Exit `1` when no usable policy is resolved (any `outcome` other than `found`). Default exit is always `0`. |
-| `-g`, `--global` | Show the user-scope (`apm install -g`) posture. User scope has no git remote, so no org policy is discovered: `outcome` is `no_git_remote` and `source` is `none`. |
+| `-g`, `--global` | Show the user-scope (`apm install -g`) posture. User scope has no git remote, so no org policy is discovered: without the `policy-source` key, `outcome` is `no_git_remote` and `source` is `none`; with it set, status reports that source. See [Govern user-scope installs](../../../enterprise/apm-policy/#govern-user-scope-installs). |
 
 Direct policy URLs should not embed credentials. Cache metadata and command
 output omit URL userinfo, query strings, and fragments.
@@ -72,6 +72,7 @@ The table and JSON renderers expose the same fields:
 | `cache_age_human` | Age of the cached policy entry, with stale / refresh-failure context. |
 | `schema_version` | JSON document version, `1` (JSON only). |
 | `cache_stale`, `cached`, `cache_age_seconds` | Raw cache state (JSON only). |
+| `layers` | Every composed policy layer, admin first: each row names the layer (`admin` for the machine policy file, `user key`, `project discovery` or `--policy`), its redacted source and its state (`found` when it loaded, else its outcome). Table row `Layers`; `none` when nothing composed. |
 | `extends_chain` | Resolved `extends:` ancestors of the leaf policy. |
 | `rule_summary` | Human one-liners for non-empty rule axes. |
 | `rule_counts` | Per-axis integer counts. `-1` means "no opinion" (allow-list omitted); `0` means "explicitly empty". JSON only. |
@@ -150,6 +151,7 @@ APM Policy Status
   Source           org:acme-corp/apm-policies
   Enforcement      block
   Cache age        4m ago
+  Layers           project discovery: org:acme-corp/apm-policies (found)
   Extends chain    acme-corp/apm-baseline
   Effective rules  3 dependency denies; 2 mcp denies; 1 required manifest fields
   Warnings         none

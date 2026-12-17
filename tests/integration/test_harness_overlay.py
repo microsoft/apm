@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.install import harness_overlay as overlay
 from apm_cli.install.harness_overlay import PersonalChoice, PlannedOutput
 
@@ -106,6 +107,8 @@ def test_the_saved_choice_lives_in_this_worktrees_git_dir(tmp_path: Path, home: 
 
 
 def _exclude(root: Path) -> Path:
+    # A git template dir without info/ (host config) must not fail the setup.
+    (root / ".git" / "info").mkdir(parents=True, exist_ok=True)
     return root / ".git" / "info" / "exclude"
 
 
@@ -217,6 +220,52 @@ def _written(root: Path, relative: str, text: str = "mine\n") -> overlay.Receipt
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return overlay.ReceiptEntry("cursor", overlay.file_digest(path))
+
+
+def test_an_install_without_overlay_state_reads_nothing_for_the_pull_risk_warning(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL on #6840 (cost): with no personal harness and no overlay state file, deciding
+    whether to run the pull-risk warning costs two stats (the per-clone folder and the
+    state file) and opens nothing under .git/apm."""
+    import builtins
+    import os
+
+    from apm_cli.install.overlay_pull_risk import personal_state_present
+
+    repo = _repo(tmp_path / "repo")
+    apm_dir = os.fspath(repo / ".git" / "apm")
+    stats: list[str] = []
+    opens: list[str] = []
+    real_stat, real_os_open, real_open = os.stat, os.open, builtins.open
+
+    def counted_stat(path, *args, **kwargs):
+        if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path).startswith(apm_dir):
+            stats.append(os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    def counted_os_open(path, *args, **kwargs):
+        if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path).startswith(apm_dir):
+            opens.append(os.fspath(path))
+        return real_os_open(path, *args, **kwargs)
+
+    def counted_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file).startswith(apm_dir):
+            opens.append(os.fspath(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counted_stat)
+    monkeypatch.setattr(os, "open", counted_os_open)
+    monkeypatch.setattr(builtins, "open", counted_open)
+
+    present = personal_state_present(repo)
+
+    monkeypatch.undo()
+    assert present is False
+    # One stat of the per-clone folder (state_path), one of the state file (is_file).
+    assert [Path(p).name for p in stats] == ["apm", "harness-overlay.json"], stats
+    assert opens == [], opens
+    assert not (repo / ".git" / "apm").exists()
 
 
 def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
@@ -937,12 +986,31 @@ def test_a_reused_inode_in_a_new_worktree_of_the_same_repo_retires_nothing(
     overlay.save_receipt(linked, {".cursor/a.mdc": _written(linked, ".cursor/a.mdc")})
     _reuse_inode_of(monkeypatch, store.find_checkout(linked).git_dir)
 
-    result = overlay.retire_personal(linked, keep=[])
-    overlay.retire_personal(linked, keep=[])
+    with invocation_scope():
+        result = overlay.retire_personal(linked, keep=[])
+        overlay.retire_personal(linked, keep=[])
 
     assert result.deleted == () and (linked / ".cursor/a.mdc").is_file()
     assert _recorded_files(linked) == [".cursor/a.mdc"]
     assert capsys.readouterr().out.count("were kept, not removed") == 1
+
+
+def test_each_command_in_one_process_names_a_foreign_receipt_once(
+    tmp_path: Path, home: Path, monkeypatch, capsys
+) -> None:
+    """QL (#6608 follow-up): the partial-match warning is scoped per command, so a
+    second command in the same process (a watcher) names it again, once."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    _reuse_inode_of(monkeypatch, project / ".git")
+
+    for _command in range(2):
+        with invocation_scope():
+            overlay.retire_personal(project, keep=[])
+            overlay.retire_personal(project, keep=[])
+
+    assert capsys.readouterr().out.count("were kept, not removed") == 2
+    assert (project / ".cursor/a.mdc").is_file()
 
 
 def test_a_reused_inode_with_another_project_retires_nothing(
@@ -1128,6 +1196,480 @@ def test_two_monorepo_projects_that_swap_folders_each_keep_rows_identity_and_exc
     assert (p_now / name).is_file() and (q_now / name).read_text(encoding="utf-8") == "theirs\n"
 
 
+def test_an_empty_save_right_after_a_folder_swap_still_rehomes_the_other_project(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6841 review, FXl-h): P (a/) and Q (b/) swap folders, then Q retires its
+    last personal output, so its first save is empty. The swap is still verified and P's
+    rows move with P to b/: P's file stays git-excluded and loads there."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    p_entry = _written(p_dir, name)
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(p_dir, {name: p_entry})
+    overlay.save_receipt(q_dir, {name: q_entry})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    p_now, q_now = repo / "b", repo / "a"
+    (q_now / name).unlink()  # Q retired its last personal output
+
+    overlay.save_receipt(q_now, {})  # Q's first save after the swap is empty
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/x.mdc" not in status, status
+    assert {k: v.sha256 for k, v in overlay.load_receipt(p_now).items()} == {name: p_entry.sha256}
+    assert overlay.load_receipt(q_now) == {}
+
+
+def test_the_pre_write_cover_after_a_folder_swap_keeps_the_other_projects_file_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6841 review, FXl_B): P (a/) and Q (b/) swap folders, and Q's next install
+    covers its paths before writing them (the pre-write exclude sync, no projected rows).
+    Until Q's receipt is published, P's file at b/ keeps its exclude line, so a run that
+    stops there leaves nothing personal stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    p_entry = _written(p_dir, name)
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(p_dir, {name: p_entry})
+    overlay.save_receipt(q_dir, {name: q_entry})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install: the cover is established, then grown
+        assert establish_exclude(q_now) is None
+        assert cover_personal(q_now, [name, ".cursor/new.mdc"]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/x.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
+def test_the_pre_write_cover_after_a_folder_swap_excludes_the_other_projects_own_files(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYHAh): P (a/) and Q (b/) swap folders, and P holds a file Q
+    never had. Q's pre-write cover keeps the old lines and also covers the rows the save
+    will re-home, so P's own file at its new folder is excluded before Q's receipt is
+    published, and a run that stops there leaves nothing personal stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_entries = {name: _written(p_dir, name), only_p: _written(p_dir, only_p, "p only\n")}
+    overlay.save_receipt(p_dir, p_entries)
+    overlay.save_receipt(q_dir, {name: _written(q_dir, name, "theirs\n")})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install: the cover is established, then grown
+        assert establish_exclude(q_now) is None
+        assert cover_personal(q_now, [name, ".cursor/new.mdc"]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/only-p.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+
+
+def test_the_pre_write_cover_after_a_folder_swap_covers_the_other_projects_files_with_no_new_name(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYuvC): as FYHAh, but Q's run only rewrites the file it had
+    already receipted (no new name). The cover still writes the lines the save will
+    re-home, so P's own file at its new folder is excluded before Q's receipt is
+    published, and a run that stops there leaves nothing personal stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_entries = {name: _written(p_dir, name), only_p: _written(p_dir, only_p, "p only\n")}
+    overlay.save_receipt(p_dir, p_entries)
+    overlay.save_receipt(q_dir, {name: _written(q_dir, name, "theirs\n")})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install rewrites only its receipted file, then stops
+        assert establish_exclude(q_now) is None
+        assert cover_personal(q_now, [name]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/only-p.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+
+
+def test_the_pre_write_cover_after_a_folder_swap_covers_the_installing_projects_own_files(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYW7o): P (a/) and Q (b/) swap folders, and Q holds a file P
+    never had. Q's run only rewrites its already-receipted files (no new name), so the
+    cover must still write Q's own lines at its new folder: Q's unique file is excluded
+    before Q's receipt is published, and a run that stops there leaves nothing stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name, only_q = ".cursor/x.mdc", ".cursor/only-q.mdc"
+    overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
+    q_entries = {
+        name: _written(q_dir, name, "theirs\n"),
+        only_q: _written(q_dir, only_q, "q only\n"),
+    }
+    overlay.save_receipt(q_dir, q_entries)
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install rewrites only its receipted files, then stops
+        assert establish_exclude(q_now) is None
+        assert cover_personal(q_now, [name, only_q]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/only-q.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
+def test_an_interrupted_install_then_a_checkout_move_keeps_the_covered_file_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYXRF): an install covers a new personal file, writes it and
+    stops before publishing its receipt; the checkout then moves. The next install's
+    pre-write cover keeps the lines of the block the receipt was saved under, so that
+    file stays excluded at the new location if this run stops before publishing too."""
+    old = _repo(tmp_path / "old" / "repo")
+    p_dir = old / "a"
+    p_dir.mkdir()
+    name, extra = ".cursor/x.mdc", ".cursor/extra.mdc"
+    overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # the first install covers and writes extra, then stops
+        assert establish_exclude(p_dir) is None
+        assert cover_personal(p_dir, [extra]) is None
+        _written(p_dir, extra, "extra\n")
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    p_now = repo / "a"
+
+    with invocation_scope():  # the next install covers its paths, then stops too
+        assert establish_exclude(p_now) is None
+        assert cover_personal(p_now, [name, ".cursor/new.mdc"]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/extra.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
+def test_a_displaced_projects_note_never_claims_its_moved_files_are_excluded(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5955 (#6841 review, FXmuQ): P moves a/ -> c/ and Q takes a/. Q's save keeps P's
+    rows at their recorded a/ paths, but P's files now sit under c/, where APM does not
+    know them. The note says the recorded paths stay excluded and asks for a rerun of
+    install in the moved project before staging; it never claims the moved files are
+    excluded."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(q_dir, {name: q_entry})
+    p_dir.rename(repo / "c")
+    q_dir.rename(repo / "a")
+    capsys.readouterr()
+
+    overlay.save_receipt(repo / "a", {name: q_entry})
+
+    out = capsys.readouterr()
+    said = " ".join((out.out + out.err).split())
+    assert "run install again in the moved project before staging" in said, said
+    assert "that project's next install reclaims them" not in said, said
+
+
+def test_a_moved_checkout_whose_projects_then_swap_keeps_each_projects_row_and_exclusion(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6853 review, FXrBz): the whole checkout moves, then alpha (a/) and beta
+    (b/) swap folders before either saves. The roots still name the old checkout, so the
+    swap is found by offset under that old root and verified by identity: alpha's first
+    save at b/ re-homes beta's row to a/ instead of overwriting it, and both personal
+    files stay excluded right after that save."""
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "a", old / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    alpha, beta = repo / "b", repo / "a"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at b/
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/x.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+    assert {k: v.sha256 for k, v in overlay.load_receipt(beta).items()} == {name: b_entry.sha256}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(alpha).items()} == {name: a_entry.sha256}
+
+
+def test_a_checkout_moved_to_its_parent_whose_projects_then_swap_keeps_each_row(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYJ1c): the checkout moves up into its parent folder
+    (wrapper/repo -> wrapper, by a temporary rename), so its recorded roots now sit
+    under the new checkout. alpha (a/) and beta (b/) then swap folders before either
+    saves: alpha's first save at b/ re-homes beta's row to a/ instead of overwriting it,
+    and both personal files stay excluded right after that save."""
+    old = _repo(tmp_path / "wrapper" / "repo")
+    a_dir, b_dir = old / "a", old / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    old.rename(tmp_path / "stage")
+    (tmp_path / "wrapper").rmdir()
+    (tmp_path / "stage").rename(tmp_path / "wrapper")
+    repo = tmp_path / "wrapper"
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    alpha, beta = repo / "b", repo / "a"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at b/
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/x.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+    assert {k: v.sha256 for k, v in overlay.load_receipt(beta).items()} == {name: b_entry.sha256}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(alpha).items()} == {name: a_entry.sha256}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need privileges on Windows")
+def test_a_directory_link_left_at_the_old_folder_never_proves_a_swap(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYZ0mf): after the checkout moves, beta moves b/ -> c/, alpha
+    a/ -> b/, and a link a -> c is left behind. Following that link would find beta's
+    folder at alpha's old offset and prove a swap that never happened, re-keying beta's
+    row under a/; a link is never swap proof, so no row of beta's lands under a/."""
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "a", old / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "b").rename(repo / "c")
+    (repo / "a").rename(repo / "b")
+    (repo / "a").symlink_to(repo / "c", target_is_directory=True)
+    alpha = repo / "b"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at b/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert not any(
+        key.startswith("a/") and row.get("sha256") == b_entry.sha256 for key, row in rows.items()
+    ), sorted(rows)
+    assert (repo / "c" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need privileges on Windows")
+def test_a_linked_parent_folder_never_proves_a_swap(tmp_path: Path, home: Path) -> None:
+    """#5955 (#6863 review, QL on :164): after the checkout moves, beta moves c/x -> e/x,
+    alpha d/x -> c/x, and d is replaced by a link to e. alpha's old offset d/x then
+    reaches beta's folder through the linked PARENT (the leaf x is a real folder), so
+    no folder reached through a link anywhere below the checkout proves a swap: no row
+    of beta's lands under d/x/."""
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "d" / "x", old / "c" / "x"
+    a_dir.mkdir(parents=True)
+    b_dir.mkdir(parents=True)
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "e").mkdir()
+    (repo / "c" / "x").rename(repo / "e" / "x")
+    (repo / "d" / "x").rename(repo / "c" / "x")
+    (repo / "d").rmdir()
+    (repo / "d").symlink_to(repo / "e", target_is_directory=True)
+    alpha = repo / "c" / "x"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at c/x/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert not any(
+        key.startswith("d/x/") and row.get("sha256") == b_entry.sha256 for key, row in rows.items()
+    ), sorted(rows)
+    assert (repo / "e" / "x" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
+
+
+@pytest.mark.windows_compat
+@pytest.mark.skipif(os.name != "nt", reason="directory junctions exist only on Windows")
+def test_a_junctioned_parent_folder_never_proves_a_swap(tmp_path: Path, home: Path) -> None:
+    """#5955 (#6863 review, FaPdv): as the linked-parent cell, with d a Windows directory
+    junction to e. A junction has directory mode (S_ISLNK misses it), so it is caught as a
+    name-surrogate reparse point: no row of beta's lands under d/x/."""
+    import _winapi
+
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "d" / "x", old / "c" / "x"
+    a_dir.mkdir(parents=True)
+    b_dir.mkdir(parents=True)
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "e").mkdir()
+    (repo / "c" / "x").rename(repo / "e" / "x")
+    (repo / "d" / "x").rename(repo / "c" / "x")
+    (repo / "d").rmdir()
+    _winapi.CreateJunction(str(repo / "e"), str(repo / "d"))
+    alpha = repo / "c" / "x"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at c/x/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert not any(
+        key.startswith("d/x/") and row.get("sha256") == b_entry.sha256 for key, row in rows.items()
+    ), sorted(rows)
+    assert (repo / "e" / "x" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
+
+
+def test_projects_moved_into_a_folder_named_like_the_checkout_keep_their_own_rows(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYsTb): the checkout stays at work/project; alpha moves
+    a/ -> project/b/ and beta b/ -> project/a/. Under work/ (an ancestor that is not the
+    old checkout) the offsets look like a swap, but each project's old checkout is its
+    root minus its recorded offset, so no swap is proven: alpha's save never re-keys
+    beta's row under a path beta never had, and beta still loads its own row."""
+    repo = _repo(tmp_path / "work" / "project")
+    a_dir, b_dir = repo / "a", repo / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (repo / "project").mkdir()
+    a_dir.rename(repo / "project" / "b")
+    b_dir.rename(repo / "project" / "a")
+    alpha = repo / "project" / "b"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at project/b/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert "project/a/b/.cursor/x.mdc" not in rows, sorted(rows)
+    assert rows["b/.cursor/x.mdc"]["sha256"] == b_entry.sha256, sorted(rows)
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "project/b/.cursor/x.mdc" not in status, status  # alpha's own file stays excluded
+
+
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1185,3 +1727,501 @@ def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_a
     assert overlay.load_receipt(q_now) == {shared: q_shared}
     rows = json.loads(state.read_text(encoding="utf-8"))["receipt"]
     assert not rows.get("orphans"), rows
+
+
+def _no_ci(monkeypatch) -> None:
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _committed(warn, ctx) -> None:
+    """Run *warn*, then the personal steps a committed install publishes (#6840 I7)."""
+    warn(ctx)
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()
+
+
+def _warn_ctx(root: Path, lines: list[str]):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(project_root=root, logger=SimpleNamespace(warning=lines.append))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_linked_overlay_state_never_aborts_the_team_install_in_the_pull_risk_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot targets.py:528 (QL A, #6608 C3i): a linked .git/apm is already named
+    once and disables only the personal layer; the pull-risk path never raises on it."""
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (repo / ".git" / "apm").symlink_to(elsewhere, target_is_directory=True)
+    lines: list[str] = []
+
+    present = personal_state_present(repo)
+    warn_personal_at_risk(_warn_ctx(repo, lines))
+
+    assert present is False
+    assert lines == []
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_an_edited_personal_file_is_never_warned_under_ci(tmp_path: Path, monkeypatch) -> None:
+    """#6840 Copilot (QL D): the pull-risk scan runs outside CI only; under CI=true an
+    edited receipted file is not named and no warned edit is recorded."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    overlay.save_receipt(repo, {".cursor/rules/a.mdc": _written(repo, ".cursor/rules/a.mdc")})
+    (repo / ".cursor/rules/a.mdc").write_text("mine, edited\n", encoding="utf-8")
+    monkeypatch.setenv("CI", "true")
+    lines: list[str] = []
+
+    warn_personal_at_risk(_warn_ctx(repo, lines))
+
+    assert lines == []
+    state = (repo / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert "at_risk" not in json.loads(state)
+
+
+def test_a_sibling_projects_install_keeps_the_warned_edit_of_another(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot overlay_pull_risk.py:122 (QL C): projects in one worktree share the
+    state file, so a warned edit is keyed by its worktree path; installing project b
+    never drops project a's record of the same project-relative path."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    a, b = repo / "a", repo / "b"
+    a.mkdir()
+    b.mkdir()
+    overlay.save_receipt(a, {rel: _written(a, rel)})
+    overlay.save_receipt(b, {rel: _written(b, rel)})
+    (a / rel).write_text("mine, edited\n", encoding="utf-8")
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    _committed(warn_personal_at_risk, _warn_ctx(a, []))  # the record lands at commit (I7)
+    recorded = json.loads(state.read_text(encoding="utf-8")).get("at_risk", {}).get("files", {})
+    assert list(recorded) == [f"a/{rel}"], recorded
+
+    _committed(warn_personal_at_risk, _warn_ctx(b, []))
+
+    after = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
+    assert after == recorded
+
+
+def _aged(repo: Path, rel: str) -> overlay.ReceiptEntry:
+    """A receipt row whose stat token was verified long after the write: it proves the
+    bytes with no hash where the filesystem stamps with this host's clock."""
+    import time
+
+    from apm_cli.utils.stat_token import stamp_of
+
+    path = repo / rel
+    stamp = stamp_of(os.lstat(path))
+    later = time.time_ns() + 600 * 10**9
+    return overlay.ReceiptEntry("cursor", overlay.file_digest(path), stamp=stamp, verified_at=later)
+
+
+def _replayable(repo: Path, text: str = "mine\n", *, aged: bool = False) -> str:
+    (repo / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8")
+    rel = ".cursor/rules/a.mdc"
+    entry = _written(repo, rel, text)
+    overlay.save_receipt(repo, {rel: _aged(repo, rel) if aged else entry})
+    overlay.save_choice(repo, ["cursor"])
+    return rel
+
+
+_HOST_CLOCK_ONLY = pytest.mark.skipif(
+    os.name == "nt", reason="ctime is not a change time on Windows: every check hashes"
+)
+
+
+@pytest.mark.parametrize("token", ["young", pytest.param("aged", marks=_HOST_CLOCK_ONLY)])
+def test_an_edited_personal_file_is_never_replayed(tmp_path: Path, token: str) -> None:
+    """#6840 Copilot targets.py:532 (QL B, data): a converged replay must not stand in
+    for the run that names an edited personal file's pull risk, so an edit declines it,
+    whether a young token sends it to the hash or an aged token's size and ctime differ;
+    the unedited control still replays."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo, aged=token == "aged")
+    unedited = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+
+    edited = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    assert unedited is None
+    assert edited == "personal file edited"
+    assert (repo / rel).read_text(encoding="utf-8") == "mine, edited\n"
+
+
+@pytest.mark.parametrize("token", ["young", pytest.param("aged", marks=_HOST_CLOCK_ONLY)])
+def test_the_replay_edit_check_hashes_only_a_young_token(
+    tmp_path: Path, monkeypatch, token: str
+) -> None:
+    """#6840 (QL B cost, rule (e): OLD 3 stat syscalls and 1 read per receipted file;
+    NEW 1 lstat when aged): the replay's own lstat serves the missing check and the bytes
+    owner. An aged, unchanged token on a host-clock filesystem proves the bytes with no
+    hash; a young (racy) token still hashes: file_digest's two stat checks and one read."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.utils.stat_token import clock_is_host
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo, aged=token == "aged")
+    if token == "aged" and not clock_is_host(repo):
+        pytest.skip("this filesystem does not stamp with the host clock: every check hashes")
+    target = os.fspath(repo / rel)
+    calls: list[str] = []
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def counted_lstat(path, *args, **kwargs):
+        if os.fspath(path) == target:
+            calls.append("lstat")
+        return real_lstat(path, *args, **kwargs)
+
+    def counted_stat(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == target:
+            calls.append("stat")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", counted_lstat)
+    monkeypatch.setattr(os, "stat", counted_stat)
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    monkeypatch.undo()
+    assert refusal is None
+    assert len(calls) == (1 if token == "aged" else 3), calls
+    assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 does not deny reads on Windows or to root",
+)
+def test_an_unreadable_receipted_file_never_aborts_the_pull_risk_scan(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot overlay_pull_risk:119 (QL E, C3i): a receipted file the scan cannot
+    read is never classified as edited or replaced and never aborts the team install;
+    its receipt and its recorded edit stay (naming stays with the _bytes_held owner)."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+    warn_personal_at_risk(_warn_ctx(repo, []))
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes()
+    (repo / rel).chmod(0)
+    lines: list[str] = []
+    try:
+        warn_personal_at_risk(_warn_ctx(repo, lines))
+    finally:
+        (repo / rel).chmod(0o644)
+
+    assert [line for line in lines if rel in line] == []
+    assert state.read_bytes() == before
+    assert (repo / rel).read_text(encoding="utf-8") == "mine, edited\n"
+
+
+def test_a_warned_edit_declines_the_replay_until_the_full_run_settles_it(
+    tmp_path: Path,
+) -> None:
+    """#6840 Copilot overlay_withhold:724 (QL F, data): a warned edit a pull replaced with
+    the receipt's own bytes passes the bytes check, so the shared replay check consults
+    the pull-risk record: while a recorded edit sits on a receipt path, the replay never
+    stands in for the run that names it replaced. Control: no record, the replay stands."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo)
+    control = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    state.write_text(json.dumps({**data, "at_risk": {"files": {rel: "0" * 64}}}), "utf-8")
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    assert control is None
+    assert refusal == "personal edit warned"
+    assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
+
+
+def test_the_replay_reads_the_state_file_no_more_for_the_warned_edit_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 (QL F cost): the warned-edit check reuses the state the replay check already
+    read; with no record the replay opens harness-overlay.json 7 times, the same count as
+    before the check (measured at 0c3b24ad), so it adds no read."""
+    import builtins
+
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    _replayable(repo)
+    target = os.fspath(repo / ".git" / "apm" / "harness-overlay.json")
+    opens: list[str] = []
+    real_os_open, real_open = os.open, builtins.open
+
+    def counted_os_open(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == target:
+            opens.append(target)
+        return real_os_open(path, *args, **kwargs)
+
+    def counted_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file) == target:
+            opens.append(target)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counted_os_open)
+    monkeypatch.setattr(builtins, "open", counted_open)
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    monkeypatch.undo()
+    assert refusal is None
+    assert len(opens) == 7, opens
+    assert (repo / ".git" / "apm" / "harness-overlay.json").exists()
+
+
+_STATE_WRITERS = frozenset(
+    {
+        "_write_state",
+        "save_receipt",
+        "save_choice",
+        "sync_exclude",
+        "stash_promoted",
+        "atomic_write_text",
+        "write_text",
+        "write_bytes",
+        "_remember_left_team",
+    }
+)
+# The span the replay refusal threads its one state read through (t4b (B), #6840):
+# module -> functions. None may write the state file, so the threaded state is never stale.
+_THREADED_SPAN = {
+    "overlay_withhold.py": ("_readable_replay_refusal", "_receipt_refusal"),
+    "overlay_pull_risk.py": ("warned_pending",),
+    "overlay_state.py": ("exclude_current", "_receipt_files", "_moved_worktrees"),
+    "overlay_exclude.py": ("_rendered_exclude",),
+    "overlay_rehome.py": ("orphan_paths",),
+}
+
+
+def test_the_threaded_state_never_spans_a_state_write(tmp_path: Path) -> None:
+    """t4b (B) negative control (QL): the replay refusal reads the state file once and
+    threads it to the exclude check; no function in that span writes the state file, so
+    the threaded copy is never stale, and the refusal leaves the file's bytes as found."""
+    import ast
+
+    from apm_cli import install
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    root = Path(install.__file__).parent
+    for module, names in _THREADED_SPAN.items():
+        tree = ast.parse((root / module).read_text(encoding="utf-8"))
+        bodies = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        for name in names:
+            called = {
+                c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "")
+                for c in ast.walk(bodies[name])
+                if isinstance(c, ast.Call)
+            }
+            assert not called & _STATE_WRITERS, (module, name, sorted(called & _STATE_WRITERS))
+
+    repo = _repo(tmp_path / "repo")
+    _replayable(repo)
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes()
+
+    assert personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False) is None
+    assert state.read_bytes() == before
+
+
+@pytest.mark.parametrize("lock", ["team-lock-claims-it", "no-lock-claim"])
+def test_the_lock_wins_over_a_tracked_personal_claim_in_the_cleanup_predicate(
+    tmp_path: Path, lock: str
+) -> None:
+    """t5a (QL): cleanup_keeps keeps a path only when this clone's personal record claims
+    it, git tracks it AND the team lock does not claim it. A dual-claimed path is a team
+    record: the lock wins, so an unedited team leftover still retires (J29). Control:
+    with no lock claim the tracked personal path is kept."""
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps
+
+    project = _repo(tmp_path / "p")
+    rel = ".agents/skills/review/SKILL.md"
+    overlay.save_receipt(project, {rel: _written(project, rel)})
+    subprocess.run(["git", "-C", str(project), "add", "-f", rel], check=True)
+    if lock == "team-lock-claims-it":
+        _lock_claiming(project, rel)
+
+    kept = cleanup_keeps(project, [rel])
+
+    assert kept == (frozenset() if lock == "team-lock-claims-it" else frozenset({rel}))
+
+
+@pytest.mark.parametrize("lock", ["team-lock-claims-it", "no-lock-claim", "unreadable-lock"])
+def test_releasing_a_replaced_path_never_retires_a_team_record(
+    tmp_path: Path, monkeypatch, lock: str
+) -> None:
+    """t5a (QL gating): the forget step releases APM's deployment records of a path a
+    teammate commit replaced, but never a path the team lock claims (the lock wins, so
+    J29 still retires that leftover later). An unreadable lock releases nothing (fail
+    closed). Control: with no lock claim the personal record is released."""
+    from apm_cli.core import receipt_orphans
+
+    project = _repo(tmp_path / "p")
+    rel = ".agents/skills/review/SKILL.md"
+    _written(project, rel)
+    if lock == "team-lock-claims-it":
+        _lock_claiming(project, rel)
+    elif lock == "unreadable-lock":
+        (project / "apm.lock.yaml").write_text("\x00\xff not yaml", encoding="latin-1")
+    retired: list = []
+
+    class _Session:
+        def retire(self, deleted):
+            retired.extend(deleted)
+
+    monkeypatch.setattr(receipt_orphans, "_bound_session", lambda *a, **k: _Session())
+
+    freed = receipt_orphans.release_team_replaced(project, [rel])
+
+    assert retired == ([project / rel] if lock == "no-lock-claim" else []), retired
+    # The claim may drop only for a path released or the lock claims; never after an
+    # unreadable lock (the t5a setup: a claim gone while its record stays).
+    assert freed == (frozenset() if lock == "unreadable-lock" else frozenset({rel})), freed
+
+
+def test_an_unreadable_lock_keeps_the_personal_claim_so_the_next_run_keeps_the_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """t5a (PGM review of f2c700c8): the forget step under an unreadable lock releases no
+    record, so it drops no claim either. The next run, with a readable lock that does not
+    claim the path, still finds the claim and keeps the team's tracked file."""
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps, warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    (repo / "apm.lock.yaml").write_text("\x00\xff not yaml", encoding="latin-1")
+    for action in ctx.personal_publish:
+        action()
+
+    assert rel in overlay.load_receipt(repo), lines
+    _lock_claiming(repo, ".github/other.md")  # the next run: readable, not claiming it
+    assert cleanup_keeps(repo, [rel]) == frozenset({rel})
+
+
+def test_a_failed_record_release_keeps_the_personal_claim(tmp_path: Path, monkeypatch) -> None:
+    """t5a (QL gating): the forget step releases the records BEFORE it drops the claim, so
+    a release that fails leaves the claim in place and cleanup_keeps still keeps the
+    team's tracked file: never a claim gone with its record left (the t5a deletion)."""
+    from apm_cli.core import receipt_orphans
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
+
+    class _FailingSession:  # the retire boundary itself fails
+        def retire(self, deleted):
+            raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(receipt_orphans, "_bound_session", lambda *a, **k: _FailingSession())
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    with pytest.raises(OSError):
+        for action in ctx.personal_publish:
+            action()
+
+    assert rel in overlay.load_receipt(repo), lines
+    assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
+
+
+def test_unreadable_deployment_records_keep_the_personal_claim(tmp_path: Path, monkeypatch) -> None:
+    """t5a (PGM review of 4cfd79e7): when APM's deployment records cannot be loaded
+    (_bound_session is None: EACCES, an unbound or invalid records file), the forget step
+    releases nothing, so it drops no claim either: the claim and the file survive."""
+    from apm_cli.core import receipt_orphans
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
+    monkeypatch.setattr(receipt_orphans, "_bound_session", lambda *a, **k: None)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    for action in ctx.personal_publish:
+        action()
+
+    assert rel in overlay.load_receipt(repo), lines
+    assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
+
+
+def test_a_records_write_that_fails_keeps_the_claim_and_the_record(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """t5a (L1c on (a)): the REAL deployment-records write fails mid-release (the
+    session's _persist raises). Nothing was released, so the personal claim, the file and
+    APM's record of it all survive: never a claim gone with its record left."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    _no_ci(monkeypatch)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    seeded = DeploymentMaterializationSession(repo, InstallScope.PROJECT, None)
+    seeded.record({repo / rel: compute_file_hash(repo / rel)}, [KNOWN_TARGETS["cursor"]], "./p")
+    seeded.flush()
+    (repo / rel).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
+
+    def failing(self, records, destinations):
+        raise OSError(13, "Permission denied")
+
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    with monkeypatch.context() as patched, pytest.raises(OSError):
+        patched.setattr(DeploymentMaterializationSession, "_persist", failing)
+        for action in ctx.personal_publish:
+            action()
+
+    assert rel in overlay.load_receipt(repo), lines
+    assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
+    fresh = DeploymentMaterializationSession(repo, InstallScope.PROJECT, None)
+    assert any(path.endswith(rel) for path in fresh.receipt_records()), "the record was lost"

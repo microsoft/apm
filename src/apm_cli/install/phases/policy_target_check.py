@@ -60,6 +60,10 @@ def run(ctx: InstallContext) -> None:
     if target_decision is None or target_decision.canonical_targets is None:
         return  # no target to check -- trivially passes
 
+    from apm_cli.install.overlay_services import note_judged_targets
+
+    note_judged_targets(target_decision.canonical_targets)  # the service stage reads it
+
     # ------------------------------------------------------------------
     # 4. Run policy checks with effective_target populated
     # ------------------------------------------------------------------

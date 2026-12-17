@@ -25,6 +25,19 @@ def _project_relative(path: Path, project_root: Path) -> str | None:
     return path.name if parent == "." else f"{parent}/{path.name}"
 
 
+def _client_root_label(path: Path) -> str | None:
+    """*path*'s absolute POSIX label when it sits under a configured client root."""
+    import os
+
+    from apm_cli.policy.unmanaged_scan import client_roots
+
+    parent = Path(os.path.realpath(path.parent))
+    for root in client_roots():
+        if parent == root or root in parent.parents:
+            return (parent / path.name).as_posix()
+    return None
+
+
 def mcp_config_files(
     runtimes: Iterable[str],
     *,
@@ -51,7 +64,14 @@ def mcp_config_files(
         except (ValueError, OSError, TypeError):
             continue
         rel = _project_relative(config_path, project_root)
+        if rel is None and user_scope:
+            # A client root outside the scope root (CODEX_HOME): named by absolute path,
+            # as unmanaged_files judges it (#6734, amendment 0.1.98).
+            rel = _client_root_label(config_path)
         if rel is None:
+            continue
+        if rel.startswith("/"):
+            found[rel] = None
             continue
         top = rel.split("/", 1)[0]
         if (
@@ -165,6 +185,8 @@ def lsp_config_files(
             continue
         path = LSPIntegrator.config_path(runtime, project_root, user_scope=user_scope)
         rel = _project_relative(path, project_root)
+        if rel is None and user_scope:
+            rel = _client_root_label(path)
         if rel is not None:
             found[rel] = None
     return tuple(found)

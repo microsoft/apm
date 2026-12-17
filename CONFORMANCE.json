@@ -1602,6 +1602,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_a_project_operation_keeps_the_operator_selected_source_over_the_user_key",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
@@ -1611,10 +1612,12 @@
       "conformance_class": "governance",
       "id": "req-pl-001",
       "keyword": "MUST",
+      "partial": "amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which replaces discovery and fails closed; pinned by tests/lifecycle/security/test_user_scope_policy_source.py",
       "section": "6.1",
-      "status": "active",
-      "test_count": 6,
+      "status": "partial",
+      "test_count": 7,
       "tests": [
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_a_project_operation_keeps_the_operator_selected_source_over_the_user_key",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
@@ -3370,11 +3373,18 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-string]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-string-targets]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[null-targets]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[no-flag]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[target-flag]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration0-selection0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration1-selection1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]"
@@ -3382,16 +3392,23 @@
       "conformance_class": "consumer",
       "id": "req-tg-008",
       "keyword": "MUST",
-      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected",
+      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected. Amendment-ahead 0.1.89 (INT R-6613): an empty `targets:` list is accepted in a project manifest (a declared empty team) and in a dependency package's manifest (no package-side restriction), where v0.1 requires rejection. A null or empty-string `targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope manifest are still rejected",
       "section": "8.5.3",
       "status": "partial",
-      "test_count": 8,
+      "test_count": 15,
       "tests": [
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-string]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-string-targets]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[null-targets]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[no-flag]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[target-flag]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration0-selection0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration1-selection1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]"
@@ -3628,8 +3645,8 @@
       "xfail": 0
     },
     "governance": {
-      "active": 21,
-      "partial": 1,
+      "active": 20,
+      "partial": 2,
       "skipped": 0,
       "text-only": 0,
       "unbound": 0,

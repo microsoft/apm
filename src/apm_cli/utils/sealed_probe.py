@@ -36,6 +36,12 @@ def verified_bytes(path: str | os.PathLike[str]) -> bytes | None:
     return None if registry is None else registry.read_sealed(path)
 
 
+def sealed_absent(path: str | os.PathLike[str]) -> bool:
+    """Whether a seal recorded *path* as absent, whatever is on disk now (#6802)."""
+    registry = loaded_sealed_files()
+    return registry is not None and registry.sealed_absent(path)
+
+
 def sealed_member_present(path: str | os.PathLike[str]) -> bool:
     """Whether *path*, absent from disk, is still a member of a sealed image.
 
