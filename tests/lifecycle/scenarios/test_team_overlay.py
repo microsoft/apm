@@ -3839,7 +3839,7 @@ def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # #6836 FWc72 (#6628 item 5): with .git/apm a regular file, no aside name beside the
-    # record can be examined. The search is bounded and offers no command; the install
+    # record can be examined, so the search is bounded and never hangs; the install
     # continues with the personal layer disabled under one [!], and nothing is moved.
     world = TeamWorld(tmp_path / "team")
     _team_project(world)
@@ -3858,4 +3858,8 @@ def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
     assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
     assert len(warned) == 1, (warned, args)
     assert state_dir.read_bytes() == b"not a folder\n", args
+    # #6853 :59: the remedy names the obstructing .git/apm file, not its unreachable child.
+    command = shlex.split(warned[0].split("`")[1])
+    assert command[:2] == ["mv", str(state_dir)], (command, warned)
+    assert command[2] == f"{state_dir}.bak", (command, warned)
     assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
