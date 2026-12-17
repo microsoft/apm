@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
+
+import yaml
 
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot
@@ -42,6 +44,15 @@ _CACHE_PARENT = ".cache"
 # may leave entries; never when the refusal is a policy or egress denial.
 _CONTENT_CACHES = ("git", "http_v1")
 _SIGNALLED = 128
+# Resolution staging a failed run leaves (QL F): owned partial progress the next install
+# reclaims silently, proven by #7004's convergence witness
+# tests/lifecycle/scenarios/test_staging_reclaim_after_kill.py::
+# test_a_rerun_after_a_kill_reclaims_the_dead_runs_backups_and_the_next_install_is_silent.
+# Nothing else under apm_modules is exempt.
+_RECLAIMED_STAGING = "apm_modules/.apm-resolution-staging"
+# A local package's image (QL D clause): judged against what the lock records for it; an
+# image whose dependency the lock records no content digest for cannot desync from it.
+_LOCAL_IMAGES = "apm_modules/_local"
 _DENIAL = re.compile(r"^\s*\[x\].*\b(polic(y|ies)|denied|blocked|egress)\b", re.I | re.M)
 # The I7-X2 contract (QL B): an install that kept a user edit records what it wrote in
 # the lockfile and in a deployment receipt.
@@ -67,8 +78,12 @@ def refused(result: CommandResult | None) -> bool:
     return code != 0 and 0 < code < _SIGNALLED
 
 
-def _within(path: str, prefix: str) -> bool:
+def within(path: str, prefix: str) -> bool:
+    """*path* is *prefix* or lies under it."""
     return path == prefix or path.startswith(prefix + "/")
+
+
+_within = within
 
 
 def _verdict_store(root_id: str, path: str) -> bool:
@@ -81,6 +96,8 @@ def exempt(root_id: str, path: str, report: str | None = None, change: str = "ch
     """A per-process file, git's own internals, the report the command was asked for, or
     a verdict-store removal (*change* is ``added``, ``removed`` or ``changed``)."""
     if path.rsplit("/", 1)[-1] in PER_PROCESS_NAMES:
+        return True
+    if root_id == "project" and _within(path, _RECLAIMED_STAGING):
         return True
     if _verdict_store(root_id, path):
         return change == "removed"
@@ -152,6 +169,33 @@ def content_cache(after: Capture) -> frozenset[str]:
     return frozenset(found)
 
 
+def unlocked_local_images(after: Capture) -> frozenset[str]:
+    """``project:apm_modules/_local/<name>`` for each image whose dependency the project
+    lock records no ``content_hash`` for (a read of the local source, #4198)."""
+    project = after.get("project")
+    if project is None or not project.root_existed:
+        return frozenset()
+    names = {
+        entry.relative_path.split("/")[2]
+        for entry in project.entries
+        if entry.kind == "directory"
+        and entry.relative_path.count("/") == 2
+        and entry.relative_path.startswith(_LOCAL_IMAGES + "/")
+    }
+    lock_path = project.root / "apm.lock.yaml"
+    if not names or not lock_path.is_file():  # no lock: nothing to judge an image against
+        return frozenset()
+    try:
+        lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return frozenset()
+    dependencies = (lock or {}).get("dependencies") or []
+    hashed = {
+        dep.get("name") for dep in dependencies if isinstance(dep, dict) and dep.get("content_hash")
+    }
+    return frozenset(f"project:{_LOCAL_IMAGES}/{name}" for name in names - hashed)
+
+
 def kept_contract(kept: frozenset[str] | None) -> frozenset[str]:
     """The I7-X2 contract writes as ``root:path``: none without a Kept line (None),
     else the files the install wrote (possibly none) and the lockfile recording them."""
@@ -190,9 +234,13 @@ def unexempt(
     report: str | None = None,
     kept: frozenset[str] | None = None,
     result: CommandResult | None = None,
+    actor: Collection[str] = (),
 ) -> list[str]:
-    """Law C's findings: ``root:path`` for every write no exemption covers."""
+    """Law C's findings: ``root:path`` for every write no exemption covers. *actor* names
+    the ``root:path`` an in-process test actor wrote during the run (QL D, Law B's
+    actor_writes): each covers itself and everything under it."""
     allowed = kept_contract(kept) | empty_apm_dirs(after)
+    images = tuple(unlocked_local_images(after))
     if result is not None and not denial(result):
         allowed |= content_cache(after)
     return [
@@ -201,6 +249,7 @@ def unexempt(
         if not exempt(root_id, path, report, change)
         and f"{root_id}:{path}" not in allowed
         and not (kept is not None and kept_receipt(root_id, path))
+        and not any(_within(f"{root_id}:{path}", covered) for covered in tuple(actor) + images)
     ]
 
 

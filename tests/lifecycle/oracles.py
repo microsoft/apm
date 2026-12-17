@@ -1777,6 +1777,7 @@ def refusal_writes(
     if observed and model and retirement is None and kept:
         retirement = _i7_x2_retirement(before, after, model, kept)
     captured = dict(_artifacts(after).snapshots)
+    images = law_c.unlocked_local_images(captured)
     allowed = law_c.kept_contract(kept) | law_c.empty_apm_dirs(captured)
     if not law_c.denial(result):
         allowed |= law_c.content_cache(captured)
@@ -1786,6 +1787,7 @@ def refusal_writes(
         if not law_c.exempt(root_id, path, report, change)
         and f"{root_id}:{path}" not in allowed
         and not (kept is not None and law_c.kept_receipt(root_id, path))
+        and not any(law_c.within(f"{root_id}:{path}", image) for image in images)
         and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
     ]
@@ -1991,12 +1993,17 @@ def check_obligation(
     result: CommandResult | None = None,
     evidence: Evidence,
     scope: str = "project",
+    single_command: bool = True,
 ) -> None:
-    """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds."""
+    """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds.
+
+    Law C judges the window only when it brackets *result* alone (*single_command*): a
+    step that runs several commands has each judged in its own window by
+    ``check_cross_cutting`` and the driver, never their sum against the last one."""
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
-    if before is not None and after is not None and refused(result):
+    if single_command and before is not None and after is not None and refused(result):
         # Law C runs on every generated step too, not only on machine and row steps.
         writes = refusal_writes(before, after, result, _obligation_op(cell_id, result))
         problems += [f"C: {_c_message(cell_id, result, writes)}"] if writes else []
