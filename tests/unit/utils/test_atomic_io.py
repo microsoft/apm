@@ -532,22 +532,66 @@ def _cached_v1(manifest: Path):
 _V2 = "name: demo\nversion: 2.0.10\n"
 
 
-@pytest.mark.parametrize("alias_name", ["alias.yml", "manifest-link"])
-def test_a_write_through_a_differently_named_symlink_drops_the_cached_parse(
-    tmp_path: Path, alias_name: str
+def test_an_apm_yml_write_through_a_symlinked_folder_drops_the_cached_parse(
+    tmp_path: Path,
 ) -> None:
-    """#6826 FcJIG, FdpRT: write_text_lf through a link whose name is not the
-    manifest's (with or without a YAML suffix) writes the cached file; the next read
-    reparses, never the stale parse."""
-    manifest = tmp_path / "apm.yml"
+    """#6826 FcJIG, FdpRT: APM writes a manifest under the name apm.yml; written through
+    a linked folder, the write is matched by the file's identity, never left stale."""
+    real = tmp_path / "real"
+    real.mkdir()
+    manifest = real / "apm.yml"
     package = _cached_v1(manifest)
-    alias = tmp_path / alias_name
+    linked = tmp_path / "linked"
     try:
-        alias.symlink_to(manifest)
+        linked.symlink_to(real, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks are not available here")
 
-    write_text_lf(alias, _V2)
+    write_text_lf(linked / "apm.yml", _V2)
+
+    assert manifest.read_text(encoding="utf-8") == _V2
+    assert package.from_apm_yml(manifest).version == "2.0.10"
+
+
+def test_only_a_manifest_named_write_pays_the_identity_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 Smoke 4: with a parse cached, a write that is not a manifest name takes no
+    identity stat; a write of apm.yml takes one (QL ruling C)."""
+    import os
+
+    _cached_v1(tmp_path / "apm.yml")
+    real_stat = os.stat
+    stats: list[str] = []
+
+    def counting(path, *args, **kwargs):
+        stats.append(os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counting)
+    write_text_lf(tmp_path / "SKILL.md", "skill\n")
+    assert (tmp_path / "SKILL.md").read_text(encoding="utf-8") == "skill\n"
+    assert stats == []
+    write_text_lf(tmp_path / "apm.yml", _V2)
+    assert [Path(p).name for p in stats] == ["apm.yml"]
+
+
+def test_a_manifest_read_under_another_name_is_still_matched_by_identity(
+    tmp_path: Path,
+) -> None:
+    """#6826 guard for ruling C: a manifest read through a name other than apm.yml makes
+    that name a manifest name, so a write of the same file under it is still matched."""
+    import os
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    manifest = shared / "team.yml"
+    package = _cached_v1(manifest)
+    other = tmp_path / "other"
+    other.mkdir()
+    os.link(manifest, other / "team.yml")
+
+    write_text_lf(other / "team.yml", _V2)
 
     assert manifest.read_text(encoding="utf-8") == _V2
     assert package.from_apm_yml(manifest).version == "2.0.10"
@@ -556,7 +600,6 @@ def test_a_write_through_a_differently_named_symlink_drops_the_cached_parse(
 @pytest.mark.parametrize(
     "spelling",
     [
-        "hard-link",
         "hard-link-same-basename",
         pytest.param(
             "casing",
@@ -579,9 +622,9 @@ def test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse(
     if spelling == "casing":
         other = tmp_path / "APM.YML"
     else:
-        folder = tmp_path / "elsewhere" if spelling == "hard-link-same-basename" else tmp_path
-        folder.mkdir(exist_ok=True)
-        other = folder / ("apm.yml" if spelling == "hard-link-same-basename" else "same.yml")
+        folder = tmp_path / "elsewhere"
+        folder.mkdir()
+        other = folder / "apm.yml"
         os.link(manifest, other)
 
     write_text_lf(other, _V2)
