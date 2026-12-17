@@ -2959,7 +2959,7 @@ def _clause8_team(world: TeamWorld, case: str) -> None:
         ana.write(".cursor/mcp.json", '{"mcpServers": {}}\n')
         ana.commit_push("the team's cursor MCP file")
         return
-    if case != "receipted-shared-root":
+    if not case.startswith("receipted-shared-root"):
         _team_project(world)
         return
     ana = _team_project(world, declared=("claude", "copilot"))
@@ -2996,6 +2996,7 @@ _PERSONAL_TARGET_POLICIES = {
         "receipted-by-flag",
         "receipted-by-flag-with-allowed-other",
         "receipted-shared-root",
+        "receipted-shared-root-corrupt",
         "tracked-mcp",
         "cursor-file",
         "cursor-link",
@@ -3019,6 +3020,8 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     # Copilot review (receipt_orphans.py:411): a receipted cursor-only skill under the
     # shared .agents/skills root is never team-orphan-cleaned through copilot. Copilot
     # review (targets.py:527): a refused harness is named once and never recommended.
+    # Copilot review (receipt_orphans.py:448): a record already named unreadable still
+    # protects the shared-root personal copy from team orphan cleanup.
     other = case == "receipted-by-flag-with-allowed-other"
     world = TeamWorld(tmp_path)
     _clause8_team(world, case)
@@ -3039,11 +3042,14 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         collision.symlink_to(outside, target_is_directory=True)
     kept = {p: p.read_bytes() for p in _receipted(bob, "cursor")} if receipted else {}
     solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
-    assert (case != "receipted-shared-root") or solo in kept, kept
+    assert not case.startswith("receipted-shared-root") or solo in kept, kept
     receipt_before, exclude_before = _receipt_digests(bob), _exclude_block(bob)
+    corrupt = case.endswith("-corrupt")
+    record = _corrupt_record(bob, _CORRUPT["invalid-json"]) if corrupt else None
     policy = tmp_path / "org-policy.yml"
     policy.write_text(
-        _PERSONAL_TARGET_POLICIES.get(case, _ORG_TARGET_POLICIES["block"]), encoding="utf-8"
+        _PERSONAL_TARGET_POLICIES.get(case.removesuffix("-corrupt"), _ORG_TARGET_POLICIES["block"]),
+        encoding="utf-8",
     )
     bob.env["APM_POLICY_SOURCE"] = str(policy)
     selection = {"stated": ("--target", "cursor"), "runtime": ("--runtime", "cursor")}
@@ -3057,6 +3063,12 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         skip = [ln for ln in named if "[./packages/solo] Package targets [cursor]" in ln]
         assert len(skip) == 1, args
         named = [ln for ln in named if ln not in skip]
+    if record is not None:  # the unreadable-record contract, and solo survives cleanup
+        unreadable = [ln for ln in _warned(result) if "harness-overlay.json" in ln]
+        assert result.returncode == 0 and len(unreadable) == 1, (unreadable, args)
+        assert record.read_bytes() == _CORRUPT["invalid-json"], args
+        assert solo.is_file() and solo.read_bytes() == kept[solo], args
+        return
     if case == "tracked-mcp":
         assert result.returncode == 0, args
         assert len(named) == 1 and "compilation.target" in named[0], args
