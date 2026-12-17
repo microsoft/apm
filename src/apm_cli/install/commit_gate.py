@@ -690,10 +690,14 @@ def _refuse_native_mcp_collisions(
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
     from apm_cli.install.mcp.collision_preflight import refuse_projected_mcp_collisions
+    from apm_cli.install.overlay_services import service_preflight_decision
     from apm_cli.install.service import InstallService
 
     filters = ctx.lsp_preflight
-    if filters is None or ctx.target_decision is None or not ctx.preview_mcp_dependencies:
+    if filters is None or not ctx.preview_mcp_dependencies:
+        return
+    decision = service_preflight_decision(ctx)
+    if decision is None:
         return
     native_keys = frozenset(
         package_info.dependency_ref.get_unique_key()
@@ -716,8 +720,8 @@ def _refuse_native_mcp_collisions(
         runtime=filters.runtime,
         exclude=filters.exclude,
         apm_config=lsp_target_config(ctx.apm_package),
-        explicit_target=ctx.target_decision.value,
-        target_decision=ctx.target_decision,
+        explicit_target=decision.value,
+        target_decision=decision,
         scope=ctx.scope,
     )
 
@@ -758,9 +762,14 @@ def _refuse_unproven_overwrites(ctx: InstallContext, write_plan: Sequence[Planne
         for owner, path, edit in _planned_keeps(ctx, skill, package_info, plan, managed)
     ]
     user_scope = ctx.scope is InstallScope.USER
+    from apm_cli.core.deployment_personal import personal_edit_refusal
+
     for owner, path, edit in kept:
         entry = deployed_path_entry(path, ctx.project_root, ctx.targets)
-        message = kept_edit_message(entry, user_scope=user_scope, proven_edit=edit is not None)
+        # A personal edit deny refused names the policy, on every branch (#6608 F-B).
+        message = personal_edit_refusal(None, entry) or kept_edit_message(
+            entry, user_scope=user_scope, proven_edit=edit is not None
+        )
         ctx.diagnostics.error(message, package=owner)
     ctx.overwrite_preflight_refused = bool(kept)
 
@@ -906,6 +915,8 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
         dry_run=ctx.dry_run,
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
         projected_writes=_projected_config_writes(ctx, policy),
+        # This run's own personal files and the clone's receipted ones adoption proved.
+        personal_files=tuple({*ctx.personal_outputs, *ctx.personal_claimed}),
     )
 
 

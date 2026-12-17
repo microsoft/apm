@@ -414,9 +414,11 @@ STATUS_WORDS = {
     "unverifiable": "edits not tracked",
     "found": "untracked",
 }
+# An unchanged receipt-only copy of a personal harness: this clone's, never locked.
+PERSONAL = "personal"
 NOT_CHECKED = "not checked"
 NO_PACKAGE = "no APM package"
-_APM_STATUSES = ("locked", "modified", "missing", "orphaned", "edits not tracked")
+_APM_STATUSES = ("locked", PERSONAL, "modified", "missing", "orphaned", "edits not tracked")
 
 
 @dataclass(frozen=True)
@@ -517,6 +519,9 @@ def package_cell(item: Item) -> str:
         return src.profile if src.profile.startswith("personal:") else f"personal:{src.profile}"
     if src.layer not in APM_LAYERS:
         return NO_PACKAGE
+    if src.personal:
+        inner = package_cell(replace(item, source=replace(src, personal=False)))
+        return PERSONAL if inner == "this project" else f"{PERSONAL}:{inner}"
     package = src.package or ""
     if not package:
         return "this project"
@@ -536,7 +541,8 @@ def status_cell(item: Item, loc: Location) -> str:
         return NOT_CHECKED
     if item.source.layer not in APM_LAYERS:
         return STATUS_WORDS["found"]
-    return STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)
+    word = STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)
+    return PERSONAL if item.source.personal and word == STATUS_WORDS["ok"] else word
 
 
 def copies(inv: Inventory, places: Places) -> list[Copy]:
@@ -594,7 +600,7 @@ def files_label(cp: Copy, peers: Sequence[Copy]) -> str:
 
 
 def _apm_label(cp: Copy, others: Sequence[Copy]) -> str:
-    if cp.status == "locked":
+    if cp.status in ("locked", PERSONAL):
         return "as installed"
     ref = [p for p in others if p.status == "locked" and p.package == cp.package]
     if not ref:
@@ -628,6 +634,7 @@ def counts(cps: Sequence[Copy]) -> dict:
     return {
         "total": len(cps),
         "locked": status["locked"],
+        "personal": status[PERSONAL],
         "modified": status["modified"],
         "missing": status["missing"],
         "orphaned": status["orphaned"],
@@ -758,15 +765,16 @@ def _qualifier(cps: Sequence[Copy]) -> str:
 def summary_block(cps: Sequence[Copy]) -> Lines:
     """``[+]``/``[i]`` copy counts, edits not tracked and different files."""
     n = counts(cps)
-    from_apm = n["locked"] + n["modified"] + n["missing"] + n["orphaned"]
+    from_apm = n["locked"] + n["personal"] + n["modified"] + n["missing"] + n["orphaned"]
     out: Lines = [""]
     if from_apm + n["edits_not_tracked"] == 0:
         out.append("[i] No copies from APM packages here.")
     else:
         tail = f", {n['orphaned']} orphaned" if n["orphaned"] else ""
+        mine = f"{n['personal']} personal, " if n["personal"] else ""
         out.append(
             f"[+] {from_apm} {'copy' if from_apm == 1 else 'copies'} from APM packages"
-            f" checked: {n['locked']} locked, "
+            f" checked: {n['locked']} locked, {mine}"
             f"{n['modified']} modified, {n['missing']} missing{tail}."
         )
     out.append(f"    {n['untracked']} untracked (no APM package).")
@@ -895,7 +903,7 @@ def _footer_extras(inv: Inventory, opts: RenderOptions, cps) -> list[str]:
     missing = sum(1 for cp in cps if cp.status == "missing")
     if missing:
         out.append(f"[>] {_missing_hint(missing)}")
-    if opts.ci and any(cp.apm and cp.status != "locked" for cp in cps):
+    if opts.ci and any(cp.apm and cp.status not in ("locked", PERSONAL) for cp in cps):
         out.append("[>] To gate on this, run 'apm audit --ci'")
     return out
 
@@ -1283,13 +1291,15 @@ def _location_json(loc: Location) -> dict:
 
 def _copy_json(cp) -> dict:
     """The v25 per-copy fields (additive to schema 1; never a content digest)."""
-    targets = [t for t in cp.loc.targets if t != "legacy"]
+    # A personal copy is this clone's receipt, never apm.lock.yaml (#6608 C3i).
+    locked = cp.apm and not cp.item.source.personal
+    targets = [t for t in cp.loc.targets if t != "legacy"] if locked else []
     return {
         "status": cp.status,
         "package": None if cp.package == _NO_PACKAGE else cp.package,
         "files": cp.files,
         "lock_target": targets or None,
-        "origin": "apm-lock-record" if cp.apm else "unknown",
+        "origin": "apm-lock-record" if locked else "unknown",
     }
 
 
@@ -1303,6 +1313,8 @@ def item_json(item: Item, per_copy: dict | None = None) -> dict:
     if item.mcp is not None:
         data["mcp"] = {k: item.mcp[k] for k in _MCP_KEYS if k in item.mcp}
     data["source"] = _source_json(item)
+    if item.source.personal:
+        data["personal"] = True  # whatever its status: ownership, not state (#6608)
     data["state"] = item.state
     data["locations"] = [
         {**_location_json(loc), **(per_copy or {}).get(id(loc), {})} for loc in item.locations
