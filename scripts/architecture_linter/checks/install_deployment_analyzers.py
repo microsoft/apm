@@ -106,6 +106,10 @@ from scripts.architecture_linter.checks.install_gate_retirement import (
     GUARD_GATE_RETIREMENT,
     check_gate_retirement,
 )
+from scripts.architecture_linter.checks.install_harness_overlay import (
+    GUARD_HARNESS_OVERLAY,
+    check_harness_overlay_owner,
+)
 from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
     check_lifecycle_serialization_closed_world,
@@ -302,6 +306,10 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
     _GUARD_SKILLS_ROOT,
     check_skills_root_derivation,
 )
+from scripts.architecture_linter.checks.install_stat_token_racy import (
+    GUARD_RACY_STAMP,
+    check_stat_token_racy,
+)
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
     GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
@@ -483,6 +491,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_REANCHOR_RECEIPT_HISTORY,
         "A re-anchored local owner's receipts keep their hash history.",
         check_reanchor_receipt_history,
+    ),
+    _rule(
+        GUARD_RACY_STAMP,
+        "The stat-token racy rule has one owner, utils/stat_token.py (#6608).",
+        check_stat_token_racy,
     ),
     _rule(
         GUARD_CARRY_EQUIVALENCE,
@@ -669,10 +682,18 @@ RULES: tuple[Rule, ...] = (
         "Frozen install mutation eligibility routes through InstallService before mutation.",
         check_frozen,
     ),
-    _rule(
-        _GUARD_FROZEN_FLAG_READER,
-        "Only InstallService reads the install frozen flag; phases consume its disposition.",
-        check_frozen_flag_reader,
+    Rule(
+        id=_GUARD_FROZEN_FLAG_READER,
+        group="install_deployment",
+        guard_ids=(
+            _GUARD_FROZEN_FLAG_READER,
+            # req-lk-018: both lockfile writers delegate the CI freeze (#6658 review).
+            f"{_GUARD_FROZEN_FLAG_READER}-ci-freeze-init-pin",
+            f"{_GUARD_FROZEN_FLAG_READER}-ci-freeze-install",
+        ),
+        description="Only InstallService reads the install frozen flag; phases consume its "
+        "disposition; both lockfile writers ask ci_frozen whether CI freezes the lockfile.",
+        check=check_frozen_flag_reader,
     ),
     _rule(
         GUARD_MANIFEST_SNAPSHOT,
@@ -728,6 +749,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_DEPLOY_WRITE_SEAM,
         "Every integrator file write goes through the seam the install transaction journals.",
         check_deploy_write_seam,
+    ),
+    _rule(
+        GUARD_HARNESS_OVERLAY,
+        "One owner keeps personal harness files out of git and holds their receipts.",
+        check_harness_overlay_owner,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,

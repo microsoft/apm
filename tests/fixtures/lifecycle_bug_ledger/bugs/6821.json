@@ -1,0 +1,38 @@
+{
+  "issue": 6821,
+  "pr": 6821,
+  "fixed_in": "Unreleased",
+  "summary": "Two PRs green alone composed red on main: #6786 added the ledger modelling gate and #6766 added bug row 6764, which that gate rejects, and both landed by admin merge, which skips the merge_group run on the composed tree. scripts/lander_compose_check.py now judges the exact landing tree first: it needs a green PR CI run that main has not outdated (exit 4), refuses a git merge-tree conflict, and on a temporary worktree of the composed commit runs the registry gates, taxonomy --changed, the ledger modelling baseline and complexity ratchet against main, the tests/quality modules the PR touches, ruff check and format on the PR's .py files as composed, pylint R0801 on src/apm_cli/ and scripts/architecture_linter/ when they change and the architecture linter, each with an allowlisted environment and a throwaway HOME.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_lander_compose_check.py::test_the_second_of_two_composing_landings_is_refused_in_either_order",
+    "tests/integration/test_lander_compose_check.py::test_two_independent_landings_both_land",
+    "tests/integration/test_lander_compose_check.py::test_a_landing_that_conflicts_with_main_is_refused",
+    "tests/integration/test_lander_compose_check.py::test_two_landings_that_compose_a_duplicate_def_are_refused",
+    "tests/integration/test_lander_compose_check.py::test_main_moving_under_its_inputs_since_the_pr_ci_ran_needs_fresh_ci",
+    "tests/integration/test_lander_compose_check.py::test_a_head_without_a_green_ci_run_needs_fresh_ci",
+    "tests/integration/test_lander_compose_check.py::test_the_real_plan_runs_the_registry_gates_and_only_the_quality_modules_touched",
+    "tests/integration/test_lander_compose_check.py::test_the_arch_linter_runs_for_a_docs_only_landing",
+    "tests/integration/test_lander_compose_check.py::test_a_gate_cannot_read_the_landers_gh_credentials",
+    "tests/integration/test_lander_compose_check.py::test_a_moved_file_reports_its_old_path",
+    "tests/unit/scripts/test_lander_compose_check.py::test_every_registry_gate_is_a_quality_module_of_this_checkout",
+    "tests/unit/scripts/test_lander_compose_check.py::test_only_the_quality_modules_whose_inputs_changed_run",
+    "tests/unit/scripts/test_lander_compose_check.py::test_the_arch_linter_uses_four_workers_only_on_a_quiet_host_with_no_other_linter",
+    "tests/unit/scripts/test_lander_compose_check.py::test_the_gate_env_is_an_allowlist_with_a_throwaway_home",
+    "tests/integration/test_lander_compose_check.py::test_a_rerun_after_main_moved_does_not_refresh_the_pr_ci",
+    "tests/integration/test_lander_compose_check.py::test_the_cli_prints_the_main_and_head_it_composed",
+    "tests/integration/test_lander_compose_check.py::test_a_gate_that_times_out_or_cannot_start_is_undecided",
+    "tests/integration/test_lander_compose_check.py::test_a_failing_gate_shows_its_output_tail_and_log",
+    "tests/integration/test_lander_compose_check.py::test_a_composed_tree_cannot_plant_the_ruff_a_gate_runs",
+    "tests/integration/test_lander_compose_check.py::test_a_lander_ruff_that_is_not_the_pin_is_undecided",
+    "tests/integration/test_lander_compose_check.py::test_the_ci_topology_gate_is_green_under_the_scrubbed_gate_env"
+  ],
+  "why_missed": "admin landings bypass the merge_group run on the composed tree",
+  "negative_control": "mutation: check() judges the PR head's own tree (git rev-parse HEAD^{tree}) instead of git merge-tree MAIN HEAD -> both orders of tests/integration/test_lander_compose_check.py::test_the_second_of_two_composing_landings_is_refused_in_either_order fail on 'assert 0 == 1' (the second landing passes alone, the blind spot) and test_a_landing_that_conflicts_with_main_is_refused fails; the two independent landings still pass. Mutation: check() skips the fresh-CI rule (stale left empty) -> the bugs/, tests/quality/ and own-file cells of test_main_moving_under_its_inputs_since_the_pr_ci_ran_needs_fresh_ci and test_a_head_without_a_green_ci_run_needs_fresh_ci fail; the unrelated-docs cell still proceeds.",
+  "component_only": "ci-gate: the lander's pre-merge check runs the quality gates on the composed landing tree; no CLI behaviour to model"
+}

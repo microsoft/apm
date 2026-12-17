@@ -363,6 +363,7 @@ def test_unmanaged_files_deny_judges_an_mcp_write_through_a_linked_governed_entr
     world = lifecycle_world
     use_policy(world, "unmanaged-deny-kiro")
     _seed(world)
+    _team_declares(world, "kiro")
     target = world.project / "tools" / "kiro-settings"
     target.mkdir(parents=True)
     try:
@@ -872,10 +873,27 @@ _CONFIG_ENTRIES = ["pipeline", "mcp", "bundle"]
 
 
 def _kiro_workspace(world: World, variant: str) -> None:
-    """A policy-governed project that opted into Kiro and already holds a lockfile."""
+    """A policy-governed project whose team opted into Kiro and already holds a lockfile.
+
+    The team declares kiro (#6608, rule (e) QL named): the MCP and LSP configs these
+    cells judge are the team's; a personal kiro is refused, see
+    test_team_overlay_mcp.py::test_an_mcp_server_for_a_personal_harness_is_refused.
+    """
     use_policy(world, variant)
     _seed(world)
+    _team_declares(world, "kiro")
     (world.project / ".kiro").mkdir(exist_ok=True)
+
+
+def _team_declares(world: World, target: str) -> None:
+    """The team declares *target* (#6608 T1/T13, rule (e) QL named): the config an
+    unmanaged_files cell judges is the team's. Idempotent; called after any seed."""
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    declared = list(data.get("targets") or ())
+    if target not in declared:
+        data["targets"] = [*declared, target]
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
 def _park_and_approve_exec_bundle(world: World, target: str, package: str = "p-exec") -> str:
@@ -1175,6 +1193,7 @@ def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
     world = lifecycle_world
     use_policy(world, "unmanaged-deny-lsp")
     _seed(world)
+    _team_declares(world, target)
     args = _lsp_entry_args(world, entry, target)
 
     text = _assert_refused(world, _UNMANAGED, *args)
@@ -1182,6 +1201,29 @@ def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
     assert _LSP_CONFIGS[target] in text, text
     assert "unmanaged_files.exclude" in text, text
     assert not (world.project / _LSP_CONFIGS[target]).exists()
+
+
+@pytest.mark.parametrize("target", ["claude", "opencode"])
+def test_unmanaged_files_deny_names_the_team_lsp_config_a_personal_target_leaves_out(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+) -> None:
+    # #6608 item 5: an undeclared --target is personal and the LSP write serves the
+    # team (copilot), so the deny names the file the install would create, never the
+    # personal harness's LSP file it never writes.
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    _team_declares(world, "copilot")
+    args = _lsp_entry_args(world, "pipeline", target)
+
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert _COPILOT_LSP in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert _LSP_CONFIGS[target] not in text, text
+    assert not (world.project / _LSP_CONFIGS[target]).exists()
+    assert not (world.project / _COPILOT_LSP).exists()
 
 
 def _audit_unmanaged_details(world: World) -> str:
@@ -1203,6 +1245,7 @@ def test_unmanaged_files_warn_counts_the_lsp_config_audit_then_reports(
     world = lifecycle_world
     use_policy(world, "unmanaged-warn-lsp")
     _seed(world)
+    _team_declares(world, target)
     args = _lsp_entry_args(world, entry, target)
 
     text = _text(_assert_ok(world, "install", *args))
@@ -1228,6 +1271,7 @@ def test_unmanaged_files_install_refusal_and_audit_agree_on_the_lsp_config(
     world = lifecycle_world
     config = _LSP_CONFIGS[target]
     use_policy(world, "unmanaged-deny-lsp")
+    _team_declares(world, target)  # before the seed: its install deploys for the team
     _seed(world)
     args = _lsp_entry_args(world, "pipeline", target)
 
@@ -1351,8 +1395,9 @@ def test_unmanaged_files_deny_refuses_a_service_only_install(
     kind: str,
 ) -> None:
     world = lifecycle_world
-    _target, config, deny, _warn = _SERVICE_ONLY[kind]
+    target, config, deny, _warn = _SERVICE_ONLY[kind]
     use_policy(world, deny)
+    _team_declares(world, target)
     _apm(world, "audit", "--ci")  # discovers the policy once, so its cache is warm
     args = _service_only_args(world, kind)
 
@@ -1369,8 +1414,9 @@ def test_unmanaged_files_dry_run_and_real_run_agree_on_a_service_only_refusal(
 ) -> None:
     """The gated preview never skips a judgement the real run makes."""
     world = lifecycle_world
-    _target, config, deny, _warn = _SERVICE_ONLY[kind]
+    target, config, deny, _warn = _SERVICE_ONLY[kind]
     use_policy(world, deny)
+    _team_declares(world, target)
     _apm(world, "audit", "--ci")  # discovers the policy once, so its cache is warm
     args = _service_only_args(world, kind)
 
@@ -1388,8 +1434,9 @@ def test_unmanaged_files_warn_reports_a_service_only_install(
     kind: str,
 ) -> None:
     world = lifecycle_world
-    _target, config, _deny, warn = _SERVICE_ONLY[kind]
+    target, config, _deny, warn = _SERVICE_ONLY[kind]
     use_policy(world, warn)
+    _team_declares(world, target)
     args = _service_only_args(world, kind)
 
     text = _text(_assert_ok(world, "install", *args))

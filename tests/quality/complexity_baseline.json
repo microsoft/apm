@@ -470,10 +470,7 @@
     },
     "src/apm_cli/integration/mcp_integrator_install.py": {
       "_install_registry_group": [
-        "C901",
-        "PLR0912",
-        "PLR0913",
-        "PLR0915"
+        "PLR0913"
       ],
       "_install_self_defined_deps": [
         "PLR0913"
