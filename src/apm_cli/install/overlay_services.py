@@ -36,9 +36,10 @@ def team_service_decision(ctx, decision, package):
         names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
     # The run's team (declared, or inferred for this run) through its one owner (#6616).
     split = split_against_team(ctx, package, names or None)
-    if split.mode == "inferred" and not decision.from_flag:
+    if split.mode == "inferred" and not decision.from_flag and _team_recorded(root, split):
         # Config, detection or a service-only re-resolution gives way to the whole
-        # inferred team, possibly an explicit empty set (#6616): never unrestricted.
+        # inferred team, possibly an explicit empty set (#6616): never unrestricted. A
+        # new project (no lock anywhere, no team) keeps today's auto-detected services.
         return EffectiveTargetDecision(sorted(split.declared or ()), split.source)
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
     # A service-only target (intellij) is judged through its primitive profile (copilot,
@@ -177,3 +178,10 @@ def judged_service_writes(dependencies, decision, logger, kind: str):
                 f"target ({', '.join(landing)}); declare it in apm.yml so the policy judges it"
             )
     return kept
+
+
+def _team_recorded(root: Path, split) -> bool:
+    """Whether the inferred team is on record: it names a harness, or a lock exists."""
+    from apm_cli.core.team_inputs import no_lock_anywhere
+
+    return bool(split.declared) or not no_lock_anywhere(root)
