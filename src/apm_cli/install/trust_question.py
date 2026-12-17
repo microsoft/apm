@@ -175,7 +175,7 @@ def persist_staged_trust(staged: tuple[dict, dict] | None = None) -> None:
 
             _rich_warning(
                 f"Your approval was not saved to {config.CONFIG_FILE} ({exc}); "
-                "the install succeeded. Re-approve with: apm approve --pending",
+                "the install succeeded. The next interactive install asks again.",
                 symbol="warning",
             )
             return

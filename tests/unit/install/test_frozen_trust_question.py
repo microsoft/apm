@@ -328,7 +328,7 @@ def test_a_staged_yes_that_cannot_be_saved_is_reported(
     said = " ".join((captured.out + captured.err).split())
     assert result.committed is True
     assert "approval was not saved" in said, said
-    assert "apm approve" in said, said
+    assert "next interactive install asks again" in said, said
 
 
 _PARTIAL_DECL = SimpleNamespace(
