@@ -1448,8 +1448,9 @@ prose this resource's description calls authoritative.
 ## OpenAPM 1.0.0 final cut: conformance sweep (2026-12-16)
 
 One line for every MUST row that the APM conformance statement reports
-as partial on main at 6bc5a94b, plus req-lk-018 (a SHOULD) and req-tg-001,
-which PR #6613 makes partial (0.1.94). Each line names the change that
+as partial on main at 6bc5a94b, plus req-lk-018 (a SHOULD), req-tg-001,
+which PR #6613 makes partial (0.1.94), and req-mf-030, the new requirement
+0.1.89 adds, which APM meets only in part. Each line names the change that
 discharges the partial: a landed fix, a fix PR, or a PR that states the
 requirement's final-cut deviation text. Status is landed, approved and
 awaiting merge, or open. The last column says whether the row holds the
@@ -1464,9 +1465,11 @@ awaiting merge, or open. The last column says whether the row holds the
 | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open | n |
 | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open | n |
 | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; final-cut fallback deviation text in its 0.1.94 entry (218bc4cb) | Open | y until #6613 lands with the fallback text (text needed) |
+| req-mf-030 (new, 0.1.89) | Fix #6885: clause (e) is unmet for compile output, since under `targets: []` `apm compile --local-only --target claude` writes a stageable `CLAUDE.md`, and `AGENTS.md` has the same gap; pinned by the strict known failure `tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable` (PR #6613) | Open; milestone pending the maintainer's call (1.0.x recommended) | y until #6885 lands or a deviation text states the compile-output gap, if 0.1.89 is adopted at the cut |
 | [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n (a SHOULD, outside the no-unexplained-partial rule) |
 
-Every MUST row now has a fix or a deviation-text PR. "Approved,
+Every MUST row now has a fix or a deviation-text PR, except req-mf-030:
+its fix #6885 has no milestone yet, and no deviation text is open. "Approved,
 awaiting merge" means review is complete; "landed" means the change is
 on main.
 
