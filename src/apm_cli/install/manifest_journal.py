@@ -994,18 +994,3 @@ def journal_manifest_write(manifest_path: Path, text: str) -> bool:
         if owner is not None and Path(os.path.abspath(owner.manifest_path)) == path:
             return owner.journal_manifest_write(text)
     return False
-
-
-def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
-    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
-    import shlex
-
-    if windows:  # PowerShell: a literal path, single quotes doubled
-        quoted = "'" + str(store).replace("'", "''") + "'"
-        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
-    else:
-        remove = f"rm -r {shlex.quote(str(store))}"
-    return (
-        f"Review the listed paths against their pre-install copies in {store}, then run "
-        f'"{remove}" and run the command again.'
-    )

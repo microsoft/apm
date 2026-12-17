@@ -15,11 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
-from apm_cli.install.manifest_journal import (  # kept_journal_remedy: historical import path
-    kept_journal_remedy,
-    manifest_link_identity,
-    register_manifest_owner,
-)
+from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
     restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
 )
@@ -27,6 +23,7 @@ from apm_cli.install.manifest_journal import (
     rollback_manifest as _maybe_rollback_manifest,
 )
 from apm_cli.install.resolution_staging import ResolutionStagingSession
+from apm_cli.install.transaction_journal import kept_journal_remedy
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.utils.path_security import entries_named, present, read_regular_or_none, rename_in
