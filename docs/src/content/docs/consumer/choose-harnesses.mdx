@@ -188,6 +188,8 @@ Then check one path from the tabs above.
 
 :::tip[Other options]
 `--exclude NAME` skips one harness's MCP and LSP config for a run.
-Targets such as `agent-skills` and `hermes` are never auto-detected; list
-them in `targets:`. Every value: [`apm targets`](../../reference/cli/targets/).
+Targets such as `agent-skills` and `hermes` are never auto-detected in a
+project; list them in `targets:`. With `apm install -g`, an existing
+`~/.agents/skills/` selects `agent-skills` alongside your other harnesses.
+Every value: [`apm targets`](../../reference/cli/targets/).
 :::

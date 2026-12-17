@@ -1,0 +1,37 @@
+{
+  "spec_anchor": "req-tg-001",
+  "amendment": "0.1.102",
+  "description": "User-scope detection predicate of agent-skills: an existing ~/.agents/skills/ directory selects it alongside the other detected harnesses; a bare ~/.agents/ does not. `all` never includes it.",
+  "cases": [
+    {
+      "id": "skills-only",
+      "home": [
+        ".agents/skills/review/SKILL.md"
+      ],
+      "detected": [
+        "agent-skills"
+      ]
+    },
+    {
+      "id": "skills-beside-claude",
+      "home": [
+        ".agents/skills/review/SKILL.md",
+        ".claude/"
+      ],
+      "detected": [
+        "agent-skills",
+        "claude"
+      ]
+    },
+    {
+      "id": "bare-agents-beside-claude",
+      "home": [
+        ".agents/",
+        ".claude/"
+      ],
+      "detected": [
+        "claude"
+      ]
+    }
+  ]
+}

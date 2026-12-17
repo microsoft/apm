@@ -40,6 +40,7 @@ class CorpusClass:
     unreadable: tuple[str, ...] = ()
     modelled_on: dict[str, object] | None = None
     note: str = ""
+    scope: str = "project"
 
 
 def load_corpus(path: Path = CORPUS) -> tuple[CorpusClass, ...]:
@@ -67,6 +68,7 @@ def load_corpus(path: Path = CORPUS) -> tuple[CorpusClass, ...]:
                 unreadable=tuple(row.get("unreadable") or ()),
                 modelled_on=row.get("modelled_on"),
                 note=row.get("note", ""),
+                scope=row.get("scope", "project"),
             )
         )
     return tuple(classes)

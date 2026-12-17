@@ -105,7 +105,9 @@ deployment. When `intellij` is selected explicitly, package file primitives use
 the Copilot profile. `intellij` does not participate in plain `all` expansion.
 
 `agent-skills`, `antigravity`, `hermes` and `grok-bot` are stable explicit-only
-targets: never auto-detected and excluded from `all`. Select them with
+targets: never auto-detected in a project and excluded from `all`. At user scope
+(`-g`), an existing `~/.agents/skills/` selects `agent-skills`; a bare
+`~/.agents/` does not. Select them with
 `--target` or list them in a project's `apm.yml` `targets:` field so
 contributors running plain `apm install` pick them up automatically.
 
@@ -464,7 +466,7 @@ GitHub Copilot for JetBrains IDEs.
 
 Cross-client shared skills directory.
 
-- **Detection.** Never auto-detected. Select with `--target agent-skills`.
+- **Detection.** At project scope, never auto-detected; select it with `--target agent-skills`. At user scope (`-g`), detected when `~/.agents/skills/` is an existing directory, with symbolic links followed as for the other user-root predicates. A bare `~/.agents/` without `skills/` does not select it. `all` never includes it.
 - **Deploy directory.** `.agents/`.
 - **Supported primitives.** skills only.
 - **File conventions.** `.agents/skills/<name>/SKILL.md`.

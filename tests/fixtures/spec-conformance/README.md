@@ -16,6 +16,7 @@ they exercise in a header comment.
 | `resolution/semver-dialect.json`         | Canonical semver-range -> tag-set table per req-rs-007.     |
 | `source-plan/req-sc-015.json`            | Authorized-source-plan fixture and symlink-exclusion oracle.|
 | `native-activation/req-na-004.json`      | Native activation settings-reconciliation oracle.          |
+| `targets/req-tg-001-user-scope.json`     | User-scope detection predicate of `agent-skills` (0.1.102).|
 
 ## Binding to the spec
 

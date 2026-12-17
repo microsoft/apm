@@ -45,12 +45,15 @@ def _declared(entries: tuple[str, ...]) -> set[str]:
     return out
 
 
-def test_the_manifest_holds_twenty_classes_with_known_targets() -> None:
+def test_the_manifest_holds_twenty_three_classes_with_known_targets() -> None:
     data = yaml.safe_load(CORPUS.read_text(encoding="utf-8"))
     ids = [row["id"] for row in data["classes"]]
 
     assert data["schema"] == 1
-    assert ids == [f"C{n:02d}" for n in range(1, 21)]
+    assert ids == [f"C{n:02d}" for n in range(1, 24)]
+    # C21-C23 are the user-scope (-g) classes of #5955 record clause 5.
+    user = [row["id"] for row in data["classes"] if row.get("scope") == "user"]
+    assert user == ["C21", "C22", "C23"]
     unknown = {
         target
         for row in data["classes"]
@@ -125,3 +128,29 @@ def test_every_pin_selects_the_same_harnesses_as_its_replica() -> None:
         # A pinned apm.yml may declare targets: and bypass detection entirely.
         declares = "targets:" in (row.get("content") or {}).get("apm.yml", "")
         assert "apm.yml" not in source["markers"] or declares, row["id"]
+
+
+_USER_CLASSES = [entry for entry in _CLASSES if entry.scope == "user"]
+
+
+@pytest.mark.parametrize("entry", _USER_CLASSES, ids=[c.id for c in _USER_CLASSES])
+def test_each_user_scope_class_selects_its_harnesses_under_an_isolated_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry
+) -> None:
+    """#5955 record clause 5 (C21, C22 red at main: agent-skills was never detected
+    at -g): an existing ~/.agents/skills/ selects agent-skills alongside the other
+    detected harnesses; a bare ~/.agents/ selects nothing (C23)."""
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES, active_targets_user_scope
+
+    project, home = tmp_path / "project", tmp_path / "home"
+    materialize(entry, project, home)
+    for variable in USER_ROOT_VARIABLES.values():
+        monkeypatch.delenv(variable.env_var, raising=False)  # HOME alone decides
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(project)
+
+    selected = {profile.name for profile in active_targets_user_scope(create_config=False)}
+
+    assert selected == set(entry.expected.targets), entry.note
+    assert (home / ".agents").is_dir(), "precondition: every user class has ~/.agents/"

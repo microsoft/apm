@@ -19,6 +19,7 @@ import json
 import re
 
 import pytest
+import yaml
 
 from tests.lifecycle.scenarios._kit import (
     Scenario,
@@ -393,3 +394,30 @@ CREDITS = credits(
         },
     },
 )
+
+
+def test_an_existing_user_skills_folder_selects_agent_skills(lifecycle_world) -> None:
+    """#5955 record, clause 5 (red at main: -g never detected agent-skills; codex
+    owned the shared ~/.agents/skills/ copy): with no targets declared, an existing
+    ~/.agents/skills/ selects agent-skills beside the detected harnesses, and the
+    skill deploys there. The world's user manifest declares copilot; this user has
+    declared nothing."""
+    from tests.lifecycle import driver
+
+    world = lifecycle_world
+    manifest = world.home / ".apm" / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.pop("targets", None)
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    (world.home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)
+
+    result = driver.run(world, ("install", world.packages["p-skill:git"].spec), scope="user")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (world.home / _SKILL).is_file(), output
+    lock = yaml.safe_load((world.home / ".apm" / "apm.lock.yaml").read_text(encoding="utf-8"))
+    rows = [(row["target"], row["value"]) for row in lock.get("deployments") or ()]
+    assert ("agent-skills", _SKILL) in rows, (rows, output)
+    # Alongside the other detected harnesses, never instead of them (W-SPEC, 0.1.102).
+    assert ("claude", ".claude/skills/p-skill/SKILL.md") in rows, (rows, output)

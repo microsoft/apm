@@ -194,3 +194,31 @@ classes:
     home: [.agents/]
     expected: {pending_record: true, tier: T5, targets: [], error: NoHarnessError, names: [.agents/skills/, --target]}
     note: "weak signal (#5955 record): agent-skills stays explicit-only"
+
+  # User scope (`apm install -g`, #5955 record clause 5): detection reads HOME
+  # only; the project tree is empty. An existing ~/.agents/skills/ selects
+  # agent-skills alongside the other detected harnesses; a bare ~/.agents/ is
+  # the weak signal it is at project scope.
+  - id: C21
+    name: user skills only
+    scope: user
+    project: []
+    home: [.agents/skills/review/SKILL.md]
+    expected: {tier: T3, targets: [agent-skills]}
+    note: "#5955 record: ~/.agents/skills/ selects agent-skills at -g (main fell back to copilot)"
+
+  - id: C22
+    name: user skills beside claude
+    scope: user
+    project: []
+    home: [.agents/skills/review/SKILL.md, .claude/]
+    expected: {tier: T3, targets: [agent-skills, claude]}
+    note: "alongside the other detected harnesses, never instead of them"
+
+  - id: C23
+    name: bare user agents folder
+    scope: user
+    project: []
+    home: [.agents/, .claude/]
+    expected: {tier: T3, targets: [claude]}
+    note: "negative control: a bare ~/.agents/ (no skills/) selects nothing"
