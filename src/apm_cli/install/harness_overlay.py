@@ -600,8 +600,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
 
     The targets phase deploys them next to the team set; the lockfile seam
     routes their records to the personal receipt. A first-run detected choice
-    is saved for this clone, and the run names where the choice came from.
-    Project scope only.
+    is saved for this clone, and the run names where the choice came from. Project scope only.
     """
     ctx.personal_targets = ()
     ctx.personal_source = ""
