@@ -1773,31 +1773,67 @@ def staged_consent_baseline() -> dict | None:
     return None if memo is None else memo.get("baseline")
 
 
-def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, list[str]]:
+def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, dict[str, Any]]:
     """``(allow, deny, refused)`` to save: the saved consent read now, plus each entry
     this command changed against *baseline* (#6940 review).
 
-    A deny saved meanwhile wins, and an entry whose saved value changed since the
-    question (a revoke or another approval) is never overwritten: both are *refused*.
-    A key this command removed (a re-approval replacing a versioned alias) is removed
-    too, unless its saved value changed meanwhile.
+    Consent is compared per package identity, the way admission matches it: every
+    version-blind spelling of a package (``acme/hooks#1.0.0`` and ``acme/hooks``) is
+    one group, and a content-bound key is its own group. A deny of the group saved
+    meanwhile wins, and a group whose saved entries changed since the question (a
+    revoke or another approval) is never overwritten: both are *refused*, each
+    mapped to the deny it hit (empty for a changed entry). A key this command
+    removed (a re-approval replacing a versioned alias) is removed too, unless its
+    group was refused or its saved value changed meanwhile.
     """
     saved_allow, saved_deny = _saved_user_executables()
     merged = dict(saved_allow)
-    refused = []
+    refused: dict[str, Any] = {}
+    held: set[str] = set()
     for key, entry in allow.items():
         if baseline.get(key) == entry:
             continue
-        if _denies_a_granted_type(entry, saved_deny.get(key)) or (
-            saved_allow.get(key) != baseline.get(key)
+        identity = _consent_identity(key)
+        denied = _identity_denies(saved_deny, identity)
+        if _denies_a_granted_type(entry, denied) or (
+            _identity_entries(saved_allow, identity) != _identity_entries(baseline, identity)
         ):
-            refused.append(key)
+            refused[key] = denied
+            held.add(identity)
             continue
         merged[key] = entry
     for key, entry in baseline.items():
-        if key not in allow and saved_allow.get(key) == entry:
+        if (
+            key not in allow
+            and saved_allow.get(key) == entry
+            and _consent_identity(key) not in held
+        ):
             merged.pop(key, None)
     return merged, saved_deny, refused
+
+
+def _consent_identity(key: str) -> str:
+    """The consent group of a stored key: its version-blind package identity, or the
+    exact key when it is content-bound (one digest, never merged with another)."""
+    return key if _is_content_bound_key(key) else canonical_exec_identity(key)
+
+
+def _identity_entries(consent: dict, identity: str) -> dict:
+    """The entries of *consent* stored under any spelling of *identity*."""
+    return {key: entry for key, entry in consent.items() if _consent_identity(key) == identity}
+
+
+def _identity_denies(deny: dict, identity: str) -> Any:
+    """The saved deny of *identity* across its spellings: the union of their denied
+    types, or a non-type deny (which denies every type) as stored."""
+    union: dict[str, bool] = {}
+    for entry in _identity_entries(deny, identity).values():
+        if not isinstance(entry, dict):
+            if entry:
+                return entry
+            continue
+        union.update({exec_type: True for exec_type, value in entry.items() if value})
+    return union
 
 
 def _denies_a_granted_type(entry: Any, denied: Any) -> bool:

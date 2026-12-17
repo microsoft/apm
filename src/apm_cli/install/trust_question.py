@@ -205,12 +205,12 @@ def persist_staged_trust(staged: tuple | None = None) -> None:
         from apm_cli import config
         from apm_cli.utils.console import _rich_info, _rich_warning
 
-        allow, deny, refused = staged[0], staged[1], []
+        allow, deny, refused = staged[0], staged[1], {}
         if len(staged) > 2 and staged[2] is not None:
             allow, deny, refused = merge_staged_consent(staged[0], staged[2])
         user_scope = len(staged) > 3 and bool(staged[3])
-        for key in refused:
-            _rich_warning(_refused_approval(key, deny.get(key), user_scope), symbol="warning")
+        for key, denied in refused.items():
+            _rich_warning(_refused_approval(key, denied, user_scope), symbol="warning")
         try:
             save_user_executables(allow, deny)
         except OSError as exc:  # the install stands; the approval is not saved (#6825)

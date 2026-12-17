@@ -540,7 +540,9 @@ def test_a_re_approval_that_replaces_a_versioned_key_drops_the_stale_alias(
 ) -> None:
     """#6802 (#6940 review, executables:1782): a re-approval that replaces a versioned
     stored key removes that alias at the commit, so the next install never reads its
-    stale pin. Control: an alias whose saved value changed meanwhile is kept."""
+    stale pin. Control: an alias whose saved value changed meanwhile is kept, and the
+    replacement is refused: both spell one package, so the edit is a concurrent change
+    to the same consent (#6940 review, executables:1793)."""
     import json
 
     from apm_cli.core.invocation_memo import invocation_scope
@@ -564,7 +566,7 @@ def test_a_re_approval_that_replaces_a_versioned_key_drops_the_stale_alias(
     if meanwhile == "alias-unchanged":
         assert saved == renewed
     else:
-        assert saved == {**edited, **renewed}
+        assert saved == edited
 
 
 def test_a_deny_of_another_type_keeps_a_hooks_approval_saved(
@@ -629,3 +631,93 @@ def test_a_bin_deny_saved_during_the_question_refuses_a_whole_plugin_pin(
     assert "acme/clawd" not in saved["allow"]
     assert "approval of acme/clawd was not saved: your personal deny (bin)" in said, said
     assert "run 'apm approve -g --user acme/clawd'" in said, said
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "saved_meanwhile", "refused"),
+    [
+        (
+            "versioned-alias-revoked",
+            {"allow": {}, "deny": {}},
+            True,
+        ),
+        (
+            "deny-under-versioned-alias",
+            {
+                "allow": {"acme/hooks#1.0.0": {"hooks": True}},
+                "deny": {"acme/hooks#1.0.0": {"hooks": True}},
+            },
+            True,
+        ),
+        (
+            "deny-of-another-package-control",
+            {
+                "allow": {"acme/hooks#1.0.0": {"hooks": True}},
+                "deny": {"acme/other#1.0.0": {"hooks": True}},
+            },
+            False,
+        ),
+    ],
+)
+def test_consent_changed_under_a_versioned_alias_refuses_its_replacement(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys, meanwhile, saved_meanwhile, refused
+) -> None:
+    """#6802 (#6940 review, executables:1793): the commit compares consent per package
+    identity, as admission matches it. A re-approval stored as acme/hooks replaces the
+    versioned alias acme/hooks#1.0.0. Revoking that alias, or denying it, while the
+    question is open refuses the replacement, and the refusal names the deny. Control:
+    a deny of another package does not block it."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.trust_question import persist_staged_trust, record_user_trust
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    alias = {"acme/hooks#1.0.0": {"hooks": True}}
+    config.write_text(json.dumps({"executables": {"allow": alias, "deny": {}}}), encoding="utf-8")
+    renewed = {"acme/hooks": {"hooks": True, "mcp": True}}
+    with invocation_scope():
+        assert record_user_trust(renewed, {}) is True
+        config.write_text(json.dumps({"executables": saved_meanwhile}), encoding="utf-8")
+        persist_staged_trust()
+
+    said = " ".join(capsys.readouterr().out.split())
+    saved = json.loads(config.read_text(encoding="utf-8"))["executables"]
+    assert saved["deny"] == saved_meanwhile["deny"]
+    if refused:
+        assert saved["allow"] == saved_meanwhile["allow"], meanwhile
+        assert "approval of acme/hooks was not saved" in said, said
+    else:
+        assert saved["allow"] == renewed, meanwhile
+        assert "was not saved" not in said, said
+    if meanwhile == "deny-under-versioned-alias":
+        assert "your personal deny (hooks)" in said, said
+
+
+def test_a_content_bound_key_is_never_merged_with_another_digest(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6940 review, executables:1793 (control): a content-bound key is its own consent
+    group, so a revoke of another digest of the bundle does not refuse it and the other
+    digest's entry is left as saved."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.trust_question import persist_staged_trust, record_user_trust
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    old = "_local/bundle@sha256:" + "a" * 64
+    new = "_local/bundle@sha256:" + "b" * 64
+    config.write_text(
+        json.dumps({"executables": {"allow": {old: {"hooks": True}}, "deny": {}}}),
+        encoding="utf-8",
+    )
+    with invocation_scope():
+        assert record_user_trust({old: {"hooks": True}, new: {"hooks": True}}, {}) is True
+        config.write_text(json.dumps({"executables": {"allow": {}, "deny": {}}}), encoding="utf-8")
+        persist_staged_trust()
+
+    saved = json.loads(config.read_text(encoding="utf-8"))["executables"]["allow"]
+    assert saved == {new: {"hooks": True}}

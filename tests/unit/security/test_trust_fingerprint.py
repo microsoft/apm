@@ -514,6 +514,9 @@ def test_an_unverifiable_sealed_plugin_still_needs_transitive_mcp_trust_with_the
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes are not enforced on Windows")
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses POSIX file modes"
+)
 def test_a_member_unreadable_while_sealing_parks_the_plugin_without_a_crash(
     tmp_path: Path,
 ) -> None:
