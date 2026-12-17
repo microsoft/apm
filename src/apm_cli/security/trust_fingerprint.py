@@ -271,6 +271,11 @@ def native_seal_changed(plugin_root: Path) -> str | None:
 
     The trust checks classify the live tree while the copy publishes the sealed
     bytes; they agree only while every listed file still holds its sealed bytes.
+
+    cost: none when nothing was sealed (planning, gate off); otherwise one listing
+    and one read and sha256 of each listed file, the same work as the plugin's
+    whole-plugin fingerprint, paid once per admission of a sealed plugin (the
+    final verdict), so O(plugin bytes) per sealed native plugin per command.
     """
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.utils.content_hash import native_plugin_files
