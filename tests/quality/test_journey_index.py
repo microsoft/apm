@@ -382,3 +382,52 @@ def test_one_owner_decides_whether_a_journey_command_mutates() -> None:
         assert oracles.operation_for(tuple(argv[1:])).mutating is (writes or global_) or (
             argv[0] != "apm"
         )
+
+
+def test_a_step_outcome_is_checked_under_key(tmp_path: Path) -> None:
+    """A step's ``outcome`` (has, lacks, absent) fails KEY on a user-scope file (J37, E08)."""
+    from types import SimpleNamespace
+
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / ".claude.json").write_text('{"fetch": 1}', encoding="utf-8")
+    world = SimpleNamespace(project=tmp_path / "project", home=home, apm_home=home / ".apm")
+    stub = SimpleNamespace(world=world)
+    step = {
+        "n": 5,
+        "outcome": {
+            "has": {"$HOME/.claude/.claude.json": ['"my-srv"']},
+            "lacks": {"$HOME/.claude/.claude.json": ['"fetch"']},
+            "absent": ["$HOME/.claude"],
+        },
+    }
+    facts = SimpleNamespace(step=step, text="", record=lambda *_a: None)
+
+    problems = _journey_runner().JourneyRun._key(stub, facts)
+
+    assert len(problems) == 3, problems
+    assert any("lacks '\"my-srv\"'" in p for p in problems), problems
+    assert any("$HOME/.claude still exists" in p for p in problems), problems
+    step["outcome"] = {"has": {"$HOME/.claude/.claude.json": ['"fetch"']}}
+    assert _journey_runner().JourneyRun._key(stub, facts) == []
+
+
+def test_a_step_env_value_names_a_world_path(tmp_path: Path) -> None:
+    """``$HOME/`` and ``$APM_HOME/`` env values resolve to the world's paths (E08 admin seam)."""
+    from types import SimpleNamespace
+
+    world = SimpleNamespace(project=tmp_path / "p", home=tmp_path / "h", apm_home=tmp_path / "a")
+    step = {"env": {"A": "$HOME/admin/policy.yml", "B": "$APM_HOME/x", "C": "plain", "D": 1}}
+    assert _journey_runner()._step_env(world, step) == {
+        "A": str(tmp_path / "h" / "admin" / "policy.yml"),
+        "B": str(tmp_path / "a" / "x"),
+        "C": "plain",
+        "D": "1",
+    }
+
+
+def _journey_runner():
+    """The journey runner module (step keys: outcome, $HOME env values; J37, E08)."""
+    from tests.lifecycle.journeys import test_journeys
+
+    return test_journeys
