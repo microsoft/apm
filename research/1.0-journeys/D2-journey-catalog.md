@@ -95,6 +95,13 @@ OS, score (L x I), rock, existing coverage, instrument.
   12. `apm uninstall acme/skills`. The personal outputs and the lock entry go. B's next
       `apm install` retires B's copies.
   13. `apm audit --ci`, green.
+- **Scope additions (VER, 21:50):**
+  - Three AGENTS.md asserts from a DevX review of #3115: `AGENTS.md` is byte-identical whoever
+    compiles; it is committable under `targets: []`; CI catches a stale one.
+  - Daniel's hand-written `AGENTS.md` ownership variant, run in two worlds: with no markers, and with
+    `managed_section` markers. No actor or command ever rewrites or removes the hand-written text
+    (Law A). The managed block is deterministic whoever compiles. The stale check flags only
+    APM-owned content.
 - **Actors and faults:** A, B, BOT and CI as clones. The S companion (TeamWorld) runs B with a cursor
   HOME and the BOT with an empty HOME. U saves apm.yml during step 5 (seed 5, Law B, from NEW-8).
   KILL in step 5's migration (from NEW-9; test_team_empty.py:677 already covers an interrupted
