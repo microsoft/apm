@@ -67,7 +67,7 @@ JOURNAL_JOURNEYS = ("install-local-first-journaled", "install-local-add-journale
 LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin", "install-noop-loose-plugin-replay")
 # The same plugin on claude + copilot: the lock records it as a native plugin, and
 # the no-op replay serves it once the native phases are settled (#6361).
-NATIVE_JOURNEYS = ("install-noop-native-plugin",)
+NATIVE_JOURNEYS = ("install-noop-native-plugin", "install-noop-native-plugin-record-write")
 # The same loose-plugin project through the console script of a built wheel: the
 # entrypoint's verified-state record writes on the first no-op and serves the next
 # (tests/integration/test_perf_entrypoint_noop.py, #6578).

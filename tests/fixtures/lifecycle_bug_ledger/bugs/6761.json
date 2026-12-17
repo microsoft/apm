@@ -1,0 +1,20 @@
+{
+  "issue": 6761,
+  "pr": 6761,
+  "fixed_in": "Unreleased",
+  "summary": "With apm.lock.yaml claiming CLAUDE.local.md in another spelling (./CLAUDE.local.md, another letter case) and the team's file absent, the personal compile recreated and git-excluded the team's file. The compile now asks the one lock-claim predicate, so any spelling of a claim keeps it off the team's path. Promise: compile and install route personal outputs from the same team decision; with no apm.yml targets: compile now splits through install's team owner (team_split.manifest_split), so a git-inferred team leaves this clone's harness personal for compile too.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_lock_claim_in_another_spelling_keeps_compile_off_the_teams_file",
+    "tests/integration/test_harness_overlay.py::test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file[dot-slash]",
+    "tests/integration/test_harness_overlay.py::test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file[case-variant]",
+    "tests/integration/test_harness_overlay.py::test_compile_routes_personal_outputs_from_installs_team_decision"
+  ],
+  "why_missed": "the oracle compared claim strings rather than the canonical claim predicate; compile split targets with its own call instead of install's team owner, and no cell compiled a project without targets: on a git-inferred team",
+  "negative_control": "tests/integration/test_harness_overlay.py::test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file[unclaimed] (a claim on another path leaves the personal file written)"
+}

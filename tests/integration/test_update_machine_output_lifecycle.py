@@ -575,3 +575,42 @@ def test_the_user_scope_policy_notice_never_breaks_the_json_document(
         assert result.stderr.count(_IGNORED_SOURCE) == 1, _evidence(result)
     else:
         assert (result.stdout + result.stderr).count(_IGNORED_SOURCE) == 1, _evidence(result)
+
+
+def test_a_no_project_json_preview_never_widens_the_user_selection(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6923: the printed preview keeps the user's selection or names a placeholder.
+
+    An unprintable selection never prints the bare all-dependencies preview (its
+    apply step would update every dependency), and an option-like operand keeps
+    its '--', so the printed preview runs as printed and prints itself.
+    """
+    import re
+    import shlex
+
+    isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
+    outside = isolated.work_root / "no-project"
+    outside.mkdir()
+    env = isolated.subprocess_env()
+    env.update(APM_NON_INTERACTIVE="1", COLUMNS="200")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+
+    def preview(*args: str) -> list[str]:
+        result = runner.run(args, cwd=outside, env=env, scenario_id=" ".join(args))
+        assert result.returncode == 1, _evidence(result)
+        error = _document(result)["errors"][0]
+        assert error["code"] == "project-scope-required", _evidence(result)
+        command = re.search(r"run '(apm update[^']*)' to preview", error["message"])
+        assert command is not None, _evidence(result)
+        return shlex.split(command.group(1))
+
+    spaced = preview("update", "--format", "json", "acme/my kit")
+    assert spaced == ["apm", "update", "<packages>", "--dry-run", "--format", "json"]
+
+    dashed = preview("update", "--format", "json", "--", "-weird")
+    assert dashed == ["apm", "update", "--dry-run", "--format", "json", "--", "-weird"]
+    assert preview(*dashed[1:]) == dashed
+
+    named = preview("update", "--format", "json", "acme/release-kit")
+    assert named == ["apm", "update", "acme/release-kit", "--dry-run", "--format", "json"]

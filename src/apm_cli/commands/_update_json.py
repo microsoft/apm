@@ -69,6 +69,22 @@ def _plain_words(words: Sequence[str]) -> bool:
     )
 
 
+def _selection_preview(command: str, packages: Sequence[str]) -> str:
+    """*command* (``apm update --dry-run ...``) narrowed to the user's selection.
+
+    The preview repeats the selection word for word, after ``--`` when a word
+    looks like an option. A selection it cannot print as typed becomes a
+    ``<packages>`` placeholder: dropping it would preview, then apply, an update
+    of every dependency (#6923).
+    """
+    verb, _, flags = command.partition(" --")
+    if not _plain_words(packages):
+        return f"{verb} <packages> --{flags}"
+    if any(word.startswith("-") for word in packages):
+        return f"{command} -- {' '.join(packages)}"
+    return f"{verb} {' '.join(packages)} --{flags}"
+
+
 def _resolve_scope(
     global_: bool,
     check_only: bool,
@@ -99,10 +115,8 @@ def _resolve_scope(
         from apm_cli.core.remediation import UPDATE_JSON_PROJECT_REQUIRED
 
         remedy = UPDATE_JSON_PROJECT_REQUIRED
-        if _plain_words(packages):
-            # The preview repeats the user's selection, word for word.
-            verb, _, flags = remedy.command.partition(" --")
-            remedy = remedy.with_command(f"{verb} {' '.join(packages)} --{flags}")
+        if packages:
+            remedy = remedy.with_command(_selection_preview(remedy.command, packages))
         _refuse(
             PROJECT_SCOPE_REQUIRED,
             "Cannot update: no project apm.yml found. JSON output updates dependencies only. "
