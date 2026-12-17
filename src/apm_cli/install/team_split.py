@@ -189,7 +189,9 @@ def reteamed(decision: EffectiveTargetDecision, split) -> EffectiveTargetDecisio
     if decision.source in _CHOSEN or split is None or split.mode != "inferred":
         return decision
     if not split.team:
-        return decision
+        # An empty inferred team is the team (INT #6616 (2)): nothing deploys as the
+        # team's; the run's harnesses come from the personal side alone.
+        return decision if decision.value is None else EffectiveTargetDecision(None, split.source)
     if set(decision.canonical_targets or ()) == set(split.team):
         return decision
     return EffectiveTargetDecision(list(split.team), split.source)
