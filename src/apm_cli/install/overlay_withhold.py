@@ -314,6 +314,10 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
         if getattr(ctx, "logger", None):
             ctx.logger.warning(f"Not writing your personal files: {refused}.")
         ctx.personal_exclude_refused = refused
+        try:  # git itself may be what cannot answer: an existing file is named by why
+            protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
+        except TrackingUnknownError as unknown:
+            protect_tracked_personal((), harnesses, unknown=str(unknown))
         protect_tracked_personal((), harnesses, refused=refused)
         ctx.personal_missing = frozenset()
         return tuple(harnesses)
@@ -339,8 +343,8 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
 
     if (error := unreadable_state(ctx.project_root)) is None:
         return False
-    if (logger := getattr(ctx, "logger", None)) is not None:
-        name_unreadable(error, logger.warning)
+    if (logger := getattr(ctx, "logger", None)) is not None:  # a silent preview holds, never shows
+        name_unreadable(error, logger.warning, shown=getattr(logger, "discards", False) is not True)
     else:
         name_unreadable(error)
     ctx.personal_exclude_refused = unreadable_line(error)
