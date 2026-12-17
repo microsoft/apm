@@ -29,6 +29,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
 | 0.1.94 | #6608 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-tg-001 (revised in place); one new consumer statement in Section 8.4; consistent with proposed 0.1.89 req-mf-030 | Proposed, not adopted; amendment-ahead in APM |
+| 0.1.95 | #6659 (#3703) | Substantive, not behavior-neutral (Section 9.2) | [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) (revised in place); [req-pl-021](/apm/specs/openapm-v01/#req-pl-021), [req-pl-022](/apm/specs/openapm-v01/#req-pl-022) cited | Proposed, not adopted; amendment-ahead in APM |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
 | 0.1.97 | #3703 ([scope record](https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195)) | Normative addition, non-breaking (Section 9.2: a new optional policy layer and an optional `required` field) | One new governance MUST (ID allocated at adoption); [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) applies to the admin leaf, text unchanged | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
@@ -464,6 +465,51 @@ without (a) to (f) does not. Version skew: a consumer built to v0.1
 ignores the personal choice and deploys the team set only. APM ships
 this ahead of adoption (ruling R-AHEAD): CONFORMANCE reports req-tg-001
 partial with an amendment-ahead 0.1.94 note until the cut adopts it.
+
+### 0.1.95 (proposed): user-scope operator-selected policy source
+
+Extends proposed amendment 0.1.85 (#5547), which revised
+[req-pl-001](/apm/specs/openapm-v01/#req-pl-001),
+[req-pl-021](/apm/specs/openapm-v01/#req-pl-021) and
+[req-pl-022](/apm/specs/openapm-v01/#req-pl-022) for an operator-selected
+policy source on project operations. 0.1.95 revises req-pl-001 in place so
+that an implementation MAY also offer an operator-selected policy source for
+user-scope operations (an install, update or uninstall of the user-scope
+manifest):
+
+- For user-scope operations, an operator-selected user-scope source takes
+  position (2) of the req-pl-001 order, after an explicit `--policy <ref>`,
+  which still wins. While it applies, no discovery provider is invoked, no
+  policy request is derived from a git remote, and the source is named as
+  the active policy source.
+- A project operator-selected source never applies to a user-scope
+  operation, and a user-scope source never applies to a project operation.
+- An install or update that also accepts an explicit policy source composes
+  it on top of the user-scope source under
+  [req-pl-022](/apm/specs/openapm-v01/#req-pl-022), as 0.1.85 states for
+  project operations.
+- It fails closed like 0.1.85's operator-selected source under
+  [req-pl-021](/apm/specs/openapm-v01/#req-pl-021): a source that cannot be
+  resolved, fetched or parsed, or that does not match the user-scope
+  manifest's `policy.hash` pin, terminates the operation non-zero, naming
+  the ref and the cause, with no fallback to discovery; a cache entry past
+  its freshness window does not count as resolved for it.
+
+> **Note (non-normative).** In the APM CLI the user-scope source is the
+> `policy-source` key of `apm config`; the project source is
+> `APM_POLICY_SOURCE`. A `-g` command run with only `APM_POLICY_SOURCE` set
+> names the ignored variable once, as an informational line. With no
+> user-scope source set, discovery proceeds as
+> [req-pl-001](/apm/specs/openapm-v01/#req-pl-001) (3) states; the APM CLI's
+> git-remote provider finds no project at user scope, so no policy applies.
+
+Under Section 9.2 this relaxes a restriction by adding a MAY: a consumer
+that offers no user-scope source conforms as before, and one that offers it
+but falls back to discovery, or does not fail closed, does not. Version
+skew: a consumer built to v0.1 ignores the key. req-pl-001 is revised in
+place; no requirement ID, keyword or statement count changes. The APM CLI
+reports req-pl-001 as partial until the cut (amendment ahead);
+project-operation behavior under v0.1 is unchanged.
 
 ### 0.1.96 (errata): Section 7.3.1 comma range list
 

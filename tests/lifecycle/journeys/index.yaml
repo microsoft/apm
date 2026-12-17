@@ -1465,6 +1465,37 @@ journeys:
     - O3
     - O6
     - O9
+  - n: 16
+    cmd: APM_POLICY_SOURCE=./no-such-policy.yml apm install -g --dry-run --target codex
+    argv:
+    - - apm
+      - install
+      - -g
+      - --dry-run
+      - --target
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 17
+    cmd: apm config set policy-source <file-or-https-url> (step 16's printed hint, run as printed)
+    argv:
+    - - apm
+      - config
+      - set
+      - policy-source
+      - ~/org-policy.yml
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: J11
   persona: consumer
   title: Deploy a bundle
