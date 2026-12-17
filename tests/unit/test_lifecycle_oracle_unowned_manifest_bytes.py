@@ -6,7 +6,7 @@ import pytest
 
 from tests.lifecycle.oracles import unowned_manifest_bytes_kept
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
 _BEFORE = (
     "name: team  # the team name\n"
