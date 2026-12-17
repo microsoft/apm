@@ -497,6 +497,78 @@ def test_swapped_monorepo_projects_each_keep_their_own_receipt(tmp_path: Path) -
     assert load_receipt(alpha) == {".codex/rules/b.md": ReceiptEntry("codex", "b" * 64)}
 
 
+@pytest.mark.parametrize("change", ["move", "swap"])
+def test_a_moved_checkout_keeps_the_sibling_receipt_when_one_project_saves(
+    tmp_path: Path, change: str
+) -> None:
+    """#6683 FWN0- and #6853 :814 (data): after the whole checkout moves, or two
+    projects swap folders, saving one project's receipt keeps its sibling's root
+    identity and rows (even at the same relative file name), so each project still
+    loads (and can retire) exactly its own files."""
+    from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt
+
+    clone = tmp_path / "clone"
+    _hand_checkout(clone)
+    (clone / "alpha").mkdir()
+    (clone / "beta").mkdir()
+    a = {".cursor/rules/x.mdc": ReceiptEntry("cursor", "a" * 64)}
+    b = {".cursor/rules/x.mdc": ReceiptEntry("cursor", "b" * 64)}
+    save_receipt(clone / "alpha", a)
+    save_receipt(clone / "beta", b)
+    if change == "move":
+        here = tmp_path / "moved"
+        clone.rename(here)
+        at_a, at_b = here / "alpha", here / "beta"
+    else:
+        (clone / "alpha").rename(clone / "swap")
+        (clone / "beta").rename(clone / "alpha")
+        (clone / "swap").rename(clone / "beta")
+        at_a, at_b = clone / "beta", clone / "alpha"
+
+    save_receipt(at_a, a)
+
+    assert load_receipt(at_b) == b
+    assert load_receipt(at_a) == a
+    save_receipt(at_b, b)
+    assert load_receipt(at_a) == a
+    assert load_receipt(at_b) == b
+
+
+def test_the_aside_name_of_an_unreadable_record_never_reads_the_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6628 J (#4940 records-on/off oracle): the printed `mv` remedy is the same for
+    the same world across a second boundary, and names the first free aside."""
+    import sys
+    import types
+
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_remedy
+
+    ticks = iter(["20261217025959", "20261217030000"])
+
+    class _Clock:
+        @staticmethod
+        def now():
+            return types.SimpleNamespace(strftime=lambda _fmt: next(ticks))
+
+    monkeypatch.setitem(sys.modules, "datetime", types.SimpleNamespace(datetime=_Clock))
+    record = tmp_path / "harness-overlay.json"
+    record.write_text("{", encoding="utf-8")
+    error = OverlayStateUnreadable(record, "it is not valid JSON")
+
+    first, second = unreadable_remedy(error), unreadable_remedy(error)
+
+    def aside(remedy: str) -> str:  # the mv target as a shell reads it, on any OS
+        import shlex
+
+        return Path(shlex.split(remedy.split("`")[1])[2]).name
+
+    assert first == second
+    assert aside(first) == f"{record.name}.bak", first
+    (tmp_path / f"{record.name}.bak").write_text("{", encoding="utf-8")
+    assert aside(unreadable_remedy(error)) == f"{record.name}.bak-2"
+
+
 def test_an_unmoved_project_reads_its_receipt_back(tmp_path: Path) -> None:
     """Control: a project that never moved reads exactly what it saved."""
     from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt

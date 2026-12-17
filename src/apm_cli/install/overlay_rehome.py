@@ -129,12 +129,17 @@ def receipt_payload(
         # reused inode) keeps its receipt, never overwritten by an empty save.
         roots[project_root.resolve().as_posix()] = identity
     live = {entry.get("project", ".") for entry in merged.values()}
+    # A root stays while a row carries its identity: a sibling of a moved checkout
+    # keeps it though its old path is no longer under the worktree (#6683 FWN0-).
+    owners = [entry.get("root") for entry in merged.values()]
     payload = {
         # A project whose receipt is empty leaves the map; the others keep theirs.
         "roots": {
             root: identity
             for root, identity in sorted(roots.items())
-            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
+            if root == project_root.resolve().as_posix()
+            or _root_offset(project_root, root) in live
+            or identity in owners
         },
         "files": dict(sorted(merged.items())),
         **({"orphans": sorted(orphans, key=lambda o: o["path"])} if orphans else {}),
