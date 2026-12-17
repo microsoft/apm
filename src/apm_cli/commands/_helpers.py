@@ -723,11 +723,11 @@ def explicit_policy_option(command):
     def wrapper(*args, policy_source=None, **kwargs):
         if policy_source and kwargs.get("global_"):
             raise click.UsageError("--policy is not valid with --global (user scope)")
-        if policy_source and kwargs.get("no_policy"):
-            raise click.UsageError("--policy and --no-policy are mutually exclusive")
+        # A required admin file refuses the bypass before any usage error (#6724 R2).
         refuse_no_policy_with_selected_source(
             bool(kwargs.get("no_policy")), user_scope=bool(kwargs.get("global_"))
         )
+        refuse_policy_with_no_policy(policy_source, bool(kwargs.get("no_policy")))
         from ..policy.selected_source import bind_selected_policy_source
 
         bind_selected_policy_source(user_scope=bool(kwargs.get("global_")))
@@ -737,10 +737,33 @@ def explicit_policy_option(command):
     return wrapper
 
 
+def refuse_policy_with_no_policy(policy_source: str | None, no_policy: bool) -> None:
+    """``--policy`` names a policy to enforce, so it never combines with ``--no-policy``."""
+    if policy_source and no_policy:
+        raise click.UsageError("--policy and --no-policy are mutually exclusive")
+
+
+def exit_if_policy_bypass_refused(no_policy: bool) -> None:
+    """Exit 1 with the one refusal line when a required admin policy file refuses a bypass."""
+    from ..policy.admin_source import refuse_disabled_under_required_admin
+    from ..utils.console import _rich_error
+
+    refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
+    if refusal is not None:
+        _rich_error(refusal, symbol="error")
+        sys.exit(1)
+
+
 def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool = False) -> None:
-    """``--no-policy`` cannot skip a policy the operator selected with APM_POLICY_SOURCE."""
+    """``--no-policy`` cannot skip a policy the operator selected with APM_POLICY_SOURCE.
+
+    Under a required admin policy file (#3703 slice 2) neither ``--no-policy``
+    nor ``APM_POLICY_DISABLE=1`` skips policy, at any scope.
+    """
     from ..policy.discovery import policy_disabled_by_env
     from ..policy.selected_source import POLICY_SOURCE_ENV, selected_policy_source
+
+    exit_if_policy_bypass_refused(no_policy)
 
     if not no_policy or user_scope or policy_disabled_by_env() or not selected_policy_source():
         return

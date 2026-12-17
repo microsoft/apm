@@ -681,7 +681,9 @@ def _location_evidence(
 def _locked(lockfile, owner: str) -> dict[str, str | None] | None:
     from ..utils.diagnostics import printable_ascii_text
 
-    dependency = lockfile.dependencies.get(owner) if owner not in {".", "local-bundle"} else None
+    if lockfile is None or owner in {".", "local-bundle"}:  # a receipt-only item (#6608)
+        return None
+    dependency = lockfile.dependencies.get(owner)
     if dependency is None:
         return None
 

@@ -549,7 +549,7 @@ def classify_project_policy(
 def resolve_trust_policy(
     project_root: Path,
     *,
-    no_policy: bool = False,
+    consult_policy: bool = True,
     logger=None,
     announce: bool = True,
     raise_blocking_errors: bool = True,
@@ -566,9 +566,20 @@ def resolve_trust_policy(
     miss report (for read-only replays whose command reports it);
     ``raise_blocking_errors=False`` serves dry-run previews. *fetch_result*
     is a discovery the caller already holds, from :func:`discover_trust_policy`.
+    ``consult_policy=False`` is an internal skip (a caller whose command already
+    authorized ``--no-policy`` at entry, or that never applies policy): it returns
+    ``None`` and is never a bypass. A refused ``APM_POLICY_DISABLE=1`` raises,
+    naming the admin file (#6724 H1).
     """
-    if no_policy:
+    if not consult_policy:
         return None
+    from .admin_source import refuse_disabled_under_required_admin
+
+    refusal = refuse_disabled_under_required_admin(no_policy=False)
+    if refusal is not None:
+        from apm_cli.install.errors import PolicyViolationError
+
+        raise PolicyViolationError(refusal)
     from .project_config import read_project_fetch_failure_default
 
     root = Path(project_root)
@@ -653,6 +664,16 @@ def _block_on_explicit_source(
     """Fail closed on a named ``--policy`` source that did not load (#1925)."""
     source = unavailable.source or "unknown"
     error = unavailable.error or unavailable.fetch_error or unavailable.outcome
+    from .admin_source import admin_failure_line, is_admin_source
+
+    if is_admin_source(source):
+        # One [x] naming the admin file (#3703 slice 2): the raise, or the log line.
+        line = admin_failure_line(source, error)
+        if raise_blocking_errors:
+            raise PolicyViolationError(f"Install blocked: {line}", policy_source=source)
+        if logger is not None:
+            logger.error(line, symbol="error")
+        return
     if logger is not None:
         logger.policy_source_unavailable(source=source, error=error, blocking=True, explicit=True)
     if raise_blocking_errors:

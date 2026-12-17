@@ -27,6 +27,14 @@ if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
 
 
+def _team_targets(ctx: InstallContext) -> list:
+    """The run's targets minus its personal ones (#6608): a personal target never
+    gets a native plugin or a merged-settings declaration."""
+    from apm_cli.install.harness_overlay import is_personal_target
+
+    return [t for t in ctx.targets or () if not is_personal_target(ctx, t.name)]
+
+
 def _refuse_retained_loose_claude_files(ctx: InstallContext) -> None:
     """Refuse native activation beside package-owned loose files of its harnesses.
 
@@ -42,7 +50,7 @@ def _refuse_retained_loose_claude_files(ctx: InstallContext) -> None:
     if not plugins or not retained:
         return
     for key in sorted(plugins):
-        native = [t for t in ctx.targets or () if t.name in plugins[key].harnesses]
+        native = [t for t in _team_targets(ctx) if t.name in plugins[key].harnesses]
         if not native:
             continue
         prefixes, schemes = install_governance(native)
@@ -97,7 +105,7 @@ def run(ctx: InstallContext) -> None:
             lockfile=committed,
             prepared=ctx.claude_native_plugins,
             deploy_root=ctx.project_root,
-            run_targets=frozenset(target.name for target in ctx.targets or ()),
+            run_targets=frozenset(target.name for target in _team_targets(ctx)),
             logger=ctx.logger,
             dry_run=ctx.dry_run,
             rejected=frozenset(ctx.native_rejected_names),
@@ -120,8 +128,10 @@ def run(ctx: InstallContext) -> None:
         else:
             remove_lockfile(lock_path)
         raise
+    from apm_cli.install.overlay_withhold import name_native_withheld
     from apm_cli.install.service import InstallService
 
+    name_native_withheld(ctx)
     if ctx.dry_run:
         return
     _note_native_route(ctx)
@@ -185,11 +195,13 @@ def _retired_harnesses(ctx: InstallContext) -> frozenset[str]:
 
     The same rule that retires a plugin every harness of which is dropped
     (#4744): apm.yml declares targets and neither they nor this run name it.
+    A personal harness names nothing here (#6608): what its settings hold is
+    the user's, never recorded as APM's native_declared in the team lock.
     """
     from apm_cli.install.phases.targets import declared_target_profiles
     from apm_cli.install.target_governance import retired_native_harnesses
 
-    return retired_native_harnesses(ctx.targets or (), declared_target_profiles(ctx))
+    return retired_native_harnesses(_team_targets(ctx), declared_target_profiles(ctx))
 
 
 def _planned_declarations(
@@ -212,7 +224,7 @@ def _planned_declarations(
         lockfile=staged,
         prepared=ctx.claude_native_plugins,
         deploy_root=ctx.project_root,
-        run_targets=frozenset(target.name for target in ctx.targets or ()),
+        run_targets=frozenset(target.name for target in _team_targets(ctx)),
         retired_harnesses=retired,
     )
     return _record_declared(staged, planned)

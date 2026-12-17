@@ -12,10 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.install.verdict_record import (
-    _GOVERNED_DIRS,
     _cache_root,
     _read_nofollow,
     _walk_files,
+    governs_outside_target_roots,
 )
 
 # O1: a cached policy's age (CommandLogger.policy_resolved) is templated to its
@@ -43,7 +43,7 @@ def _policy_fresh_until(meta_path: Path) -> float:
     except Exception:  # an unreadable policy is never fresh: the record is born expired
         return 0.0
     governed = policy.unmanaged_files.directories or ()
-    if any(str(d).strip("/").split("/")[0] not in _GOVERNED_DIRS for d in governed):
+    if governs_outside_target_roots(governed):
         # The commit gate scans these directories; the record keys only target roots.
         raise ValueError("policy governs unmanaged files outside the target roots")
     return float(meta.get("cached_at", 0)) + ttl
