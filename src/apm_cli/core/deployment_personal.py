@@ -40,6 +40,8 @@ def adopt_personal_receipts(
     """
     from apm_cli.install.deployed_paths import deployed_path_entry, skill_dir_entry
 
+    from .deployment_rebind import rebind_to_lock
+
     if session is None or not claims or session.verify_only:
         return frozenset()
     adopted: set[str] = set()
@@ -65,11 +67,15 @@ def adopt_personal_receipts(
         owner, content_hash, stamp, verified_at = claim
         if record.active_owner != owner or record.content_hash != content_hash:
             continue
-        if locked and not any(_same_claim(entry, owner, content_hash) for entry in locked):
-            continue  # the lock claims the path for another owner or other bytes: it wins
         path = Path(physical)
         held = _token_holds(path, stamp, verified_at) or session._holds(path, record)
-        if held or (locked and kept is not None):
+        if locked and not any(_same_claim(entry, owner, content_hash) for entry in locked):
+            # The lock claims the path for another owner or other bytes: it wins (#5955 (4)).
+            # An unedited copy is APM's own write, a baseline the deploy may replace; an
+            # edited one keeps today's refusal or warning.
+            if not held or not rebind_to_lock(session, key, value, record, locked):
+                continue
+        elif held or (locked and kept is not None):
             # An edited copy of a locked path is still this clone's write: bound, the
             # deploy sees the edit and keeps it, never an unprovable baseline. Without
             # *kept* (unmanaged_files: deny) it stays unbound and the install refuses.

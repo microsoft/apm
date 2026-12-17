@@ -207,6 +207,7 @@ def enforce_declared_policy(
     *,
     dry_run: bool,
     verified_sources: Any = None,
+    no_policy: bool = False,
 ) -> None:
     """Apply org policy to declared dependencies when no install pipeline runs (#4458).
 
@@ -220,23 +221,31 @@ def enforce_declared_policy(
         mcp_deps=mcp_deps,
         logger=logger,
         dry_run=dry_run,
+        no_policy=no_policy,
     )
 
 
 def enforce_explicit_policy_without_deps(
-    project_root: Any, apm_package: Any, logger: Any, *, dry_run: bool = False
+    project_root: Any,
+    apm_package: Any,
+    logger: Any,
+    *,
+    dry_run: bool = False,
+    no_policy: bool = False,
 ) -> None:
     """Route a named ``--policy`` source when no APM dependency gate runs (#1925).
 
     Without APM dependencies the install pipeline and its policy gate never
     run, so an unloadable explicit source would pass silently. This loads and
-    routes it (failing closed) before any write.
+    routes it (failing closed) before any write. An authorized ``--no-policy``
+    is forwarded so the preflight honours it (a required admin file refuses it
+    at command entry).
     """
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
     if not explicit_source_needs_standalone_check(apm_package, project_root):
         return
-    enforce_declared_policy(project_root, [], None, logger, dry_run=dry_run)
+    enforce_declared_policy(project_root, [], None, logger, dry_run=dry_run, no_policy=no_policy)
 
 
 def install_pipeline_options(
@@ -294,6 +303,9 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
     from .pipeline import _run_phase
 
     ctx.preview_errors.extend(message for _, message in ctx.transitive_failures)
+    from .team_split import announce_preview_uninferred
+
+    announce_preview_uninferred(ctx)  # a preview cannot run git to infer the team
     if run_gates:
         # The preview judges the same MCP set as the install (#5555).
         ctx.direct_mcp_deps = _policy_gate_phase.direct_mcp_policy_inputs(ctx)

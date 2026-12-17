@@ -27,6 +27,7 @@ from apm_cli.install.primitive_classification import (
 )
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
+from apm_cli.integration.body_description import body_description
 from apm_cli.integration.claude_frontmatter import check_claude_tools, claude_tools_messages
 from apm_cli.integration.opencode_frontmatter import (
     validate_opencode_frontmatter,
@@ -276,9 +277,7 @@ class CodexAgentFieldError(ValueError):
 
 def _derived_codex_description(name: object, body: str) -> object:
     """Return the agent's leading Markdown heading, else *name*, as its description."""
-    first = next((line.strip() for line in body.splitlines() if line.strip()), "")
-    heading = first.lstrip("#").strip() if first.startswith("#") else ""
-    return heading or name
+    return body_description(body, headings_only=True) or name
 
 
 def _needs_plugin_agent_mode(mapping: PrimitiveMapping, package_info: PackageInfo) -> bool:

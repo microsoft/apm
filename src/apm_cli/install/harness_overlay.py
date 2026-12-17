@@ -93,6 +93,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     withheld_kinds,
     withhold_unreadable_state,
 )
+from apm_cli.policy.schema import unmanaged_deny_refuses
 
 if TYPE_CHECKING:
     from apm_cli.core.target_detection import TargetSplit
@@ -518,18 +519,9 @@ def _with_readers(produced: dict, personal: set[str]) -> dict:
 
 
 def _run_split(ctx) -> TargetSplit | None:
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import team_split
 
-    package = getattr(ctx, "apm_package", None)
-    if package is None:
-        return None
-    return split_declared_targets(
-        package_target_selection(package),
-        getattr(ctx, "target_override", None),
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
+    return team_split(ctx)
 
 
 def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]:
@@ -580,17 +572,22 @@ def selection_line(resolved, ctx) -> str:
 
     Same ``Targets: <names>  (source: ...)`` shape as the team-only line.
     """
-    from apm_cli.core.target_detection import format_provenance, provenance_line
+    from apm_cli.core.target_detection import TargetSplit, format_provenance, provenance_line
 
-    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in resolved.targets]
+    split = getattr(ctx, "target_split", None)
+    inferred = isinstance(split, TargetSplit) and split.mode == "inferred"
+    # An inferred run names its team from the split, not from what was detected.
+    team_set = split.team if inferred else resolved.targets
+    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in team_set]
     if not personal:
         return format_provenance(resolved)
-    team = ", ".join(resolved.targets) or "none"
+    targets = [t for t in resolved.targets if t not in personal]
+    team = ", ".join(targets) or "none"
     source = (
-        f"{team} from {resolved.source}; {', '.join(personal)} yours, "
-        f"{ctx.personal_source}, not in apm.lock.yaml"
+        f"{team} from {split.source if inferred else resolved.source}; "
+        f"{', '.join(personal)} yours, {ctx.personal_source}, not in apm.lock.yaml"
     )
-    return provenance_line([*resolved.targets, *personal], source)
+    return provenance_line([*targets, *personal], source)
 
 
 def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
@@ -643,7 +640,9 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
             _record_hint(ctx, hint)
     if not personal.harnesses:
         return ()
-    if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
+    # A config default stays live, so `apm config set target` re-targets (#6616 (a));
+    # only a detected choice is saved, and only if the install commits.
+    if saved is None and personal.source not in (SOURCE_FLAG, SOURCE_CONFIG):
         _after_commit(ctx, lambda h=personal.harnesses: save_choice(ctx.project_root, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
@@ -739,7 +738,7 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
-    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    denied = unmanaged_deny_refuses(policy)
     owners = _team_root_owners(ctx) if personal and not denied else {}
     dropped: dict[str, list[str]] = {}
     collided: dict[str, list[str]] = {}
@@ -780,7 +779,7 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     """
     promoted = getattr(ctx, "promoted_claims", None) or {}
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
-    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    denied = unmanaged_deny_refuses(policy)
     if not promoted:
         return list(conflicts)
     remaining, kept, named = [], [], []

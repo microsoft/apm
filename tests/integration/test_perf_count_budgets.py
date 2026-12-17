@@ -58,6 +58,7 @@ from tests.fixtures.perf.count_budgets import (
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
     NATIVE_JOURNEYS,
+    OVERLAY_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
@@ -513,6 +514,10 @@ def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
 
 
 _NOOP_REPLAY = "install fast path: no-op (desired state already deployed)"
+# The setup install attests its state, so a user's next install is this no-op (#6578).
+_NOOP_ATTESTED = "install fast path: no-op (attested record)"
+# A counted run can hit (#6578), so a later repeat is served by the run's own record.
+_NOOP_VERIFIED = "install fast path: no-op (verified-state record)"
 
 
 @pytest.fixture(scope="module")
@@ -521,7 +526,12 @@ def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
     work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
     try:
         yield _run_plugin_noop_journey(
-            work, list(apm_engine_command), "install-noop-loose-plugin", ("opencode",)
+            work,
+            list(apm_engine_command),
+            "install-noop-loose-plugin",
+            ("opencode",),
+            fast_path=_NOOP_ATTESTED,
+            replay_journey="install-noop-loose-plugin-replay",
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -571,14 +581,19 @@ def _run_plugin_noop_journey(
     targets: tuple[str, ...],
     pin_clock: bool = False,
     overlays: tuple[dict[str, str], ...] = ({},),
+    *,
+    fast_path: str = _NOOP_REPLAY,
+    replay_journey: str | None = None,
 ) -> dict[str, tuple]:
-    """Converge the plugin project, then count a repeat install that must replay.
+    """Converge the plugin project, then count a repeat install that takes *fast_path*.
 
     *pin_clock* gives every timestamp a verdict record hashes one width: the clock
     in whole seconds, and the update check (its expiry) fresh at a whole second.
     Each env overlay counts one more replay of the same converged project, keyed
     ``journey`` then ``journey+1`` and on: one root, so one root identity (its
     ``st_dev:st_ino`` text is a verdict input of the width its digits have).
+    *replay_journey* then counts the engine replay on a path users hit: the user adds
+    a note of their own under a target root, so no record proves the run any more.
     """
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
@@ -606,15 +621,68 @@ def _run_plugin_noop_journey(
             result, counts = run_counted(
                 [*apm, "install"], cwd=project, env={**env, **overlay}, log=work / f"{name}.jsonl"
             )
-            replayed = _NOOP_REPLAY in result.stderr
+            replayed = fast_path in result.stderr
             runs[name] = (result, replayed, flatten(counts, world.traffic().as_dict()))
             assert _root_identity(project) == identity  # like with like: one root
+        if replay_journey is not None:
+            note = project / ".agents" / "notes.md"
+            note.parent.mkdir(exist_ok=True)
+            note.write_text("My own notes.\n", encoding="utf-8")
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, "install"], cwd=project, env=env, log=work / f"{replay_journey}.jsonl"
+            )
+            traffic = world.traffic().as_dict()
+            runs[replay_journey] = (result, _NOOP_REPLAY in result.stderr, flatten(counts, traffic))
         return runs
 
 
 def _root_identity(root: Path) -> tuple[int, int]:
     info = os.stat(root)
     return info.st_dev, info.st_ino
+
+
+@pytest.fixture(scope="module")
+def overlay_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """tree-10 with team copilot and this clone's saved personal cursor, installed again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_overlay_journey(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_overlay_journey(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """Converge a personal overlay, then count a repeat install that must replay (#6616)."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    tree = build_tree(TREE_RECIPES[_TREE], work / "tree")
+    with serve_offline(tree, work / "world") as world:
+        project = tree.project
+        # A git checkout written by hand (no spawn): the saved choice lives in .git/apm.
+        for folder in (".git/objects", ".git/refs/heads"):
+            (project / folder).mkdir(parents=True, exist_ok=True)
+        (project / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        save_choice(project, ["cursor"])
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "trace"}
+        first, _ = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl", fs=False
+        )
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        assert (project / ".cursor").is_dir(), first.stdout[-3000:]
+        journey = OVERLAY_JOURNEYS[0]
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / f"{journey}.jsonl"
+        )
+        replayed = "install fast path: no-op" in result.stderr
+        return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.mark.parametrize("journey", OVERLAY_JOURNEYS)
+def test_overlay_journey_stays_within_its_count_budget(journey: str, overlay_runs) -> None:
+    """#6616 (B): a converged personal overlay's repeat install replays within its budget."""
+    _assert_within_budget(journey, *overlay_runs[journey])
 
 
 @pytest.mark.parametrize("journey", NATIVE_JOURNEYS)
@@ -637,11 +705,12 @@ def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
     """Rule (e): a long host PATH and a long checkout path leave hashed_bytes unchanged.
 
     The verdict key hashes the env the run reads; the row's pinned env keeps those
-    inputs one length on every host. Both compared replays count the same converged
-    project (one root, so one root-identity width), after one warm-up replay (the
-    first replay after the setup install hashes a fixed extra once). The clock is
-    pinned to whole seconds, so a verdict record's timestamps have one ``repr()``
-    width too: the bytes are equal.
+    inputs one length on every host. Both compared repeats count the same converged
+    project (one root, so one root-identity width), after one warm-up repeat (the
+    first repeat after the setup install is its attested no-op and hashes a fixed
+    extra once; a counted run can hit since #6578, so the compared repeats are
+    verified-state record hits). The clock is pinned to whole seconds, so a verdict
+    record's timestamps have one ``repr()`` width too: the bytes are equal.
     """
     journey = LOOSE_PLUGIN_JOURNEYS[0]
     pad = "x" * 300
@@ -660,9 +729,11 @@ def test_the_loose_plugin_row_hashes_the_same_bytes_on_any_host_env(
     finally:
         shutil.rmtree(work, ignore_errors=True)
     hashed = []
-    for name in (journey, f"{journey}+1", f"{journey}+2"):  # warm-up, plain, padded
-        result, replayed, observed = runs[name]
-        assert result.returncode == 0 and replayed, result.stderr[-3000:]
+    paths = {journey: _NOOP_ATTESTED, f"{journey}+1": _NOOP_VERIFIED}  # warm-up, plain
+    paths[f"{journey}+2"] = _NOOP_VERIFIED  # padded
+    for name, path in paths.items():
+        result, _, observed = runs[name]
+        assert result.returncode == 0 and path in result.stderr, result.stderr[-3000:]
         hashed.append(observed["fs.hashed_bytes"])
     assert hashed[2] == hashed[1], hashed
 
