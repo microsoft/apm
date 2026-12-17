@@ -13,5 +13,6 @@
   "regression_tests": [
     "tests/unit/deps/test_apm_resolver_helpers.py::TestRepositoryRelativeAnchorIdentity::test_a_case_variant_home_spelling_whose_stat_fails_is_still_the_ceiling"
   ],
-  "negative_control": "the same cell asserts a spelling with no key match (users/other) stays not-ceiling; test_a_case_variant_home_spelling_is_home_where_the_volume_folds keeps the real-volume decision"
+  "negative_control": "the same cell asserts a spelling with no key match (users/other) stays not-ceiling; test_a_case_variant_home_spelling_is_home_where_the_volume_folds keeps the real-volume decision",
+  "component_only": "pure-function: is_home_or_above's fallback fires only when a stat races a permission change or a delete on a folding volume, which no installed-CLI journey can stage deterministically"
 }
