@@ -32,6 +32,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from tests.lifecycle import driver
 from tests.lifecycle.commit_oracle import (
+    CHECKED,
     assert_deployed_bytes_are_the_locked_commits,
     commit_mismatches,
 )
@@ -438,6 +439,45 @@ def test_the_commit_oracle_catches_a_whole_skill_the_locked_commit_dropped(
 
     assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
     assert stale in problems[0] and "absent from the locked commit" in problems[0], problems
+
+
+@pytest.mark.parametrize("virtual", ["plugins/g-vdemo", "skills/g-vdemo"])
+def test_the_commit_oracle_reads_a_virtual_package_below_its_locked_path(
+    lifecycle_world, virtual: str
+) -> None:
+    """Negative control (Copilot commit_oracle:65): a virtual package's files live below
+    its locked ``virtual_path``, not at the repository root: a plugin folder with its own
+    ``skills/`` layout, or a skill folder itself. A fresh deploy is compared there (no
+    mismatch, at least one check); stale bytes planted in it are reported, never skipped
+    as unverifiable."""
+    use_policy(lifecycle_world, "allow")
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    repository = factory.create("g-virt")
+    plugin = skill_package(LocalPackageFactory(lifecycle_world.root / "g-vdemo-src"), "g-vdemo")
+    if virtual.startswith("plugins/"):
+        shutil.copytree(plugin, repository.worktree / virtual)
+    else:
+        shutil.copytree(plugin / "skills" / "g-vdemo", repository.worktree / virtual)
+    (repository.worktree / "README.md").write_text("Plugins live below plugins/.\n", "ascii")
+    factory.tag(repository, "v1.0.0", factory.commit(repository, message="g-virt v1.0.0"))
+    serve_repository(lifecycle_world, "lifecycle/g-virt", repository.origin)
+    result = driver.run(lifecycle_world, ("install", f"lifecycle/g-virt/{virtual}#v1.0.0"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    lock = (lifecycle_world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert f"virtual_path: {virtual}" in lock, lock
+    key = ".agents/skills/g-vdemo/SKILL.md"
+    deployed = lifecycle_world.project / key
+    assert deployed.read_text(encoding="ascii").endswith("Use g-vdemo.\n")
+    before = CHECKED[0]
+
+    assert commit_mismatches(lifecycle_world) == []
+    assert CHECKED[0] > before, "the fresh virtual package was never compared"
+
+    deployed.write_text("---\nname: g-vdemo\n---\n\nStale bytes.\n", encoding="ascii")
+    problems = commit_mismatches(lifecycle_world)
+
+    assert len(problems) == 1 and problems[0].startswith("lifecycle/g-virt "), problems
+    assert key in problems[0] and "is not the locked commit" in problems[0], problems
 
 
 def test_a_restart_drops_a_pick_made_under_a_discarded_range(lifecycle_world) -> None:
