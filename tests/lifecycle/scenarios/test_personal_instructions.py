@@ -942,6 +942,63 @@ def test_two_projects_that_swap_folders_each_keep_their_record_and_exclusion(
     assert not [line for line in bob.status() if _LOCAL in line], bob.status()
 
 
+def test_three_projects_rotated_then_one_retired_keep_every_personal_file_out_of_git(
+    tmp_path: Path,
+) -> None:
+    # #6761 review (personal_instructions.py:485): P (a/), Q (b/) and R (c/) rotate to
+    # b/, c/ and a/; R then removes its personal Claude at a/. R's row leaves c/, where
+    # Q now lives, so Q's row moves there; that empties b/, where P now lives, so P's
+    # row follows too. Every handoff chains, and no personal file becomes stageable.
+    from tests.lifecycle.driver import driver_command, driver_env
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    for folder in ("a", "b", "c"):
+        rule = _INSTRUCTION.replace(_RULE, f"{folder.upper()} RULE")
+        ana.write(f"{folder}/.apm/instructions/{folder}.instructions.md", rule)
+        ana.write(f"{folder}/CLAUDE.md", f"# {folder}\n")
+        ana.write(f"{folder}/apm.yml", f"name: {folder}\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.commit_push("three projects")
+    bob = world.dev("bob", harness="claude")
+
+    def run_in(folder: str, *argv: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [*driver_command("engine"), *argv],
+            cwd=bob.project / folder,
+            env=driver_env(bob.env, "engine"),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+
+    def rows() -> dict:
+        path = bob.project / ".git" / "apm" / "harness-overlay.json"
+        return json.loads(path.read_text("utf-8"))["instructions"]["files"]
+
+    for folder in ("a", "b", "c"):
+        first = run_in(folder, "compile")
+        assert first.returncode == 0, first.stdout[-2000:]
+    recorded = rows()
+    bob.git("mv", "a", "parked")
+    bob.git("mv", "c", "a")
+    bob.git("mv", "b", "c")
+    bob.git("mv", "parked", "b")
+
+    retired = run_in("a", "targets", "remove", "claude", "--local")  # project R
+
+    args = (retired.returncode, (retired.stdout + retired.stderr)[-3000:])
+    assert retired.returncode == 0, args
+    block = _exclude_block(bob)
+    for folder in ("b", "c"):
+        assert exclude_pattern(f"{folder}/{_LOCAL}") in block, (folder, block, args)
+    assert not [line for line in bob.status() if _LOCAL in line], (bob.status(), args)
+    assert rows()[f"b/{_LOCAL}"]["root"] == recorded[f"a/{_LOCAL}"]["root"], (rows(), args)
+    assert rows()[f"c/{_LOCAL}"]["root"] == recorded[f"b/{_LOCAL}"]["root"], (rows(), args)
+    assert f"a/{_LOCAL}" not in rows(), (rows(), args)
+    assert not (bob.project / "a" / _LOCAL).exists(), args
+
+
 @pytest.mark.parametrize("then", ["compile", "retire"])
 def test_a_project_moved_onto_another_projects_path_never_takes_its_record(
     tmp_path: Path, then: str
