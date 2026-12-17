@@ -565,3 +565,28 @@ def test_a_re_approval_that_replaces_a_versioned_key_drops_the_stale_alias(
         assert saved == renewed
     else:
         assert saved == {**edited, **renewed}
+
+
+def test_a_deny_of_another_type_keeps_a_hooks_approval_saved(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6802 (#6940 review, executables:1793): a saved personal ``bin`` deny does not
+    conflict with a hooks approval for the same package, so the commit saves the
+    approval and keeps the deny (the next install does not ask again)."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.trust_question import persist_staged_trust, record_user_trust
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    deny = {"acme/hooks": {"bin": True}}
+    config.write_text(json.dumps({"executables": {"allow": {}, "deny": deny}}), encoding="utf-8")
+    grant = {"acme/hooks": {"hooks": True}}
+    with invocation_scope():
+        assert record_user_trust(grant, deny) is True
+        persist_staged_trust()
+
+    saved = json.loads(config.read_text(encoding="utf-8"))["executables"]
+    assert saved["allow"] == grant
+    assert saved["deny"] == deny

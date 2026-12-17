@@ -574,3 +574,43 @@ def test_a_skills_only_plugin_with_a_skill_bin_is_classified_bin_and_its_deny_ap
         assert (verdict.allowed, verdict.reason) == (False, "denied")
     else:
         assert verdict.allowed is True
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        ("./skills/engineering/tdd", "skills/engineering/tdd"),
+        ("./extra-skills/review", "extra-skills/review"),
+    ],
+    ids=["nested-declared", "custom-declared"],
+)
+def test_a_skill_bin_under_a_declared_skill_root_is_classified_bin_and_denied(
+    tmp_path: Path, layout: tuple[str, str]
+) -> None:
+    """#6802 (#6940 review, trust.py:784): a plugin manifest may declare skill roots
+    nested (``./skills/engineering/tdd``) or custom (``./extra-skills/review``). The
+    classifier resolves them through the parser's own owner, so a ``bin/`` in such a
+    skill is classified ``bin`` from sealed content and an explicit bin deny applies."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.executables import materialize_exec_map
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    declared, relative = layout
+    plugin = tmp_path / "plug"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "p", "skills": [declared]}), encoding="utf-8"
+    )
+    skill = plugin / relative
+    (skill / "bin").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    (skill / "bin" / "tool").write_text("#!/bin/sh\necho tool\n", encoding="utf-8")
+    effective = materialize_exec_map(_gate(deny={_PKG: {"bin": True}}))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        verdict = admit_native_plugin(effective, (_PKG,), plugin)
+
+    assert (verdict.allowed, verdict.reason) == (False, "denied")
