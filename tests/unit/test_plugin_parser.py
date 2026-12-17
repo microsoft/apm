@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 
@@ -2176,3 +2177,106 @@ class TestNormalizedSkillReaders:
 
         assert not (plugin_dir / ".apm" / "skills").exists()
         assert _count_primitives(plugin_dir)["skills"] == 1
+
+
+def _legacy_world(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A plugin normalized once, plus the .apm/skills copy an install before #5838 made."""
+    plugin_dir = tmp_path / "plugin"
+    source = plugin_dir / "skills" / "kept-skill"
+    (source / "references").mkdir(parents=True)
+    (source / "SKILL.md").write_text("# kept-skill\n", encoding="utf-8")
+    (source / "references" / "r.md").write_text("# r\n", encoding="utf-8")
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+    copy = plugin_dir / ".apm" / "skills" / "kept-skill"
+    shutil.copytree(source, copy)
+    return plugin_dir, source, copy
+
+
+def _edited(copy: Path, outside: Path) -> None:
+    (copy / "SKILL.md").write_text("# kept-skill\nmy local edit\n", encoding="utf-8")
+
+
+def _extra(copy: Path, outside: Path) -> None:
+    (copy / "notes.md").write_text("# mine\n", encoding="utf-8")
+
+
+def _missing(copy: Path, outside: Path) -> None:
+    (copy / "references" / "r.md").unlink()
+
+
+def _inner_link(copy: Path, outside: Path) -> None:
+    (copy / "references" / "r.md").unlink()
+    (copy / "references" / "r.md").symlink_to(outside)
+
+
+def _fifo(copy: Path, outside: Path) -> None:
+    os.mkfifo(copy / "references" / "pipe")
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _edited,
+        _extra,
+        _missing,
+        pytest.param(_fifo, marks=pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO")),
+    ],
+)
+def test_a_legacy_skill_copy_that_is_not_exactly_its_source_is_kept_and_named(
+    tmp_path, capsys, mutate
+):
+    """#5838: the cleanup deletes only an exact lstat copy; anything else is kept, named once."""
+    plugin_dir, source, copy = _legacy_world(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_text("# outside\n", encoding="utf-8")
+    mutate(copy, outside)
+    before = {
+        p.relative_to(copy).as_posix(): (p.is_symlink(), None if p.is_fifo() else p.read_bytes())
+        for p in copy.rglob("*")
+        if not p.is_dir()
+    }
+    capsys.readouterr()
+
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+
+    after = {
+        p.relative_to(copy).as_posix(): (p.is_symlink(), None if p.is_fifo() else p.read_bytes())
+        for p in copy.rglob("*")
+        if not p.is_dir()
+    }
+    assert after == before
+    assert outside.read_bytes() == b"# outside\n"
+    assert (source / "SKILL.md").read_bytes() == b"# kept-skill\n"
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("Kept .apm/skills/kept-skill:") == 1, out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX link")
+def test_a_legacy_skill_copy_holding_a_link_is_refused_and_kept(tmp_path):
+    """#5838: a link inside the copy fails closed before any removal; nothing is followed."""
+    plugin_dir, _source, copy = _legacy_world(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_text("# outside\n", encoding="utf-8")
+    _inner_link(copy, outside)
+
+    with pytest.raises(PluginIntegrityError, match="symlinked entry"):
+        _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+
+    link = copy / "references" / "r.md"
+    assert link.is_symlink() and os.readlink(link) == str(outside)
+    assert (copy / "SKILL.md").read_bytes() == b"# kept-skill\n"
+    assert outside.read_bytes() == b"# outside\n"
+
+
+def test_an_exact_legacy_skill_copy_is_removed_and_the_skill_maps_to_its_source(tmp_path, capsys):
+    """#5838: an exact copy goes; the receipt still maps the skill to its untouched source."""
+    plugin_dir, source, copy = _legacy_world(tmp_path)
+    capsys.readouterr()
+
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+
+    assert not copy.exists()
+    assert (source / "SKILL.md").read_bytes() == b"# kept-skill\n"
+    assert (source / "references" / "r.md").read_bytes() == b"# r\n"
+    assert normalized_plugin_skill_sources(plugin_dir)[0] == {"kept-skill": source.resolve()}
+    assert "Kept " not in capsys.readouterr().out

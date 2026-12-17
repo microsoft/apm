@@ -32,7 +32,7 @@ from apm_cli.deps.plugin_manifest_synthesis import (
 
 from ..bundle.plugin_layout import plugin_command_prompt_name
 from ..utils.atomic_io import atomic_write_text, write_text_lf
-from ..utils.console import _rich_warning
+from ..utils.console import _rich_info, _rich_warning
 from ..utils.file_ops import robust_rmtree
 from ..utils.path_security import PathTraversalError, ensure_path_within, is_link_stat
 from ..utils.paths import portable_relpath
@@ -359,6 +359,80 @@ def deployable_skill_dirs(package_path: Path) -> dict[str, Path]:
     return {**found, **sources}
 
 
+def _retire_legacy_skill_copy(plugin_path: Path, copy: Path, source: Path) -> None:
+    """Remove a pre-#5838 ``.apm/skills/<name>`` copy only when it is exactly its source.
+
+    Anything else (an edited, extra or missing file, a link, FIFO or device) is
+    kept and named once: the cleanup never deletes bytes that are not the source's.
+    """
+    try:
+        ensure_path_within(copy, plugin_path)
+    except PathTraversalError:
+        return
+    if not os.path.lexists(copy):
+        return
+    if _is_exact_copy_of(copy, source):
+        robust_rmtree(copy)
+        return
+    from ..core.remediation import kept_note
+
+    _rich_info(
+        kept_note(
+            portable_relpath(copy, plugin_path),
+            "it differs from its skill source, so it is not removed",
+            "Normalization no longer reads it; delete it once its changes are saved elsewhere.",
+        ),
+        symbol="info",
+    )
+
+
+def _is_exact_copy_of(copy_dir: Path, source_dir: Path) -> bool:
+    """*copy_dir* is exactly the tree a copy of *source_dir* made (lstat, no link followed).
+
+    The same entry set as the source's content (``ignore_non_content`` filters
+    what a copy never held), regular files and directories only on both sides,
+    and equal bytes per file. An empty tree is not a copy.
+    """
+    import stat
+
+    from ..security.gate import ignore_non_content
+
+    def kind(path: Path) -> str | None:
+        mode = os.lstat(path).st_mode
+        if stat.S_ISDIR(mode):
+            return "dir"
+        return "file" if stat.S_ISREG(mode) else None
+
+    def same(copy: Path, source: Path) -> bool | None:
+        copied = sorted(entry.name for entry in os.scandir(copy))
+        listed = [entry.name for entry in os.scandir(source)]
+        wanted = sorted(set(listed) - set(ignore_non_content(str(source), listed)))
+        if copied != wanted:
+            return False
+        found = False
+        for name in copied:
+            left, right = kind(copy / name), kind(source / name)
+            if left is None or left != right:
+                return False
+            if left == "dir":
+                inner = same(copy / name, source / name)
+                if inner is False:
+                    return False
+                found = found or bool(inner)
+            elif (copy / name).read_bytes() != (source / name).read_bytes():
+                return False
+            else:
+                found = True
+        return found
+
+    try:
+        if kind(copy_dir) != "dir" or kind(source_dir) != "dir":
+            return False
+        return same(copy_dir, source_dir) is True
+    except OSError:
+        return False
+
+
 def _is_byte_copy_of(copy_dir: Path, source_dir: Path) -> bool:
     """Every file under *copy_dir* equals the file at the same path in *source_dir*."""
     found = False
@@ -569,15 +643,8 @@ def _remove_stale_normalized_skills(
     byte copy of its source; the receipt now maps the deploy to that source.
     """
     previous_sources, _ = _read_plugin_skill_sources(plugin_path)
-    for name in previous_sources.keys() & current_sources.keys():
-        copy = target_skills / name
-        if (
-            copy.is_dir()
-            and not copy.is_symlink()
-            and _is_byte_copy_of(copy, current_sources[name])
-        ):
-            ensure_path_within(copy, plugin_path)
-            robust_rmtree(copy)
+    for name in sorted(previous_sources.keys() & current_sources.keys()):
+        _retire_legacy_skill_copy(plugin_path, target_skills / name, current_sources[name])
     for name in previous_sources.keys() - current_sources.keys():
         stale = target_skills / name
         if stale.exists():

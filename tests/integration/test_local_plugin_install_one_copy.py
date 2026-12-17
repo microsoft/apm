@@ -101,3 +101,61 @@ def test_a_local_plugin_install_copies_each_skill_file_once(apm_engine_command) 
             for rel, (data, _mtime) in tree.items():
                 if rel.startswith("skills/"):
                     assert deployed.get(rel[len("skills/") :], (None,))[0] == data, rel
+
+
+@pytest.mark.parametrize(
+    ("codepoint", "blocked", "summary"),
+    [
+        pytest.param(0x202E, True, "1 critical security finding(s)", id="critical-bidi"),
+        pytest.param(0x200B, False, "1 file(s) contain hidden characters", id="warning-zero-width"),
+        pytest.param(0x00E9, False, None, id="plain-non-ascii"),
+    ],
+)
+def test_a_crafted_skill_scans_the_same_without_a_scratch_copy(
+    apm_engine_command, codepoint: int, blocked: bool, summary: str | None
+) -> None:
+    """#5838: with no .apm/skills copy the scan reads the source once; findings are as on main.
+
+    main (ae70dd5a) gives the same exit code, the same single named file and the same
+    summary line for each of these three skills (QL ruling, #6828).
+    """
+    work = Path(tempfile.mkdtemp(prefix="apm-5838-scan-", dir=os.path.realpath("/tmp")))
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        plugin = isolated.package_root / "crafted"
+        skill = plugin / "skills" / "crafted-skill" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        (plugin / ".claude-plugin").mkdir()
+        (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "crafted"}\n', "utf-8")
+        skill.write_text(
+            f"---\nname: crafted-skill\ndescription: crafted\n---\n# s\nline {chr(codepoint)} two\n",
+            encoding="utf-8",
+        )
+        source = _tree(plugin)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+
+        result = subprocess.run(
+            [*apm_engine_command, "install", "-g", "--target", "opencode", str(plugin)],
+            cwd=isolated.home,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        out = result.stdout + result.stderr
+        deployed = isolated.home / ".agents" / "skills" / "crafted-skill" / "SKILL.md"
+        assert _tree(plugin) == source, "the source changed (bytes or mtime)"
+        assert ".apm/skills" not in out, out[-2000:]
+        if blocked:
+            assert result.returncode == 1, out[-2000:]
+            assert not deployed.exists()
+            assert out.count("|-- skills/crafted-skill/SKILL.md") == 1, out[-2000:]
+        else:
+            assert result.returncode == 0, out[-2000:]
+            assert deployed.read_bytes() == skill.read_bytes()
+        if summary is None:
+            assert "hidden character" not in out, out[-2000:]
+        else:
+            assert out.count(summary) == 1, out[-2000:]
