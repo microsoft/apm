@@ -309,7 +309,7 @@ def test_a_programmatic_install_never_saves_a_yes_it_cannot_defer(
 def test_a_staged_yes_that_cannot_be_saved_is_reported(
     a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """#6825 review Fa0CG: the install still succeeds, but a config write that fails
+    """#6825 review Fa0CG, FfJlR: the install still succeeds, but a config write that fails
     is reported (the approval was not saved, and how to re-approve), never silent."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.models.results import InstallResult
@@ -327,6 +327,7 @@ def test_a_staged_yes_that_cannot_be_saved_is_reported(
     captured = capsys.readouterr()
     said = " ".join((captured.out + captured.err).split())
     assert result.committed is True
+    assert list(config.iterdir()) == []  # nothing saved: the next install asks again
     assert "approval was not saved" in said, said
     assert "next interactive install asks again" in said, said
 

@@ -797,8 +797,6 @@ def queue_native_claude(
         if diagnostics is not None:
             diagnostics.warn(plugin.parked, package=package_name)
         return
-    if whole_package is not None:  # parked or admitted, the native outcome owns the row
-        _settle_whole_plugin(ctx, package_name, whole_package, plugin)
     if plugin.parked:
         from dataclasses import replace
 
@@ -815,25 +813,32 @@ def queue_native_claude(
             ]
         if diagnostics is not None:
             diagnostics.warn(plugin.parked, package=package_name)
+        if whole_package is not None:
+            # The lock records the native refusal, never the split gate's status (#6825).
+            from apm_cli.security.executables import TRUST_GATED
+
+            park = plugin.parked_status or TRUST_GATED
+            _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root, park=park)
         return
     ctx.claude_native_plugins[package_name] = plugin
+    if whole_package is not None:
+        _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
 
 
-def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, plugin: Any) -> None:
+def _settle_whole_plugin(
+    ctx: Any, package_name: str, package_info: Any, root: Path, *, park: str | None = None
+) -> None:
     """A package that loads whole (:func:`loads_whole`) records the gate's native
     verdict, the one ``--frozen`` and ``audit --ci`` replay (#6825 review): the split
     gate parked a type the whole-plugin pin admits, or passed hook pins while a stale
     whole-plugin pin parks the plugin (``denied`` stays distinct from pending).
     A park's outcome owns the row: the trust verdict only refines a deploy, and
-    can make a park more severe, never ``deployed``. Deployed, it leaves the
-    pending list.
+    can make a park more severe, never ``deployed``. *park* is a parked
+    plugin's lock status, passed only for a parked plugin. Deployed, it leaves
+    the pending list.
     """
     from apm_cli.install.exec_gate import current_exec_decision
-    from apm_cli.security.executables import (
-        TRUST_DEPLOYED,
-        TRUST_GATED,
-        more_severe_exec_status,
-    )
+    from apm_cli.security.executables import TRUST_DEPLOYED, more_severe_exec_status
 
     trust = getattr(ctx, "exec_trust_ctx", None)
     statuses = getattr(ctx, "package_exec_status", None)
@@ -842,8 +847,7 @@ def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, plugin:
     status, allowed = current_exec_decision(lambda: trust, package_info, package_name, whole=True)
     if status is None:
         return
-    if plugin.parked:
-        park = plugin.parked_status or TRUST_GATED
+    if park is not None:
         status = park if status == TRUST_DEPLOYED else more_severe_exec_status(status, park)
         allowed = ()
     statuses[package_name] = status
@@ -857,5 +861,5 @@ def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, plugin:
         blocked[:] = [
             decl
             for decl in blocked
-            if not (decl.install_path and Path(decl.install_path).resolve() == plugin.source_root)
+            if not (decl.install_path and Path(decl.install_path).resolve() == root)
         ]
