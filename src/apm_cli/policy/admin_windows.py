@@ -22,8 +22,6 @@ from ._win_security import (
     security_of_path,
 )
 
-_DEFAULT_PROGRAM_DATA = r"C:\ProgramData"
-
 _ADMIN_SIDS = frozenset(
     {
         "S-1-5-18",  # SYSTEM
@@ -90,15 +88,22 @@ class Ace(NamedTuple):
     inherit_only: bool
 
 
+class ProgramDataUnknown(OSError):
+    """The ProgramData known folder cannot be resolved; no guessed path stands in."""
+
+
 def program_data_dir() -> Path:
     """The machine ProgramData folder, from the known-folder API; never the variable.
 
-    When the API cannot answer, the fixed Windows default stands in.
+    When the API cannot answer, the location is unknown: a guessed default could miss
+    a policy that lives elsewhere, so the caller refuses the machine layer (#6835).
     """
     try:
         return Path(known_program_data())
-    except (AttributeError, OSError, ValueError):
-        return Path(_DEFAULT_PROGRAM_DATA)
+    except (AttributeError, OSError, ValueError) as exc:
+        raise ProgramDataUnknown(
+            f"the ProgramData known folder cannot be resolved ({exc})"
+        ) from exc
 
 
 def trust_problem(
