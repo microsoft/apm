@@ -26,13 +26,7 @@ def withhold_refused_personal(ctx, policy) -> tuple[str, ...]:
     personal = tuple(getattr(ctx, "personal_targets", ()) or ())
     if not personal or policy.enforcement != "block" or ctx.personal_source == SOURCE_FLAG:
         return ()
-    decision = ctx.target_decision
-    value = decision.value if decision is not None else None
-    named = [] if value is None else ([value] if isinstance(value, str) else list(value))
-    team = [name for name in named if name not in personal]
-    if _refused(team, policy):
-        return ()
-    withheld = tuple(name for name in personal if _refused([*team, name], policy))
+    withheld = _refused_beside_team(ctx, personal, policy)
     if not withheld:
         return ()
     ctx.personal_targets = tuple(name for name in personal if name not in withheld)
@@ -68,8 +62,54 @@ def policy_admitted(ctx, choice) -> tuple[str, ...]:
 
 
 def policy_withheld(ctx) -> tuple[str, ...]:
-    """The personal harnesses policy withheld in this command (none on a bare context)."""
-    return getattr(ctx, "policy_withheld", ())
+    """The personal harnesses policy withheld in this command (none on a bare context),
+    plus each harness this clone's receipt holds that a blocking target rule refuses: a
+    saved choice that no longer names it never retires its files while the rule stands
+    (#6915 review)."""
+    withheld = tuple(getattr(ctx, "policy_withheld", ()))
+    policy, root = _blocking_policy(ctx), getattr(ctx, "project_root", None)
+    if policy is None or root is None:
+        return withheld
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        held = {name for entry in load_receipt(root).values() for name in entry.consumers}
+    except OverlayStateUnreadable:  # named elsewhere; an unreadable record retires nothing
+        return withheld
+    return withheld + _refused_beside_team(ctx, sorted(held - set(withheld)), policy)
+
+
+def unrefused(ctx, choice):
+    """*choice* without the harnesses a blocking target rule refuses: a harness the org
+    policy refuses is never recommended or recorded as hinted (#6915 review)."""
+    from dataclasses import replace
+
+    policy = _blocking_policy(ctx)
+    refused = _refused_beside_team(ctx, choice.harnesses, policy) if policy else ()
+    kept = tuple(name for name in choice.harnesses if name not in refused)
+    return replace(choice, harnesses=kept) if refused else choice
+
+
+def _blocking_policy(ctx):
+    """This command's org policy when its target rule blocks, else ``None``."""
+    fetch = getattr(ctx, "policy_fetch", None)
+    policy = getattr(fetch, "policy", None)
+    if not getattr(ctx, "policy_enforcement_active", False) or policy is None:
+        return None
+    return policy if policy.enforcement == "block" else None
+
+
+def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
+    """Of *names*, those *policy* refuses next to the team's targets; none when the team
+    set itself is refused (the team check blocks that run)."""
+    decision = getattr(ctx, "target_decision", None)
+    value = decision.value if decision is not None else None
+    named = [] if value is None else ([value] if isinstance(value, str) else list(value))
+    team = [name for name in named if name not in names]
+    if not names or _refused(team, policy):
+        return ()
+    return tuple(name for name in names if _refused([*team, name], policy))
 
 
 def cleanup_withheld(ctx) -> tuple[str, ...]:

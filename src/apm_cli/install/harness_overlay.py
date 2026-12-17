@@ -639,7 +639,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     personal = personal_targets(split, personal_choice(ctx.project_root))
     if saved is not None and ctx.logger:
         hints = new_harness_hints(
-            ctx.project_root, saved, split.team, detected_choice(ctx.project_root)
+            ctx.project_root, saved, split.team, detected_choice(ctx.project_root), ctx=ctx
         )
         for hint in hints:
             _record_hint(ctx, hint)

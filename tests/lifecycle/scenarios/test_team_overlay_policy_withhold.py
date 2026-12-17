@@ -44,6 +44,28 @@ def _receipt(dev: Dev) -> dict[str, dict]:
     return json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
 
 
+def _with_helper_agent(ana: Dev) -> None:
+    """Add a team package with one agent, which each harness writes under its own folder."""
+    ana.write("packages/helper/apm.yml", "name: helper\nversion: 1.0.0\n")
+    ana.write(
+        "packages/helper/.apm/agents/helper.agent.md",
+        "---\nname: helper\ndescription: Helper\n---\nHelp.\n",
+    )
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/helper\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("a helper agent")
+
+
+def _consumed_by(dev: Dev, harness: str) -> list[str]:
+    """Receipt rows *harness* writes or shares (a shared root such as .agents/skills)."""
+    return sorted(
+        p
+        for p, e in _receipt(dev).items()
+        if e.get("harness") == harness or harness in (e.get("shared") or ())
+    )
+
+
 @pytest.mark.parametrize("exclude", ["missing", "linked"])
 def test_an_all_withheld_install_writes_nothing_personal_and_warns_once(
     tmp_path: Path, exclude: str
@@ -80,18 +102,9 @@ def test_an_allowed_harness_detected_beside_a_refused_one_stays_deployed(
     tmp_path: Path,
 ) -> None:
     world = TeamWorld(tmp_path / "team")
-    ana = _team_project(world)
     # An agent: opencode writes it under its own .opencode folder (skills go to the
     # shared .agents/skills), so that folder becomes APM's output after the first install.
-    ana.write("packages/helper/apm.yml", "name: helper\nversion: 1.0.0\n")
-    ana.write(
-        "packages/helper/.apm/agents/helper.agent.md",
-        "---\nname: helper\ndescription: Helper\n---\nHelp.\n",
-    )
-    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
-    ana.write("apm.yml", manifest + "    - path: ./packages/helper\n")
-    assert ana.apm("install").returncode == 0
-    ana.commit_push("a helper agent")
+    _with_helper_agent(_team_project(world))
     # No harness in the home folder: detected from untracked project folders, which the
     # first install then fills with APM's own output.
     bob = world.dev("bob")
@@ -135,3 +148,58 @@ def test_control_an_allowed_personal_harness_still_gets_its_exclude_block(
     assert result.returncode == 0, args
     assert "APM-managed personal harness files" in exclude.read_text("utf-8"), args
     assert [p for p, e in _receipt(bob).items() if e.get("harness") == "cursor"], args
+
+
+def test_a_refused_receipted_harness_keeps_its_files_after_an_allowed_one_is_saved(
+    tmp_path: Path,
+) -> None:
+    # #6915 review (overlay_policy:95): a --target cursor install receipted cursor; under
+    # an allow-[claude, opencode] rule a detected install withholds cursor and saves only
+    # opencode. The next install no longer names cursor at all, yet the unchanged policy
+    # still refuses it: its receipted files, rows and exclude lines stay.
+    world = TeamWorld(tmp_path / "team")
+    _with_helper_agent(_team_project(world))
+    bob = world.dev("bob", harness=("cursor", "opencode"))
+    first = bob.apm("install", "--target", "cursor")
+    assert first.returncode == 0, _args(bob, first)
+    # cursor's own files (its agent under .cursor/), not the shared .agents/skills root.
+    cursor = [p for p in _consumed_by(bob, "cursor") if p.startswith(".cursor/")]
+    assert cursor, (_receipt(bob), _args(bob, first))
+    _with_policy(bob, tmp_path, _CLAUDE_OPENCODE)
+    mixed = bob.apm("install")
+    assert mixed.returncode == 0, _args(bob, mixed)
+
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0, args
+    assert all((bob.project / p).is_file() for p in cursor), args
+    assert [p for p in _consumed_by(bob, "cursor") if p.startswith(".cursor/")] == cursor, (
+        _receipt(bob),
+        args,
+    )
+    assert "Removed" not in again.stdout, args
+
+
+def test_a_harness_the_policy_refuses_is_never_recommended_or_recorded_as_hinted(
+    tmp_path: Path,
+) -> None:
+    # #6915 review (harness_overlay:650): after a mixed detection saves only the allowed
+    # opencode, the next install still detects cursor in the home folder; the unchanged
+    # rule refuses it, so no "apm targets add cursor --local" hint is printed and cursor is
+    # not recorded as hinted (its once-per-clone notice is kept for a policy that allows it).
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness=("cursor", "opencode"))
+    _with_policy(bob, tmp_path, _CLAUDE_OPENCODE)
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0, args
+    assert "targets add cursor" not in again.stdout + again.stderr, args
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert "cursor" not in (state.get("hinted") or ()), (state.get("hinted"), args)
+    assert "opencode" in (state.get("choice") or ()), (state.get("choice"), args)

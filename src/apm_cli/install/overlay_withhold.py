@@ -878,14 +878,17 @@ def _write_hinted(project_root: Path, names: set[str]) -> None:
 
 
 def new_harness_hints(
-    project_root: Path, saved: Iterable[str], team: Iterable[str], detected
+    project_root: Path, saved: Iterable[str], team: Iterable[str], detected, ctx=None
 ) -> list[str]:
     """One line per harness found here that is neither saved for this clone nor the team's.
 
     Each harness is named once per clone (recorded in the clone's state dir);
-    it is never deployed until the developer adds it.
+    it is never deployed until the developer adds it. One the org policy refuses (with
+    *ctx*) is never recommended nor recorded as hinted (#6915 review).
     """
+    from apm_cli.install.overlay_policy import unrefused
 
+    detected = detected if ctx is None else unrefused(ctx, detected)
     hinted = _read_hinted(project_root)
     known = {*saved, *team, *hinted}
     new = [name for name in detected.harnesses if name not in known]
