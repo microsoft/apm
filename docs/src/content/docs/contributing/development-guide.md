@@ -557,9 +557,9 @@ python scripts/release_scorecard.py --from v0.40.3 --to v0.41.0 --scorecard
   prints no identifier, title or detail. More than 14 days is not met; no
   advisory in triage is 0 days; a token that cannot read advisories prints
   "not measured", never 0. Reports routed to MSRC through `SECURITY.md`
-  follow MSRC's own timeline and are not counted. The 3-consecutive-minors
-  clock starts at the 1.0.0 release, pending a maintainer decision to keep
-  that start or drop the criterion as a 1.0 gate.
+  follow MSRC's own timeline and are not counted. Its clock starts at the
+  1.0.0 release; criterion 7 is met after 3 consecutive releases from 1.0.0,
+  with no retroactive audit of earlier reports.
 
 After each release, post the `--scorecard` table on #6272. It marks each
 criterion met, not met, pending or not yet measurable, with an evidence link.

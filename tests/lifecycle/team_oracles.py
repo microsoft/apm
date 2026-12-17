@@ -150,6 +150,25 @@ def no_personal_files(dev: Dev, personal: Iterable[str], *, team: Iterable[str] 
     _fail("git.no_personal_files", violations, args)
 
 
+def guarded_cross_read(dev: Dev, written: Iterable[str], *, args) -> None:
+    """ownership.guarded_cross_read (#5955 D1): a personal file written to a folder a team
+    harness also reads stays out of git (excluded, never in ``git status``) and out of
+    the team lockfile, so nothing reaches a teammate."""
+    lock = (dev.world.lock_bytes(dev) or b"").decode("utf-8", "replace")
+    status = {line[3:].strip('"') for line in dev.status()}
+    violations = []
+    for path in written:
+        if not (dev.project / path).is_file():
+            violations.append(f"{path}: not written")
+        if dev.git("check-ignore", "-q", path, check=False).returncode != 0:
+            violations.append(f"{path}: not excluded from git")
+        if path in status:
+            violations.append(f"{path}: in git status")
+        if path in lock:
+            violations.append(f"{path}: recorded in {LOCKFILE}")
+    _fail("ownership.guarded_cross_read", violations, args)
+
+
 def selection_names_source(result: CommandResult, targets: Iterable[str], *, args) -> None:
     """selection.names_source: the target-selection line names each selected harness
     (as a whole name) together with where the selection came from."""
