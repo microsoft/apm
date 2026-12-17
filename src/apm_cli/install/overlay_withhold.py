@@ -431,8 +431,10 @@ def _remember_cover(root: Path, located, text: str) -> None:
         *(pattern for old in moved for pattern in block_patterns(text, old)),
         *map(exclude_pattern, rehomed_paths(root)),
     }
-    # Lines the block lacks yet (a re-home or a moved block): the first cover writes them.
-    pending = not kept <= block_patterns(text, located[1])
+    # Lines the block lacks yet (a re-home, a moved block, or this project's own files at
+    # the folder it now sits in after a swap): the first cover writes them.
+    own = {exclude_pattern(prefix + path) for path in paths}
+    pending = not kept | own <= block_patterns(text, located[1])
     state = {"located": located, "paths": paths, "kept": sorted(kept), "pending": pending}
     memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
 
