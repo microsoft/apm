@@ -190,6 +190,9 @@ def test_a_well_formed_asset_passes_the_gate(tmp_path: Path) -> None:
         ("caf\u00e9\n", "ASCII"),
         ("x" * (release_budget_asset.MAX_BYTES + 1), "bytes"),
     ],
+    # Short ids: a value id of the oversize summary is a 512 KiB node id, past the
+    # Windows environment limit for PYTEST_CURRENT_TEST, so the worker errors and stalls.
+    ids=["github-token", "bearer-header", "non-ascii", "oversize"],
 )
 def test_the_gate_refuses_tokens_non_ascii_and_oversize(tmp_path, summary, message) -> None:
     asset = _asset(tmp_path, summary=summary)
