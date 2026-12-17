@@ -194,6 +194,7 @@
         "src/apm_cli/install/verdict_key.py",
         "src/apm_cli/install/verdict_key_windows.py",
         "src/apm_cli/install/verdict_policy.py",
+        "src/apm_cli/install/verdict_native.py",
         "src/apm_cli/install/verdict_record.py",
         "src/apm_cli/install/verdict_env_log.py",
         "src/apm_cli/install/verdict_attest.py",
