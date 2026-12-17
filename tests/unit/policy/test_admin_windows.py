@@ -329,9 +329,10 @@ def test_an_unresolved_programdata_folder_refuses_the_machine_layer(monkeypatch,
     assert "Restore the SYSTEMDRIVE and ALLUSERSPROFILE environment variables" in refusal, refusal
     assert "normal Windows session" in refusal and "Only an administrator" not in refusal, refusal
     # The failed-discovery route names the same cause and remedy (#6835, QL: both routes).
+    from apm_cli.install.errors import PolicyViolationError
     from apm_cli.policy.outcome_routing import _block_on_explicit_source
 
-    with pytest.raises(Exception, match="known folder cannot be resolved") as blocked:
+    with pytest.raises(PolicyViolationError, match="known folder cannot be resolved") as blocked:
         _block_on_explicit_source(failure, logger=None, raise_blocking_errors=True)
     assert "Restore the SYSTEMDRIVE and ALLUSERSPROFILE" in str(blocked.value), blocked.value
     assert "Only an administrator" not in str(blocked.value), blocked.value
