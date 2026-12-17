@@ -108,11 +108,10 @@ def _unclaimed(root: Path, receipt: dict) -> dict:
     """*receipt* without the paths the team lock claims, file or folder (#6608 FK1wk)."""
     if not receipt:
         return receipt
-    from ..install.overlay_state import lock_claims
-    from ..personal.apply import claim_keys, is_claimed
+    from ..install.overlay_lock_claims import lock_claimed
 
-    keys = claim_keys(set(lock_claims(root)))
-    return {path: entry for path, entry in receipt.items() if not is_claimed(path, keys)}
+    claimed = lock_claimed(root, receipt)
+    return {path: entry for path, entry in receipt.items() if path not in claimed}
 
 
 def _unreadable(reason: str) -> ApmLayer:

@@ -65,11 +65,15 @@ def adopt_personal_receipts(
         owner, content_hash, stamp, verified_at = claim
         if record.active_owner != owner or record.content_hash != content_hash:
             continue
-        if locked and not any(_same_claim(entry, owner, content_hash) for entry in locked):
-            continue  # the lock claims the path for another owner or other bytes: it wins
         path = Path(physical)
         held = _token_holds(path, stamp, verified_at) or session._holds(path, record)
-        if held or (locked and kept is not None):
+        if locked and not any(_same_claim(entry, owner, content_hash) for entry in locked):
+            # The lock claims the path for another owner or other bytes: it wins (#5955 (4)).
+            # An unedited copy is APM's own write, a baseline the deploy may replace; an
+            # edited one keeps today's refusal or warning.
+            if not held or not _yield_to_lock(session, key, value, record, locked):
+                continue
+        elif held or (locked and kept is not None):
             # An edited copy of a locked path is still this clone's write: bound, the
             # deploy sees the edit and keeps it, never an unprovable baseline. Without
             # *kept* (unmanaged_files: deny) it stays unbound and the install refuses.
@@ -88,6 +92,21 @@ def adopt_personal_receipts(
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
             folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
+
+
+def _yield_to_lock(session: Any, key: str, value: str, record: Any, locked: list) -> bool:
+    """Rebind this clone's unedited receipt *record* to the lock's claim on *value*, under
+    the lock's owner, so the deploy trusts its bytes as a baseline and replaces them."""
+    import dataclasses
+
+    owner = locked[0].active_owner
+    if owner not in session._valid_owners:
+        return False
+    session._records[key] = dataclasses.replace(record, owners=(owner,), active_owner=owner)
+    session._claims[value] = locked
+    session._bindings[key] = [owner, session._claim_signature(value)]
+    session._migrated[key], session._dirty = value, True
+    return True
 
 
 def _not_absent(path: Path) -> bool:
