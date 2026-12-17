@@ -161,5 +161,15 @@ def persist_staged_trust() -> None:
         from apm_cli import config
         from apm_cli.utils.console import _rich_info
 
-        save_user_executables(*staged)
+        try:
+            save_user_executables(*staged)
+        except OSError as exc:  # the install stands; the approval is not saved (#6825)
+            from apm_cli.utils.console import _rich_warning
+
+            _rich_warning(
+                f"Your approval was not saved to {config.CONFIG_FILE} ({exc}); "
+                "the install succeeded. The next interactive install asks again.",
+                symbol="warning",
+            )
+            return
         _rich_info(f"Updated {config.CONFIG_FILE}.", symbol="info")

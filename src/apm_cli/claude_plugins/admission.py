@@ -802,6 +802,9 @@ def queue_native_claude(
             ]
         if diagnostics is not None:
             diagnostics.warn(plugin.parked, package=package_name)
+        if whole_package is not None:
+            # The lock records the native refusal, never the split gate's status (#6825).
+            _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
         return
     ctx.claude_native_plugins[package_name] = plugin
     if whole_package is not None:
