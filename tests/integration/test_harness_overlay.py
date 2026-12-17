@@ -242,6 +242,28 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_a_personal_file_retirement_cannot_read_is_kept_never_dropped_as_missing(
+    tmp_path: Path, home: Path
+) -> None:
+    """#6608 QL FSN04 (data): a denied read is not "missing". The file, its receipt row
+    and its exclude line stay, and the kept file is named; only ENOENT means missing."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    (project / target).chmod(0)
+    try:
+        result = overlay.retire_personal(project, keep=[])
+    finally:
+        (project / target).chmod(0o644)
+
+    assert (project / target).is_file()
+    assert target not in result.deleted
+    assert target in overlay.load_receipt(project)
+    assert f"/{target}" in _exclude(project).read_text(encoding="utf-8")
+    assert target in (*result.kept_edited, *result.kept_moved)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
 def test_a_fifo_at_a_receipted_path_never_blocks_retirement(tmp_path: Path, home: Path) -> None:
     """#6608 C3f (L1): the held-folder hash opened the file before checking its type, so
@@ -265,6 +287,9 @@ def test_a_fifo_at_a_receipted_path_never_blocks_retirement(tmp_path: Path, home
     assert done, "retirement blocked on a FIFO"
     assert (project / target).exists() and not (project / target).is_file()
     assert target not in done[0].deleted
+    # Kept and named like an edited file (QL), and still recorded for the next run.
+    assert target in done[0].kept_edited, done[0]
+    assert set(overlay.load_receipt(project)) == {target}, done[0]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
@@ -316,6 +341,164 @@ def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
         assert result.deleted == (target,) and not (project / target).exists(), result
     elif target not in result.deleted:
         assert set(overlay.load_receipt(project)) == {target}, result
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX unlinkat through a held folder")
+@pytest.mark.parametrize("replaced", [True, False], ids=["replaced-after-hash", "control"])
+def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """#6608 C3f (QL tightening): the delete runs inside the held folder, but the name
+    could point at another file by then. Right before unlinkat the name's (st_dev,
+    st_ino) must be the hashed file's; a file swapped in after the hash is kept and
+    named, never deleted. Control: removed. Cost: one fstatat per retired file."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    hashed: set[int] = set()
+    real_open, real_close = os.open, os.close
+
+    def open_(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.fsdecode(path) == "a.mdc" and kwargs.get("dir_fd") is not None:
+            hashed.add(fd)
+        return fd
+
+    def close(fd):
+        real_close(fd)
+        if replaced and fd in hashed:
+            hashed.clear()
+            swap = project / ".cursor" / "rules" / "other.mdc"
+            swap.write_text("theirs\n", encoding="utf-8")
+            swap.replace(project / target)
+
+    monkeypatch.setattr(os, "open", open_)
+    monkeypatch.setattr(os, "close", close)
+
+    result = overlay.retire_personal(project, keep=[])
+
+    monkeypatch.undo()
+    if not replaced:
+        assert result.deleted == (target,) and not (project / target).exists(), result
+        return
+    assert result.deleted == (), result
+    assert (project / target).read_text(encoding="utf-8") == "theirs\n"
+    assert result.kept_moved == (target,), result
+    assert [line for line in result.unknown_lines() if target in line], result
+
+
+def _main_and_linked(tmp_path: Path) -> tuple[Path, Path]:
+    """A repository with one commit and a linked worktree beside it."""
+    project = _repo(tmp_path / "p")
+    _commit(project, "README.md")
+    env = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@x", "GIT_COMMITTER_NAME": "a"}
+    subprocess.run(
+        ["git", "-C", str(project), "commit", "--quiet", "-m", "init"],
+        check=True,
+        env={**os.environ, **env, "GIT_COMMITTER_EMAIL": "a@x"},
+    )
+    linked = tmp_path / "linked"
+    subprocess.run(
+        ["git", "-C", str(project), "worktree", "add", "--quiet", str(linked)], check=True
+    )
+    return project, linked
+
+
+def _block(text: str, worktree: Path) -> list[str]:
+    start = overlay.BLOCK_START + worktree.as_posix()
+    end = overlay.BLOCK_END + worktree.as_posix()
+    lines = text.splitlines()
+    if start not in lines:
+        return []
+    return lines[lines.index(start) : lines.index(end) + 1]
+
+
+def test_a_moved_worktree_re_keys_its_own_exclude_block_and_keeps_its_sibling(
+    tmp_path: Path, home: Path
+) -> None:
+    """#6608 C3g (Copilot FQ6YE, QL data): a worktree that moves kept its old block
+    (looked up only by the new path) and gained a second one, so stale patterns went
+    on ignoring its paths in every worktree, and a promoted harness's team files stayed
+    ignored. The block is re-keyed once, by the receipt's verified identity; the
+    sibling worktree's block keeps every byte; promoting afterwards ignores nothing."""
+    project, linked = _main_and_linked(tmp_path)
+    overlay.save_receipt(project, {".cursor/main.mdc": _written(project, ".cursor/main.mdc")})
+    receipt = {".cursor/mine.mdc": _written(linked, ".cursor/mine.mdc")}
+    overlay.save_receipt(linked, receipt)
+    exclude = _exclude(project)
+    sibling = _block(exclude.read_text(encoding="utf-8"), project)
+    moved = tmp_path / "moved"
+    subprocess.run(
+        ["git", "-C", str(project), "worktree", "move", str(linked), str(moved)], check=True
+    )
+
+    overlay.save_receipt(moved, overlay.load_receipt(moved))
+
+    text = exclude.read_text(encoding="utf-8")
+    assert _block(text, linked) == [], text
+    assert _block(text, moved)[1:-1] == ["/.cursor/mine.mdc"], text
+    assert text.count(overlay.BLOCK_START) == 2, text
+    assert _block(text, project) == sibling and sibling, text
+    overlay.save_receipt(moved, {})  # cursor promoted to the team: nothing personal left
+    ignored = subprocess.run(
+        ["git", "-C", str(moved), "check-ignore", "-q", ".cursor/mine.mdc"], check=False
+    )
+    assert ignored.returncode == 1, exclude.read_text(encoding="utf-8")
+
+
+def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repair(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6608 C3h (QL, B2): a plain ``mv`` of a linked worktree leaves a ``.git`` file
+    whose Git directory no longer points back. APM must not make git's broken link
+    worse: no personal state, no exclude edit, and one [i] per command naming git's
+    own fix."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    project, linked = _main_and_linked(tmp_path)
+    overlay.save_receipt(linked, {".cursor/mine.mdc": _written(linked, ".cursor/mine.mdc")})
+    exclude = _exclude(project)
+    before = exclude.read_bytes()
+    moved = tmp_path / "moved"
+    os.rename(linked, moved)
+    capsys.readouterr()
+
+    with invocation_scope():
+        assert overlay.in_git_checkout(moved) is False
+        assert (
+            overlay.save_receipt(moved, {".cursor/x.mdc": _written(moved, ".cursor/x.mdc")}) is None
+        )
+        assert overlay.load_receipt(moved) == {}
+
+    assert exclude.read_bytes() == before
+    said = capsys.readouterr().out
+    assert said.count("git worktree repair") == 1, said
+    assert "git worktree move" in said, said
+    assert "[i]" in said, said
+
+
+def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """FQ6YE (QL): a copy, or a move across filesystems, has another folder identity, so
+    the old block is not re-keyed: when its checkout is gone it is named once and kept,
+    never deleted, and the copy writes its own block."""
+    import shutil
+
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    copy = tmp_path / "copy"
+    shutil.copytree(project, copy, symlinks=True)
+    shutil.rmtree(project)
+
+    overlay.save_receipt(copy, {".cursor/b.mdc": _written(copy, ".cursor/b.mdc")})
+    overlay.save_receipt(copy, {".cursor/b.mdc": _written(copy, ".cursor/b.mdc")})
+
+    text = _exclude(copy).read_text(encoding="utf-8")
+    assert _block(text, project)[1:-1] == ["/.cursor/a.mdc"], text
+    assert "/.cursor/b.mdc" in _block(text, copy), text
+    said = capsys.readouterr().out
+    assert said.count("Kept the personal-file block for " + project.as_posix()) == 1, said
 
 
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:

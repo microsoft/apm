@@ -322,13 +322,34 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     return tuple(harnesses)
 
 
+def withhold_unreadable_state(ctx) -> bool:
+    """Whether this clone's overlay record cannot be read (#6608): then it is named once
+    and kept byte for byte, and every personal write is withheld as an exclude block
+    APM cannot establish withholds them (FN7M0), so the team targets run as usual."""
+    from apm_cli.core.deployment_personal import protect_tracked_personal
+    from apm_cli.install.overlay_state_file import (
+        name_unreadable,
+        unreadable_line,
+        unreadable_state,
+    )
+
+    if (error := unreadable_state(ctx.project_root)) is None:
+        return False
+    if (logger := getattr(ctx, "logger", None)) is not None:
+        name_unreadable(error, logger.warning)
+    else:
+        name_unreadable(error)
+    ctx.personal_exclude_refused = unreadable_line(error)
+    protect_tracked_personal((), (), refused=ctx.personal_exclude_refused)
+    ctx.personal_missing = frozenset()
+    return True
+
+
 def establish_exclude(ctx) -> str | None:
     """Rewrite this clone's exclude block in place before any personal write (#6608
-    FPpIu): it keeps the receipted files out of git, and a block that cannot be
-    rewritten now would leave this run's new files stageable once published. The
-    post-commit publish adds their exact lines (a folder line here would hide a
-    ``.gitignore`` negation from the C3d probe). Why it cannot be, else ``None``."""
-    from apm_cli.install.overlay_state import EXCLUDE_DISPLAY, exclude_target
+    FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
+    line before its bytes are written. Why it cannot be established, else ``None``."""
+    from apm_cli.install.overlay_state import exclude_target
     from apm_cli.utils.atomic_io import atomic_write_text
 
     located = exclude_target(ctx.project_root)
@@ -346,11 +367,66 @@ def establish_exclude(ctx) -> str | None:
         text = data.decode("utf-8", errors="surrogateescape")
         atomic_write_text(exclude, text, normalize_line_endings=False, errors="surrogateescape")
     except (OSError, ValueError) as error:
-        reason = getattr(error, "strerror", None) or str(error)
-        return (
-            f"APM could not update {EXCLUDE_DISPLAY} ({reason}), so git could stage "
-            "them; make it writable, then retry"
-        )
+        return exclude_failure(error)
+    _remember_cover(Path(ctx.project_root), located, text)
+    return None
+
+
+def exclude_failure(error: Exception) -> str:
+    from apm_cli.install.overlay_state import EXCLUDE_DISPLAY
+
+    reason = getattr(error, "strerror", None) or str(error)
+    return (
+        f"APM could not update {EXCLUDE_DISPLAY} ({reason}), so git could stage "
+        "them; make it writable, then retry"
+    )
+
+
+_COVER = "personal-exclude-cover"
+
+
+def _remember_cover(root: Path, located, text: str) -> None:
+    """The block :func:`cover_personal` grows: the receipt and the lines it holds now
+    (a killed run's over-exclusion stays until the publish settles it)."""
+    import re
+
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_exclude import block_patterns
+    from apm_cli.install.overlay_state import load_receipt
+
+    memo = invocation_memo(_COVER)
+    if memo is None:
+        return
+    try:
+        offset = root.resolve().relative_to(located[1]).as_posix()
+    except ValueError:
+        return
+    prefix = "" if offset == "." else offset + "/"
+    lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in block_patterns(text, located[1]))
+    paths = {*load_receipt(root), *(p[len(prefix) :] for p in lines if p.startswith(prefix))}
+    state = {"located": located, "paths": paths}
+    memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
+
+
+def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
+    """Add *keys* (exact files relative to *root*) to this run's exclude block before
+    they are written (#6608 FPpIu): a run killed before its post-commit publish leaves
+    only over-exclusion, which that publish settles to the receipted lines. Never a
+    folder line: it would outrank a ``.gitignore`` negation (C3d). Returns why the block
+    cannot take them, else ``None``. cost: one exclude read and write per batch (a
+    skill folder, or one other file) holding a path the block lacks; none otherwise."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state import sync_exclude
+
+    memo = invocation_memo(_COVER) or {}
+    state = memo.get(os.fspath(root)) or memo.get(os.fspath(root.resolve()))
+    if state is None or not (new := set(keys) - state["paths"]):
+        return None
+    state["paths"] |= new
+    try:
+        sync_exclude(root, state["paths"], state["located"])
+    except (OSError, ValueError) as error:
+        return exclude_failure(error)
     return None
 
 
@@ -358,7 +434,9 @@ def publish_established(ctx) -> None:
     """Publish this run's personal state once its lockfile commits, unless its exclude
     block was never established: then no personal file was written and the receipt,
     saved choice and exclude file stay as they were (#6608 FN7M0, FPpIu)."""
-    if getattr(ctx, "personal_exclude_refused", None):
+    from apm_cli.core.deployment_personal import exclude_refused
+
+    if getattr(ctx, "personal_exclude_refused", None) or exclude_refused():
         ctx.personal_publish = []
         return
     from apm_cli.install.harness_overlay import publish_personal
@@ -542,9 +620,18 @@ def policy_replay_refusal(project_root: Path, manifest, policy) -> str | None:
 
 
 def policy_constrains_targets(policy) -> bool:
-    """Whether an org policy restricts compilation targets (enforce or allow)."""
+    """Whether an org policy restricts compilation targets (enforce or allow), read
+    through the policy target owner, so ``allow: [all]`` is no restriction."""
+    from apm_cli.core.target_detection import (
+        canonical_policy_target_name,
+        canonical_policy_target_names,
+    )
+
     target = getattr(getattr(policy, "compilation", None), "target", None)
-    return target is not None and bool(target.enforce or target.allow is not None)
+    if target is None:
+        return False
+    allow = canonical_policy_target_names(target.allow)
+    return bool(canonical_policy_target_name(target.enforce) or allow is not None)
 
 
 def home_harness_roots() -> list[str]:
@@ -572,20 +659,32 @@ def personal_replay_refusal(
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: one receipt read; one stat per personal receipt row; with no saved choice, the
-    config read, one stat per known harness home and, when a harness folder no lock or
-    receipt records is present, one batched git ls-files; nothing more otherwise.
+    cost: the cached ``.git`` walk; three state-file reads; one stat per personal receipt
+    row; with no saved choice, the config read, one stat per known harness home and, when a
+    harness folder no lock or receipt records is present, one batched git ls-files; nothing
+    more.
     """
-    from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
-    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import unreadable_state
 
-    receipt = load_receipt(project_root)
-    saved = read_saved_choice(project_root)
-    found = (
-        ()  # a verdict record keys the home roots, the config and the harness folders
-        if saved is not None or not probe_home
-        else personal_choice(project_root).harnesses  # config default, home, untracked
+    if unreadable_state(project_root) is not None:
+        return "personal harness record unreadable"  # the full run names it once
+    return _readable_replay_refusal(
+        project_root, manifest, policy_constrains=policy_constrains, probe_home=probe_home
     )
+
+
+def _readable_replay_refusal(
+    project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
+) -> str | None:
+    from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
+    from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+
+    receipt = load_receipt(project_root)  # outside git: no receipt and no saved choice
+    saved = read_saved_choice(project_root)
+    # A verdict record keys the home roots, the config and the harness folders; outside
+    # git the full run selects no personal harness either (legacy semantics).
+    probe = probe_home and saved is None and in_git_checkout(project_root)
+    found = personal_choice(project_root).harnesses if probe else ()  # config, home, untracked
     if not (receipt or saved or found):
         return None
     if manifest is None:
@@ -763,3 +862,33 @@ def kept_render(ctx, conflict) -> str:
         except OSError:
             pass  # the receipt's digest stays; a teammate's --frozen names the mismatch
     return conflict.path
+
+
+def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger, *, split=None):
+    """The project's own .apm/ outputs under a declared-empty team (#6608 FRj1u).
+
+    ``targets: []`` declares no team harness (req-mf-030): with no personal overlay to
+    route them (a source archive outside git), a NEW root-local output deploys as
+    declared but never enters apm.lock.yaml; a record the lock already held stays.
+    Returns ``(files, hashes, ledger)``.
+    """
+    if getattr(ctx, "personal_targets", ()) or ledger is None:
+        return files, hashes, ledger
+    if split is None:  # *split* is the run's target split, read from the manifest here
+        from apm_cli.install.harness_overlay import _run_split
+
+        split = _run_split(ctx)
+    if split is None or split.mode != "declared" or split.declared != ():
+        return files, hashes, ledger
+    locked = {r.locator.value for r in prior_ledger.records.values()} if prior_ledger else set()
+    new = {r.locator.value for r in ledger.records.values()} - locked
+    if not new:
+        return files, hashes, ledger
+    from dataclasses import replace
+
+    records = {k: r for k, r in ledger.records.items() if r.locator.value not in new}
+    return (
+        [path for path in files if path not in new],
+        {k: v for k, v in hashes.items() if k not in new},
+        replace(ledger, records=records),
+    )

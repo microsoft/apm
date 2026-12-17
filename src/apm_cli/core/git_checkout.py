@@ -25,6 +25,11 @@ class CheckoutError(Exception):
     """A ``.git`` that is not followed: a link, unreadable, or not this checkout's."""
 
 
+class MovedWorktreeError(CheckoutError):
+    """A linked worktree whose Git directory no longer points back at it: moved without
+    git (``git worktree repair`` or ``git worktree move`` is git's fix)."""
+
+
 @dataclass(frozen=True)
 class GitCheckout:
     """One working tree: the project, its own Git directory and the folder holding ``.git``."""
@@ -75,7 +80,7 @@ def _linked_worktree(candidate: Path, marker: Path) -> Path:
     except OSError:
         back = None
     if back is None or norm_path(back) != norm_path(marker):
-        raise CheckoutError(f"The Git directory {target} does not belong to this checkout.")
+        raise MovedWorktreeError(f"The Git directory {target} does not belong to this checkout.")
     return Path(os.path.realpath(target))
 
 
@@ -94,7 +99,7 @@ def find_git_checkout(project: Path) -> GitCheckout | None:
     if memo is not None and key in memo:
         found = memo[key]
         if isinstance(found, CheckoutError):
-            raise CheckoutError(str(found))
+            raise type(found)(str(found))
         return found
     try:
         found = _walk_to_checkout(project)

@@ -154,6 +154,31 @@ def test_a_home_harness_installed_after_the_record_never_replays_past_it(world) 
     assert "home-harness:" in rerun.stderr, rerun.stderr[-2000:]
 
 
+def test_a_dangling_home_harness_link_resolved_after_the_record_never_replays_past_it(
+    world,
+) -> None:
+    # #6608 (Copilot on verdict_record.py:451, QL ruling): detection follows a ~/.cursor
+    # link, so the record keys whether its target exists; creating it misses the hit.
+    install, _project = world
+    home = Path(install.env.get("HOME") or os.path.expanduser("~"))
+    app = home / "cursor-app"
+    try:
+        (home / ".cursor").symlink_to(app, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot create a directory symlink")
+    recorded = install("verdict")
+    assert recorded.returncode == 0, recorded.stderr[-2000:]
+    dangling = install("verdict")
+    assert "[i] verdict record: hit" in dangling.stderr, dangling.stderr[-2000:]  # control
+    app.mkdir()
+
+    rerun = install("verdict")
+
+    assert rerun.returncode == 0, rerun.stderr[-2000:]
+    assert "[i] verdict record: hit" not in rerun.stderr, rerun.stderr[-2000:]
+    assert "home-harness:" in rerun.stderr, rerun.stderr[-2000:]
+
+
 def test_a_changed_byte_forces_the_full_install(world) -> None:
     install, project = world
     target = _deployed_file(project)

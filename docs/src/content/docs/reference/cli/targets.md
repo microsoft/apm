@@ -96,6 +96,9 @@ apm targets remove cursor --local   # removes its deployed files
   fails instead; the team file is never changed.
 - Outside a git checkout there are no personal harnesses, and
   `--dry-run` previews never save a choice.
+- If this clone's record (`<git-dir>/apm/harness-overlay.json`) cannot be
+  read, one `[!]` line names it, no personal file is written and the team
+  install runs; move it aside with the `mv` command that line prints, then rerun.
 
 ## Options
 

@@ -218,11 +218,17 @@ def negated_personal_refusal(rel_path: str, target_path: Path) -> str | None:
     parts = Path(key).parts
     if not parts or Path(key).is_absolute() or target_path.parts[-len(parts) :] != parts:
         return None
-    from apm_cli.install.overlay_ignore import negating_rule
+    from apm_cli.install.overlay_ignore import CANNOT_SAY, negating_rule
 
     rule = negating_rule(target_path.parents[len(parts) - 1], key)
     if rule is None:
         return None
+    if rule == CANNOT_SAY:
+        return (
+            f"Not writing {key} for you: git could not say whether an ignore rule "
+            "re-includes it, so git might stage a personal copy. Run the install again "
+            "once git check-ignore works."
+        )
     return (
         f"Not writing {key} for you: {rule[0]}:{rule[1]}:{rule[2]} re-includes it, so git "
         "would stage a personal copy. Drop that negation to get the file."
@@ -268,6 +274,44 @@ def protect_tracked_personal(
             memo["unknown"] = unknown
         if refused is not None:
             memo["refused"] = refused
+
+
+def exclude_refused() -> str | None:
+    """Why this install could not keep its personal files out of git, else ``None``."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    return (invocation_memo(_TRACKED_PERSONAL) or {}).get("refused")
+
+
+def exclude_before_write(entries: Iterable[tuple[str, Path]]) -> None:
+    """Cover each personal ``(project-relative path, destination)`` in the exclude
+    block before its bytes are written (#6608 FPpIu). A block that cannot take them
+    withholds this and every later personal write, named once. Team writes pass."""
+    if not personal_writer(*_WRITER.get()) or exclude_refused() is not None:
+        return
+    from apm_cli.install.overlay_withhold import cover_personal
+
+    batches: dict[Path, list[str]] = {}
+    for rel_path, target_path in entries:
+        key = rel_path.replace("\\", "/")
+        parts = Path(key).parts
+        if (
+            not parts
+            or Path(key).is_absolute()
+            or "\n" in key
+            or "\r" in key
+            or target_path.parts[-len(parts) :] != parts
+            or target_path.is_dir()
+        ):
+            continue  # a line-break name is refused by its own gate; a folder never listed
+        batches.setdefault(target_path.parents[len(parts) - 1], []).append(key)
+    for root, keys in batches.items():
+        if (refused := cover_personal(root, keys)) is not None:
+            from apm_cli.utils.console import _rich_warning
+
+            protect_tracked_personal((), (), refused=refused)
+            _rich_warning(f"Not writing your personal files: {refused}.")
+            return
 
 
 def tracked_personal_refusal(

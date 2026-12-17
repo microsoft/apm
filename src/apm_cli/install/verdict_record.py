@@ -448,7 +448,7 @@ def _inputs(
     from apm_cli.install import verdict_inputs
 
     for path in home_roots:  # a harness installed later is a personal target (#6608 C3d)
-        digest.put(f"home-harness:{path}", verdict_inputs._kind(path))
+        digest.put(f"home-harness:{path}", verdict_inputs.home_root_kind(path))
     from apm_cli.native_plugins import claude_managed_policy
 
     # Read-only system policy whose allowlist changes install output (#6411).

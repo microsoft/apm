@@ -57,6 +57,7 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     lock_owners,
     personal_claims,
     personal_entries,
+    read_saved_choice,
     render_exclude,
     retire_personal,
     save_receipt,
@@ -89,7 +90,9 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     retire_unstated,
     share_remedy,
     unstated_personal,
+    unteamed_local,
     withheld_kinds,
+    withhold_unreadable_state,
 )
 
 if TYPE_CHECKING:
@@ -156,14 +159,6 @@ class PersonalPlan:
     write: tuple[PlannedOutput, ...] = ()
     reuse: tuple[PlannedOutput, ...] = ()
     withheld: tuple[Withheld, ...] = field(default_factory=tuple)
-
-
-def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
-    """The saved personal harnesses, ``()`` for a saved "none", or ``None`` when unset."""
-    harnesses = _read_state(project_root).get("choice")
-    if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
-        return None
-    return tuple(dict.fromkeys(harnesses))
 
 
 def save_choice(project_root: Path, harnesses: Iterable[str]) -> Path:
@@ -616,7 +611,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if user_scope or split is None or split.mode == "legacy":
         return ()
     # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
-    if _checkout(ctx.project_root) is None:
+    # An unreadable record is named once and withholds every personal write.
+    if _checkout(ctx.project_root) is None or withhold_unreadable_state(ctx):
         return ()
     from apm_cli.install.service import InstallService
 
@@ -948,8 +944,8 @@ def route_personal_local(ctx, files: list, hashes: dict, ledger, prior_ledger):
     Returns ``(files, hashes, ledger)`` without the personal paths.
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
-    if not personal or ledger is None:
-        return files, hashes, ledger
+    if not personal or ledger is None:  # targets: [] still locks no new output (FRj1u)
+        return unteamed_local(ctx, files, hashes, ledger, prior_ledger)
     from dataclasses import replace
 
     from apm_cli.core.target_detection import canonical_target_token

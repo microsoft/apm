@@ -286,6 +286,28 @@ def test_no_hint_when_nothing_new_is_found(tmp_path: Path, home: Path) -> None:
     assert overlay.new_harness_hints(project, ["cursor"], [], detected) == []
 
 
+def test_outside_git_a_home_harness_never_declines_the_replay(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #6608: outside git the full run selects no personal harness, so the replay
+    # owner finds none either; in a checkout the same home harness declines it.
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.models.apm_package import APMPackage
+
+    (home / ".claude").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    outside, inside = tmp_path / "outside", _plain(tmp_path / "inside")
+    refusals = []
+    for project in (outside, inside):
+        project.mkdir(exist_ok=True)
+        (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [copilot]\n", "utf-8")
+        manifest = APMPackage.from_apm_yml(project / "apm.yml")
+        refusals.append(personal_replay_refusal(project, manifest, policy_constrains=False))
+
+    assert refusals == [None, "personal harness detected"]
+
+
 @pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX FIFO")
 def test_a_fifo_at_the_clone_state_path_never_blocks_the_read(tmp_path: Path) -> None:
     """#6608 (#6628 review): the per-clone state is read only as a regular file."""
@@ -300,14 +322,22 @@ def test_a_fifo_at_the_clone_state_path_never_blocks_the_read(tmp_path: Path) ->
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     state = overlay_state.state_path(tmp_path, create=True)
     os.mkfifo(state)
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
     answers: list = []
-    reader = threading.Thread(
-        target=lambda: answers.append(overlay.read_saved_choice(tmp_path)), daemon=True
-    )
+
+    def read() -> None:
+        try:
+            answers.append(overlay.read_saved_choice(tmp_path))
+        except OverlayStateUnreadable as exc:  # QL: a special file is named, never read as {}
+            answers.append(exc)
+
+    reader = threading.Thread(target=read, daemon=True)
     reader.start()
     reader.join(timeout=5)
     assert not reader.is_alive(), "reading the clone state blocked on a FIFO"
-    assert answers == [None]
+    assert len(answers) == 1 and isinstance(answers[0], OverlayStateUnreadable)
+    assert answers[0].path == state
 
 
 @pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX FIFO")
@@ -318,6 +348,7 @@ def test_a_fifo_at_the_clone_state_path_never_blocks_a_save(tmp_path: Path) -> N
     import threading
 
     from apm_cli.install import overlay_state
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
 
     _hand_checkout(tmp_path)
     state = overlay_state.state_path(tmp_path, create=True)
@@ -327,7 +358,7 @@ def test_a_fifo_at_the_clone_state_path_never_blocks_a_save(tmp_path: Path) -> N
     def save() -> None:
         try:
             overlay.save_choice(tmp_path, ["cursor"])
-        except OSError as exc:
+        except (OSError, OverlayStateUnreadable) as exc:
             errors.append(exc)
 
     writer = threading.Thread(target=save, daemon=True)
@@ -434,3 +465,36 @@ def test_an_ascii_worktree_keeps_its_block_key(tmp_path: Path) -> None:
     first = render_exclude("", Path("/w/plain"), [".cursor/a.mdc"])
     again = render_exclude(first, Path("/w/plain"), [".cursor/b.mdc"])
     assert again.count("/.cursor/") == 1 and "/.cursor/b.mdc" in again
+
+
+def test_a_declared_empty_team_never_locks_a_new_root_local_output(tmp_path) -> None:
+    """#6608 FRj1u (QL A): ``targets: []`` names no team harness (req-mf-030). With no
+    personal overlay (a source archive), a NEW root-local output must not enter the
+    lock; a record the lock already held stays. Owner-level: #6608 alone refuses an
+    empty list at parse (no split can carry one), so the split is given; only the #6613
+    composition reaches this lifecycle, where its cell is owed."""
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_withhold import unteamed_local
+
+    @dataclass(frozen=True)
+    class Ledger:
+        records: dict
+
+    def record(path: str):
+        return SimpleNamespace(locator=SimpleNamespace(value=path, target="claude"))
+
+    ctx = SimpleNamespace(personal_targets=(), project_root=tmp_path)
+    empty = TargetSplit((), (), ("claude",), "apm.yml", "declared")
+    old, new = ".claude/skills/old/SKILL.md", ".claude/skills/new/SKILL.md"
+    ledger = Ledger({"a": record(old), "b": record(new)})
+    prior = Ledger({"a": record(old)})
+
+    files, hashes, kept = unteamed_local(
+        ctx, [old, new], {old: "h1", new: "h2"}, ledger, prior, split=empty
+    )
+
+    assert files == [old]
+    assert hashes == {old: "h1"}
+    assert sorted(r.locator.value for r in kept.records.values()) == [old]
