@@ -278,8 +278,12 @@ OS, score (L x I), rock, existing coverage, instrument.
   machine policy with `required: true` sits at the OS path (Windows `%ProgramData%\apm\policy.yml`).
 - **Sequence:**
   1. `apm policy status --check --json`.
-  2. `apm targets add cursor` is refused, apm.yml stays byte-identical, and nothing changes under
-     APM_HOME (Law C).
+  2. `apm targets add cursor` SUCCEEDS: it edits apm.yml, or saves the personal choice with `--local`.
+     The docs make no refusal claim (J4 verified at 22:02). The next install or `audit --ci` is the
+     gate, and Law C applies to that refused install.
+     SUSPECT 3 (sent to QL): when `enforce` is set, `allow` is never checked
+     (policy_checks.py:954, `if enforce ... elif allow`), so a disallowed cursor deploys under
+     `block` and `audit --ci` passes. It reproduces on v0.42.0, main and the train.
   3. `apm targets add cursor --local` is refused like a team target
      (test_personal_overlay_safety_matrix.py:385), and no personal choice is saved.
   4. `apm install --target cursor` is refused before any write.
