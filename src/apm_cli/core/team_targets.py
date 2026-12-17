@@ -85,12 +85,24 @@ def _write(
 
     *before_write* runs once the edit is known to be valid and before apm.yml is
     replaced: apm.yml is always the last write (#6608 FSN2O)."""
-    from apm_cli.models.manifest_io import load_manifest_roundtrip
-    from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_for
+    from apm_cli.models.manifest_io import check_manifest_text
+    from apm_cli.utils.yaml_io import (
+        load_yaml_roundtrip_str,
+        sealed_bytes,
+        write_yaml_text_atomic,
+        yaml_roundtrip_for,
+    )
 
     path = manifest_file(project_root)
-    read = path.read_bytes() if path.is_file() else None  # what a failed command restores
-    data = load_manifest_roundtrip(path)
+    # One read: the edit parses the bytes a failed command restores (a sealed manifest
+    # is parsed from its verified bytes, as manifest_io.read_manifest_text does).
+    read = path.read_bytes() if path.is_file() else None
+    source = sealed_bytes(path) or read
+    data = (
+        load_yaml_roundtrip_str(check_manifest_text(path, source.decode("utf-8")))
+        if source is not None
+        else None
+    )
     if data is None:
         raise FileNotFoundError(f"{path} not found")
     declaration = ManifestTargetDeclaration.from_mapping(data, path)
