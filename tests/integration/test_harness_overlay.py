@@ -1801,6 +1801,14 @@ def test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_st
     assert state.read_bytes() == b"{not json"
     assert _exclude(repo).read_bytes() == exclude, "the exclude block changed"
     assert f"/{kept}".encode() in exclude
+    # Control: the TEAM's tracked file stays stageable; the kept personal file does not.
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert f"A  {tracked}" in status and kept not in status, status
     named = [line for line in lines if str(state) in line or "harness record" in line]
     assert len(named) == 1, lines
 
@@ -1811,10 +1819,9 @@ def test_an_unwritable_state_folder_is_named_once_for_both_deferred_steps(
     """#6938 Copilot overlay_pull_risk.py:182: the scan queues the warned-edit record and
     the forget step, and the state folder is readable but not writable. Both steps fail
     alike; the repair is named exactly once (the once-per-run diagnostic)."""
-    import errno
+    import tempfile
 
     from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
-    from apm_cli.utils import atomic_io
 
     _no_ci(monkeypatch)
     repo = _repo(tmp_path / "repo")
@@ -1828,20 +1835,23 @@ def test_an_unwritable_state_folder_is_named_once_for_both_deferred_steps(
     warn_personal_at_risk(ctx)
     assert len(ctx.personal_publish) == 2, lines
     state = repo / ".git" / "apm" / "harness-overlay.json"
-    real = atomic_io.atomic_write_text
+    before = state.read_bytes()
+    real = tempfile.mkstemp
 
-    def refused(path, *args, **kwargs):  # the state folder is readable, not writable
-        if Path(path).parent == state.parent:
-            raise PermissionError(errno.EACCES, "Permission denied", str(path))
-        return real(path, *args, **kwargs)
+    def refused(*args, **kwargs):  # the state folder is readable, not writable (I/O)
+        if str(kwargs.get("dir", args[2] if len(args) > 2 else "")) == str(state.parent):
+            raise PermissionError(13, "Permission denied", str(state.parent))
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(atomic_io, "atomic_write_text", refused)
-
-    for action in ctx.personal_publish:
-        action()
+    with monkeypatch.context() as patched:
+        patched.setattr(tempfile, "mkstemp", refused)
+        for action in ctx.personal_publish:
+            action()
 
     repair = [line for line in lines if "Could not save the edits APM warned about" in line]
     assert len(repair) == 1, lines
+    assert state.read_bytes() == before  # nothing saved, nothing torn
+    assert (repo / kept).read_text(encoding="utf-8") == "mine, edited\n"
 
 
 def _committed(warn, ctx) -> None:
