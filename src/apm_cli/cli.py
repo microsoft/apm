@@ -568,9 +568,14 @@ def cli(ctx, verbose: bool) -> None:
 
     ctx.with_resource(invocation_scope())
     ctx.obj["verbose"] = verbose
-    from apm_cli.core.output_mode import configure_output_mode, detect_output_mode
+    from apm_cli.core.output_mode import (
+        configure_output_mode,
+        detect_output_mode,
+        value_options,
+    )
 
-    output_mode = detect_output_mode(ctx.meta.get("apm_raw_args", sys.argv[1:]))
+    raw_argv = ctx.meta.get("apm_raw_args", sys.argv[1:])
+    output_mode = detect_output_mode(raw_argv, takes_value=value_options(ctx, raw_argv))
     configure_output_mode(output_mode)
     ctx.obj["output_mode"] = output_mode
 
