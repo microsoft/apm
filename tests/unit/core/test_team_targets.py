@@ -390,3 +390,27 @@ def test_a_removal_never_drops_a_user_comment(
     assert team_after == team
     assert [c for c in comments if c not in written] == [], written
     assert yaml.safe_load(written)["targets"] == team
+
+
+@pytest.mark.parametrize(
+    ("append", "expected"),
+    [
+        pytest.param(["cursor"], "targets:\n  - cursor\n# kept note\n", id="all-dropped-one-added"),
+        pytest.param([], "targets: []\n# kept note\n", id="all-dropped-none-added"),
+    ],
+)
+def test_a_block_list_emptied_then_refilled_stays_block(
+    tmp_path: Path, append: list[str], expected: str
+) -> None:
+    """S1 (PGM review): the writer picks flow style only for a list still empty after
+    its additions; a block list whose items are all replaced stays block, and the
+    dropped item's comment survives either way."""
+    from apm_cli.utils.yaml_io import drop_sequence_items, load_yaml_roundtrip, yaml_roundtrip_for
+
+    path = tmp_path / "apm.yml"
+    path.write_text("name: p\ntargets:\n  - claude\n# kept note\n", encoding="utf-8", newline="\n")
+    data = load_yaml_roundtrip(path)
+
+    drop_sequence_items(data, "targets", lambda item: False, append)
+
+    assert yaml_roundtrip_for(path, data) == "name: p\n" + expected

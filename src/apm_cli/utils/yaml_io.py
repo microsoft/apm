@@ -18,7 +18,7 @@ Public API::
 import copy
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from io import StringIO
 from pathlib import Path
 from typing import Any, NoReturn
@@ -690,14 +690,17 @@ def yaml_roundtrip_for(path: str | Path, data: Any) -> str:
     return "\ufeff" + text if keep and not text.startswith("\ufeff") else text
 
 
-def drop_sequence_items(mapping: Any, key: Any, keep: Callable[[Any], bool]) -> None:
+def drop_sequence_items(
+    mapping: Any, key: Any, keep: Callable[[Any], bool], append: Iterable[Any] = ()
+) -> None:
     """Delete the items of the round-trip sequence ``mapping[key]`` that *keep* rejects,
-    never their comments.
+    never their comments, then append *append*.
 
     ruamel stores the text after an item (its end-of-line note and the full-line
     comments that follow) on that item, so deleting it would delete user text. Each
-    dropped item's comment moves to the kept item before it, else after the key's
-    value; an emptied sequence is written ``[]`` so that comment follows it.
+    dropped item's comment moves to the kept item before it, else after the last item
+    when every item was replaced, else after the key's value; a sequence still empty after *append* is written ``[]`` so that comment
+    follows it, and one that is not keeps its style.
     """
     from ruamel.yaml.error import CommentMark
     from ruamel.yaml.tokens import CommentToken
@@ -716,12 +719,14 @@ def drop_sequence_items(mapping: Any, key: Any, keep: Callable[[Any], bool]) -> 
     for index in reversed(range(len(sequence))):
         if not kept[index]:
             del sequence[index]  # ruamel drops and re-indexes the item comments
+    sequence.extend(append)
     if not sequence:
         sequence.fa.set_flow_style()
     for origin, comments in moved.items():
         if origin >= 0:
-            slots, at = sequence.ca.items, sum(kept[:origin])
-            position = 0
+            slots, at, position = sequence.ca.items, sum(kept[:origin]), 0
+        elif sequence and not any(kept):  # every item replaced: it follows the new last one
+            slots, at, position = sequence.ca.items, len(sequence) - 1, 0
         else:
             slots, at, position = mapping.ca.items, key, 2
         slot = slots.setdefault(at, [None, None, None, None])
