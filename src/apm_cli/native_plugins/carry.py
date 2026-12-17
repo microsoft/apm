@@ -60,8 +60,29 @@ def carry_unevaluated_native_plugins(ctx: Any, lockfile: LockFile, existing: Loc
 
 
 def deployed_native_fingerprint(ctx: Any, dep_key: str) -> str | None:
-    """The fingerprint of the native plugin the previous lock deployed for *dep_key*."""
+    """The fingerprint of the native plugin the previous lock deployed for *dep_key*,
+    only while its deployed root still carries it (#6825 review).
+
+    A missing or modified deployed copy answers ``None``: keeping it would mean
+    restoring it, and a non-interactive run writes no ``bin/`` without this
+    invocation's ``--trust-bin`` (OpenAPM req-sc-014), so admission parks instead.
+
+    cost: one per-machine hash of the deployed root, asked only for a non-interactive
+    run without ``--trust-bin`` of a plugin that ships ``bin/``.
+    """
     existing = getattr(ctx, "existing_lockfile", None)
     prior = (getattr(existing, "dependencies", None) or {}).get(dep_key)
     record = getattr(prior, "native_plugin", None)
-    return None if record is None else record.fingerprint
+    project_root = getattr(ctx, "project_root", None)
+    if record is None or project_root is None:
+        return None
+    from pathlib import Path
+
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    deployed = Path(project_root).absolute() / record.root
+    try:
+        intact = deployed.is_dir() and compute_native_plugin_hash(deployed) == record.fingerprint
+    except (OSError, ValueError):
+        intact = False
+    return record.fingerprint if intact else None

@@ -48,7 +48,7 @@ _ITEM_PRODUCERS = (_TRUST, _EXECUTABLES)
 _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
     # ONE native-vs-loose routing decision for install and the replay (#6825 review).
     "src/apm_cli/claude_plugins/admission.py": ("def loads_whole(",),
-    "src/apm_cli/install/services.py": ("if loads_whole(",),
+    "src/apm_cli/install/services.py": ("whole = loads_whole([t.name for t in target_selection",),
     "src/apm_cli/install/exec_gate.py": (
         "locked_exec_decision(_trust_ctx, package_info, dep, targets)",
     ),
@@ -74,7 +74,9 @@ _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
         "current = native_plugin_fingerprint(Path(plugin_root))",
         "def agent_plugin_exec_types(",
         "found.update(dict.fromkeys(agent_plugin_exec_types(root)))",
-        "exec_types = native_plugin_exec_types(plugin_root)",
+        # Typed on the sealed bytes the copy publishes (#6825 review).
+        "return native_plugin_exec_types(judged), apm_owned_reference(judged), None",
+        "exec_types, owned_reference, unverified = _sealed_classification(",
     ),
     _EXECUTABLES: (
         "return entry.get(exec_type, False) is True",
