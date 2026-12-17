@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -153,3 +154,62 @@ def test_entrypoint_journey_stays_within_its_count_budget(entrypoint_runs, journ
     """The record and the hit through the wheel's console script, each within its rows."""
     result, counts, _changed = entrypoint_runs[journey.rsplit("-", 1)[-1]]
     _assert_within_budget(journey, result, True, counts)
+
+
+def _deployed_tree(project: Path, keep: frozenset[str]) -> dict[str, bytes]:
+    """Every file an install wrote in the project, by bytes; the lock without its stamp."""
+    tree = {}
+    for path in sorted(project.rglob("*")):
+        rel = path.relative_to(project).as_posix()
+        # .apm-local/ holds this machine's random installation id, not deployed output.
+        if rel in keep or rel.startswith(".apm-local/") or not path.is_file() or path.is_symlink():
+            continue
+        data = path.read_bytes()
+        if rel == "apm.lock.yaml":
+            data = b"".join(
+                line for line in data.splitlines(True) if not line.startswith(b"generated_at:")
+            )
+        tree[rel] = data
+    return tree
+
+
+def test_the_perf_counters_never_change_what_an_install_deploys(apm_wheel_binary: Path) -> None:
+    """QL: APM_PERF_* leave the verdict inputs (#6578) only because they never change output.
+
+    One world installs twice from the same starting files: once counted (every
+    APM_PERF_* counter set) and once plain; the deployed trees are byte-identical.
+    """
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        tree = _claude_plugin_tree(work / "plugin", ("opencode",))
+        with serve_offline(tree, work / "world") as world:
+            project = tree.project
+            keep = frozenset(p.relative_to(project).as_posix() for p in project.rglob("*"))
+            env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+            assert not any(name.startswith("APM_PERF_") for name in env), sorted(env)
+            counted, _ = run_counted(
+                [str(apm_wheel_binary), "install"],
+                cwd=project,
+                env=env,
+                log=work / "c.jsonl",
+                calls=True,
+            )
+            assert counted.returncode == 0, counted.stdout[-3000:] + counted.stderr[-3000:]
+            with_counters = _deployed_tree(project, keep)
+            assert any(rel.startswith(".agents/skills/") for rel in with_counters), with_counters
+            for path in sorted(project.iterdir()):
+                if path.name not in keep:
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
+            plain = subprocess.run(
+                [str(apm_wheel_binary), "install"],
+                cwd=project,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            assert plain.returncode == 0, plain.stdout[-3000:] + plain.stderr[-3000:]
+            assert _deployed_tree(project, keep) == with_counters
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
