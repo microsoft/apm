@@ -264,3 +264,47 @@ def test_a_rollback_never_rewrites_a_file_still_holding_its_snapshot(
     message = " ".join(str(call.args[0]) for call in logger.error.call_args_list)
     assert "were restored" in message and "could not be restored" not in message, message
     assert receipts.read_bytes() == b'{"records": {}}\r\n'
+
+
+def test_a_failed_personal_cleanup_never_rolls_a_committed_reanchor_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FU-6853b (QL, I7): personal-harness cleanup runs after the re-anchor commits, so
+    # its failure is named and exits nonzero, never restoring apm.yml and the lock;
+    # native registrations still reconcile against the committed lock.
+    manifest, lock, repair = _planned(tmp_path)
+
+    def failing_cleanup(*_args, **_kwargs):
+        raise RuntimeError("personal cleanup failed")
+
+    reconciled: list = []
+    monkeypatch.setattr("apm_cli.install.overlay_state.retire_uninstalled", failing_cleanup)
+    monkeypatch.setattr(
+        "apm_cli.native_plugins.uninstall.reconcile_after_uninstall",
+        lambda **kwargs: reconciled.append(kwargs),
+    )
+    logger = MagicMock()
+
+    with pytest.raises(SystemExit) as exc:
+        _persist_lock_then_resync_native(
+            lock_changed=True,
+            persist_allowed=True,
+            lockfile=MagicMock(),
+            lockfile_path=lock,
+            logger=logger,
+            integration_cleanup=IntegrationCleanupOutcome(
+                counts={}, deployed_files={}, failed_paths=[], error_count=0
+            ),
+            deploy_root=tmp_path,
+            modules_dir=tmp_path / "apm_modules",
+            scope=None,
+            native_before=None,
+            still_needed_repairs=repair,
+        )
+
+    assert exc.value.code == 1
+    assert manifest.read_text(encoding="utf-8") == "name: proj\n"
+    assert len(reconciled) == 1
+    warned = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
+    assert "The uninstall is saved" in warned and "personal cleanup failed" in warned, warned
+    assert not logger.error.call_args_list

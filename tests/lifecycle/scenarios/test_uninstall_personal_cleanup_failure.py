@@ -87,7 +87,9 @@ def test_an_unexpected_cleanup_error_never_rolls_back_the_committed_uninstall(
 ) -> None:
     # I7 boundary (QL, FU-6853b): whatever escapes the post-commit personal cleanup,
     # even an error no deletion path converts, is named and fails the command, while
-    # apm.yml and apm.lock.yaml keep the committed uninstall (no rollback).
+    # apm.yml and apm.lock.yaml keep the committed uninstall (no rollback). A guard:
+    # without a re-anchor nothing rolled back before the fix either; the red-first is
+    # test_a_failed_personal_cleanup_never_rolls_a_committed_reanchor_back.
     bob = _team_with_two_packages(tmp_path)
     first = bob.apm("install")
     team = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
