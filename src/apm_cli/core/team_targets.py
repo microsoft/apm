@@ -89,6 +89,7 @@ def _write(
     from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_for
 
     path = manifest_file(project_root)
+    read = path.read_bytes() if path.is_file() else None  # what a failed command restores
     data = load_manifest_roundtrip(path)
     if data is None:
         raise FileNotFoundError(f"{path} not found")
@@ -107,23 +108,24 @@ def _write(
         else:
             data["targets"] = targets  # architecture-authority-exempt: team-set-writer
         # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
-        newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
+        newline = "\r\n" if b"\r\n" in (read or b"") else "\n"
         write_yaml_text_atomic(path, yaml_roundtrip_for(path, data), newline=newline)
-        _remember_write(path)
+        _remember_write(path, read)
     return targets, unchanged
 
 
 # apm.yml as this process last wrote it: its bytes and write token (manifest_journal's
-# _write_token shape), so a restore never puts the old file over a save made since.
-_WROTE: dict[str, tuple[bytes, tuple[int, ...]]] = {}
+# _write_token shape), so a restore never puts the old file over a save made since,
+# and the bytes it read, so a restore keeps a save made before that read (S1).
+_WROTE: dict[str, tuple[bytes, tuple[int, ...], bytes | None]] = {}
 
 
 def _write_token(status) -> tuple[int, ...]:
     return (status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns, status.st_size)
 
 
-def _remember_write(path: Path) -> None:
-    _WROTE[os.path.abspath(path)] = (path.read_bytes(), _write_token(os.lstat(path)))
+def _remember_write(path: Path, read: bytes | None) -> None:
+    _WROTE[os.path.abspath(path)] = (path.read_bytes(), _write_token(os.lstat(path)), read)
 
 
 def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -173,7 +175,9 @@ def restore_team_manifest(project_root: Path, original: bytes) -> bool:
     stays declared, so rerunning the same removal migrates it. Only the file this
     process wrote is replaced: a regular file (never a link) whose write token and
     bytes are still the ones it left. A save made since is kept, never overwritten;
-    returns False then, so the caller names it.
+    returns False then, so the caller names it. The file goes back to the bytes the
+    write READ, so a save made after *original* was taken but before that read is
+    kept too (S1); *original* serves only when nothing was written.
     """
     from apm_cli.utils.atomic_io import atomic_write_text
 
@@ -192,5 +196,6 @@ def restore_team_manifest(project_root: Path, original: bytes) -> bool:
         or path.read_bytes() != wrote[0]
     ):
         return False
-    atomic_write_text(path, original.decode("utf-8"), normalize_line_endings=False)
+    restored = wrote[2] if wrote[2] is not None else original
+    atomic_write_text(path, restored.decode("utf-8"), normalize_line_endings=False)
     return True
