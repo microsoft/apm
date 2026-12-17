@@ -20,32 +20,42 @@ def rehome_displaced(
     identity: list,
     recorded: str | None,
     offset: str,
-) -> tuple[dict[str, dict], dict[str, list]]:
-    """``(rows, roots)`` with a project this one displaced moved to the folder it left.
+    orphans: object = None,
+    writing: bool = True,
+) -> tuple[dict[str, dict], dict[str, list], list[dict]]:
+    """``(rows, roots, orphans)`` with a project this one displaced moved to the folder it left.
 
     When this project moved (its recorded offset is not its current one) into a
     folder another identity's root still names, and that identity's folder now
     sits at the folder this project left (two projects swapped folders), that
     project's rows and root move there, so this save neither overwrites its row
-    nor drops its root or exclude line. Anything else is returned unchanged.
+    nor drops its root or exclude line.
+
+    A displaced project found anywhere else is never dropped: when this save is
+    *writing* rows (so it takes that root), its rows and root become *orphans*, kept with their exclude lines (over-excluding is the safe
+    side) and named once; its own next save reclaims them by root identity.
 
     cost: one stat, only on the first save after a move into a recorded folder.
     """
     from apm_cli.install.overlay_state import _worktree_root
 
+    kept = [o for o in orphans or () if isinstance(o, dict) and o.get("root") != identity]
     here = project_root.resolve().as_posix()
     displaced = [ident for root, ident in roots.items() if root == here and ident != identity]
-    if recorded is None or recorded == offset or not displaced:
-        return dict(previous), dict(roots)
-    worktree = _worktree_root(project_root)
-    vacated = (worktree if recorded == "." else worktree / recorded).resolve()
-    try:
-        status = os.stat(vacated)
-    except OSError:
-        return dict(previous), dict(roots)
-    moved = next((i for i in displaced if list(i)[:2] == [status.st_dev, status.st_ino]), None)
+    if not displaced or not writing:  # an empty save claims no root (it keeps theirs)
+        return dict(previous), dict(roots), kept
+    moved = None
+    if recorded is not None and recorded != offset:
+        worktree = _worktree_root(project_root)
+        vacated = (worktree if recorded == "." else worktree / recorded).resolve()
+        try:
+            status = os.stat(vacated)
+            pair = [status.st_dev, status.st_ino]
+            moved = next((i for i in displaced if list(i)[:2] == pair), None)
+        except OSError:
+            moved = None
     if moved is None:
-        return dict(previous), dict(roots)
+        return _orphaned(previous, roots, displaced, kept, here)
     old = "" if offset == "." else offset + "/"
     new = "" if recorded == "." else recorded + "/"
     rows = {key: row for key, row in previous.items() if row.get("root") != moved}
@@ -55,7 +65,26 @@ def rehome_displaced(
             rows[new + name] = {**row, "project": recorded}
     rehomed = {root: ident for root, ident in roots.items() if ident != moved}
     rehomed[vacated.as_posix()] = moved
-    return rows, rehomed
+    return rows, rehomed, kept
+
+
+def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
+    """Move *displaced* identities' rows and roots out of the keyed maps into orphans."""
+    from apm_cli.utils.console import _rich_info
+
+    lost = list(displaced)
+    rows = {key: row for key, row in previous.items() if row.get("root") not in lost}
+    new = [{"path": key, **row} for key, row in previous.items() if row.get("root") in lost]
+    if new:
+        names = ", ".join(sorted(o["path"] for o in new))
+        _rich_info(
+            f"Kept personal files another project recorded at {names}: that project moved "
+            "and was not found where this one came from. They stay excluded from git; "
+            "that project's next install reclaims them.",
+            symbol="info",
+        )
+    remaining = {root: ident for root, ident in roots.items() if ident not in lost}
+    return rows, remaining, [*kept, *new]
 
 
 def receipt_payload(
@@ -67,6 +96,7 @@ def receipt_payload(
     recorded: str | None,
     offset: str,
     prefix: str,
+    orphans: list[dict] = (),
 ) -> tuple[dict[str, dict], dict]:
     """``(rows, payload)`` that ``save_receipt`` writes: this project's *files* replace
     only its own rows; every other project's rows and roots stay (moved verbatim from
@@ -106,5 +136,7 @@ def receipt_payload(
             if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
         },
         "files": dict(sorted(merged.items())),
+        **({"orphans": sorted(orphans, key=lambda o: o["path"])} if orphans else {}),
     }
-    return merged, payload
+    # Orphans keep their exclude lines: the rows the exclude block is written from.
+    return {**{o["path"]: o for o in orphans}, **merged}, payload

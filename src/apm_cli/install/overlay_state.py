@@ -802,11 +802,19 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     # Replace only this project's entries; one that swapped folders with it is re-homed.
     from apm_cli.install.overlay_rehome import receipt_payload, rehome_displaced
 
-    previous, roots = rehome_displaced(
-        project_root, _receipt_files(project_root), roots, identity, recorded, offset
+    orphans = data.get("orphans") if isinstance(data, dict) else None
+    previous, roots, orphans = rehome_displaced(
+        project_root,
+        _receipt_files(project_root),
+        roots,
+        identity,
+        recorded,
+        offset,
+        orphans,
+        writing=bool(files),
     )
     merged, payload = receipt_payload(
-        project_root, files, previous, roots, identity, recorded, offset, prefix
+        project_root, files, previous, roots, identity, recorded, offset, prefix, orphans
     )
     # The ignore block first: a receipt is never published beside personal files git
     # could stage; if the exclude write fails, nothing is published (FERjR).
