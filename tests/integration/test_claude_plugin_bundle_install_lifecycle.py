@@ -351,7 +351,7 @@ _SKIPPED_SECRET = "s3cr3t-VALUE-0123456789"
         (f"{_VARIABLE}/bin/absent.sh --token ${{GITHUB_APM_PAT}}", True),
         (f"{_VARIABLE}/bin/absent.sh {_SKIPPED_SECRET}", True),
     ],
-    ids=["plain", "literal-credential", "env-reference", "env-value"],
+    ids=["identity", "literal-credential", "env-reference", "env-value"],
 )
 def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     tmp_path: Path, apm_binary_path: Path, skipped: str, token_env: bool
@@ -360,7 +360,9 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     with ${CLAUDE_PLUGIN_ROOT} unresolved; it is skipped and named, and the hook whose
     rewrite succeeds is kept. apm pack refuses such a hook, so the archive is edited.
     The skip line shows the command through the hook display owner, so a credential in
-    it never reaches the terminal or a CI log (#6868 FYebK): asserted by value."""
+    it never reaches the terminal or a CI log (#6868 FYebK): asserted by value.
+    [identity] has no credential: it pins the line naming the hook by event and config
+    (how a user finds it once the command is masked), not a pre-fix control."""
     import hashlib
 
     world = _World(tmp_path / "world", apm_binary_path)
