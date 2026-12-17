@@ -324,11 +324,14 @@ def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
     return prefix + "".join(block)
 
 
-def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path | None:
+def sync_exclude(
+    project_root: Path, files: Iterable[str], located=None, rows: Mapping | None = None
+) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
-    the worktree root. The file is rewritten only when its bytes change.
+    the worktree root. The file is rewritten only when its bytes change. Other
+    projects' lines come from *rows*, the receipt about to be saved, if given.
     """
     located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
@@ -340,7 +343,7 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
     identity = _root_identity(project_root)
     others = [
         path
-        for path, entry in _receipt_files(project_root).items()
+        for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
     # The personal instruction files compile writes (#6672), kept by worktree path.
@@ -820,40 +823,26 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
-    # Replace only this project's entries: another project's stay, even at this offset.
-    previous = _receipt_files(project_root)
-    merged = {
-        path: entry
-        for path, entry in previous.items()
-        if not _owned_by(entry, identity, offset if recorded is None else recorded)
-    }
-    unchanged = merged.copy()
-    for name, entry in files.items():
-        unchanged[prefix + name] = _receipt_row(
-            _settled_token(entry, previous.get(prefix + name), refresh=False), offset, identity
-        )
-    refresh = unchanged != previous  # the receipt is written anyway: settle racy tokens
-    for name, entry in files.items():
-        entry = _settled_token(entry, previous.get(prefix + name), refresh=refresh)
-        merged[prefix + name] = _receipt_row(entry, offset, identity)
-    roots = {root: ident for root, ident in roots.items() if ident != identity}
-    if files:
-        # An empty receipt claims no root: another identity's root at this folder (a
-        # reused inode) keeps its receipt, never overwritten by an empty save.
-        roots[project_root.resolve().as_posix()] = identity
-    live = {entry.get("project", ".") for entry in merged.values()}
-    payload = {
-        # A project whose receipt is empty leaves the map; the others keep theirs.
-        "roots": {
-            root: identity
-            for root, identity in sorted(roots.items())
-            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
-        },
-        "files": dict(sorted(merged.items())),
-    }
+    # Replace only this project's entries; one that swapped folders with it is re-homed.
+    from apm_cli.install.overlay_rehome import receipt_payload, rehome_displaced
+
+    orphans = data.get("orphans") if isinstance(data, dict) else None
+    previous, roots, orphans = rehome_displaced(
+        project_root,
+        _receipt_files(project_root),
+        roots,
+        identity,
+        recorded,
+        offset,
+        orphans,
+        writing=bool(files),
+    )
+    merged, payload = receipt_payload(
+        project_root, files, previous, roots, identity, recorded, offset, prefix, orphans
+    )
     # The ignore block first: a receipt is never published beside personal files git
     # could stage; if the exclude write fails, nothing is published (FERjR).
-    sync_exclude(project_root, files)
+    sync_exclude(project_root, files, rows=merged)
     return _write_state(project_root, "receipt", payload)
 
 
