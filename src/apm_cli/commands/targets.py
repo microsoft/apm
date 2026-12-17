@@ -342,7 +342,10 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.utils.console import _rich_error, _rich_success
 
     if not names:
-        _rich_error(f"No harnesses named: name at least one to {action}, for example cursor")
+        _rich_error(
+            f"No harnesses named: name at least one to {action}, for example cursor",
+            symbol="error",
+        )
         raise SystemExit(2)
     edit = add_team_target if action == "add" else remove_team_target
     original = team_manifest_bytes(Path.cwd())
@@ -352,20 +355,21 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
         _rich_error(
             "apm.yml declares no team targets, so there is nothing to remove. A team "
             "harness deploys for everyone, so it cannot be turned off for one clone. "
-            "To change which harnesses the team uses, declare them under targets: in apm.yml."
+            "To change which harnesses the team uses, declare them under targets: in apm.yml.",
+            symbol="error",
         )
         raise SystemExit(2) from exc
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
         from apm_cli.core.command_logger import CommandLogger
         from apm_cli.install.target_hints import emit_disabled_experimental_target_hint
 
-        _rich_error(str(exc))
+        _rich_error(str(exc), symbol="error")
         logger = CommandLogger(f"targets {action}")
         for name in names:
             emit_disabled_experimental_target_hint(name, (), logger, create_config=False)
         raise SystemExit(2) from exc
     except FileNotFoundError as exc:
-        _rich_error(f"{exc}. Run this in a project with an apm.yml.")
+        _rich_error(f"{exc}. Run this in a project with an apm.yml.", symbol="error")
         raise SystemExit(1) from exc
     from apm_cli.utils.console import _rich_info
 
