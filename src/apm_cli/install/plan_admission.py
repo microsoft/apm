@@ -163,13 +163,28 @@ def locked_exec_decision(
 ) -> tuple[str | None, tuple[str, ...]]:
     """The gate's decision now for one locked row, routed whole or split by the one
     routing owner (``replays_whole`` -> ``loads_whole``, #6825 review): every
-    re-judgement of a recorded exec status (replay, drift, retirement) asks this."""
+    re-judgement of a recorded exec status (replay, drift, retirement) asks this.
+
+    A whole plugin parked only for its ``bin/`` keeps its recorded gated status
+    (#6825 review): its pin admits it, but a replay writes no ``bin/`` without
+    ``--trust-bin`` (OpenAPM req-sc-014), so install would park it again.
+    """
     from apm_cli.install.exec_gate import current_exec_decision
     from apm_cli.native_plugins.scopes import replays_whole
+    from apm_cli.security.executables import TRUST_DEPLOYED, TRUST_GATED
 
     key = dep.get_unique_key()
     whole = replays_whole(dep, package_info, targets, key)
-    return current_exec_decision(trust_ctx, package_info, key, whole=whole)
+    decision = current_exec_decision(trust_ctx, package_info, key, whole=whole)
+    if (
+        whole
+        and decision[0] == TRUST_DEPLOYED
+        and dep.exec_status == TRUST_GATED
+        and getattr(dep, "native_plugin", None) is None
+        and (Path(package_info.install_path) / "bin").is_dir()
+    ):
+        return TRUST_GATED, tuple(dep.exec_allowed_types or ())
+    return decision
 
 
 def manifest_targets(apm_package: Any, project_root: Path, *, user_scope: bool) -> list | None:
