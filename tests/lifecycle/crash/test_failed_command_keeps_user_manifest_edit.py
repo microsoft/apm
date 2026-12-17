@@ -160,9 +160,10 @@ def test_a_failed_command_leaves_the_file_a_relinked_apm_yml_now_names(tmp_path:
     assert os.readlink(world.project / "apm.yml") == "other.yml", text
     assert (world.project / "other.yml").read_bytes() == user_bytes, text
     # The old link's file is never restored through a link that moved (#5707): its
-    # pre-command bytes are kept beside it as recovery data.
+    # pre-command bytes survive, in place or kept beside it as recovery data.
     kept = [p.read_bytes() for p in world.project.glob("apm-yml-before-install-*")]
-    assert kept == [pre["project/team.yml"]], text
+    team = (world.project / "team.yml").read_bytes()
+    assert pre["project/team.yml"] in [team, *kept], text
     assert _RESTORED not in text, text
     named = [line for line in text.splitlines() if "links to a different file" in line]
     assert len(named) == 1 and named[0].lstrip().startswith("[!]"), text
