@@ -12,24 +12,26 @@ The file is opened non-blocking and read only when it is a regular file (#6397),
 and just before the delete the name must still be that file with the stat token
 the hash saw: a file swapped in after the hash is kept as moved, the same inode
 rewritten in place (size, mtime or ctime changed) is kept as edited. A delete the
-OS refuses (a folder APM may not write, a read-only file on Windows) is kept as
-denied, so a retirement never stops partway (FU-6865a).
+OS refuses (a folder APM may not write, a file another process holds on Windows) is
+kept as denied, so a retirement never stops partway (FU-6865a).
 
 Cost (POSIX): one open and one close per path component, one open, fstat and
-hashed read of the file, one fstatat and one unlinkat, per retired file. A refused
-unlink costs nothing more.
+hashed read of the file, one fstatat and one unlinkat, per retired file. The
+read streams: memory stays bounded by one 1 MiB chunk, whatever the file size. A
+refused unlink costs nothing more.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import stat
 from pathlib import Path
 
+from apm_cli.utils.content_hash import canonical_digest_of_chunks
 from apm_cli.utils.stat_token import stamp_of
 
 _DELETED, _MISSING, _EDITED, _MOVED, _DENIED = "deleted", "missing", "edited", "moved", "denied"
+_CHUNK = 1 << 20  # the digest streams: memory stays bounded by one chunk, not the file
 
 
 def folder_identity(folder: Path) -> object | None:
@@ -47,7 +49,8 @@ def folder_identity(folder: Path) -> object | None:
 
 
 def retire_file(project_root: Path, relative: str, expected: str) -> str:
-    """Delete *relative* when it still holds the *expected* sha256.
+    """Delete *relative* when it still holds the *expected* digest (the receipt's
+    ``content_hash.canonical_digest``: CRLF read as LF for text).
 
     Returns ``"deleted"``, ``"missing"`` (no such regular file), ``"edited"``
     (other bytes, or not a regular file; kept), ``"moved"`` (a folder on the way
@@ -75,13 +78,7 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
             return _MOVED  # another file took the name after the hash
         if stamp_of(named) != token:
             return _EDITED  # the hashed file was rewritten in place after the hash
-        try:
-            os.unlink(name, dir_fd=parent)
-        except FileNotFoundError:
-            return _MISSING
-        except OSError:  # a folder APM may not write: kept and named, never an abort
-            return _DENIED
-        return _DELETED
+        return _unlinked(lambda: os.unlink(name, dir_fd=parent))
     finally:
         os.close(parent)
 
@@ -109,7 +106,7 @@ def _held_parent(project_root: Path, relative: str) -> int | str:
 
 
 def _held_file(parent: int, name: str) -> tuple[str, tuple[int, ...]] | str:
-    """``(sha256, stat token)`` of the regular file *name* in the held folder, opened
+    """``(canonical digest, stat token)`` of the regular file *name* in the held folder, opened
     non-blocking without following a link; ``"missing"``, or ``"edited"`` for anything a
     retirement must not read or delete (a FIFO, socket, device or link)."""
     try:
@@ -122,10 +119,8 @@ def _held_file(parent: int, name: str) -> tuple[str, tuple[int, ...]] | str:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             return _EDITED
-        digest = hashlib.sha256()
-        while chunk := os.read(descriptor, 1 << 20):
-            digest.update(chunk)
-        return digest.hexdigest(), stamp_of(info)
+        chunks = iter(lambda: os.read(descriptor, _CHUNK), b"")
+        return canonical_digest_of_chunks(chunks), stamp_of(info)
     finally:
         os.close(descriptor)
 
@@ -134,27 +129,37 @@ def _retire_windows(path: Path, expected: str) -> str:
     pinned = folder_identity(path.parent)
     if pinned is None:
         return _MOVED
-    if path.is_symlink() or not path.is_file():
-        return _MISSING
-    try:  # a denied read is kept and named, never dropped as missing (FSN04)
-        with open(path, "rb") as handle:  # the token is the handle's: the bytes it read
-            token = stamp_of(os.fstat(handle.fileno()))
-            data = handle.read()
-    except OSError:
-        return _EDITED
-    if hashlib.sha256(data).hexdigest() != expected:
+    held = _read_named(path)
+    if isinstance(held, str):
+        return held
+    digest, token = held
+    if digest != expected:
         return _EDITED
     if folder_identity(path.parent) != pinned:
         return _MOVED
     if (changed := _changed_since(path, token)) is not None:
         return changed
+    return _unlinked(path.unlink)
+
+
+def _read_named(path: Path) -> tuple[str, tuple[int, ...]] | str:
+    """``(canonical digest, stat token)`` of the regular file at *path*, as ``_held_file``
+    reads it on POSIX; ``"missing"`` only for ENOENT (or no regular file), ``"edited"``
+    for a name whose metadata or bytes cannot be read, kept and named (FSN04)."""
     try:
-        path.unlink()
+        named = os.lstat(path)
     except FileNotFoundError:
         return _MISSING
-    except OSError:  # a read-only file: kept and named, never an abort
-        return _DENIED
-    return _DELETED
+    except OSError:
+        return _EDITED
+    if not stat.S_ISREG(named.st_mode):
+        return _MISSING
+    try:
+        with open(path, "rb") as handle:  # the token is the handle's: the bytes it read
+            token = stamp_of(os.fstat(handle.fileno()))
+            return canonical_digest_of_chunks(iter(lambda: handle.read(_CHUNK), b"")), token
+    except OSError:
+        return _EDITED
 
 
 def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
@@ -170,6 +175,18 @@ def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
     if stamp_of(named) != token:
         return _EDITED
     return None
+
+
+def _unlinked(unlink) -> str:
+    """Run *unlink*: ``"deleted"``, ``"missing"`` (ENOENT), or ``"denied"`` for any other
+    OSError (EACCES, EPERM, EROFS, EBUSY): the file is kept and named, never an abort."""
+    try:
+        unlink()
+    except FileNotFoundError:
+        return _MISSING
+    except OSError:
+        return _DENIED
+    return _DELETED
 
 
 def prune_empty_parents(project_root: Path, folder: Path) -> None:

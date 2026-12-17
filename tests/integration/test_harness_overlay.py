@@ -291,6 +291,37 @@ def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     assert "/.cursor/rules/b.mdc" in _exclude(project).read_text(encoding="utf-8")
 
 
+@pytest.mark.windows_compat
+@pytest.mark.parametrize("copy", ["unchanged", "edited"])
+def test_retirement_compares_a_crlf_personal_file_by_its_receipt_digest(
+    tmp_path: Path, home: Path, copy: str
+) -> None:
+    """#6846 (overlay_state:380): a receipt records the canonical digest (CRLF read as
+    LF), so retirement compares through the same owner. An unchanged CRLF personal file
+    retires with its receipt row and exclude line; an edited one is still kept."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    path = project / target
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"line one\r\nline two\r\n")
+    overlay.save_receipt(
+        project, {target: overlay.ReceiptEntry("cursor", overlay.file_digest(path))}
+    )
+    if copy == "edited":
+        path.write_bytes(b"line one\r\nline two\r\nmine\r\n")
+
+    result = overlay.retire_personal(project, keep=[])
+
+    if copy == "edited":
+        assert result.kept_edited == (target,) and path.is_file(), result
+        assert target in overlay.load_receipt(project)
+        return
+    assert result.deleted == (target,) and not path.exists(), result
+    assert target not in overlay.load_receipt(project)
+    exclude = _exclude(project)
+    assert f"/{target}" not in (exclude.read_text(encoding="utf-8") if exclude.is_file() else "")
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
 def test_a_personal_file_retirement_cannot_read_is_kept_never_dropped_as_missing(
     tmp_path: Path, home: Path
