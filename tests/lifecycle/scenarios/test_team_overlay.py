@@ -1075,6 +1075,8 @@ def test_a_refused_first_install_never_saves_the_detected_choice(tmp_path: Path)
     # #6608 QL FDbGS (I7): a claude-only policy refuses the first install that detected
     # cursor (installed in Bob's home); the detected choice is saved only when an
     # install commits, so a refused run leaves no saved choice behind.
+    # Rule (e) pending QL (#5955 clause 8): a detected harness the policy refuses is now
+    # withheld and the team install commits (rc 0); the withheld choice is still not saved.
     world = TeamWorld(tmp_path)
     _team_project(world)
     bob = world.dev("bob", harness="cursor")
@@ -1089,7 +1091,7 @@ def test_a_refused_first_install_never_saves_the_detected_choice(tmp_path: Path)
     result = bob.apm("install")
 
     args = _args(bob, result)
-    assert result.returncode != 0, args
+    assert result.returncode == 0, args
     state = bob.project / ".git" / "apm" / "harness-overlay.json"
     saved = json.loads(state.read_text("utf-8")).get("choice") if state.is_file() else None
     assert not saved, (saved, args)
@@ -3990,6 +3992,343 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
         assert "[compilation-target]" in result.stdout, args
 
 
+def _clause8_team(world: TeamWorld, case: str) -> None:
+    """The clause 8 team: claude, plus (shared-root case) copilot on .agents/skills and a
+    cursor-only package whose "solo" skill only a personal cursor writes there."""
+    if case == "tracked-mcp":
+        ana = _team_project(world)
+        ana.write(".cursor/mcp.json", '{"mcpServers": {}}\n')
+        ana.commit_push("the team's cursor MCP file")
+        return
+    if not case.startswith("receipted-shared-root"):
+        _team_project(world)
+        return
+    # The team adds copilot (a .agents/skills reader) only after bob's personal cursor
+    # wrote "solo" there (_team_reads_the_shared_root): a planned personal output never
+    # lands in a root a team harness already reads (#6612 FYmfb).
+    ana = _team_project(world)
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.write("packages/solo/.apm/skills/solo/SKILL.md", _SKILL.replace("review", "solo"))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/solo\n")
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("a cursor-only package")
+
+
+def _review_refusal(result) -> list[str]:
+    """The install's refusal lines for the team's .agents/skills/review copy."""
+    text = result.stdout + result.stderr
+    return [
+        " ".join(ln.split()) for ln in text.splitlines() if "Skipped .agents/skills/review/" in ln
+    ]
+
+
+def _team_reads_the_shared_root(world: TeamWorld, bob: Dev) -> None:
+    """Ana adds copilot, which reads .agents/skills, and bob pulls it: bob's receipted
+    personal "solo" copy now sits under a root a team harness reads."""
+    ana = world.devs["ana"]
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: [claude, copilot]", 1))
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("the team adds copilot")
+    bob.pull()
+    # Precondition, asserted before clause 8 so the cell never passes vacuously: the
+    # receipted personal copy exists AND a team harness now reads its root.
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert solo in _receipted(bob, "cursor"), _receipted(bob, "cursor")
+    team = re.search(r"^targets: \[(.*)\]$", (bob.project / "apm.yml").read_text("utf-8"), re.M)
+    declared = [name.strip() for name in team.group(1).split(",")] if team else []
+    readers = [n for n in declared if KNOWN_TARGETS[n].skills_rel_root == ".agents/skills"]
+    assert readers, declared
+
+
+_PERSONAL_TARGET_POLICIES = {
+    "warn-control": 'name: claude-only\nversion: "1.0"\nenforcement: warn\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n",
+    "allowed-control": 'name: claude-cursor\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n      - cursor\n",
+    "receipted-shared-root": 'name: claude-copilot\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n      - copilot\n",
+    "receipted-by-flag-with-allowed-other": 'name: claude-opencode\nversion: "1.0"\n'
+    "enforcement: block\ncompilation:\n  target:\n    allow:\n      - claude\n      - opencode\n",
+}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "detected",
+        "stated",
+        "runtime",
+        "warn-control",
+        "allowed-control",
+        "receipted",
+        "receipted-by-flag",
+        "receipted-by-flag-with-allowed-other",
+        "receipted-shared-root",
+        "receipted-shared-root-corrupt",
+        "tracked-mcp",
+        "cursor-file",
+        "cursor-link",
+    ],
+)
+def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_installs(
+    tmp_path: Path, case: str
+) -> None:
+    # #5955 SAFETY clause 8 (QL binding ruling): org policy judges PERSONAL output before
+    # any write. A DETECTED (or saved) personal harness a blocking target rule refuses is
+    # withheld with one [!] naming it and the rule, and the team install proceeds; no
+    # partial state is left (no personal files, receipt and exclude block untouched). A
+    # STATED (--target) or --runtime harness the org blocks still refuses the run as
+    # today: an explicit request never becomes a quiet withheld success. A previously
+    # receipted harness that is now withheld keeps its files and receipt byte for byte.
+    # Controls: a warn-only rule warns and deploys; a rule admitting cursor deploys it.
+    # Copilot review (overlay_policy.py:40): a receipt an earlier --target cursor made,
+    # with no saved choice, is withheld too, never retired, even while another personal
+    # harness the policy allows deploys. Copilot review (policy_target_check.py:61): a
+    # project .cursor file or outside link must not fail the withheld harness's root.
+    # Copilot review (receipt_orphans.py:411): a receipted cursor-only skill under the
+    # shared .agents/skills root is never team-orphan-cleaned through copilot. Copilot
+    # review (targets.py:527): a refused harness is named once and never recommended.
+    # Copilot review (receipt_orphans.py:448): a record already named unreadable still
+    # protects the shared-root personal copy from team orphan cleanup.
+    other = case == "receipted-by-flag-with-allowed-other"
+    world = TeamWorld(tmp_path)
+    _clause8_team(world, case)
+    bob = world.dev("bob", harness=("cursor", "opencode") if other else "cursor")
+    if case.startswith("receipted"):
+        flag = ("--target", "cursor") if case.startswith("receipted-by-flag") else ()
+        first = bob.apm("install", *flag)
+        assert first.returncode == 0, _args(bob, first)
+        assert _receipted(bob, "cursor"), _args(bob, first)
+        if case.startswith("receipted-shared-root"):
+            _team_reads_the_shared_root(world, bob)
+    receipted = case.startswith("receipted")
+    collision = bob.project / ".cursor"
+    outside = tmp_path / "outside-cursor"
+    if case == "cursor-file":
+        collision.write_bytes(b"not a folder\n")
+    elif case == "cursor-link":
+        outside.mkdir()
+        (outside / "keep.txt").write_bytes(b"outside\n")
+        collision.symlink_to(outside, target_is_directory=True)
+    kept = {p: p.read_bytes() for p in _receipted(bob, "cursor")} if receipted else {}
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert not case.startswith("receipted-shared-root") or solo in kept, kept
+    receipt_before, exclude_before = _receipt_digests(bob), _exclude_block(bob)
+    corrupt = case.endswith("-corrupt")
+    record = _corrupt_record(bob, _CORRUPT["invalid-json"]) if corrupt else None
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(
+        _PERSONAL_TARGET_POLICIES.get(case.removesuffix("-corrupt"), _ORG_TARGET_POLICIES["block"]),
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+    selection = {"stated": ("--target", "cursor"), "runtime": ("--runtime", "cursor")}
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", *selection.get(case, ()))
+
+    args = _args(bob, result)
+    output = result.stdout + result.stderr
+    named = [ln for ln in result.stdout.splitlines() if "[!]" in ln and "cursor" in ln]
+    if case == "receipted-shared-root":  # QL: solo's package skip is a separate, accurate [!]
+        skip = [ln for ln in named if "[./packages/solo] Package targets [cursor]" in ln]
+        assert len(skip) == 1, args
+        named = [ln for ln in named if ln not in skip]
+    if record is not None:  # the unreadable-record contract, and solo survives cleanup
+        # QL ruling: the team's copilot now writes .agents/skills/review over bob's copy,
+        # which an unreadable record cannot prove is APM's own, so the install fails
+        # closed on that collision; the record adds no failure of its own (#6946 E2).
+        unreadable = [ln for ln in _warned(result) if "harness-overlay.json" in ln]
+        assert result.returncode == 1 and len(unreadable) == 1, (unreadable, args)
+        assert record.read_bytes() == _CORRUPT["invalid-json"], args
+        assert solo.is_file() and solo.read_bytes() == kept[solo], args
+        refusal = _review_refusal(result)
+        assert len(refusal) == 1 and "Move the conflicting file aside" in refusal[0], args
+        assert "No install transaction changes were committed" in output, args
+        assert world.lock_bytes(bob) == lock_before, args
+        # Parity: the same world with NO overlay record fails the same way.
+        record.unlink()
+        bare = bob.apm("install")
+        bare_args = _args(bob, bare)
+        assert bare.returncode == result.returncode, bare_args
+        assert _review_refusal(bare) == refusal, bare_args
+        assert "No install transaction changes were committed" in bare.stdout + bare.stderr
+        assert world.lock_bytes(bob) == lock_before, bare_args
+        return
+    if case == "tracked-mcp":
+        assert result.returncode == 0, args
+        assert len(named) == 1 and "compilation.target" in named[0], args
+        assert "apm targets add cursor" not in output, args
+        assert (bob.project / ".cursor" / "mcp.json").read_bytes() == b'{"mcpServers": {}}\n'
+        return
+    if case in ("cursor-file", "cursor-link"):
+        assert result.returncode == 0, args
+        assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+        assert len(named) == 1 and "compilation.target" in named[0], args
+        if case == "cursor-file":
+            assert collision.read_bytes() == b"not a folder\n", args
+        else:
+            assert collision.is_symlink() and collision.readlink() == outside, args
+            assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"], args
+            assert (outside / "keep.txt").read_bytes() == b"outside\n", args
+        return
+    cursor_files = [p for p in (bob.project / ".cursor").rglob("*") if p.is_file()]
+    agents_copy = bob.project / ".agents" / "skills" / "review"
+    if case in ("stated", "runtime"):
+        assert result.returncode != 0, args
+        assert "blocked by org policy" in output, args
+        assert cursor_files == [] and not agents_copy.exists(), args
+        assert _receipt_digests(bob) == receipt_before, args
+        assert _exclude_block(bob) == exclude_before, args
+        return
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    if case in ("warn-control", "allowed-control"):
+        assert (agents_copy / "SKILL.md").is_file(), args
+        assert _receipted(bob, "cursor"), args
+        assert ("[compilation-target]" in result.stdout) is (case == "warn-control"), args
+        assert case == "warn-control" or named == [], args
+        return
+    assert len(named) == 1 and "compilation.target" in named[0], args
+    assert "[compilation-target]" not in result.stdout, args
+    if case == "detected":
+        # QL: the withhold runs before the Targets line (before any root is checked),
+        # so that line never names cursor; the [!] names it, and no root is left behind.
+        lines = result.stdout.splitlines()
+        picked = [i for i, ln in enumerate(lines) if "Targets:" in ln]
+        assert picked and all("cursor" not in lines[i] for i in picked), args
+        assert not (bob.project / ".cursor").exists(), args
+        assert cursor_files == [] and not agents_copy.exists(), args
+        assert _receipt_digests(bob) == receipt_before == {}, args
+        assert _exclude_block(bob) == exclude_before, args
+    elif other:
+        assert kept and {p: p.read_bytes() for p in kept if p.is_file()} == kept, args
+        assert _receipted(bob, "opencode"), args
+        after = _receipt_digests(bob)
+        assert {k: after.get(k) for k in receipt_before} == receipt_before, args
+        assert set(exclude_before or ()) <= set(_exclude_block(bob) or ()), args
+    else:
+        assert kept and {p: p.read_bytes() for p in kept if p.is_file()} == kept, args
+        assert _receipt_digests(bob) == receipt_before, args
+        assert _exclude_block(bob) == exclude_before, args
+
+
+def _ledger_rows(dev: Dev, prefix: str) -> list[str]:
+    """The paths under *prefix* this OS user's deployment ledger (receipts) holds a row for."""
+    folder = dev.home / ".apm" / "deployment-receipts"
+    return sorted(
+        row["value"]
+        for path in (sorted(folder.glob("*.json")) if folder.is_dir() else ())
+        for row in json.loads(path.read_text("utf-8")).get("records", [])
+        if str(row.get("value", "")).startswith(prefix)
+    )
+
+
+def test_a_withheld_harness_keeps_its_unedited_file_and_ledger_row(tmp_path: Path) -> None:
+    # #5955 clause 8 (QL, CI shard 3): team cleanup protects only a policy-withheld
+    # harness's personal files; its unedited shared-root copy and the ledger row stay.
+    world = TeamWorld(tmp_path)
+    _clause8_team(world, "receipted-shared-root")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert first.returncode == 0 and solo in _receipted(bob, "cursor"), _args(bob, first)
+    before = solo.read_bytes()
+    assert _ledger_rows(bob, ".agents/skills/solo"), _args(bob, first)
+    _team_reads_the_shared_root(world, bob)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_PERSONAL_TARGET_POLICIES["receipted-shared-root"], encoding="utf-8")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert solo.read_bytes() == before, args
+    assert _ledger_rows(bob, ".agents/skills/solo"), args
+
+
+def test_a_personal_file_the_overlay_retires_leaves_no_team_ledger_row(tmp_path: Path) -> None:
+    # #5955 clause 8 (QL, CI shard 3 file-delete): with no policy, a personal-only skill
+    # the package drops is deleted and leaves no team-ledger row after ONE install, as a
+    # fresh install would. A guard: the red-first case is CI shard 3's
+    # test_incremental_deploy_differential[file-delete|file-rename] (red at 81618f9d).
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    for name in ("solo", "keep"):
+        ana.write(f"packages/solo/.apm/skills/{name}/SKILL.md", _SKILL.replace("review", name))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/solo\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("a cursor-only package")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert first.returncode == 0 and solo in _receipted(bob, "cursor"), _args(bob, first)
+    (ana.project / "packages/solo/.apm/skills/solo/SKILL.md").unlink()
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("drop the solo skill")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert not solo.exists(), args
+    assert _ledger_rows(bob, ".agents/skills/solo") == [], args
+    assert solo not in _receipted(bob, "cursor"), args
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="a read-only folder stands in for a refused exclude (root ignores the mode)",
+)
+def test_a_late_exclude_refusal_keeps_a_shared_root_personal_orphan(tmp_path: Path) -> None:
+    # #5955 clause 8 (Copilot on #6862, overlay_policy:79): when a later personal write
+    # cannot update the exclude block, the overlay retires nothing this run, so team
+    # cleanup keeps a dropped shared-root personal skill too (one predicate for both).
+    # A guard: it passes before that fold too, as the refusal here is taken up front.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    for name in ("solo", "keep"):
+        ana.write(f"packages/solo/.apm/skills/{name}/SKILL.md", _SKILL.replace("review", name))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/solo\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("a cursor-only package")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert first.returncode == 0 and solo in _receipted(bob, "cursor"), _args(bob, first)
+    kept = solo.read_bytes()
+    (ana.project / "packages/solo/.apm/skills/solo/SKILL.md").unlink()
+    ana.write("packages/solo/.apm/skills/extra/SKILL.md", _SKILL.replace("review", "extra"))
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("drop solo, add extra")
+    bob.pull()
+    info = bob.project / ".git" / "info"
+    (info / "exclude").chmod(0o444)
+    info.chmod(0o555)
+    try:
+        result = bob.apm("install")  # the new personal skill cannot be excluded
+    finally:
+        info.chmod(0o755)
+        (info / "exclude").chmod(0o644)
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert solo.read_bytes() == kept, args
+    assert solo in _receipted(bob, "cursor"), args
+
+
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
     # #6608 review :857: no overlay outside git, so MCP/LSP keep legacy semantics.
     world = TeamWorld(tmp_path)
@@ -4234,7 +4573,12 @@ def test_ci_and_frozen_honour_a_stated_out_of_team_target(tmp_path: Path, mode: 
 def _receipted(dev: Dev, harness: str) -> list[Path]:
     state = json.loads((dev.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     files = state["receipt"]["files"]
-    return [dev.project / p for p, e in files.items() if harness in e.get("consumers", [harness])]
+    # A receipt row names its writer (harness) and any other readers (shared).
+    return [
+        dev.project / p
+        for p, e in files.items()
+        if harness == e.get("harness") or harness in e.get("shared", ())
+    ]
 
 
 def test_a_dangling_home_harness_link_resolved_later_deploys_the_personal_harness(

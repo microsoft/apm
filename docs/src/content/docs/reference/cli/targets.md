@@ -115,6 +115,11 @@ apm targets remove cursor --local   # removes its deployed files
   harness is not deployed and one `[!]` line names the path and
   `apm targets add <harness>`. Under `unmanaged_files: deny` the install
   fails instead; the team file is never changed.
+- A detected or saved personal harness that a blocking org policy
+  `compilation.target` rule does not allow is not deployed: one `[!]` line
+  names it and the rule, its files from earlier installs are kept, and the
+  team install proceeds. A harness you name with `--target` or `--runtime`
+  is judged with the team set, so the same policy refuses the install.
 - Outside a git checkout there are no personal harnesses, and
   `--dry-run` previews never save a choice.
 - If this clone's record (`<git-dir>/apm/harness-overlay.json`) cannot be

@@ -143,6 +143,7 @@ def _remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
     from apm_cli.core.receipt_orphans import remove_receipt_orphans
     from apm_cli.core.scope import InstallScope
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.overlay_policy import cleanup_withheld
     from apm_cli.install.phases.finalize import kept_overwrites_fail_install
     from apm_cli.install.service import InstallService
 
@@ -174,6 +175,7 @@ def _remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         targets=ctx.targets,
         prior=ctx.existing_lockfile,
         deployed=[value for values in ctx.package_deployed_files.values() for value in values],
+        withheld=cleanup_withheld(ctx),
     )
     if ctx.logger:
         ctx.logger.receipt_orphan_cleanup(cleanup)

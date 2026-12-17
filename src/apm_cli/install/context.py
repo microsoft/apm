@@ -84,6 +84,8 @@ class InstallContext:
     personal_outputs: frozenset[str] = frozenset()
     personal_source: str = ""
     personal_withheld: dict[str, frozenset[str]] = field(default_factory=dict)
+    # Detected personal harnesses a blocking org target rule withheld (install/overlay_policy.py).
+    policy_withheld: tuple[str, ...] = ()
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     trust_bin: bool | None = None
