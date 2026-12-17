@@ -4606,3 +4606,184 @@ journeys:
     files: []
     oracles:
     - O3
+- id: J37
+  persona: consumer
+  title: User scope target change with MCP
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/choose-harnesses.mdx
+  - consumer/install-mcp-servers.md
+  - reference/manifest-schema.md
+  fixtures:
+  - content twin acme/live-kit#main (one skill, one instruction)
+  - harness homes claude and codex
+  steps:
+  - n: 1
+    cmd: 'write ~/.apm/apm.yml with targets: [claude]; apm install -g acme/live-kit#main'
+    argv:
+    - - apm
+      - install
+      - -g
+      - acme/live-kit#main
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+    - I5
+  - n: 2
+    cmd: apm install -g --mcp fetch -- npx -y @modelcontextprotocol/server-fetch
+    argv:
+    - - apm
+      - install
+      - -g
+      - --mcp
+      - fetch
+      - --
+      - npx
+      - -y
+      - '@modelcontextprotocol/server-fetch'
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 3
+    cmd: user adds my-srv to Claude's user MCP config; apm install -g (converged)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 4
+    cmd: add codex to ~/.apm/apm.yml targets:; apm install -g (codex skill and MCP entry added, claude kept)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5
+  - n: 5
+    cmd: edit the deployed claude skill; drop claude from ~/.apm/apm.yml targets:; apm install -g (run the printed refresh)
+    argv:
+    - - apm
+      - install
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O8a
+    - I7
+  - n: 6
+    cmd: apm compile -g twice (the second run converges)
+    argv:
+    - - apm
+      - compile
+      - -g
+    - - apm
+      - compile
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 7
+    cmd: 'in the project: apm targets add cursor; apm targets remove cursor (user scope untouched)'
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    - - apm
+      - targets
+      - remove
+      - cursor
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5
+  - n: 8
+    cmd: 'targets: [] in ~/.apm/apm.yml; apm install -g and apm install -g <pkg> are refused before any write'
+    argv:
+    - - apm
+      - install
+      - -g
+    - - apm
+      - install
+      - -g
+      - acme/release-kit#v1.0.0
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I7
+  - n: 9
+    cmd: restore targets:; apm uninstall -g acme/live-kit is refused and keeps the edited claude skill
+    argv:
+    - - apm
+      - uninstall
+      - -g
+      - acme/live-kit
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I7
+  - n: 10
+    cmd: move the edited claude skill aside; apm install -g; apm uninstall -g acme/live-kit; apm deps list -g (step 9's advice)
+    argv:
+    - - apm
+      - install
+      - -g
+    - - apm
+      - uninstall
+      - -g
+      - acme/live-kit
+    - - apm
+      - deps
+      - list
+      - -g
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I5

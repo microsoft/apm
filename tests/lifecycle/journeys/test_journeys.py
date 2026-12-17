@@ -64,6 +64,8 @@ Journey YAML schema (``schema: 1``)
                                  # removes (fnmatch; "apm_modules/" covers its tree)
         key_lines: ["[+] ..."]   # must print (substring of the normalized output)
         file_lines: {apm.sarif: ['"level": "error"']}  # KEY: substrings of project files
+        outcome: {has: {}, lacks: {}, absent: []}  # KEY: durable state after the step
+                                 # (paths as in remediate's outcome; $HOME, $APM_HOME ok)
         forbidden_lines: ["[!]"] # must not print
         docs:                    # O13 / O2 source of the step
           page: quickstart.mdx   # or /README.md (repository root)
@@ -208,7 +210,7 @@ _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "cwd", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises", "hint", "seam", "user_writes", "advice_in_step", "vendor_files",
+    "promises", "hint", "seam", "user_writes", "advice_in_step", "vendor_files", "outcome",
 }  # fmt: skip
 _KILL_AFTER_SEAL = (
     "import os\n"
@@ -1196,6 +1198,8 @@ class JourneyRun:
             path = self.world.project / relative
             text = path.read_text(encoding="utf-8") if path.is_file() else ""
             found += [f"{relative} lacks {w!r}" for w in wanted if _sub(w) not in text]
+        if facts.step.get("outcome"):
+            found += _outcome_problems(self.world, facts.step["outcome"], f"step {facts.step['n']}")
         return found
 
     def _forbid(self, facts: _StepFacts) -> list[str]:
