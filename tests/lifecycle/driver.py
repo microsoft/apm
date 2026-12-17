@@ -119,8 +119,9 @@ def _preload_dir(preload: str) -> Path:
     return _PRELOAD_DIRS[key]
 
 
-def _seed_world_homes(world: DriverWorld) -> None:
-    """A user-scope command runs for a developer who has the world's harnesses."""
+def seed_world_homes(world: DriverWorld) -> None:
+    """A user-scope command runs for a developer who has the world's harnesses: the one
+    owner, called by the driver and by a user-scope Scenario before its first snapshot."""
     from tests.lifecycle.world.builder import seed_home_harnesses_once
     from tests.lifecycle.world.contract import World
 
@@ -143,7 +144,7 @@ def run(
     """
     args = command_args(argv, scope=scope)
     if scope == "user":
-        _seed_world_homes(world)
+        seed_world_homes(world)
     if preload is not None:
         if entry_point is not None:
             raise ValueError("pass entry_point or preload, not both")
