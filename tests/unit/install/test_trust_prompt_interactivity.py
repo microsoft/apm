@@ -14,7 +14,7 @@ import pytest
 from apm_cli.install.trust_question import asks_trust
 from apm_cli.security.executables import ExecutableDeclaration, prompt_executable_approval
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.promise("req-sc-014")]
 
 
 def _session(monkeypatch: pytest.MonkeyPatch, *, stdout_tty: bool, env: dict[str, str]) -> None:
