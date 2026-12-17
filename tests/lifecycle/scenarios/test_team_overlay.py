@@ -3371,7 +3371,12 @@ def test_ci_and_frozen_honour_a_stated_out_of_team_target(tmp_path: Path, mode: 
 def _receipted(dev: Dev, harness: str) -> list[Path]:
     state = json.loads((dev.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     files = state["receipt"]["files"]
-    return [dev.project / p for p, e in files.items() if harness in e.get("consumers", [harness])]
+    # A receipt row names its writer (harness) and any other readers (shared).
+    return [
+        dev.project / p
+        for p, e in files.items()
+        if harness == e.get("harness") or harness in e.get("shared", ())
+    ]
 
 
 def test_a_dangling_home_harness_link_resolved_later_deploys_the_personal_harness(
