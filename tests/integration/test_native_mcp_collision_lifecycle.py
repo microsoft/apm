@@ -906,6 +906,61 @@ def test_a_refused_deselection_never_keeps_a_baseline_with_another_native_key(
     assert scenario.lock().mcp_target_servers == {}
 
 
+@pytest.mark.parametrize("restored", [True, False], ids=["restored", "still-edited"])
+def test_a_pending_row_keeps_its_original_native_key_across_a_declaration_change(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    restored: bool,
+) -> None:
+    """#6655 Copilot pending_retirement:164 (FTHr-): the #4899 world. claude's refused
+    retirement leaves a pending row for ``io.example/registered`` whose entry on disk is
+    the registry key ``registered``; the new self-defined declaration keys it
+    ``io.example/registered``. The pending row keeps the original key: restored to
+    APM's render, the next install retires claude's ``registered``; still edited, the
+    install keeps and reports it and the pending row survives."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    with _registry(scenario) as registry:
+        scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
+        _success(scenario.install())
+    original = scenario.servers("claude")["registered"]
+    edited = {**original, "url": "http://127.0.0.1:9/personal"}
+    scenario.edit("claude", "registered", edited)
+    document = tomlkit.parse(scenario.path("codex").read_text(encoding="utf-8"))
+    document["mcp_servers"].pop("registered")
+    scenario.path("codex").write_text(tomlkit.dumps(document), encoding="utf-8")
+    scenario.declare(
+        [
+            {
+                **_http("http://127.0.0.1:8000/registered"),
+                "name": "io.example/registered",
+                "targets": ["codex"],
+            }
+        ]
+    )
+    refused = scenario.install()
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    pending = scenario.lock()._pending_mcp_retirements.get("claude", set())
+    assert pending == {"io.example/registered"}, scenario.lock()._pending_mcp_retirements
+    if restored:
+        scenario.edit("claude", "registered", original)
+
+    result = scenario.install()
+
+    output = " ".join((result.stdout + result.stderr).split())
+    if restored:
+        _success(result)
+        assert "registered" not in scenario.servers("claude"), output
+        assert "io.example/registered" not in scenario.lock()._pending_mcp_retirements.get(
+            "claude", set()
+        )
+        return
+    assert scenario.servers("claude")["registered"] == edited, output
+    assert "Kept MCP server" in output, output
+    assert scenario.lock()._pending_mcp_retirements.get("claude", set()) == {
+        "io.example/registered"
+    }
+
+
 def test_a_skipped_runtime_baseline_never_masks_a_native_key_change(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
@@ -1280,6 +1335,39 @@ def test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored(
     _success(scenario.install())
     assert scenario.path("codex").read_bytes() == codex_before
     _success(scenario.audit())
+
+
+@pytest.mark.parametrize("receipt", [True, False], ids=["receipt", "no-receipt"])
+@pytest.mark.parametrize("package", [True, False], ids=["with-package", "no-package-control"])
+def test_a_refused_deselection_retires_through_a_package_lock_rebuild(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    receipt: bool,
+    package: bool,
+) -> None:
+    """#6655 Copilot _deployment_legacy:187 (FTHrq): with an ordinary APM dependency in
+    the same install, LockfilePhase rebuilds the lock; the pending claude row and its
+    marker must survive that rebuild, so once APM's render is restored the next complete
+    install still retires the leftover even without this machine's write receipt."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    if package:
+        owner = LocalPackageFactory(scenario.isolated.work_root / "packages").create("owner")
+        _success(scenario.install(str(owner.root), targets="claude,codex"))
+        assert scenario.lock().dependencies
+    assert "notes" in scenario.lock()._pending_mcp_retirements.get("claude", set())
+    scenario.edit("claude", "notes", original)
+    if not receipt:
+        for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+            shutil.rmtree(receipts)
+    codex_before = scenario.path("codex").read_bytes()
+
+    retired = scenario.install()
+
+    _success(retired)
+    assert "notes" not in scenario.servers("claude")
+    assert scenario.path("codex").read_bytes() == codex_before
+    assert scenario.lock().mcp_target_servers == {"codex": ["notes"]}
 
 
 @pytest.mark.parametrize(
