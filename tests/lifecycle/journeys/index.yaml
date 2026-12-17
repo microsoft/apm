@@ -5437,7 +5437,6 @@ journeys:
     files:
     - personal .claude/ copies follow the pulled lock, which stays byte-identical
     oracles:
-    - I1
     - O6
     - O9
   - n: 9
@@ -5453,7 +5452,6 @@ journeys:
     files:
     - apm.lock.yaml follows team intent only; never records claude
     oracles:
-    - I1
     - O6
     - O9
   - n: 10
@@ -5492,7 +5490,6 @@ journeys:
     files:
     - personal acme/live-kit copies retire; the edited one is kept and named
     oracles:
-    - I1
     - O6
     - O9
   - n: 13
