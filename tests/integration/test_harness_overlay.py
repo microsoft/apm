@@ -1147,7 +1147,7 @@ def test_a_saved_harness_a_committed_run_deployed_with_no_file_counts_as_served(
     deployed as personal; when the package gives it no file, the replay must still read
     it as served, or a converged install never no-ops. Negative control: a saved harness
     no committed run deployed stays unserved, so a replay never stands in for its deploy."""
-    from apm_cli.install import overlay_withhold
+    from apm_cli.install import overlay_pull_risk, overlay_withhold
     from apm_cli.models.apm_package import APMPackage
 
     repo = _repo(tmp_path / "repo")
@@ -1156,7 +1156,7 @@ def test_a_saved_harness_a_committed_run_deployed_with_no_file_counts_as_served(
     overlay.save_choice(repo, ["cursor"])
     unserved = overlay_withhold.unserved_personal(repo, manifest)
 
-    overlay_withhold.note_served(repo, ["cursor"])
+    overlay_pull_risk.note_served(repo, ["cursor"])
 
     assert unserved == ["cursor"]
     assert overlay_withhold.unserved_personal(repo, manifest) == []

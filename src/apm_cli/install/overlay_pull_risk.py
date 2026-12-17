@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 PERSONAL_OVERWRITE_RISK = (
@@ -319,3 +320,74 @@ def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:
         with contextlib.suppress(LockUnreadableError):  # unreadable: keep (fail closed)
             claimed -= lock_claimed(project_root, claimed, strict=True)
     return tracked_or_all(project_root, claimed) if claimed else frozenset()
+
+
+_SERVED = "served"  # overlay state: the personal harnesses the last committed run deployed
+
+
+def note_served(project_root: Path, harnesses: Iterable[str]) -> None:
+    """Record the personal harnesses a committed run deployed, files or none, so a replay
+    never reads a saved harness the package gives nothing as not yet deployed (#6616)."""
+    from apm_cli.install.overlay_state_file import _write_state
+
+    _write_state(project_root, _SERVED, sorted(set(harnesses)))
+
+
+def _noted_served(project_root: Path) -> set[str]:
+    from apm_cli.install.overlay_state_file import _read_state
+
+    noted = _read_state(project_root).get(_SERVED)
+    return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
+
+
+def missing_personal(project_root: Path) -> frozenset[str]:
+    """Receipted personal files absent before this run writes (#6608 C3d 2(b)): a
+    restore matches its receipt bytes, yet it is a write the run names and counts.
+    Only a missing entry is absent; an entry that cannot be examined is not claimed.
+    cost: one lstat per personal receipt row, on runs with personal targets only."""
+    from apm_cli.install.overlay_state import load_receipt
+
+    missing = set()
+    for path in load_receipt(project_root):
+        try:
+            os.lstat(project_root / path)
+        except (FileNotFoundError, NotADirectoryError):
+            missing.add(path)
+        except OSError:
+            continue
+    return frozenset(missing)
+
+
+def _withheld_personal(
+    project_root: Path, paths: list[str], withheld: Iterable[str]
+) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims for a *withheld* harness (its
+    writer or a shared reader); none when nothing is withheld (no receipt read). When the
+    record is unreadable (even once this command named it: unreadable_state reads past
+    the memo), every shared-root path."""
+    harnesses = frozenset(withheld)
+    if not harnesses:
+        return frozenset()
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+
+    if unreadable_state(project_root) is not None:
+        return _shared_root_paths(paths)
+    try:
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable:  # nothing proves a shared-root path is not personal
+        return _shared_root_paths(paths)
+    return frozenset(
+        path for path in paths if path in receipt and receipt[path].consumers & harnesses
+    )
+
+
+def _shared_root_paths(paths: list[str]) -> frozenset[str]:
+    """The *paths* under a root more than one harness deploys into: only there can a
+    personal file sit among the team's. A root one harness owns is the team's (QL)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS, get_integration_prefixes
+
+    owners = [get_integration_prefixes([profile]) for profile in KNOWN_TARGETS.values()]
+    return frozenset(
+        path for path in paths if sum(path.startswith(prefixes) for prefixes in owners) > 1
+    )

@@ -328,6 +328,8 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
         protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
     except TrackingUnknownError as unknown:  # fail closed: keep every existing file
         protect_tracked_personal((), harnesses, unknown=str(unknown))
+    from apm_cli.install.overlay_pull_risk import missing_personal
+
     ctx.personal_missing = missing_personal(ctx.project_root)
     return tuple(harnesses)
 
@@ -502,6 +504,8 @@ def publish_established(ctx) -> None:
     from apm_cli.install.harness_overlay import _after_commit, publish_personal
 
     if served := tuple(getattr(ctx, "personal_targets", None) or ()):
+        from apm_cli.install.overlay_pull_risk import note_served
+
         _after_commit(ctx, lambda: note_served(ctx.project_root, served))
         from apm_cli.install.overlay_revisions import note_committed_revisions
 
@@ -511,42 +515,6 @@ def publish_established(ctx) -> None:
 
         _after_commit(ctx, note_revisions)
     publish_personal(ctx)
-
-
-_SERVED = "served"  # overlay state: the personal harnesses the last committed run deployed
-
-
-def note_served(project_root: Path, harnesses: Iterable[str]) -> None:
-    """Record the personal harnesses a committed run deployed, files or none, so a replay
-    never reads a saved harness the package gives nothing as not yet deployed (#6616)."""
-    from apm_cli.install.overlay_state_file import _write_state
-
-    _write_state(project_root, _SERVED, sorted(set(harnesses)))
-
-
-def _noted_served(project_root: Path) -> set[str]:
-    from apm_cli.install.overlay_state_file import _read_state
-
-    noted = _read_state(project_root).get(_SERVED)
-    return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
-
-
-def missing_personal(project_root: Path) -> frozenset[str]:
-    """Receipted personal files absent before this run writes (#6608 C3d 2(b)): a
-    restore matches its receipt bytes, yet it is a write the run names and counts.
-    Only a missing entry is absent; an entry that cannot be examined is not claimed.
-    cost: one lstat per personal receipt row, on runs with personal targets only."""
-    from apm_cli.install.overlay_state import load_receipt
-
-    missing = set()
-    for path in load_receipt(project_root):
-        try:
-            os.lstat(project_root / path)
-        except (FileNotFoundError, NotADirectoryError):
-            missing.add(path)
-        except OSError:
-            continue
-    return frozenset(missing)
 
 
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
@@ -659,6 +627,8 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     team = {*split.team, *(split.declared or ())}
     # A shared destination serves every harness that reads it (#6608 FERkR).
     served = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
+    from apm_cli.install.overlay_pull_risk import _noted_served
+
     served |= _noted_served(project_root)  # deployed by a committed run, even with no file
     return [name for name in saved if name not in team and name not in served]
 
@@ -831,6 +801,8 @@ def _readable_replay_refusal(
     team = {*split.team, *(split.declared or ())}
     served = {name for entry in receipt.values() for name in entry.consumers}
     if unexplained := set(found) - team - served:
+        from apm_cli.install.overlay_pull_risk import _noted_served
+
         served |= _noted_served(project_root)  # served by a committed run, even with no file
         if unexplained - served:
             return "personal harness detected"
