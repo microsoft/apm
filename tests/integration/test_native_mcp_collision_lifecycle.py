@@ -2195,6 +2195,61 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     assert scenario.path("claude").read_bytes() == claude_before
 
 
+def test_a_user_scope_audit_of_an_edited_pending_row_names_the_user_scope_remedy(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 Copilot kept_mcp_audit:113: a refused deselection's edited entry is a
+    kept-mcp-entries finding from the lockfile's pending row alone (no write receipt).
+    At user scope the remedy names ``apm install -g`` in the text and in the JSON.
+    Followed as printed (remove the kept entry, then run the command verbatim where the
+    audit ran, APM_HOME) it installs at user scope, deploys no project MCP config there,
+    settles the pending row, and the next audit passes."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if not scenario.user_scope:
+        pytest.skip("the project remedy is 'apm install' either way")
+    _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    claude_before = scenario.path("claude").read_bytes()
+
+    text = scenario.audit("--no-fail-fast")
+    rc, report = _audit_json(scenario)
+
+    reported = " ".join((text.stdout + text.stderr).split())
+    # The table wraps the message across cells; read it without the borders.
+    unwrapped = " ".join((text.stdout + text.stderr).replace("|", " ").split())
+    assert text.returncode == 1, reported
+    assert "run 'apm install -g' to forget the record" in unwrapped, reported
+    assert "run 'apm install' to" not in unwrapped, reported
+    assert rc == 1, report
+    kept = _failed(report)["kept-mcp-entries"]
+    printed = [item["command"] for item in kept["remediations"]]
+    assert printed == ["apm install -g"], kept
+    # The remedy as printed: remove the kept entry you no longer use, then run the
+    # command verbatim where the audit ran.
+    data = json.loads(claude_before)
+    del data["mcpServers"]["notes"]
+    scenario.path("claude").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    environment = scenario.isolated.subprocess_env(
+        overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(scenario.isolated.home / ".codex")}
+    )
+    remedy = scenario.runner.run(
+        tuple(shlex.split(printed[0])[1:]),
+        cwd=scenario.root,
+        env=environment,
+        scenario_id="native-mcp-collision-lifecycle",
+    )
+    output = " ".join((remedy.stdout + remedy.stderr).split())
+    _success(remedy)
+    assert "Installing to user scope" in output, output
+    assert not (scenario.root / ".mcp.json").exists(), output
+    assert not (scenario.root / ".codex").exists(), output
+    assert "notes" not in scenario.servers("claude"), output
+    assert not scenario.lock()._pending_mcp_retirements.get("claude"), output
+    _success(scenario.audit())
+
+
 def test_the_stray_row_remedy_keeps_its_scope_when_the_audit_replay_fails(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
@@ -2232,6 +2287,11 @@ def test_the_stray_row_remedy_keeps_its_scope_when_the_audit_replay_fails(
     assert "no claim and no pending retirement covers" in " ".join(consistency["details"]), report
     printed = [item["command"] for item in consistency["remediations"]]
     assert printed == ["apm install -g"], consistency
+    # The remedy as printed: remove the kept entry you no longer use, then run the
+    # command verbatim where the audit ran.
+    data = json.loads(claude_before)
+    del data["mcpServers"]["notes"]
+    scenario.path("claude").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     environment = scenario.isolated.subprocess_env(
         overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(scenario.isolated.home / ".codex")}
     )
@@ -2242,10 +2302,13 @@ def test_the_stray_row_remedy_keeps_its_scope_when_the_audit_replay_fails(
         scenario_id="native-mcp-collision-lifecycle",
     )
     output = " ".join((remedy.stdout + remedy.stderr).split())
+    _success(remedy)
     assert "Installing to user scope" in output, output
     assert not (scenario.root / ".mcp.json").exists(), output
     assert not (scenario.root / ".codex").exists(), output
-    assert scenario.path("claude").read_bytes() == claude_before, output
+    assert "notes" not in scenario.servers("claude"), output
+    assert not scenario.lock()._pending_mcp_retirements.get("claude"), output
+    _success(scenario.audit())
 
 
 @pytest.mark.parametrize("rebuild", [False, True], ids=["no-package", "with-package"])
