@@ -209,8 +209,11 @@ class _Entry:
         return True
 
     def stat(self, follow_symlinks: bool = True) -> os.stat_result:
-        # A plain file: Windows asks every entry whether it is a junction.
-        return os.stat_result((0o100644, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        # A plain file: Windows asks every entry whether it is a junction, so its
+        # attribute fields are 0, never None (POSIX ignores them).
+        return os.stat_result(
+            (0o100644, 0, 0, 1, 0, 0, 0, 0, 0, 0), {"st_file_attributes": 0, "st_reparse_tag": 0}
+        )
 
 
 def test_a_huge_directory_is_read_only_up_to_the_entry_allowance() -> None:
