@@ -11,7 +11,7 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_state_folder_apm_cannot_use_disables_only_the_personal_layer",
-    "tests/unit/utils/test_apm_lifecycle_runner_interrupt.py::test_an_interrupted_run_kills_the_whole_child_process_group"
+    "tests/integration/test_apm_lifecycle_runner_interrupt.py::test_an_interrupted_run_kills_the_whole_child_process_group"
   ],
   "why_missed": "the ENOTDIR cell (a file at .git/apm) covered only the strict-read path through load_state, never the resolution-time reader that reaches the record through state_path's link check; and a red run of the aside-name hang on a pre-fix tree left its apm child spinning because the runner killed the process group only on its own timeout, not when the run was interrupted",
   "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_a_state_folder_apm_cannot_use_disables_only_the_personal_layer[linked] (a real link at .git/apm still reads as a link); tests/lifecycle/scenarios/test_team_overlay.py::test_a_regular_file_at_the_state_folder_never_hangs_the_install (ENOTDIR unchanged)",

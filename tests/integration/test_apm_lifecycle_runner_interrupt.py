@@ -18,7 +18,8 @@ import pytest
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
 pytestmark = [
-    pytest.mark.unit,
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-test-harness-launch"),
     pytest.mark.skipif(os.name == "nt", reason="POSIX process groups"),
 ]
 
