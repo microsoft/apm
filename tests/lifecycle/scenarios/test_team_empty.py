@@ -499,6 +499,23 @@ def test_removing_the_last_team_harness_disables_its_merge_hooks(tmp_path: Path)
     assert not settings.is_file() or "echo hooked" not in settings.read_text("utf-8"), args
 
 
+def test_the_migration_names_an_orphaned_hook_sidecar_it_removes(tmp_path: Path) -> None:
+    """FSjXT, I7: with the harness settings gone but APM's hook sidecar left, the
+    migration removes the sidecar and names it, like every other file it changes."""
+    ana = _hooked_team(TeamWorld(tmp_path), "[claude]")
+    settings = ana.project / ".claude" / "settings.json"
+    sidecar = ana.project / ".claude" / "apm-hooks.json"
+    assert sidecar.is_file()
+    settings.unlink()
+
+    result = ana.apm("targets", "remove", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not sidecar.exists(), args
+    assert (result.stdout + result.stderr).count(".claude/apm-hooks.json") == 1, args
+
+
 def test_removing_one_of_two_team_harnesses_keeps_the_other_merge_hooks(tmp_path: Path) -> None:
     """Negative control: narrowing [claude, copilot] to [claude] keeps claude's hook."""
     ana = _hooked_team(TeamWorld(tmp_path), "[claude, copilot]")

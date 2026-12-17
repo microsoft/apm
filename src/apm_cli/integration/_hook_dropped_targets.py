@@ -86,7 +86,10 @@ def reconcile_dropped_targets(
 
         if not json_path.exists():
             if sidecar_path.exists():
+                old = _bytes_or_none(sidecar_path)
                 _reconcile_sidecar_only_orphan(sidecar_path, stats)
+                if _bytes_or_none(sidecar_path) != old:  # removed: named like the rest (O6)
+                    stats.setdefault("changed_paths", []).append(sidecar_path.as_posix())
             continue
         errors_before, refused_before = stats["errors"], len(stats.get("refusals", []))
         before = {path: _bytes_or_none(path) for path in (json_path, sidecar_path)}
