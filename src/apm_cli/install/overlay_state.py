@@ -295,7 +295,7 @@ def sync_exclude(
     return exclude
 
 
-def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
+def exclude_current(project_root: Path, files: Iterable[str], state: dict | None = None) -> bool:
     """Whether this worktree's block already holds exactly *files*: the check
     :func:`sync_exclude` makes before writing, read-only. A replay needs it (FWc55):
     present files with a removed block are stageable. ``True`` outside git."""
@@ -303,7 +303,7 @@ def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
     if located is None:
         return True
     try:
-        existing, updated, _previous = _rendered_exclude(project_root, files, located)
+        existing, updated, _previous = _rendered_exclude(project_root, files, located, state=state)
     except (OSError, ValueError):
         return False
     return updated == existing
@@ -699,11 +699,13 @@ def personal_state_restored(project_root: Path):
     return restored(project_root)
 
 
-def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list[Path]:
+def _moved_worktrees(
+    project_root: Path, identity: list, worktree: Path, state: dict | None = None
+) -> list[Path]:
     """The worktree roots this checkout's own receipt was saved under before a move:
     a recorded root whose identity is this checkout's live one (FQ6YE). A copy or a
     second clone has another identity, so the original's block is never taken."""
-    data = _read_state(project_root).get("receipt")
+    data = (_read_state(project_root) if state is None else state).get("receipt")
     roots = data.get("roots") if isinstance(data, dict) else None
     if not isinstance(roots, dict) or not identity:
         return []
@@ -724,9 +726,10 @@ def _offset(project_root: Path) -> str:
     return project_root.resolve().relative_to(_worktree_root(project_root)).as_posix()
 
 
-def _receipt_files(project_root: Path) -> dict:
-    """Every project's receipt entries in this checkout, by worktree-relative path."""
-    data = _read_state(project_root).get("receipt")
+def _receipt_files(project_root: Path, state: dict | None = None) -> dict:
+    """Every project's receipt entries in this checkout, by worktree-relative path
+    (*state*: the state file a caller already read, never a second read)."""
+    data = (_read_state(project_root) if state is None else state).get("receipt")
     files = data.get("files") if isinstance(data, dict) else None
     return files if isinstance(files, dict) else {}
 

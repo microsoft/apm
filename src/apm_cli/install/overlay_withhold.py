@@ -708,7 +708,8 @@ def personal_replay_refusal(
 
     cost: the cached ``.git`` walk; three state-file reads; one lstat per personal receipt
     row (its aged stat token proves the bytes; a hash only while it is unaged); one exclude
-    read when a receipt exists; with no saved choice, the config read, one stat per known
+    read when a receipt exists, judged on the state already read (t4b (B): three reads saved);
+    with no saved choice, the config read, one stat per known
     harness home and, when a harness folder no lock or receipt records is present, one
     batched git ls-files; nothing more.
     """
@@ -762,10 +763,10 @@ def _readable_replay_refusal(
 
     if warned_pending(project_root, receipt, state):
         return "personal edit warned"  # the full run names it replaced or clears it
-    return _receipt_refusal(project_root, receipt)
+    return _receipt_refusal(project_root, receipt, state)
 
 
-def _receipt_refusal(project_root: Path, receipt) -> str | None:
+def _receipt_refusal(project_root: Path, receipt, state: dict | None = None) -> str | None:
     """Why the receipted personal state on disk is not what a replay would leave: a
     receipted file is missing or edited, or its exclude block is not current (FWc55)."""
     from apm_cli.install.overlay_state import _bytes_held, exclude_current
@@ -778,7 +779,7 @@ def _receipt_refusal(project_root: Path, receipt) -> str | None:
         if not _bytes_held(project_root / path, entry, status):
             return "personal file edited"
 
-    if receipt and not exclude_current(project_root, receipt):
+    if receipt and not exclude_current(project_root, receipt, state=state):
         return "personal exclude block missing"  # present files a removed block exposes
     return None
 
