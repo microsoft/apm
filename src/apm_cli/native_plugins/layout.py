@@ -320,7 +320,7 @@ def deploy_plugin(
     *,
     approved_pin: str | None = None,
     pin_of: Fingerprint | None = None,
-    keep_only: bool = False,
+    keep_only: str | None = None,
 ) -> Deployment:
     """Make ``root/name`` an exact copy of the approved bytes.
 
@@ -334,12 +334,13 @@ def deploy_plugin(
         # upgrade from a copy deployed before #1620's guard is tightened.
         _owner_only(destination)
         return Deployment(False)
-    if keep_only:
+    if keep_only is not None:
         # Admitted to stay as deployed without --trust-bin: restaging would write
         # bin/ (OpenAPM req-sc-014), so a copy changed since planning refuses (#6825).
+        # *keep_only* is the caller's catalog remedy for its scope.
         raise NativeLayoutError(
             f"The deployed copy of {name} changed after it was checked; nothing was "
-            "restaged. Run 'apm install --trust-bin' (with -g at user scope) to restore it."
+            f"restaged. {keep_only}"
         )
     root.mkdir(parents=True, exist_ok=True)
     staging = _checked(root, root / f"{_STAGING}{name}-{uuid.uuid4().hex}")

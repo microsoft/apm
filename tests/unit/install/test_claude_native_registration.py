@@ -410,9 +410,10 @@ def test_a_kept_copy_changed_after_planning_is_never_restaged(
     fingerprint = compute_native_plugin_hash(source)
     root = tmp_path / "plugins"
     deploy_plugin(root, "tool", source, fingerprint, compute_native_plugin_hash)
+    remedy = "Run 'apm install --trust-bin' to restore it." if keep_only else None
     assert (
         deploy_plugin(
-            root, "tool", source, fingerprint, compute_native_plugin_hash, keep_only=keep_only
+            root, "tool", source, fingerprint, compute_native_plugin_hash, keep_only=remedy
         ).changed
         is False
     )
@@ -422,7 +423,7 @@ def test_a_kept_copy_changed_after_planning_is_never_restaged(
     if keep_only:
         with pytest.raises(NativeLayoutError, match="nothing was restaged"):
             deploy_plugin(
-                root, "tool", source, fingerprint, compute_native_plugin_hash, keep_only=True
+                root, "tool", source, fingerprint, compute_native_plugin_hash, keep_only=remedy
             )
         assert deployed.read_text(encoding="utf-8") == "#!/bin/sh\necho changed\n"
     else:

@@ -155,7 +155,7 @@ def parked_kept_values_after_writes(ctx: InstallContext) -> frozenset[str]:
     return frozenset(value for value in remaining if spellings.alias(value, root) is None)
 
 
-def _deployed_copy(ctx: Any, package_name: str, package_info: Any, allow: Any) -> Any:
+def _deployed_copy(ctx: Any, package_name: str, package_info: Any, allow_executables: Any) -> Any:
     """The intact copy the previous lock deployed for *package_name*, else ``None``.
 
     Its deny check judges the deployed root itself (#6825 review): a hold keeps that
@@ -163,33 +163,38 @@ def _deployed_copy(ctx: Any, package_name: str, package_info: Any, allow: Any) -
     dropped) must park it. cost: one whole-plugin verdict on the deployed root, asked
     only when a changed source would otherwise be held.
     """
-    import copy
-
     from apm_cli.native_plugins.carry import (
         DeployedCopy,
         deployed_matches_source,
         deployed_native_fingerprint,
     )
-    from apm_cli.security.trust import REASON_DENIED
-
-    from .exec_gate import native_plugin_verdict
 
     fingerprint = deployed_native_fingerprint(ctx, package_name)
     if fingerprint is None:
         return None
     record = ctx.existing_lockfile.dependencies[package_name].native_plugin
-
-    def denied() -> bool:
-        deployed = copy.copy(package_info)
-        deployed.install_path = Path(ctx.project_root).absolute() / record.root
-        verdict = native_plugin_verdict(package_name, deployed, allow, ctx=ctx)
-        return verdict is not None and verdict.reason == REASON_DENIED
-
+    root = Path(ctx.project_root).absolute() / record.root
     return DeployedCopy(
         fingerprint,
         exact=lambda: deployed_matches_source(ctx, package_name, package_info.install_path),
-        denied=denied,
+        denied=lambda: _deployed_denied(ctx, package_name, package_info, root, allow_executables),
     )
+
+
+def _deployed_denied(
+    ctx: Any, package_name: str, package_info: Any, root: Path, allow_executables: Any
+) -> bool:
+    """Whether a deny or org policy refuses the copy deployed at *root* itself."""
+    import copy
+
+    from apm_cli.security.trust import REASON_DENIED
+
+    from .exec_gate import native_plugin_verdict
+
+    deployed = copy.copy(package_info)
+    deployed.install_path = root
+    verdict = native_plugin_verdict(package_name, deployed, allow_executables, ctx=ctx)
+    return verdict is not None and verdict.reason == REASON_DENIED
 
 
 def keep_loose_for_parked_native(
