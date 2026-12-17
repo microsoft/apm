@@ -3974,6 +3974,21 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/manifest_journal.py::continue_remedy | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "interrupted-add-orphaned"
+      ],
+      "step": "J32:8",
+      "outcome": "after an install killed while writing its record leaves it torn, the printed 'apm install' sets the record aside and installs what apm.yml declares: .claude/skills/s2/SKILL.md holds S2. and apm.lock.yaml names _local/pkg2"
+    },
+    {
+      "id": "src/apm_cli/install/manifest_journal.py::continue_remedy | apm install -g",
+      "command": "apm install -g",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/install/manifest_journal.py::replay_abandoned_manifest | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -4007,14 +4022,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm install",
-      "command": "apm install",
-      "placeholders": [],
-      "catalog": [
-        "interrupted-add-orphaned"
-      ]
-    },
-    {
       "id": "src/apm_cli/install/manifest_journal.py::unfinished_manifest_advice | apm install {packages}",
       "command": "apm install {packages}",
       "placeholders": [
@@ -4023,7 +4030,7 @@
       "catalog": [
         "interrupted-add-retry"
       ],
-      "step": "J32:3",
+      "step": "J32:5",
       "outcome": "after an install killed past its apm.yml write, the printed rerun installs and locks the package: .claude/skills/s1/SKILL.md is deployed and apm.lock.yaml records _local/pkg"
     },
     {
