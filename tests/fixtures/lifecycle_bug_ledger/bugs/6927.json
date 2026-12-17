@@ -11,7 +11,10 @@
   ],
   "regression_tests": [
     "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_lists_an_approved_hook_script",
-    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_still_skips_an_unapproved_hook_script"
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_skips_a_script_a_user_file_occupies",
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_still_skips_an_unapproved_hook_script",
+    "tests/unit/install/test_hook_root_rule.py::test_a_planned_script_is_kept_by_root_ancestry",
+    "tests/unit/install/test_hook_root_rule.py::test_a_user_preview_never_stands_a_scratch_in_for_a_root_outside_home"
   ],
   "why_missed": "Every user-scope dry-run cell shipped an inline command hook with no script file, so the preview only had configs to plan and the empty scripts list was never compared with what the real install deploys; #4956's scratch preview, which plans scripts, ran at project scope only.",
   "negative_control": "The listing cell fails on main 8ed0aa2b (red commit 86edfae1): the preview plans 0 files while the real install in a copy of HOME deploys 1 (.claude/hooks/.../run.sh). The control passes before and after: an unapproved hook is named as Skipped 2 bundle hook file(s) and nothing is planned under .claude/hooks/."

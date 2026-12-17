@@ -16,7 +16,7 @@ import stat
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePath, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from ..utils.path_security import ensure_path_within, validate_path_segments
@@ -407,10 +407,11 @@ def _preview_hook_claims(
             for target_path in preview.target_paths:
                 record = portable_relpath(Path(target_path), scratch)
                 scripts.add(record)
-                if reached is not None and not any(
-                    record.startswith(f"{root}/") for root in reached
+                if reached is not None and (
+                    not _under_roots(record, reached)
+                    or _user_collision(project_root, record, managed_files, force)
                 ):
-                    continue  # the writer never reaches this root under HOME
+                    continue  # unreached under HOME, or the real install skips it
                 if record not in result.script_hashes:
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))
@@ -474,13 +475,37 @@ def _target_root(target: Any) -> str:
 
 
 def _scratch_roots(planned: list[str]) -> set[str]:
-    """The planned roots a scratch project can stand in for: plain paths inside HOME."""
+    """The planned roots a scratch project can stand in for: plain paths inside HOME.
+
+    Any anchor (POSIX '/', a Windows drive or UNC share) or a '..' part leaves HOME,
+    where joining it to the scratch dir would reach the real disk (#6927 Fkvv2).
+    """
     roots = {config.rsplit("/", 1)[0] for config in planned}
     return {
         root
         for root in roots
-        if not PurePosixPath(root).is_absolute() and ".." not in PurePosixPath(root).parts
+        if not PurePosixPath(root).is_absolute()
+        and not PureWindowsPath(root).anchor
+        and ".." not in PurePosixPath(root).parts
     }
+
+
+def _under_roots(record: str, roots: set[str]) -> bool:
+    """Whether *record* sits under one of *roots* by ancestry ('.' is HOME itself)."""
+    path = PurePosixPath(record)
+    return any(path.is_relative_to(PurePosixPath(root)) for root in roots)
+
+
+def _user_collision(home: Path, record: str, managed: set[str], force: bool) -> bool:
+    """Read-only twin of the writers' check_collision for a planned -g script.
+
+    A linked destination is refused, and without --force an existing file no prior
+    bundle claim names is a user's and is skipped (#6927 Fkvwl).
+    """
+    dest = home / record
+    if dest.is_symlink():
+        return True
+    return not force and dest.exists() and record not in managed
 
 
 def _planned_user_hook_configs(
