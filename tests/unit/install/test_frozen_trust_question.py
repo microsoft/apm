@@ -208,6 +208,41 @@ def test_a_staged_yes_is_saved_only_when_the_install_commits(
         assert not config.exists()
 
 
+def test_a_staged_yes_that_cannot_be_saved_is_reported(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6825 review FfJlR (QL): the install still succeeds, but a config write that
+    fails is reported (not saved, the next interactive install asks again), never silent."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.transaction import InstallTransaction
+    from apm_cli.models.results import InstallResult
+
+    config = tmp_path / "config.json"
+    config.mkdir()  # a real write failure: the config path is a folder
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    project = tmp_path / "project"
+    project.mkdir()
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    with invocation_scope():
+        transaction = InstallTransaction(
+            manifest_path=project / "apm.yml",
+            apm_modules_dir=project / "apm_modules",
+            validation=None,
+            logger=None,
+            acquire_lock=False,
+            recover_deploys=False,
+        )
+        _stage_a_yes(ctx)
+        result = transaction.complete(InstallResult())
+
+    said = " ".join((lambda c: c.out + c.err)(capsys.readouterr()).split())
+    assert result.committed is True
+    assert "approval was not saved" in said, said
+    assert "next interactive install asks again" in said, said
+    assert list(config.iterdir()) == []  # nothing saved: the next install asks again
+
+
 _PARTIAL_DECL = SimpleNamespace(
     package_name="acme/hooks", package_key="acme/hooks#1.0.0", exec_types=("hooks", "mcp")
 )

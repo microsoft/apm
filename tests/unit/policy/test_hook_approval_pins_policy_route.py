@@ -44,7 +44,7 @@ def _project(tmp_path: Path) -> tuple[Path, LockFile, APMPackage]:
 def _pins(tmp_path: Path, fetch: PolicyFetchResult | None):
     project, lock, manifest = _project(tmp_path)
 
-    def decide(provider, *_args):
+    def decide(provider, *_args, **_kwargs):
         provider()  # the gate consults the trust context, as current_exec_decision does
         return "denied", ()
 
