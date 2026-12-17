@@ -164,11 +164,22 @@ def load_state(path: Path) -> tuple[dict, bytes | None]:
 
 
 def _receipt_rows_well_formed(receipt: object) -> bool:
-    """Whether every receipt file row names its harness and its recorded hash."""
-    files = receipt.get("files") if isinstance(receipt, dict) else None
-    if not isinstance(files, dict):
-        return True  # no rows: the receipt readers treat it as none
-    return all(isinstance(row, dict) and _row_well_formed(row) for row in files.values())
+    """Whether every receipt row the decoder reads (its files and each usable orphan, one a
+    displaced project left with a path) has the type each field needs."""
+    if not isinstance(receipt, dict):
+        return True  # no receipt: the readers treat it as none
+    files = receipt.get("files")
+    if isinstance(files, dict) and not all(
+        isinstance(row, dict) and _row_well_formed(row) for row in files.values()
+    ):
+        return False
+    orphans = receipt.get("orphans")
+    usable = [
+        orphan
+        for orphan in (orphans if isinstance(orphans, list) else ())
+        if isinstance(orphan, dict) and isinstance(orphan.get("path"), str)
+    ]
+    return all(_row_well_formed(orphan) for orphan in usable)
 
 
 def _row_well_formed(row: dict) -> bool:
@@ -183,6 +194,7 @@ def _row_well_formed(row: dict) -> bool:
         isinstance(row.get("harness"), str)
         and isinstance(row.get("sha256"), str)
         and isinstance(row.get("owner", ""), str)
+        and isinstance(row.get("project", "."), str)
         and isinstance(row.get("shared", []), list)
         and all(isinstance(name, str) for name in row.get("shared", []))
         and ints(row.get("stamp", []))

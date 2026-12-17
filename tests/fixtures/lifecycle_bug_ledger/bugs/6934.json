@@ -15,7 +15,8 @@
   "regression_tests": [
     "tests/integration/test_personal_receipt_malformed_row.py::test_a_malformed_receipt_row_keeps_every_force_added_claim",
     "tests/lifecycle/scenarios/test_tracked_team_orphan_rollback.py::test_a_personal_output_force_added_to_git_is_still_kept",
-    "tests/integration/test_personal_receipt_malformed_row.py::test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row"
+    "tests/integration/test_personal_receipt_malformed_row.py::test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row",
+    "tests/integration/test_personal_receipt_malformed_row.py::test_an_orphan_row_missing_its_hash_makes_the_record_unreadable"
   ],
-  "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_an_undetected_target_override_is_retired_once_then_replays_fast At 207b3ddb the reinstall cell is red: the reinstall reads the malformed row as none and reports 'No changes' without naming the record, so its next receipt write drops the force-added claim. Before the full-row guard (aeb352d3) the reinstall cell is red for [null-stamp], [null-shared] and [text-verified-at]: those rows pass a harness/sha256-only check, the decoder fails, and the non-strict read returns none."
+  "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_an_undetected_target_override_is_retired_once_then_replays_fast At 207b3ddb the reinstall cell is red: the reinstall reads the malformed row as none and reports 'No changes' without naming the record, so its next receipt write drops the force-added claim. Before the full-row guard (aeb352d3) the reinstall cell is red for [null-stamp], [null-shared] and [text-verified-at]: those rows pass a harness/sha256-only check, the decoder fails, and the non-strict read returns none. At d0415f59 the [null-project] reinstall param and the orphan-row cell are red: a null project and an orphan missing its hash pass the guard, the decoder fails, and the record reads as none."
 }

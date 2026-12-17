@@ -64,8 +64,9 @@ def test_a_malformed_receipt_row_keeps_every_force_added_claim(tmp_path: Path) -
         ("stamp", None),
         ("shared", None),
         ("verified_at", "invalid"),
+        ("project", None),
     ],
-    ids=["no-hash", "null-stamp", "null-shared", "text-verified-at"],
+    ids=["no-hash", "null-stamp", "null-shared", "text-verified-at", "null-project"],
 )
 def test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row(
     tmp_path: Path, field: str, value: object
@@ -108,3 +109,25 @@ def test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row(
         assert output.count("a receipt row is malformed") == 1, output
     assert state.read_bytes() == corrupted
     assert (bob.project / _SOLO).is_file()
+
+
+def test_an_orphan_row_missing_its_hash_makes_the_record_unreadable(tmp_path: Path) -> None:
+    # Copilot on #6934 (overlay_state_file:171): a displaced project's orphan rows are
+    # decoded too (owned_rows), so one missing its hash must make the record unreadable,
+    # never read as none, or the next save drops that identity's orphan claim.
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, load_state
+
+    state = tmp_path / "harness-overlay.json"
+    good = {"harness": "cursor", "sha256": "a" * 64, "project": "."}
+    orphan = {"path": _SOLO, "root": [1, 2], "harness": "cursor", "project": "."}
+    record = {"receipt": {"files": {"x/SKILL.md": good}, "roots": {}, "orphans": [orphan]}}
+    state.write_text(json.dumps(record), encoding="utf-8")
+    before = state.read_bytes()
+
+    with pytest.raises(OverlayStateUnreadable, match="malformed"):
+        load_state(state)
+
+    assert state.read_bytes() == before
+    orphan["sha256"] = "b" * 64
+    state.write_text(json.dumps(record), encoding="utf-8")
+    assert load_state(state)[0]["receipt"]["orphans"][0]["path"] == _SOLO  # control
