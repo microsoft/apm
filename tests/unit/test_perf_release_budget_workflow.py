@@ -122,6 +122,36 @@ def test_recovery_writes_only_from_main() -> None:
         assert "github.ref == 'refs/heads/main'" in workflow_job(workflow, name)["if"]
 
 
+_CHAIN_LOCK = "perf-release-budget-chain-"
+
+
+def _holds_chain_lock(node: dict) -> bool:
+    return _CHAIN_LOCK in str((node.get("concurrency") or {}).get("group", ""))
+
+
+@pytest.mark.parametrize("caller_file", sorted(_CALLERS))
+def test_one_holder_keeps_the_per_tag_lock_from_preflight_through_publication(caller_file) -> None:
+    """#6920 review PRRT_kwDOPyZEpc7FfO51 (red at 0e3cfe49): build-release's budget job and
+    its upload job each took the per-tag chain lock, so the lock was free between them and
+    a queued recovery dispatch could pass preflight and publish its own attempt first. The
+    lock is held by the whole recovery run, or by ONE release job whose called workflow
+    runs the budget and then the upload."""
+    workflow = _load(caller_file)
+    if _holds_chain_lock(workflow):
+        assert not [n for n, j in workflow["jobs"].items() if _holds_chain_lock(j)]
+        return
+    holders = [name for name, job in workflow["jobs"].items() if _holds_chain_lock(job)]
+
+    assert len(holders) == 1, holders
+    called = workflow["jobs"][holders[0]].get("uses", "")
+    assert called.startswith("./.github/workflows/"), called
+    inner = _load(called.rsplit("/", 1)[1])["jobs"]
+    assert any(
+        j.get("uses") == "./.github/workflows/perf-release-budget.yml" for j in inner.values()
+    )
+    assert 'gh release upload "$TAG"' in json.dumps(inner)
+
+
 def test_bench_jobs_cache_nothing_and_every_action_is_pinned() -> None:
     workflow = _budget()
 
