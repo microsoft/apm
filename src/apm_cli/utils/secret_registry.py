@@ -45,16 +45,17 @@ def register_secret(value: object, *, username: str | None = None) -> None:
 
 
 def register_userinfo(user: str, password: str) -> None:
-    """Register URL userinfo. A username-only credential (``https://<token>@host``)
-    is the secret itself, sent as Basic ``base64("<token>:")``."""
+    """Register URL userinfo. Either half may be the secret: a username-only
+    credential (``https://<token>@host``) or a token username beside a dummy
+    password (``<token>:x-oauth-basic@host``) is sent as Basic
+    ``base64("<user>:<password>")``. APM's well-known Basic users are not secret."""
     if password:
         register_secret(password, username=user)
-        return
-    if len(user) < MIN_SECRET_LENGTH:
+    if len(user) < MIN_SECRET_LENGTH or user in _BASIC_USERS:
         return
     import base64
 
-    sent = base64.b64encode(f"{user}:".encode()).decode("ascii")
+    sent = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
     _register_forms(secret_forms(user) | {sent})
 
 

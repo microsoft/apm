@@ -129,6 +129,12 @@ def _url_username_only(monkeypatch, secret: str) -> None:
     split_url_credentials(f"https://{quote(secret, safe='')}@registry.example.com/simple")
 
 
+def _url_token_username_dummy_password(monkeypatch, secret: str) -> None:
+    from apm_cli.utils.http_credentials import split_url_credentials
+
+    split_url_credentials(f"https://{quote(secret, safe='')}:x-oauth-basic@registry.example.com/")
+
+
 def _github_mcp_compatibility_token(monkeypatch, secret: str) -> None:
     from apm_cli.core.auth import AuthResolver
 
@@ -180,6 +186,7 @@ _RESOLUTION_POINTS = {
     "package registry token": _package_registry_token,
     "URL userinfo": _url_userinfo,
     "URL username-only token": _url_username_only,
+    "URL token username with a dummy password": _url_token_username_dummy_password,
     "GitHub MCP compatibility token": _github_mcp_compatibility_token,
     "registry Basic username-only token": _registry_basic_username_token,
     "catalog Basic username-only token": _catalog_username_token,
@@ -533,3 +540,22 @@ def test_drain_masks_a_held_suffix_registered_after_it_was_held(monkeypatch):
     stream.drain()
 
     assert out.getvalue() == "x [REDACTED]", out.getvalue()
+
+
+def test_a_token_username_with_a_dummy_password_masks_the_token_and_its_sent_pair(monkeypatch):
+    """Copilot secret_registry:52: ``<token>:x-oauth-basic@host`` sends the token as the user."""
+    secret = _random_secret()
+    sent = base64.b64encode(f"{secret}:x-oauth-basic".encode()).decode()
+
+    _url_token_username_dummy_password(monkeypatch, secret)
+
+    for form in (secret, quote(secret, safe=""), sent):
+        assert _redact(f"sent {form} to the remote") == "sent [REDACTED] to the remote", form
+
+
+def test_a_well_known_basic_user_beside_a_password_is_never_masked(monkeypatch):
+    from apm_cli.utils.secret_registry import register_userinfo
+
+    register_userinfo("x-access-token", _random_secret())
+
+    assert _redact("user x-access-token") == "user x-access-token"
