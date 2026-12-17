@@ -284,6 +284,14 @@ def _extract(ref: str, dest: Path, paths: tuple[str, ...] = ()) -> None:
             tar.extractall(dest, filter="data")
 
 
+def ensure_commit(ref: str) -> None:
+    """Fetch *ref* by SHA from ``origin`` when this clone lacks it: law and oracle
+    commits live on branches a shallow or main-only checkout never fetched."""
+    probe = ["git", "-C", str(REPO), "cat-file", "-e", f"{ref}^{{commit}}"]
+    if subprocess.run(probe, capture_output=True, check=False).returncode != 0:
+        _git("fetch", "-q", "--no-tags", "origin", ref)
+
+
 def materialize(
     oracle_ref: str,
     src_ref: str,
@@ -375,6 +383,8 @@ def replay(seed: Seed, work: Path, user: str | None) -> Outcome:
     home = work / "home"
     home.mkdir(parents=True, exist_ok=True)
     env = scrubbed_env(home)
+    for ref in {seed.oracle_ref, seed.pre_fix, seed.fix} - {"HEAD"}:
+        ensure_commit(ref)
     legs = []
     for name, ref, options, judge in _plan(seed):
         tree = work / seed.id / name
@@ -434,11 +444,16 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, KeyError) as error:
         print(f"[x] {error}", file=sys.stderr)
         return 2
-    seeds = select(seeds, args.only, include_pending=args.include_pending)
+    chosen = select(seeds, args.only, include_pending=args.include_pending)
+    rows = [
+        (seed, f"SKIPPED ({seed.status})", "-", "-")
+        for seed in seeds
+        if seed not in chosen and (not args.only or seed.id in args.only)
+    ]
+    seeds = chosen
     user = args.user if hasattr(os, "geteuid") and os.geteuid() == 0 else None
     work = args.work or Path(tempfile.mkdtemp(prefix="seed-replay-"))
     outcomes = []
-    rows = []
     for seed in seeds:
         started = time.monotonic()
         try:
@@ -468,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
 def write_summary(path: Path, rows: list[tuple[Seed, str, str, str]]) -> None:
     """A Markdown table: row, law, status, verdict, the check that fired, time."""
     lines = ["| Row | Law | Status | Verdict | Fired check | Time |", "|---|---|---|---|---|---|"]
-    for seed, verdict, nodeid, took in rows:
+    for seed, verdict, nodeid, took in sorted(rows, key=lambda row: row[0].id):
         cells = (seed.id, seed.law, seed.status, verdict, f"`{nodeid}`", took)
         lines.append("| " + " | ".join(c.replace("|", "&#124;") for c in cells) + " |")
     with path.open("a", encoding="utf-8") as handle:
