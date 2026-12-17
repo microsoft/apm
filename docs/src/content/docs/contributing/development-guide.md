@@ -337,7 +337,12 @@ configuration, runner and lockfile are unchanged.
 records, per owner, its `kill_rate_floor` and its survivors:
 
 - `equivalent_survivors` maps each mutant no test can kill to the reason it
-  behaves like the original code.
+  behaves like the original code. An entry written as
+  `{"reason": ..., "diff_sha256": ...}` also pins the digest of the mutant's diff
+  lines (file headers and line offsets left out). While the digest matches, the
+  survivor leaves the adjusted kill rate that the floor is held against. Once the
+  function changes, the entry is stale, and the survivor counts again until it is
+  re-argued. The report prints both the raw and the adjusted rate.
 - `accepted_survivors` is an unexplained allowlist kept only for the five
   original pilot owners; every other owner must leave it empty.
 
