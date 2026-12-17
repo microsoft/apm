@@ -1169,6 +1169,9 @@ def _overlay_replay(tmp_path: Path, team_bytes: bytes = b"team\n"):
         return record if names == ["claude", "cursor"] else None
 
     lock = _lock(**{"o/p": {_TEAM_FILE: _digest(team_bytes)}})
+    from apm_cli.install.overlay_revisions import note_rendered
+
+    note_rendered(tmp_path, lock.dependencies)  # the full run's commit rendered them here
     return lock, targets, SimpleNamespace(package_record=package_record)
 
 
