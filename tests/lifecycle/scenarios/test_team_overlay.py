@@ -5258,6 +5258,56 @@ def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
     assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
 
 
+def _block_state_folder(state_dir: Path, kind: str, elsewhere: Path) -> None:
+    if kind == "unsearchable":
+        if os.name == "nt" or os.geteuid() == 0:
+            pytest.skip("needs POSIX modes, not root")
+        state_dir.mkdir(exist_ok=True)
+        state_dir.chmod(0)
+        return
+    elsewhere.mkdir(parents=True)
+    if state_dir.exists():
+        shutil.rmtree(state_dir)
+    try:
+        state_dir.symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+
+
+@pytest.mark.parametrize("kind", ["unsearchable", "linked"])
+def test_a_state_folder_apm_cannot_use_disables_only_the_personal_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # #6859 review (overlay_state_file.py:59), QL: .git/apm unsearchable (EACCES) is a
+    # permission problem, not a link. It disables only the personal layer under ONE [!]
+    # naming the folder and the access repair, and the team install runs; it never
+    # fails the install with a raw errno. A real link there still says "a link".
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    state_dir = bob.project / ".git" / "apm"
+    _block_state_folder(state_dir, kind, tmp_path / "elsewhere")
+    monkeypatch.setattr(driver, "TIMEOUT_SECONDS", 60.0)
+    try:
+        result = bob.apm("install")
+    finally:
+        if kind == "unsearchable":
+            state_dir.chmod(0o755)
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert len(warned) == 1, (warned, args)
+    if kind == "unsearchable":
+        assert "APM cannot examine" in warned[0] and "chmod u+rwx" in warned[0], (warned, args)
+        assert "link" not in warned[0], (warned, args)
+    else:
+        assert "a link" in warned[0] and "chmod" not in warned[0], (warned, args)
+    assert [p.name for p in state_dir.parent.iterdir() if p.name.startswith("apm")] == ["apm"]
+    assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+
+
 def _deployment_records_name(dev, rel: str) -> bool:
     """Whether APM's deployment records for this clone (APM home) still name *rel*."""
     receipts = dev.home / ".apm" / "deployment-receipts"

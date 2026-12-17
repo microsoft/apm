@@ -187,8 +187,23 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
         from apm_cli.core.git_checkout import checkout_state_file as state_file
 
         path = state_file(checkout.git_dir, _STATE_NAME, refuse_links=False)
-        linked = next((p for p in (path.parent, path) if p.is_symlink()), path)
-        raise OverlayStateUnreadable(linked, "a link, which APM never follows") from error
+        raise _unusable_path(path) from error
+
+
+def _unusable_path(path: Path) -> OverlayStateUnreadable:
+    """Why the state file's path was refused: a link on it, or a folder that cannot be
+    examined (EACCES), which disables only the personal layer, never the install."""
+    import stat
+
+    for candidate in (path.parent, path):
+        try:
+            if stat.S_ISLNK(os.lstat(candidate).st_mode):
+                return OverlayStateUnreadable(candidate, "a link, which APM never follows")
+        except FileNotFoundError:
+            continue
+        except OSError as denied:
+            return OverlayStateUnreadable(path, denied.strerror or str(denied))
+    return OverlayStateUnreadable(path, "a link, which APM never follows")
 
 
 def _checkout(project_root: Path):
