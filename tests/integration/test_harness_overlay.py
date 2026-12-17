@@ -568,6 +568,27 @@ def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
     assert said.count("Kept the personal-file block for " + project.as_posix()) == 1, said
 
 
+@pytest.mark.parametrize(
+    "lock", ["<<<<<<< HEAD\nlockfile_version: '1'\n=======\n>>>>>>> theirs\n", "\x00\xff not yaml"]
+)
+def test_retire_keeps_every_personal_file_when_the_team_lock_cannot_be_read(
+    tmp_path: Path, home: Path, lock: str
+) -> None:
+    """#6846 Copilot (data, :557): an unreadable or conflicted apm.lock.yaml is not
+    "no claims": the team may own any receipted path, so retirement deletes nothing,
+    keeps each file and names the unreadable lock once per file."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    (project / "apm.lock.yaml").write_text(lock, encoding="utf-8", errors="surrogateescape")
+
+    result = overlay.retire_personal(project, keep=[])
+
+    assert result.deleted == () and (project / ".cursor" / "a.mdc").is_file(), result
+    assert result.kept_unknown == (".cursor/a.mdc",), result
+    lines = result.unknown_lines()
+    assert len(lines) == 1 and "apm.lock.yaml cannot be read" in lines[0], lines
+
+
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
