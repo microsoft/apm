@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 from apm_cli.install.overlay_choice import write_choice
 from apm_cli.install.overlay_hints import _read_hinted, _write_hinted, new_harness_hints
+from apm_cli.install.overlay_policy import policy_admitted, policy_withheld, save_unwithheld
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     _under,
     is_personal_target,
@@ -581,8 +582,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
 
     The targets phase deploys them next to the team set; the lockfile seam
     routes their records to the personal receipt. A first-run detected choice
-    is saved for this clone, and the run names where the choice came from.
-    Project scope only.
+    is saved for this clone, and the run names where the choice came from. Project scope only.
     """
     ctx.personal_targets = ()
     ctx.personal_source = ""
@@ -626,7 +626,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         _record_hint(ctx, f"{name} is {why}; not deployed as one of your harnesses")
     if saved is not None and ctx.logger:
         hints = new_harness_hints(
-            ctx.project_root, saved, split.team, detected_choice(ctx.project_root)
+            ctx.project_root, saved, split.team, detected_choice(ctx.project_root), ctx=ctx
         )
         for hint in hints:
             _record_hint(ctx, hint)
@@ -637,8 +637,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if saved is None and personal.source not in (SOURCE_FLAG, SOURCE_CONFIG):
         kept = eligible_personal_targets(personal.harnesses)  # never a disabled default
         if kept:  # an empty save would override the config default even once enabled
-            _after_commit(ctx, lambda h=kept: save_choice(ctx.project_root, h))
-    harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
+            _after_commit(ctx, lambda h=kept: save_unwithheld(ctx, h))  # less withheld
+    harnesses = _withhold_tracked_merges(ctx, policy_admitted(ctx, personal))  # clause 8
     if not harnesses:
         return ()
     _withhold_imported_hooks(ctx, split.team, harnesses)
@@ -844,8 +844,8 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     _name_import_withholds(ctx)
     personal = set(getattr(ctx, "personal_targets", ()) or ())
     split = _run_split(ctx)
-    team_set = () if split is None else {*split.team, *(split.declared or ())}
-    gone = unstated_personal(ctx.project_root, personal, team_set) if split else set()
+    held = {*split.team, *(split.declared or ()), *policy_withheld(ctx)} if split else ()
+    gone = unstated_personal(ctx.project_root, personal, held) if split else set()
     if not personal:
         if gone:  # a --target override no longer stated: its files go (#6608 :634)
             _after_commit(ctx, lambda: retire_unstated(ctx, gone))

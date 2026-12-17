@@ -305,10 +305,13 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     any personal write: when it cannot be (a linked exclude file or folder, FN7M0, or
     a failed write, FPpIu) every personal destination is withheld, named once, and the
     harnesses stay personal, so the team targets run as usual.
-    cost: one git rev-parse pair, one exclude read and one staged probe per personal run."""
+    cost: one git rev-parse pair, one exclude read and one staged probe per personal run;
+    none when policy withheld every personal harness (#6880): nothing personal is prepared."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
     from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
 
+    if not harnesses:
+        return ()
     roots = _primitive_roots(harnesses)
     if (refused := establish_exclude(ctx.project_root)) is not None:
         if getattr(ctx, "logger", None):
@@ -470,6 +473,14 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     return None
 
 
+def personal_writes_withheld(ctx) -> bool:
+    """Whether this command withheld every personal write: its exclude block was refused
+    up front, or by a later personal write (one predicate for publish and team cleanup)."""
+    from apm_cli.core.deployment_personal import exclude_refused
+
+    return bool(getattr(ctx, "personal_exclude_refused", None) or exclude_refused())
+
+
 def _probe_writable(folder: Path) -> None:
     """Raise ``OSError`` unless the publish's staged write can land in *folder*."""
     import tempfile
@@ -485,9 +496,7 @@ def publish_established(ctx) -> None:
     """Publish this run's personal state once its lockfile commits, unless its exclude
     block was never established: then no personal file was written and the receipt,
     saved choice and exclude file stay as they were (#6608 FN7M0, FPpIu)."""
-    from apm_cli.core.deployment_personal import exclude_refused
-
-    if getattr(ctx, "personal_exclude_refused", None) or exclude_refused():
+    if personal_writes_withheld(ctx):
         ctx.personal_publish = []
         return
     from apm_cli.install.harness_overlay import _after_commit, publish_personal
