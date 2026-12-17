@@ -60,12 +60,14 @@ def lock_claims(project_root: Path, *, strict: bool = False) -> frozenset[str]:
     return frozenset(locator.value for locator in lock_locators(project_root, strict=strict))
 
 
-def lock_claimed(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
+def lock_claimed(
+    project_root: Path, paths: Iterable[str], *, strict: bool = False
+) -> frozenset[str]:
     """The *paths* the team lock claims, by the file or a folder above it, in any case and
     any spelling of the same path (through :func:`apm_cli.utils.paths.claim_key`)."""
     from apm_cli.utils.paths import claim_key
 
-    keys = {claim_key(claim) for claim in lock_claims(project_root)} - {""}
+    keys = {claim_key(claim) for claim in lock_claims(project_root, strict=strict)} - {""}
 
     def claimed(path: str) -> bool:
         key = claim_key(path)

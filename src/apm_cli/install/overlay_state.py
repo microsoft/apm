@@ -26,7 +26,7 @@ from apm_cli.install.overlay_exclude import (
     name_unmatched_blocks,
     render_exclude,
 )
-from apm_cli.install.overlay_lock_claims import LockUnreadableError
+from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
 from apm_cli.install.overlay_lock_claims import lock_claims as lock_claims  # re-exported
 from apm_cli.install.overlay_lock_claims import lock_locators as lock_locators  # re-exported
 from apm_cli.install.overlay_lock_claims import lock_owners as lock_owners  # re-exported
@@ -436,7 +436,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
-    locked = lock_claims(project_root)  # a lock claim always wins: never personal
+    locked = lock_claimed(project_root, receipt)  # a lock claim always wins: never personal
     candidates = sorted(
         name
         for name, entry in receipt.items()
@@ -558,7 +558,7 @@ def contained_file(project_root: Path, relative: str) -> bool:
 def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:
     """*produced* without the team's paths (git-tracked or recorded in the lock, e.g. a
     shared .agents/skills root) or one a link reaches: those are never personal."""
-    tracked = tracked_or_all(project_root, produced) | lock_claims(project_root)
+    tracked = tracked_or_all(project_root, produced) | lock_claimed(project_root, produced)
     return {
         path: entry
         for path, entry in produced.items()
@@ -817,7 +817,9 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     receipt = load_receipt(project_root)
     wanted = set(keep)
     try:
-        tracked = tracked_paths(project_root, receipt) | lock_claims(project_root, strict=True)
+        tracked = tracked_paths(project_root, receipt) | lock_claimed(
+            project_root, receipt, strict=True
+        )
     except (TrackingUnknownError, LockUnreadableError) as unknown:  # unknown: delete nothing
         held = tuple(sorted(name for name in receipt if name not in wanted))
         return RetireResult(
