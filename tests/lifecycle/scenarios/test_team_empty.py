@@ -1046,15 +1046,18 @@ def test_the_migration_keeps_and_names_an_edited_or_hand_written_claude_md(
     assert "Removed CLAUDE.md" not in output, args
 
 
+@pytest.mark.parametrize("team_lines", ["*.png binary\n", None], ids=["team-lines", "apm-only"])
 def test_the_migration_retires_its_gitattributes_marking_for_every_teammate(
-    tmp_path: Path,
+    tmp_path: Path, team_lines: str | None
 ) -> None:
     """G1 S5 (#6976): removing the last team harness rewrites the .gitattributes block
-    from the retired lock (the team's own lines stay), so a teammate's later personal
-    install finds nothing stale and leaves the tracked file alone."""
+    from the retired lock (the team's own lines stay; a file holding only APM's block
+    goes), so a teammate's fresh-clone personal install leaves git status empty: no
+    `D .gitattributes`, no rewritten block."""
     world = TeamWorld(tmp_path)
     ana = _team(world, "[claude]")
-    ana.write(".gitattributes", "*.png binary\n")
+    if team_lines is not None:
+        ana.write(".gitattributes", team_lines)
     assert ana.apm("install").returncode == 0
     attributes = ana.project / ".gitattributes"
     assert "linguist-generated" in attributes.read_text("utf-8")
@@ -1064,7 +1067,10 @@ def test_the_migration_retires_its_gitattributes_marking_for_every_teammate(
 
     args = _evidence("ana", result)
     assert result.returncode == 0, args
-    assert attributes.read_text("utf-8") == "*.png binary\n", f"a stale marking: {args}"
+    if team_lines is None:
+        assert not attributes.exists(), f"an APM-only .gitattributes stayed: {args}"
+    else:
+        assert attributes.read_text("utf-8") == team_lines, f"a stale marking: {args}"
     ana.commit_push("the team commits no harness files")
     bob = world.dev("bob", harness="claude")
 
