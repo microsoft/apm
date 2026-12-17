@@ -474,8 +474,14 @@ def prepare_package_deployment(  # noqa: PLR0913
         # No pinned hook file was admitted, so the source plan never asks the
         # filter: name the parked files here. A deny is named by the skip line.
         hook_filter.admits_any()
+    from apm_cli.claude_plugins.admission import loads_whole
+
+    admitted = native_claude_plugin is not None and not native_claude_plugin.parked
     report = partial(
         _report_parked_hooks,
+        # The one routing decision (#6825 review): a whole route keeps its native verdict.
+        whole=admitted
+        and loads_whole([t.name for t in selection.targets], native_claude_plugin.harnesses),
         package_info=package_info,
         package_name=package_name,
         scope=scope,
@@ -503,6 +509,7 @@ def _report_parked_hooks(
     logger: Any,
     ctx: Any = None,
     at_write: bool = False,
+    whole: bool = False,
 ) -> None:
     """Name each hook file the pin admission parked (a deny is named by the skip line).
 
@@ -514,7 +521,9 @@ def _report_parked_hooks(
     if at_write and trust is not None:
         from .exec_gate import current_exec_decision
 
-        status, allowed = current_exec_decision(lambda: trust, package_info, package_name)
+        status, allowed = current_exec_decision(
+            lambda: trust, package_info, package_name, whole=whole
+        )
         if status is not None:
             ctx.package_exec_status[package_name] = status
         else:  # no executable left to write: the lock claims no exec status (#6825)
