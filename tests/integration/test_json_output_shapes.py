@@ -1120,7 +1120,9 @@ def test_list_json_pins_the_personal_harness_additions(
     assert "personal" in statuses, statuses
     # #6608 C3i (#6844 thread 5): a receipt-only copy never claims the lockfile.
     origins = {
-        (loc["origin"], loc["lock_target"]) for i in mine for loc in payload["items"][i]["locations"]
+        (loc["origin"], loc["lock_target"])
+        for i in mine
+        for loc in payload["items"][i]["locations"]
     }
     assert origins == {("unknown", None)}, origins
     assert payload["summary"]["copies"]["personal"] >= 1, payload["summary"]

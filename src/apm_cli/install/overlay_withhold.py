@@ -325,10 +325,11 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     return tuple(harnesses)
 
 
-def withhold_unreadable_state(ctx) -> bool:
+def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
     """Whether this clone's overlay record cannot be read (#6608): then it is named once
     and kept byte for byte, and every personal write is withheld as an exclude block
-    APM cannot establish withholds them (FN7M0), so the team targets run as usual."""
+    APM cannot establish withholds them (FN7M0), so the team targets run as usual.
+    *harnesses* (a stated --target outside the team) stay personal, every write refused."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
     from apm_cli.install.overlay_state_file import (
         name_unreadable,
@@ -343,7 +344,7 @@ def withhold_unreadable_state(ctx) -> bool:
     else:
         name_unreadable(error)
     ctx.personal_exclude_refused = unreadable_line(error)
-    protect_tracked_personal((), (), refused=ctx.personal_exclude_refused)
+    protect_tracked_personal((), harnesses, refused=ctx.personal_exclude_refused)
     ctx.personal_missing = frozenset()
     return True
 
