@@ -255,3 +255,17 @@ def test_a_cached_tag_copy_is_not_reused_once_resolution_moved_its_commit(tmp_pa
     )
     assert (skip_download, ref_changed) == (False, True)
     assert dep.get_unique_key() in ctx.expected_hash_change_deps
+
+
+def test_an_established_diamond_pick_is_fetched_by_its_commit_without_a_lock_row() -> None:
+    """#6797 (Copilot drift:926): on a first install there is no lock row; a diamond pick
+    is still fetched by its own commit, so a tag that moved after selection never
+    serves another tree."""
+    dep = DependencyReference.parse("org/shared#^1.2.0")
+    dep.reference = "v1.4.2"
+    dep.range_pick, dep.range_tag, dep.range_sha = "1.4.2", "v1.4.2", "c" * 40
+
+    download = build_download_ref(dep, None, update_refs=False, ref_changed=False)
+
+    assert download.reference == "c" * 40
+    assert download.repo_url == "org/shared"

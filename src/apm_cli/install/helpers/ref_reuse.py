@@ -177,7 +177,13 @@ def replay_locked_git_semver(dep_ref: DependencyReference, existing_lockfile: An
     if not (
         locked is not None
         and locked.matches_replacement(dep_ref)
-        and locked.constraint == dep_ref.reference
+        and (
+            locked.constraint == (_range_pin(dep_ref, "range_constraint") or dep_ref.reference)
+            # A diamond pick of the locked release replays it; only the pair is repaired.
+            or _range_pin(dep_ref, "range_pick") == locked.version
+        )
+        and (_range_pin(dep_ref, "range_pick") in (None, locked.version))
+        and (_range_pin(dep_ref, "range_sha") in (None, locked.resolved_commit))
         and locked.resolved_tag
         and locked.resolved_commit
         and locked.version
@@ -217,6 +223,9 @@ def maybe_resolve_git_semver(
         locked_resolution = replay_locked_git_semver(dep_ref, existing_lockfile)
         if locked_resolution is not None:
             return locked_resolution
+    picked = _picked_release(dep_ref, constraint)
+    if picked is not None:
+        return picked
 
     # Registry-only mode: an exact version needs no tag listing. Decline
     # the semver route so the pipeline keeps the version as a literal ref
@@ -362,12 +371,45 @@ def maybe_resolve_git_semver(
             else None
         )
     )
-    return GitSemverResolver(ref_resolver).resolve(
+    resolution = GitSemverResolver(ref_resolver).resolve(
         owner_repo=owner_repo,
         package_name=package_name,
-        constraint=constraint,
+        constraint=_range_pin(dep_ref, "range_pick") or constraint,
         remote_url=remote_url,
     )
+    if _range_pin(dep_ref, "range_pick") is None:
+        return resolution
+    from dataclasses import replace as _replace
+
+    # A diamond pick (#6797): fetch the release every range admits, record the
+    # forcing chain's range (constraint and resolved_by name the same chain).
+    return _replace(resolution, constraint=_range_pin(dep_ref, "range_constraint") or constraint)
+
+
+def _picked_release(dep_ref: DependencyReference, constraint: str):
+    """A diamond pick's own tag and commit (#6797): materialization fetches exactly the
+    release selection chose, never a second lookup by version (an equal-version tag at
+    another commit would pass every range check)."""
+    tag, sha = _range_pin(dep_ref, "range_tag"), _range_pin(dep_ref, "range_sha")
+    version = _range_pin(dep_ref, "range_pick")
+    if not (tag and sha and version):
+        return None
+    from apm_cli.deps.git_semver_resolver import GitSemverResolution, utc_now_iso
+
+    return GitSemverResolution(
+        constraint=_range_pin(dep_ref, "range_constraint") or constraint,
+        resolved_version=version,
+        resolved_tag=tag,
+        resolved_sha=sha,
+        matched_pattern="",
+        resolved_at=utc_now_iso(),
+    )
+
+
+def _range_pin(dep_ref: DependencyReference, name: str) -> str | None:
+    """A version-range diamond's pin on *dep_ref* (#6797), or ``None``."""
+    value = getattr(dep_ref, name, None)
+    return value if isinstance(value, str) else None
 
 
 def get_shared_ref_resolver(
@@ -519,3 +561,22 @@ def _locked_commit(existing_lockfile: Any, dep_ref: DependencyReference) -> str 
         existing_lockfile.get_dependency(dep_ref.get_unique_key()) if existing_lockfile else None
     )
     return getattr(locked, "resolved_commit", None) or None
+
+
+def reselected(ctx: Any, dep_ref: Any) -> bool:
+    """A re-selection pass moved this package off the release already fetched (#6797):
+    this run's resolution, else the lock's release (a replayed copy)."""
+    pick, sha = _range_pin(dep_ref, "range_pick"), _range_pin(dep_ref, "range_sha")
+    if pick is None:
+        return False
+    key = dep_ref.get_unique_key()
+    # The reuse key is (identity, version, commit): an equal version at another commit
+    # is a move, so its content is fetched afresh at exactly that commit (Copilot :578).
+    prior = ctx.git_semver_resolutions.get(key)
+    if prior is not None:
+        return prior.resolved_version != pick or (sha is not None and prior.resolved_sha != sha)
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    locked = lockfile.get_dependency(key) if lockfile is not None else None
+    if locked is None or not locked.version:
+        return False
+    return locked.version != pick or (sha is not None and locked.resolved_commit != sha)

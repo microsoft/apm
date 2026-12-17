@@ -77,7 +77,9 @@ def _has_marketplace_block(apm_yml_path: Path) -> bool:
     if not apm_yml_path.exists():
         return False
     try:
-        text = apm_yml_path.read_text(encoding="utf-8")
+        from apm_cli.utils.yaml_io import read_served_text
+
+        text = read_served_text(apm_yml_path)
     except OSError as exc:
         raise MarketplaceYmlError(f"Could not read {apm_yml_path.name}: {exc}") from exc
 
