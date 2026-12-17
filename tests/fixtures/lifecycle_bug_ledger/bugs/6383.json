@@ -1,16 +1,16 @@
 {
   "issue": 6383,
+  "pr": 6739,
   "summary": "A kill at the journal commit marks or before the rollback of a failed mark left deployed files with no lockfile, and a kill after apm.yml changed let audit read the half-applied project.",
-  "failure_modes": [
-    "transaction"
-  ],
-  "properties": [
-    "transaction.failed_command_preserves_state"
-  ],
+  "failure_modes": ["transaction"],
+  "properties": ["transaction.failed_command_preserves_state"],
+  "why_missed": "No oracle covered stat-token trust on a platform where ctime isn't change time: the replay racy cells faked POSIX stamps only, so on Windows a same-size in-place rewrite of the lockfile after the journal opened, with its mtime set back, kept the whole [dev, ino, size, mtime, ctime] signature and replay rolled back as if it were the opened lockfile.",
+  "negative_control": "mutation: settles() skips the opened-lockfile digest check where ctime is the creation time -> tests/unit/install/test_deploy_replay_racy.py::test_where_ctime_is_the_creation_time_an_in_place_lock_rewrite_never_rolls_back fails (DID NOT RAISE LockUnknown); its control keeps the untouched opened lockfile rolling back",
   "regression_tests": [
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_at_the_deploy_commit_mark_leaves_the_converged_install",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_the_rollback_of_a_failed_commit_leaves_the_converged_install",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_killed_bootstrap_add_stops_every_reader_until_one_rerun",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_audit_fails_when_an_unfinished_bootstrap_is_the_only_problem",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_an_add_commits_leaves_apm_yml_as_it_was",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_the_commit_intent_before_the_lockfile_write_rolls_back",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_the_mark_of_a_removal_only_install_settles",

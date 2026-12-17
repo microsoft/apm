@@ -116,16 +116,13 @@ class LockfileBuilder:
 
     def build_and_save(self) -> None:
         """Assemble lockfile from ctx state and write it (no-op when nothing was installed)."""
-        # Self-heal cache pin markers for remote deps recorded in the
-        # PRE-EXISTING on-disk lockfile whose cached payload survives on
-        # disk. This runs FIRST, before orphan-pruning (#1926) may rewrite
-        # the lockfile to drop deps no longer in the manifest: those deps'
-        # cached directories remain under apm_modules/, and the supply-chain
-        # contract (PR #1137) requires every cached remote dep to carry a
-        # ``.apm-pin`` marker so a later ``apm audit`` drift replay can
-        # fail-closed on a stale cache. Idempotent + best-effort; warnings
-        # for unpinned deps are surfaced by the primary post-build sync, so
-        # this secondary pass stays silent.
+        # Self-heal cache pin markers for remote deps recorded in the PRE-EXISTING on-disk lockfile
+        # whose cached payload survives on disk. This runs FIRST, before orphan-pruning (#1926) may
+        # rewrite the lockfile to drop deps no longer in the manifest: those deps' cached
+        # directories remain under apm_modules/, and the supply-chain contract (PR #1137) requires
+        # every cached remote dep to carry a ``.apm-pin`` marker so a later ``apm audit`` drift
+        # replay can fail-closed on a stale cache. Idempotent + best-effort; warnings for unpinned
+        # deps are surfaced by the primary post-build sync, so this secondary pass stays silent.
         sync_cache_pin_markers_from_existing(self.ctx)
         # Reconcile dropped-target merge-hook JSON/sidecar state (issue
         # #2253) unconditionally, before the early-return below. Whether
@@ -418,7 +415,7 @@ class LockfileBuilder:
                 active_targets=self.ctx.targets,
                 declared_targets=declared,
                 diagnostics=diagnostics,
-                evidence=deployment_evidence(self.ctx),
+                evidence=deployment_evidence(self.ctx).dropping_disproved_claims(self.ctx.targets),
                 on_ghost_drop=None if lockfile_only else _log_ghost_drop,
                 prior_ledger=prior_ledger,
                 cleanup_retained_hashes=retained_hashes,
@@ -920,16 +917,18 @@ class LockfileBuilder:
                 dep.resolved_tag = prev.resolved_tag
 
     def _write_if_changed(self, lockfile: LockFile, lockfile_path: Path, _LF: type) -> None:
-        # Re-read the on-disk lockfile for the semantic comparison.
-        # This is intentionally a FRESH read (not ctx.existing_lockfile)
-        # because the partial-install merge above may have modified the
-        # in-memory representation.
+        # A FRESH on-disk read (not ctx.existing_lockfile) for the semantic comparison:
+        # the partial-install merge above may have modified the in-memory one.
         existing_lockfile = _LF.read(lockfile_path) if lockfile_path.exists() else None
         if existing_lockfile and lockfile.is_semantically_equivalent(existing_lockfile):
             if self.ctx.logger:
                 self.ctx.logger.verbose_detail("apm.lock.yaml unchanged -- skipping write")
         else:
             persisted = lockfile.save(lockfile_path, existing_lockfile=existing_lockfile)
+            if persisted:
+                from apm_cli.install.skill_winners import announce_committed_winners
+
+                announce_committed_winners(self.ctx, lockfile)  # #6300: committed owners only
             if persisted and self.ctx.logger:
                 self.ctx.logger.record_lockfile_write()
                 self.ctx.logger.verbose_detail(

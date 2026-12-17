@@ -32,7 +32,7 @@ from __future__ import annotations
 import atexit
 import tempfile
 import tracemalloc
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from shutil import rmtree
 from typing import TYPE_CHECKING, Any
@@ -56,7 +56,7 @@ from apm_cli.install.audit_target_roots import (
     governed_root_dirs as _governed_root_dirs,
 )
 from apm_cli.install.deployment_plan import finish_replayed_package
-from apm_cli.install.drift_records import ReplayRecords, replay_all_live
+from apm_cli.install.drift_records import ReplayRecords
 from apm_cli.install.drift_render import (
     _INLINE_DIFF_BYTE_CAP as _INLINE_DIFF_BYTE_CAP,
 )
@@ -79,6 +79,7 @@ from apm_cli.install.drift_render import (
     render_drift_text as render_drift_text,
 )
 from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported for callers
+    _assert_scratch_bound,
     _clear_path,
     _copy_install_tree,
     _make_integrators,
@@ -88,6 +89,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     replay_skill_winners,
 )
 from apm_cli.install.errors import DirectDependencyError
+from apm_cli.install.skill_winners import ranked
 from apm_cli.install.source_helpers import locked_content_failure, locked_content_mismatch
 from apm_cli.utils.console import STATUS_SYMBOLS
 from apm_cli.utils.guards import _ReadOnlyProjectGuard
@@ -174,24 +176,6 @@ from apm_cli.utils.normalization import (  # noqa: E402, F401  -- re-exported; t
 # ---------------------------------------------------------------------------
 # Scratch directory lifecycle
 # ---------------------------------------------------------------------------
-
-
-def _assert_scratch_bound(project_root: Path, scratch_root: Path) -> None:
-    """Defense-in-depth: a scratch dir must NOT live inside the project tree.
-
-    Prevents the replay engine from accidentally writing into the live
-    project (which would defeat the read-only contract).
-    """
-    project_root = project_root.resolve()
-    scratch_root = scratch_root.resolve()
-    try:
-        scratch_root.relative_to(project_root)
-    except ValueError:
-        return
-    raise RuntimeError(
-        f"drift scratch dir {scratch_root!s} is inside project tree "
-        f"{project_root!s}; refusing to proceed"
-    )
 
 
 def _make_scratch_root(project_root: Path) -> Path:
@@ -527,8 +511,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     ``config.records`` lets packages proven by their render record be served
     (``install/drift_records.py``); ``False`` replays every package live.
 
-    The scratch directory is registered for atexit cleanup so callers do
-    not need to manage its lifetime.
+    The scratch directory is registered for atexit cleanup; callers never manage it.
 
     Raises
     ------
@@ -545,6 +528,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
         _root_holds_only_hook_primitives,
     )
     from apm_cli.install.project_package import build_project_local_package_info
+    from apm_cli.install.retired_renders import begin_capture
     from apm_cli.install.services import IntegratorBundle, integrate_package_primitives
     from apm_cli.integration.targets import resolve_audit_targets
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -578,6 +562,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     )
     _assert_scratch_bound(project_root, scratch_root)
     logger.scratch_root(scratch_root)
+    begin_capture(scratch_root)  # retired renderers' inputs, for stale files (#6382)
     apm_modules_dir = (
         config.modules_root.resolve()
         if config.modules_root is not None
@@ -711,9 +696,13 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     selection = effective_dependency_selection(package_info.dependency_ref)
                     prepared.append((lock_dep, install_path, package_info, selection))
                 integrators["skill"].skill_winners = replay_skill_winners(
-                    prepared, converged_targets, config.on_package is not None, integrators["skill"]
+                    prepared,
+                    converged_targets,
+                    skill_integrator=integrators["skill"],
+                    config=config,
                 )
-                for lock_dep, install_path, package_info, selection in prepared:
+                ordered = ranked(prepared, config, lock, scratch_root)
+                for lock_dep, install_path, package_info, selection in ordered:
                     dep_key = lock_dep.get_unique_key()
                     if served.serve(lock_dep, install_path, package_info, selection):
                         continue
@@ -800,9 +789,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
             except RuntimeError:
                 pass
 
-    if not served.finish(logger, replayed_count):
-        # A live package rendered onto a served destination: replay all live.
-        return replay_all_live(replace(config, records=False), logger, scratch_root, run_replay)
+    served.finish(logger, replayed_count)
     return scratch_root
 
 

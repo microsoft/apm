@@ -52,6 +52,11 @@ _HOME_REMEDIES = (
     "test_the_printed_remedies_each_work (#5448)"
 )
 
+_PROFILE_PROOF = (
+    "executed end to end by tests/lifecycle/scenarios/test_personal_profile.py::"
+    "test_apply_needs_a_current_team_install_and_pinned_sources (#5757)"
+)
+
 COMPONENT_ONLY: dict[str, str] = {
     "bundle-hooks-unchecked": (
         "needs target resolution to fail mid-prune; tests/unit/test_prune_command.py "
@@ -111,6 +116,16 @@ COMPONENT_ONLY: dict[str, str] = {
         "needs the native gate check to raise; tests/unit/test_prune_command.py drives that branch"
     ),
     "prune-partial": _FAULT,
+    "profile-apply-again": (
+        "executed end to end by tests/integration/test_profile_apply_data_safety.py::"
+        "test_apply_never_writes_through_a_link_swapped_in_after_the_check (#6358)"
+    ),
+    "profile-reset-first": _PROFILE_PROOF,
+    "profile-save-first": (
+        "executed end to end by tests/lifecycle/scenarios/test_personal_profile.py::"
+        "test_the_printed_remedy_for_an_unknown_profile_runs (#6666)"
+    ),
+    "profile-team-install": _PROFILE_PROOF,
     "prune-replaced-parent": (
         "executed outside the command families here: "
         "tests/integration/test_prune_replaced_parent_lifecycle.py follows it to a clean prune"

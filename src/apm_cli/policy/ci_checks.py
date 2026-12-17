@@ -894,14 +894,17 @@ def _native_mcp_plugin_roots(
     rebound to the live ``apm_modules/`` copy install rendered the entry at.
     """
     from ..constants import APM_MODULES_DIR
+    from ..utils.paths import resolved_or_none
 
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
     roots = dict(view.plugin_roots)
     if modules_root is None:
         return roots
-    scratch = modules_root.resolve()
-    live = (project_root / APM_MODULES_DIR).resolve()
+    scratch = resolved_or_none(modules_root)
+    live = resolved_or_none(project_root / APM_MODULES_DIR)
+    if scratch is None or live is None:
+        return roots
     for name, root in roots.items():
         bound = Path(root)
         if bound.is_relative_to(scratch):
@@ -1413,9 +1416,11 @@ def _check_drift(
         diff_scratch_against_project,
         run_replay,
     )
+    from ..install.drift_records import ServedDestinationChangedError as ServedChanged
     from ..install.errors import PolicyViolationError
     from ..install.phases.local_content import LocalPackageError
     from ..integration.targets import resolve_audit_targets
+    from ..utils.path_security import PathTraversalError
 
     logger = CheckLogger(verbose=verbose)
     deployment_root = get_workspace_deploy_root(project_root)
@@ -1443,8 +1448,8 @@ def _check_drift(
                 ),
                 [],
             )
-        except PolicyViolationError as exc:
-            # Org policy asked to block when it cannot be resolved.
+        except (PolicyViolationError, ServedChanged) as exc:
+            # Org policy asked to block, or a served destination changed (#6693).
             return (
                 CheckResult(
                     name="drift",
@@ -1467,9 +1472,10 @@ def _check_drift(
                 ),
                 [],
             )
-        except LocalPackageError as exc:
+        except (LocalPackageError, PathTraversalError) as exc:
             # A failed check, not an uncaught error: JSON and SARIF output
-            # still carry one document with the failure (#4287).
+            # still carry one document with the failure (#4287); a refused
+            # package path (a symlink loop, #6472) fails the same way.
             return (
                 CheckResult(
                     name="drift",
@@ -1550,27 +1556,34 @@ def _check_drift(
     from ..install.unlocked_hook_entries import audit_findings
 
     findings.extend(audit_findings(deployment_root, findings, user_scope))
-    findings = _group_vcs_findings(_without_pre037_renders(findings, lockfile, deployment_root))
-    if not findings:
+    from ..install.retired_renders import mark_stale, split_stale
+
+    findings = _group_vcs_findings(
+        mark_stale(
+            _without_pre037_renders(findings, lockfile, deployment_root),
+            scratch,
+            deployment_root,
+            lockfile,
+        )
+    )
+    # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
+    drift, _stale = split_stale(findings)
+    if not drift:
         logger.clean()
         return (
-            CheckResult(
-                name="drift",
-                passed=True,
-                message="no drift detected against lockfile",
-            ),
-            [],
+            CheckResult(name="drift", passed=True, message="no drift detected against lockfile"),
+            findings,
         )
 
-    logger.findings(len(findings))
-    preview = ", ".join(f.path for f in findings[:3])
-    suffix = "" if len(findings) <= 3 else f" (+{len(findings) - 3} more)"
+    logger.findings(len(drift))
+    preview = ", ".join(f.path for f in drift[:3])
+    suffix = "" if len(drift) <= 3 else f" (+{len(drift) - 3} more)"
     return (
         CheckResult(
             name="drift",
             passed=False,
-            message=f"drift detected: {len(findings)} file(s): {preview}{suffix}",
-            details=[f"{f.kind}: {f.path}" for f in findings],
+            message=f"drift detected: {len(drift)} file(s): {preview}{suffix}",
+            details=[f"{f.kind}: {f.path}" for f in drift],
         ),
         findings,
     )

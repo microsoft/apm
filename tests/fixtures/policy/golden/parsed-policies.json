@@ -41,6 +41,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -50,6 +51,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -118,6 +120,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -127,6 +130,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -197,6 +201,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -206,6 +211,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -274,6 +280,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -283,6 +290,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -351,6 +359,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -360,6 +369,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -430,6 +440,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -439,6 +450,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -509,6 +521,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -518,6 +531,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -586,6 +600,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -595,6 +610,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -663,6 +679,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -672,6 +689,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -740,6 +758,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -749,6 +768,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -817,6 +837,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -831,6 +852,7 @@
       "deny": [
         "io.github.untrusted/*"
       ],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": [
@@ -902,6 +924,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -911,6 +934,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -979,6 +1003,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -988,6 +1013,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -1056,6 +1082,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1065,6 +1092,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -1135,6 +1163,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1144,6 +1173,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -1214,6 +1244,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1223,6 +1254,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -1293,6 +1325,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1302,6 +1335,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -1370,6 +1404,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1379,6 +1414,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -1456,6 +1492,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1465,6 +1502,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -1533,6 +1571,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1542,6 +1581,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null
@@ -1625,6 +1665,7 @@
         ]
       },
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [
         "version",
         "description"
@@ -1640,6 +1681,7 @@
         "io.github.modelcontextprotocol/*"
       ],
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": [
@@ -1713,6 +1755,7 @@
     "manifest": {
       "content_types": null,
       "require_explicit_includes": false,
+      "require_explicit_targets": false,
       "required_fields": [],
       "scripts": "allow"
     },
@@ -1722,6 +1765,7 @@
     "mcp": {
       "allow": null,
       "deny": [],
+      "require_pinned_version": false,
       "self_defined": "warn",
       "transport": {
         "allow": null

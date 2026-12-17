@@ -37,7 +37,8 @@ import yaml
 
 from apm_cli.core import target_detection
 from apm_cli.deps.lockfile import LockFile
-from apm_cli.install.target_warnings import UNSUPPORTED_PRIMITIVES_WARNING
+from apm_cli.install.target_warnings import RETIRED_HOOKS_WARNING, UNSUPPORTED_PRIMITIVES_WARNING
+from apm_cli.integration.hook_native_formats import retired_hook_target
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver, harness_contract
 from tests.lifecycle.harness_contract import PROJECT, USER
@@ -443,7 +444,13 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
     argv = (*driver.driver_command(), "init")
     controller, worker = pty.openpty()
     proc = subprocess.Popen(
-        argv, cwd=project, env=world.env, stdin=worker, stdout=worker, stderr=worker, close_fds=True
+        argv,
+        cwd=project,
+        env=driver.driver_env(world.env),
+        stdin=worker,
+        stdout=worker,
+        stderr=worker,
+        close_fds=True,
     )
     os.close(worker)
     raw, answered, toggled = "", 0, False
@@ -487,7 +494,8 @@ def _init_with_picker(world: World, project: Path, target: str) -> CommandResult
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-INIT-01"))
 def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
-    """``apm init`` offers the target in its picker and records it; ``-y`` detects it."""
+    """``apm init`` names the found folder in its picker and records the choice;
+    ``-y`` records no targets and names the folder (T11: asks, never guesses)."""
     project = _fresh(lifecycle_world, target, "picker")
     scene = Scene(lifecycle_world, target, scope, project, {"fresh": project})
     before = scene.snapshot()
@@ -495,7 +503,8 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     result = _init_with_picker(lifecycle_world, project, target)
 
     # The picker row init renders (commands/init.py _render_choices), whole line.
-    row = rf"\s+\d+\. \[x\] {re.escape(target)}(?:  \(detected [^)]+\))?"
+    signal = re.escape(target_detection.CANONICAL_SIGNAL[target])
+    row = rf"\s+\d+\. \[x\] {re.escape(target)}  \(found {signal}\)"
     assert _has_line(result.stdout, row), (
         f"the init picker does not select {target}:\n{result.stdout[-1500:]}"
     )
@@ -517,8 +526,13 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
     detected = _fresh(lifecycle_world, target, "detected")
     quiet = driver.run(_At(lifecycle_world, detected), ("init", "-y"), scope="project")
     assert quiet.returncode == 0, _flat(quiet)
-    declared = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8")).get("targets")
-    assert target in (declared or []), f"init -y did not detect {target}: {declared}"
+    manifest = yaml.safe_load((detected / "apm.yml").read_text(encoding="utf-8"))
+    assert "targets" not in manifest, f"init -y guessed the team set: {manifest['targets']}"
+    found = (
+        rf"\[i\] Found harness folders: {signal}"
+        r"\. No team targets recorded; declare them under 'targets:' in apm.yml"
+    )
+    assert _has_line(quiet.stdout, found), f"init -y did not name the folder:\n{_flat(quiet)}"
 
 
 # -- HC-ALL-01 / HC-DEPLOY-01 --------------------------------------------------
@@ -557,6 +571,32 @@ def test_hc_deploy_01_commands(lifecycle_world: World, target, scope) -> None:
     removed = scene.apm("uninstall", scene.spec)
     scene.witness(
         "HC-DEPLOY-01.commands", mid, removed, Evidence(exit=0, absent={scene.root_id: [path]})
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-DEPLOY-01.agents"))
+def test_hc_deploy_01_agents(lifecycle_world: World, target, scope) -> None:
+    """Each agent deploys in the target's native agent format and path."""
+    scene = _scene(lifecycle_world, target, scope, extras=True)
+    path = scene.primitive_path("agents", "hc-agent")
+    before = scene.snapshot()
+
+    installed = scene.apm("install", scene.spec)
+
+    assert path in scene.deployed(), f"{path} not recorded: {scene.deployed()}"
+    _, frontmatter, body = (scene.deploy_root / path).read_text(encoding="utf-8").split("---\n", 2)
+    assert yaml.safe_load(frontmatter)["name"] == "hc-agent", frontmatter
+    assert body.strip() == AGENT_MARKER, body
+    scene.witness(
+        "HC-DEPLOY-01.agents",
+        before,
+        installed,
+        Evidence(exit=0, present={scene.root_id: [path]}),
+    )
+    mid = scene.snapshot()
+    removed = scene.apm("uninstall", scene.spec)
+    scene.witness(
+        "HC-DEPLOY-01.agents", mid, removed, Evidence(exit=0, absent={scene.root_id: [path]})
     )
 
 
@@ -841,26 +881,38 @@ _KIND_MARKERS = {
 }
 
 
-def _unsupported_warning(target: str, package: str, kinds: tuple[str, ...]) -> str:
-    """The exact install-summary line naming *kinds* (DiagnosticCollector._render_warning_group).
+def _unsupported_warnings(target: str, package: str, kinds: tuple[str, ...]) -> list[str]:
+    """The exact install-summary lines naming *kinds* (DiagnosticCollector._render_warning_group).
 
-    Built from the owner's template; *package* is the dependency as installed.
+    Built from the owner's templates; *package* is the dependency as installed. A
+    target APM no longer writes hooks for names them in its one grouped line (#6694).
     """
-    text = UNSUPPORTED_PRIMITIVES_WARNING.format(
-        target=target, package=package, types=", ".join(kinds)
-    )
-    return f"  [!] {text}"
+    lines = []
+    if "hooks" in kinds and retired_hook_target(target):
+        kinds = tuple(kind for kind in kinds if kind != "hooks")
+        lines.append(RETIRED_HOOKS_WARNING.format(target=target, packages=package))
+    if kinds:
+        lines.insert(
+            0,
+            UNSUPPORTED_PRIMITIVES_WARNING.format(
+                target=target, package=package, types=", ".join(kinds)
+            ),
+        )
+    return [f"  [!] {text}" for text in lines]
 
 
-def _assert_reported_once(scene: Scene, result: CommandResult, kinds: tuple[str, ...]) -> str:
-    """The owner's line is printed, and its message appears on exactly one line (I9)."""
-    warning = _unsupported_warning(scene.target, scene.spec, kinds)
+def _assert_reported_once(scene: Scene, result: CommandResult, kinds: tuple[str, ...]) -> list[str]:
+    """The owner's lines are printed, each message on exactly one line (I9)."""
+    warnings = _unsupported_warnings(scene.target, scene.spec, kinds)
     lines = result.stdout.replace("\r\n", "\n").splitlines()
-    context = f"[{scene.target}/{scene.scope}] {warning!r}:\n{result.stdout}{result.stderr}"
-    assert warning in lines, f"no unsupported-primitive line {context}"
     stripped = [line.strip() for line in lines]
-    assert stripped.count(warning.strip()) == 1, f"repeated unsupported-primitive line {context}"
-    return warning
+    for warning in warnings:
+        context = f"[{scene.target}/{scene.scope}] {warning!r}:\n{result.stdout}{result.stderr}"
+        assert warning in lines, f"no unsupported-primitive line {context}"
+        assert stripped.count(warning.strip()) == 1, (
+            f"repeated unsupported-primitive line {context}"
+        )
+    return warnings
 
 
 def _uncarried_written(scene: Scene, kinds: tuple[str, ...]) -> list[str]:
@@ -884,14 +936,14 @@ def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
 
     result = scene.apm("install", scene.spec)
 
-    warning = _assert_reported_once(scene, result, kinds)
+    warnings = _assert_reported_once(scene, result, kinds)
     written = _uncarried_written(scene, kinds)
     assert not written, f"[{target}/{scope}] uncarried primitives were written: {written}"
     scene.witness(
         "HC-UNSUP-01",
         before,
         result,
-        Evidence(exit=0, output_matches=[_line(re.escape(warning))]),
+        Evidence(exit=0, output_matches=[_line(re.escape(warning)) for warning in warnings]),
     )
 
 

@@ -244,7 +244,7 @@ requirements:
     keyword: MUST
     section: "5.2"
     conformance_class: consumer
-    notes: "target and identity reconciliation preserves legitimate, indeterminate, and freshly redeployed paths while dropping inactive-target ghosts. Proposed amendment 0.1.86 (issue #5865): a preserved prior path the install neither deploys nor keeps MAY leave the entry, with its hash, only when the local deployment records were read cleanly and hold nothing for it, the produced locked render of every owner, for the current install target the path is attributable to, lacks it (a path of another declared or implementation-recognized target is not disproved), and the file still matches any recorded hash; inconclusive evidence or an edited file keeps it; the file is never touched and each removed path is named once"
+    notes: "target and identity reconciliation preserves legitimate, indeterminate, and freshly redeployed paths while dropping inactive-target ghosts. Amendment 0.1.86, adopted by the editor 2026-12-15, before 1.0 (#5865): a preserved prior path the install neither deploys nor keeps MAY leave the entry, with its hash, only when the local deployment records were read cleanly and hold nothing for it, the produced locked render of every owner, for the current install target the path is attributable to, lacks it (a path of another declared or implementation-recognized target is not disproved), and the file still matches any recorded hash; inconclusive evidence or an edited file keeps it; the file is never touched and each removed path is named once"
   - id: req-lk-021
     keyword: MUST
     section: "5.2"

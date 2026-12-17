@@ -234,7 +234,7 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             display_signal=".cursor/",
         ),
         "gemini": TargetDetection(
-            outputs_summary="GEMINI.md + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
+            outputs_summary="GEMINI.md + .gemini/agents/ + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
             detect_root=("dir", ".gemini"),
             detection_signals=(
                 ("dir", ".gemini"),
@@ -276,7 +276,7 @@ _TARGET_DETECTION: Mapping[str, TargetDetection] = MappingProxyType(
             display_signal=".pi/",
         ),
         "windsurf": TargetDetection(
-            outputs_summary="AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + .windsurf/hooks.json",
+            outputs_summary="AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/",
             detect_root=("dir", ".windsurf"),
             detection_signals=(("dir", ".windsurf"),),
             display_signal=".windsurf/",

@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -365,18 +367,49 @@ def test_readers_stay_quiet_after_a_successful_install(
         assert _INTERRUPTED not in result.stdout + result.stderr, evidence(result)
 
 
-def test_a_journal_whose_lockfile_reached_disk_is_not_an_unfinished_install(
+def test_a_journal_whose_lockfile_reached_disk_is_reported_until_install_settles_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Negative control: killed after the lockfile write, before its mark: readers go on."""
+    """#6649 G2, rule (e) named by QL; it was ``..._is_not_an_unfinished_install`` (readers
+    went on). Killed after the lockfile write, before its mark: a dead owner's journal stops
+    or is reported by every reader whatever its marks. Audit reports it and fails, as a dead
+    record does (#6398), changing nothing; one ``apm install`` settles it with no file
+    change, and readers go on."""
     world = _world(tmp_path / "w", apm_binary_path)
     _install_killed(world, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before")
-    assert list((world.isolated.config_root / "install-snapshots").glob("deploy-*"))
+    assert _stores(world)
+    half = _state(world)
     audit = world.apm("audit", "--ci", "--no-policy")
-    assert audit.returncode == 0, evidence(audit)
-    assert _INTERRUPTED not in audit.stdout + audit.stderr, evidence(audit)
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode == 1, evidence(audit)
+    assert _INTERRUPTED in reported and "nothing was lost" in reported, evidence(audit)
+    assert "'apm install'" in reported, evidence(audit)
+    assert _state(world) == half, "audit changed the project"
 
+    settled = world.install()
+    assert settled.returncode == 0, evidence(settled)
+    assert _state(world) == half, "the one install changed bytes"
+    assert _stores(world) == []
+    again = world.apm("audit", "--ci", "--no-policy")
+    assert again.returncode == 0, evidence(again)
+    assert _INTERRUPTED not in again.stdout + again.stderr, evidence(again)
     world.assert_converges()
+
+
+def test_a_successful_install_leaves_no_journal_so_readers_go_on(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649 G2 (QL red-team): readers stop on any journal left, so a clean exit must
+    leave none: no deploy store, no install record, no marker."""
+    world = _world(tmp_path / "w", apm_binary_path)
+    installed = world.install()
+    assert installed.returncode == 0, evidence(installed)
+    assert _stores(world) == []
+    assert _records(world) == {}
+    assert not (world.project / "apm_modules" / ".apm-install-unfinished").exists()
+    listed = world.apm("list")
+    assert listed.returncode == 0, evidence(listed)
+    assert _INTERRUPTED not in listed.stdout + listed.stderr, evidence(listed)
 
 
 def test_a_journal_whose_header_cannot_be_read_stops_readers_as_replay_would(
@@ -399,14 +432,14 @@ def test_a_journal_whose_header_cannot_be_read_stops_readers_as_replay_would(
     assert journal.is_file(), "a reader touched the journal"
 
 
-def test_audit_ci_passes_after_an_add_killed_before_its_commit(
+def test_audit_ci_reports_an_add_killed_before_its_commit_until_install_replays_it(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """The overlay keeps apm.yml off disk until the lockfile commits: an add killed at
-    ``publish:after`` leaves the project as it was, so audit passes with no advice.
-
-    The killed add's install record stays in APM home (it is opened before apm.yml is
-    staged); audit reads past it and leaves it byte for byte for the next install.
+    ``publish:after`` leaves apm.yml as it was. Rule (e), #6649 G2 (QL): its install
+    record is a dead owner's journal, so audit reports it and fails, as a dead record does
+    (#6398), leaving it byte for byte; one ``apm install`` then replays it with no file
+    change.
     """
     world = build_world(tmp_path / "killed", apm_binary_path)
     delta = world.write_package("delta")
@@ -416,10 +449,19 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
     journal = _records(world)
     assert journal, "the killed add left no install record"
     audit = world.apm("audit", "--ci", "--no-policy")
-    assert audit.returncode == 0, evidence(audit)
-    assert _INTERRUPTED not in audit.stdout + audit.stderr, evidence(audit)
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode == 1, evidence(audit)
+    assert _INTERRUPTED in reported and "nothing was lost" in reported, evidence(audit)
     assert _state(world) == before, "audit changed the project"
     assert _records(world) == journal, "audit wrote to the install record"
+
+    settled = world.install()
+    assert settled.returncode == 0, evidence(settled)
+    assert _state(world) == before, "the one install changed bytes"
+    assert _records(world) == {}
+    again = world.apm("audit", "--ci", "--no-policy")
+    assert again.returncode == 0, evidence(again)
+    assert _INTERRUPTED not in again.stdout + again.stderr, evidence(again)
 
 
 @pytest.mark.parametrize(
@@ -428,15 +470,33 @@ def test_audit_ci_passes_after_an_add_killed_before_its_commit(
         (("deps", "list", "-g"), True),
         (("deps", "list", "--all"), True),
         (("deps", "list"), False),
-        (("list",), False),
+        (("list",), True),
+        (("update", "-gy", "--dry-run"), True),
+        (("deps", "list", "-gf", "json"), True),
+        (("approve", "-g", "delta"), True),
+        (("deny", "-g", "delta"), True),
+        (("lock", "-g"), True),
+        (("lifecycle", "validate"), True),
     ],
-    ids=["user-scope", "deps-list-all", "project-only", "other-verb"],
+    ids=[
+        "user-scope",
+        "deps-list-all",
+        "project-only",
+        "other-verb",
+        "clustered",
+        "clustered-f",
+        "approve-g",
+        "deny-g",
+        "lock-g",
+        "lifecycle-validate",
+    ],
 )
 def test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace(
     tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...], stops: bool
 ) -> None:
     """QL C: a ``-g`` bootstrap killed after it wrote ~/.apm/apm.yml stops ``-g`` readers
-    and ``deps list --all``; a project reader of a clean project reads as always."""
+    (clustered short flags too), ``deps list --all`` and bare ``list``, which reads both
+    scopes outside CI; a project reader of a clean project reads as always."""
     world = build_world(tmp_path / "w", apm_binary_path)
     package = str(world.project / world.write_package("delta"))
     _install_killed(
@@ -449,12 +509,38 @@ def test_a_killed_user_scope_add_stops_only_readers_of_the_user_workspace(
     )
     assert _records(world), "the user-scope kill left no install record"
     half = _state(world)
-    result = world.apm(*reader)
+    result = world.runner.run(reader, cwd=world.project, env=_outside_ci(world.env))
     output = " ".join(f"{result.stdout} {result.stderr}".split())
     assert ("An interrupted" in output) is stops, evidence(result)
     if stops:
         assert result.returncode == 1, evidence(result)
     assert _state(world) == half, f"{reader} changed the project"
+
+
+def _outside_ci(env: dict[str, str]) -> dict[str, str]:
+    """*env* without the CI flag and provider markers: readers read as on a workstation."""
+    from apm_cli.lens.ci_scope import _CI_PROVIDER_MARKERS
+
+    return {k: v for k, v in env.items() if k != "CI" and k not in _CI_PROVIDER_MARKERS}
+
+
+def test_bare_list_in_ci_reads_only_the_project_past_an_unfinished_user_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """In CI ``list`` reads the project only (``list_cmd._scopes``), so a killed ``-g``
+    add does not stop it there; outside CI it does (the user-scope cell)."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    package = str(world.project / world.write_package("delta"))
+    _install_killed(
+        world, "-g", "--target", "claude", package, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after"
+    )
+    assert _records(world), "the user-scope kill left no install record"
+    half = _state(world)
+
+    result = world.runner.run(("list",), cwd=world.project, env={**world.env, "CI": "true"})
+
+    assert "An interrupted" not in result.stdout + result.stderr, evidence(result)
+    assert _state(world) == half, "list changed the project"
 
 
 def _killed_bootstrap(root: Path, apm_binary_path: Path) -> tuple[FaultWorld, str]:
@@ -524,7 +610,7 @@ def test_another_operation_holding_the_shared_locks_never_makes_a_dead_record_li
     half = _state(world)
     holder = subprocess.Popen(
         (
-            driver.driver_command("engine")[0],
+            sys.executable,  # holds a lock; runs no apm command
             "-c",
             "import sys\n"
             "from apm_cli.install.locking import acquire_lifecycle_lock\n"
@@ -856,7 +942,7 @@ def _hold_owner(world: FaultWorld, owner: Path, cwd: Path) -> subprocess.Popen:
     """Another live process holding *owner*'s lock, as a running install would."""
     holder = subprocess.Popen(
         (
-            driver.driver_command("engine")[0],
+            sys.executable,  # holds a lock; runs no apm command
             "-c",
             "import fcntl, os, sys\n"
             f"fd = os.open({str(owner)!r}, os.O_RDWR)\n"
@@ -1008,3 +1094,557 @@ def test_a_rollback_keeps_a_created_directory_the_user_filled_during_the_kill_wi
     _failed_lock_write(world)  # replays the killed journal, then rolls its own attempt back
     assert note.read_text(encoding="utf-8") == "mine\n"
     assert _state(world) == {**before, f"{filled}/user-notes.md": b"mine\n"}
+
+
+# -- QL rulings on the #6467 review: the gate reads where the command reads apm.yml --
+
+
+def test_compile_with_root_stops_on_the_unfinished_install_of_the_apm_yml_it_reads(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``--root`` moves where compile deploys, not where it reads apm.yml: an unfinished
+    install in the current directory stops it, however clean the root is."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    clean = tmp_path / "elsewhere"
+    clean.mkdir()
+    half = _state(world)
+
+    result = world.apm("compile", "--root", str(clean))
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "compile changed the half-applied project"
+    assert not any(clean.iterdir()), "compile wrote into the root"
+
+
+@pytest.mark.parametrize("reader", [("lock",), ("update", "--dry-run")], ids=["lock", "update"])
+def test_a_reader_that_finds_the_project_above_stops_on_its_unfinished_install(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
+) -> None:
+    """``lock`` and ``update`` find the project in the closest ancestor holding apm.yml:
+    from a subdirectory, that project's unfinished install stops them. The printed step
+    names the folder the interrupted install ran in (#6649 review, unfinished_install.py
+    :167; red at 77a4d239: run from the subdirectory it read another apm.yml), and doing
+    exactly what it says settles the record, so the reader then reads."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    nested = world.project / "docs"
+    nested.mkdir()
+    half = _state(world)
+
+    result = world.runner.run(reader, cwd=nested, env=world.env)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    step = re.search(r"Change to (\S+?), then run '(apm [^']*)'", output)
+    assert step is not None, evidence(result)
+    assert Path(step[1]) == world.project.resolve(), evidence(result)
+    assert retry.removeprefix("Run '") in step[2] + "'", evidence(result)
+    assert _state(world) == half, f"{reader} changed the half-applied project"
+
+    remedied = world.runner.run(tuple(shlex.split(step[2])[1:]), cwd=Path(step[1]), env=world.env)
+
+    assert remedied.returncode == 0, evidence(remedied)
+    assert _records(world) == {}, evidence(remedied)
+    again = world.runner.run(reader, cwd=nested, env=world.env)
+    assert "An interrupted" not in again.stdout + again.stderr, evidence(again)
+
+
+def test_deps_list_all_with_g_stops_on_an_unfinished_project_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``deps list --all`` reads both scopes even with ``-g``: an unfinished project
+    install stops it."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm("deps", "list", "--all", "-g")
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "deps list changed the half-applied project"
+
+
+@pytest.mark.parametrize("verb", ["approve", "deny"])
+def test_a_user_trust_decision_outside_a_project_stops_on_an_unfinished_user_install(
+    tmp_path: Path, apm_binary_path: Path, verb: str
+) -> None:
+    """Outside a project, ``approve --user`` and ``deny --user`` read the user workspace:
+    a killed ``-g`` add there stops them before any trust decision is written."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    package = str(world.project / world.write_package("delta"))
+    _install_killed(
+        world, "-g", "--target", "claude", package, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after"
+    )
+    journal = _records(world)
+    assert journal, "the user-scope kill left no install record"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    result = world.runner.run((verb, "--user", "delta"), cwd=outside, env=world.env)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert "An interrupted" in output, evidence(result)
+    assert _records(world) == journal, f"{verb} wrote to the install record"
+    assert not any(outside.iterdir()), f"{verb} wrote outside the project"
+
+
+def test_deps_why_naming_a_package_update_is_still_gated(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Only the ``deps update`` subcommand replays; ``deps why update`` asks about a
+    package named ``update`` and reads the project, so an unfinished install stops it."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm("deps", "why", "update")
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "deps why changed the half-applied project"
+
+
+@pytest.mark.parametrize(
+    "reader", [("deps", "why", "update"), ("deps", "info", "update")], ids=["why", "info"]
+)
+def test_a_reader_asking_about_a_package_named_update_is_still_gated(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
+) -> None:
+    """Only the ``deps update`` subcommand replays the record; a reader whose package
+    argument is ``update`` reads the project, so an unfinished install stops it.
+
+    With apm.yml staged until the commit (#6467), only a bootstrap still leaves the
+    project half-applied at this kill, so the world is the killed bootstrap.
+    """
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm(*reader)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, f"{reader} changed the half-applied project"
+
+
+def test_a_full_journal_filesystem_at_the_commit_mark_still_rolls_the_whole_add_back(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6398 review (ENOSPC): the commit mark fails, then the abort record fails too (the
+    journal filesystem is full). The rollback still runs from the in-memory record, so
+    apm.yml, the lockfile and the deployed files go back together; one rerun converges."""
+    control = build_world(tmp_path / "control", apm_binary_path)
+    delta = control.write_package("delta")
+    added = control.install(delta)
+    assert added.returncode == 0, evidence(added)
+    converged = _state(control)
+
+    world = build_world(tmp_path / "full", apm_binary_path)
+    world.write_package("delta")
+    before = _state(world)
+    failed = _install_faulted(
+        world,
+        delta,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_FAIL_PHASE=f"{_DEPLOY}._note_abort",
+    )
+    assert failed.returncode not in (0, _KILLED_EXIT), (failed.args, failed.stdout, failed.stderr)
+    assert _state(world) == before
+
+    rerun = world.install(delta)
+    assert rerun.returncode == 0, evidence(rerun)
+    assert _state(world) == converged
+
+
+@pytest.mark.parametrize("clean_root", [False, True], ids=["compile", "compile-root-clean"])
+def test_a_killed_root_bootstrap_stops_readers_of_the_apm_yml_it_wrote(
+    tmp_path: Path, apm_binary_path: Path, clean_root: bool
+) -> None:
+    """``apm install --root D <package>`` from S keys its record by D but writes S/apm.yml:
+    a reader of S finds that record by the manifest it names and stops, also when it
+    deploys into another, clean root (``compile --root CLEAN`` still reads S/apm.yml)."""
+    world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    delta = world.write_package("delta")
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    _install_killed(
+        world,
+        "--root",
+        str(deploy),
+        "--target",
+        "claude",
+        delta,
+        APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after",
+    )
+    assert (world.project / "apm.yml").is_file() and _records(world), "no half-applied bootstrap"
+    half = _state(world)
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    reader = ("compile", "--root", str(clean)) if clean_root else ("compile",)
+
+    result = world.apm(*reader)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert "An interrupted" in output and f"--root {deploy}" in output, evidence(result)
+    assert _state(world) == half, "compile changed the half-applied project"
+    assert not any(clean.iterdir()), "compile wrote into the clean root"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the owner holder uses fcntl")
+def test_a_reader_waiting_for_the_lock_while_the_install_dies_is_still_gated(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6467 review: the gate passes while the install that owns the record runs; the
+    reader then waits for the lifecycle lock, and the install dies meanwhile. Once the
+    reader holds the lock it checks again and stops on what the install left."""
+    import time
+
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    [record] = [path for path in _stores(world, "manifest-") if path.suffix == ".json"]
+    owner = _hold_owner(world, record.with_name(record.name + ".owner"), tmp_path)
+    lock = subprocess.Popen(
+        (
+            sys.executable,  # holds a lock; runs no apm command
+            "-c",
+            "import sys\n"
+            "from apm_cli.install.locking import acquire_lifecycle_lock\n"
+            "held = acquire_lifecycle_lock()\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n"
+            "held.release()\n",
+        ),
+        cwd=tmp_path,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert lock.stdout is not None and lock.stdout.readline().strip() == "held"
+    half = _state(world)
+    reader = subprocess.Popen(
+        (str(apm_binary_path), "prune"),
+        cwd=world.project,
+        env=world.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    time.sleep(3)  # the gate passed (its owner is alive); prune now waits for the lock
+    owner.communicate("", timeout=30)  # the install dies
+    lock.communicate("", timeout=30)  # the lock is free
+
+    output, _ = reader.communicate(timeout=120)
+
+    assert reader.returncode == 1, output
+    assert retry in " ".join(output.split()), output
+    assert _state(world) == half, "prune changed the half-applied project"
+
+
+def test_an_option_value_with_a_g_never_selects_the_user_scope(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``-ostaging`` is ``-o staging`` for Click, not ``-g``: ``pack`` reads the project,
+    so an unfinished install there stops it."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half = _state(world)
+
+    result = world.apm("pack", "-ostaging")
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "pack changed the half-applied project"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="renames a held journal directory")
+def test_a_reader_that_found_no_journal_checks_again_once_it_holds_the_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6467 review: an install holding the lifecycle lock has written no journal yet,
+    so the gate finds nothing; the reader waits for the lock, and the install leaves
+    an unfinished record as it dies. Once the reader holds the lock it stops."""
+    import time
+
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    snapshots = world.isolated.config_root / "install-snapshots"
+    aside = tmp_path / "snapshots-aside"
+    snapshots.rename(aside)  # no journal anywhere when the reader starts
+    lock = subprocess.Popen(
+        (
+            sys.executable,  # holds a lock; runs no apm command
+            "-c",
+            "import sys\n"
+            "from apm_cli.install.locking import acquire_lifecycle_lock\n"
+            "held = acquire_lifecycle_lock()\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n"
+            "held.release()\n",
+        ),
+        cwd=tmp_path,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert lock.stdout is not None and lock.stdout.readline().strip() == "held"
+    reader = subprocess.Popen(
+        (str(apm_binary_path), "prune"),
+        cwd=world.project,
+        env=world.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    time.sleep(3)  # the gate found no journal; prune now waits for the lock
+    aside.rename(snapshots)  # the install died, leaving its record
+    half = _state(world)
+    lock.communicate("", timeout=30)
+
+    output, _ = reader.communicate(timeout=120)
+
+    assert reader.returncode == 1, output
+    assert retry in " ".join(output.split()), output
+    assert _state(world) == half, "prune changed the half-applied project"
+
+
+def _killed_root_bootstrap(tmp_path: Path, apm_binary_path: Path) -> tuple[FaultWorld, Path]:
+    """A bootstrap ``apm install --root D <pkg>`` from S, killed after it wrote S/apm.yml."""
+    world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    delta = world.write_package("delta")
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    _install_killed(
+        world,
+        "--root",
+        str(deploy),
+        "--target",
+        "claude",
+        delta,
+        APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after",
+    )
+    assert (world.project / "apm.yml").is_file() and _records(world), "no half-applied bootstrap"
+    return world, deploy
+
+
+def test_the_last_root_given_is_the_one_the_gate_checks(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Click keeps the last ``--root``: ``compile --root CLEAN --root D`` deploys into D,
+    so the unfinished install keyed by D stops it (here run outside any project)."""
+    world, deploy = _killed_root_bootstrap(tmp_path, apm_binary_path)
+    clean, elsewhere = tmp_path / "clean", tmp_path / "elsewhere"
+    clean.mkdir()
+    elsewhere.mkdir()
+    half = _state(world)
+
+    result = world.runner.run(
+        ("compile", "--root", str(clean), "--root", str(deploy)), cwd=elsewhere, env=world.env
+    )
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert "An interrupted" in output, evidence(result)
+    assert _state(world) == half, "compile changed the half-applied project"
+    assert not any(clean.iterdir()), "compile wrote into the first root"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="renames a held journal directory")
+def test_a_compile_waiting_for_the_lock_checks_again_from_where_it_started(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``compile --root`` moves into its root before it waits for the lifecycle lock: the
+    check it runs once it holds the lock still reads the workspaces as seen from where it
+    started (the source project S), a relative root included."""
+    import time
+
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    # Local content, so compile passes validation and reaches its lifecycle lock.
+    rules = world.project / ".apm" / "instructions" / "style.instructions.md"
+    rules.parent.mkdir(parents=True)
+    rules.write_text('---\napplyTo: "**"\n---\nKeep answers short.\n', encoding="utf-8")
+    snapshots = world.isolated.config_root / "install-snapshots"
+    aside = tmp_path / "snapshots-aside"
+    snapshots.rename(aside)  # no journal anywhere when compile starts
+    lock = subprocess.Popen(
+        (
+            sys.executable,  # holds a lock; runs no apm command
+            "-c",
+            "import sys\n"
+            "from apm_cli.install.locking import acquire_lifecycle_lock\n"
+            "held = acquire_lifecycle_lock()\n"
+            "print('held', flush=True)\n"
+            "sys.stdin.read()\n"
+            "held.release()\n",
+        ),
+        cwd=tmp_path,
+        env=world.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert lock.stdout is not None and lock.stdout.readline().strip() == "held"
+    reader = subprocess.Popen(
+        (str(apm_binary_path), "compile", "--root", os.path.relpath(clean, world.project)),
+        cwd=world.project,
+        env=world.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    time.sleep(3)  # the gate found no journal; compile now waits for the lock in its root
+    aside.rename(snapshots)  # the install died, leaving its record
+    half = _state(world)
+    lock.communicate("", timeout=30)
+
+    output, _ = reader.communicate(timeout=120)
+
+    assert reader.returncode == 1, output
+    assert retry in " ".join(output.split()), output
+    assert _state(world) == half, "compile changed the half-applied project"
+    assert not any(clean.iterdir()), "compile wrote into its root"
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        ("export-patch",),
+        ("targets",),
+        ("publish",),
+        ("lifecycle", "init"),
+        ("policy", "explain", "delta"),
+        ("compile", "--single-agents", "--output", "-g"),
+        ("run", "start", "--param", "--root=/clean"),
+        ("run", "start", "--param", "--help"),
+        ("marketplace", "init", "--no-gitignore-check"),
+    ],
+    ids=[
+        "export-patch",
+        "targets",
+        "publish",
+        "lifecycle-init",
+        "policy-explain",
+        "output-value",
+        "param-value",
+        "param-help",
+        "marketplace-init",
+    ],
+)
+def test_every_project_reader_is_gated(
+    tmp_path: Path, apm_binary_path: Path, reader: tuple[str, ...]
+) -> None:
+    """Every command that reads project state without replaying stops on an unfinished
+    install before it reads or writes it, and leaves the install record as it was. A value
+    an option consumes is not a scope option or a help request: ``--output -g`` is a path
+    and ``--param --root=X`` or ``--param --help`` a parameter, so these read the project."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    half, journal = _state(world), _records(world)
+
+    result = world.apm(*reader)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, f"{reader} changed the half-applied project"
+    assert _records(world) == journal, f"{reader} changed the install record"
+
+
+@pytest.mark.parametrize(
+    ("audit", "stops"),
+    [
+        (("audit", "--strip", "--file", "--dry-run"), True),
+        (("audit", "--strip", "--file", "--dry-run", "--dry-run"), False),
+    ],
+    ids=["file-named-dry-run", "dry-run"],
+)
+def test_audit_strip_writes_nothing_over_an_unfinished_install(
+    tmp_path: Path, apm_binary_path: Path, audit: tuple[str, ...], stops: bool
+) -> None:
+    """#6467 review: ``--file --dry-run`` names a file, so ``audit --strip`` would rewrite
+    it: the gate stops it. A real ``--dry-run`` only reports, with the advice."""
+    world, retry = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    hidden = world.project / "--dry-run"
+    hidden.write_bytes("hello\u200bworld\n".encode())
+    half = _state(world)
+
+    result = world.apm(*audit)
+
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    assert result.returncode == 1, evidence(result)
+    assert retry in output, evidence(result)
+    assert _state(world) == half, "audit --strip rewrote a file of the half-applied project"
+    assert ("would be modified" in output) is not stops, evidence(result)
+
+
+def _marker(workspace: Path) -> Path:
+    from apm_cli.install.unfinished_marker import MARKER
+
+    return workspace / "apm_modules" / MARKER
+
+
+def test_a_killed_root_bootstrap_marks_only_its_root_and_the_folder_of_its_apm_yml(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649: ``apm install --root D <package>`` from S marks D and S (the folder of the
+    apm.yml it named), never a parent of S; its rerun replays the record and leaves no
+    marker behind."""
+    world = build_world(tmp_path / "killed", apm_binary_path, installed=False)
+    (world.project / "apm.yml").unlink()
+    delta = str(world.project / world.write_package("delta"))  # not relative to --root
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    args = ("--root", str(deploy), "--target", "claude", delta)
+    _install_killed(world, *args, APM_TEST_KILL_PHASE=f"{_MANIFEST}.publish:after")
+    marked = [_marker(deploy).is_file(), _marker(world.project).is_file()]
+    parent = _marker(world.project.parent).exists()
+
+    rerun = world.apm("install", *args)
+
+    assert marked == [True, True]
+    assert not parent, "the marker went to a parent of the apm.yml's folder"
+    assert rerun.returncode == 0, evidence(rerun)
+    assert not _marker(deploy).exists() and not _marker(world.project).exists()
+
+
+def test_the_next_install_clears_a_marker_a_crash_left_and_readers_ignore_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649: a kill after the journals settled leaves the marker with nothing behind it.
+    A reader reads as clean, and the next install entry clears it."""
+    world = build_world(tmp_path / "w", apm_binary_path)
+    before = _state(world)
+    _marker(world.project).write_bytes(b"")
+
+    reader = world.apm("deps", "list")
+    rerun = world.install()
+
+    assert reader.returncode == 0, evidence(reader)
+    assert "An interrupted" not in f"{reader.stdout} {reader.stderr}", evidence(reader)
+    assert rerun.returncode == 0, evidence(rerun)
+    assert not _marker(world.project).exists()
+    assert _state(world) == before
+
+
+def test_a_recovered_bootstrap_ending_without_an_apm_yml_leaves_no_marker(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649 review: the bare ``apm install`` that replays a killed bootstrap ends with
+    "No apm.yml found" before any transaction; its replay still unmarks the project, so
+    readers go back to reading the project only."""
+    world, _ = _killed_bootstrap(tmp_path / "killed", apm_binary_path)
+    marked = _marker(world.project).is_file()
+
+    recovered = world.apm("install")
+
+    output = " ".join(f"{recovered.stdout} {recovered.stderr}".split())
+    assert marked
+    assert recovered.returncode == 1 and "No apm.yml found" in output, evidence(recovered)
+    assert not _records(world)
+    assert not _marker(world.project).exists()

@@ -40,6 +40,7 @@ from apm_cli.core.deployment_state import (
 from apm_cli.deps.lockfile import LOCKFILE_NAME, LockedDependency, LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from tests.integration._target_compile_kit import write_package, write_project
+from tests.utils.audit_ci_schema import audit_ci_schema_errors
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_gitlab_policy_https_fixture import local_gitlab_policy_fixture
@@ -435,6 +436,29 @@ OUTDATED = {
     "errors?": _ERRORS,
 }
 JSON_ERROR = {**_LIST_HEADER, "errors": _ERRORS}
+_UPDATE_PIN = {"ref": _STR_OR_NULL, "commit": _STR_OR_NULL}
+UPDATE_CHANGE = {
+    "package": str,
+    "lock_key": str,
+    "action": str,
+    "from": _UPDATE_PIN,
+    "to": _UPDATE_PIN,
+    "observed": _STR_OR_NULL,
+}
+UPDATE = {
+    **_LIST_HEADER,
+    "data": {
+        "scope": str,
+        "selected": [str],
+        "dry_run": bool,
+        "assume_yes": bool,
+        "outcome": str,
+        "plan": {"available": bool, "changes": [UPDATE_CHANGE], "unchanged": int},
+        "observed": {"applied": int, "not-applied": int, "unknown": int, "attempted": bool},
+        "cache_restored": bool,
+    },
+    "errors?": _ERRORS,
+}
 DEPS_LIST_PACKAGE = {
     "name": str,
     "version": _STR_OR_NULL,
@@ -827,6 +851,7 @@ def test_audit_json_keeps_its_scan_report_shape(
     payload = json.loads(result.stdout)
     assert bool(payload["findings"]) is hidden
     assert _mismatches(payload, AUDIT_SCAN) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_SCAN)
     if hidden:
         (finding,) = payload["findings"]
@@ -864,7 +889,9 @@ def test_audit_json_structured_prompt(tmp_path: Path, apm_binary_path: Path, ci:
         assert check["primitive_coverage"]
         (finding,) = check["content_findings"]
         spec = AUDIT_CI
+        assert audit_ci_schema_errors(payload) == []
     else:
+        assert audit_ci_schema_errors(payload)
         assert payload["coverage"]["primitives"]
         (finding,) = payload["findings"]
         spec = AUDIT_SCAN
@@ -884,6 +911,7 @@ def test_audit_ci_json_keeps_its_check_report_shape(tmp_path: Path, apm_binary_p
     assert result.returncode == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout)
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
 
 
@@ -900,6 +928,7 @@ def test_audit_ci_json_drift_findings(tmp_path: Path, apm_binary_path: Path) -> 
     payload = json.loads(result.stdout)
     assert payload["drift"]["drift"], result.stdout
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "drift", "drift", 0)
 
@@ -916,6 +945,7 @@ def test_audit_ci_json_lockfile_remedies(tmp_path: Path, apm_binary_path: Path) 
     assert failed["passed"] is False and failed["details"]
     assert failed["remediation"] == failed["remediations"][0]
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "remediation")
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "remediations", 0)
@@ -944,6 +974,7 @@ def test_audit_ci_json_policy_chain(tmp_path: Path, apm_binary_path: Path) -> No
     payload = json.loads(result.stdout)
     assert len(payload["policy"]["chain"]) == 2
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     payload["policy"]["chain"] = [False]
     assert _mismatches(payload, AUDIT_CI)
@@ -966,6 +997,7 @@ def test_audit_ci_json_policy_attribution(tmp_path: Path, apm_binary_path: Path)
         {"detail_index": 0, "rule": "dependencies.deny", "basis": "direct", "sources": [0]}
     ]
     assert _mismatches(payload, AUDIT_CI) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "policy_attribution", 0)
     checks[index]["policy_attribution"][0]["sources"] = ["0"]
@@ -985,6 +1017,7 @@ def test_audit_ci_json_uncertifiable_lock(tmp_path: Path, apm_binary_path: Path)
     assert payload["passed"] is False and "policy" not in payload
     assert payload["summary"]["warned"] == 0 and "warned" not in check
     assert _mismatches(payload, AUDIT_CI_REFUSAL) == []
+    assert audit_ci_schema_errors(payload) == []
     assert _seeded_breaks(payload, AUDIT_CI_REFUSAL)
     _assert_nested_breaks(payload, AUDIT_CI_REFUSAL, "summary")
     assert _mismatches(payload, AUDIT_CI)
@@ -1003,6 +1036,7 @@ def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
     assert _mismatches(payload, AUDIT_ERROR) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
@@ -1022,6 +1056,7 @@ def test_audit_json_click_and_exit_errors_keep_the_error_envelope_shape(
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
     assert _mismatches(payload, AUDIT_ERROR) == []
+    assert audit_ci_schema_errors(payload)
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
@@ -1179,3 +1214,35 @@ def test_deps_list_json_keeps_its_inventory_shape(tmp_path: Path, apm_binary_pat
     assert _mismatches(payload, DEPS_LIST) == []
     assert _seeded_breaks(payload, DEPS_LIST)
     _assert_nested_breaks(payload, DEPS_LIST, "data", "scopes", 0, "packages", 0)
+
+
+def test_update_json_preview_keeps_its_report_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write("pkg/apm.yml", "name: pkg\nversion: 1.0.0\n")
+    cli.write("pkg/.apm/instructions/a.instructions.md", "---\napplyTo: '**'\n---\nA\n")
+    cli.write(
+        "apm.yml",
+        "name: demo\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n    - ./pkg\n",
+    )
+
+    result = cli.run("update", "--dry-run", "--format", "json")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["data"]["outcome"] == "preview"
+    assert payload["data"]["plan"]["changes"], result.stdout
+    assert _mismatches(payload, UPDATE) == []
+    assert _seeded_breaks(payload, UPDATE)
+    _assert_nested_breaks(payload, UPDATE, "data", "plan", "changes", 0)
+
+
+def test_update_json_refusal_keeps_its_error_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+
+    result = cli.run("update", "--check", "--format", "json")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["errors"][0]["code"] == "self-update-forward-refused"
+    assert _mismatches(payload, JSON_ERROR) == []
+    assert _seeded_breaks(payload, JSON_ERROR)

@@ -54,11 +54,16 @@ SERIALIZED_LIFECYCLE_ROUTES: dict[str, dict[str, str]] = {
         "reset_flags": "serialized_lifecycle",
     },
     "src/apm_cli/commands/init.py": {"init": "serialized_lifecycle_unless"},
+    "src/apm_cli/commands/profile.py": {
+        "apply_cmd": "serialized_lifecycle_unless",
+        "reset_cmd": "serialized_lifecycle",
+    },
     "src/apm_cli/commands/install.py": {"install": "serialized_lifecycle_unless_fresh_preview"},
     "src/apm_cli/commands/lifecycle.py": {
         "lifecycle_init": "serialized_lifecycle",
-        "lifecycle_trust": "serialized_lifecycle",
-        "lifecycle_untrust": "serialized_lifecycle",
+        # Run from a lock holder's own lifecycle script, a trust change fails fast (#6460).
+        "lifecycle_trust": "serialized_lifecycle_refusing_nested",
+        "lifecycle_untrust": "serialized_lifecycle_refusing_nested",
     },
     "src/apm_cli/commands/lock.py": {"_run_lock": "serialized_lifecycle"},
     "src/apm_cli/commands/marketplace/__init__.py": {
@@ -150,6 +155,13 @@ _EXEMPT: dict[_Command, str] = {
     ("src/apm_cli/commands/policy.py", "explain"): _READ_ONLY,
     ("src/apm_cli/commands/policy.py", "policy"): _GROUP,
     ("src/apm_cli/commands/policy.py", "status"): _READ_ONLY,
+    ("src/apm_cli/commands/profile.py", "profile"): _GROUP,
+    ("src/apm_cli/commands/profile.py", "save_cmd"): (
+        "writes only the saved selection under APM_HOME; no project state"
+    ),
+    ("src/apm_cli/commands/profile.py", "delete_cmd"): (
+        "deletes only the saved selection under APM_HOME; no project state"
+    ),
     ("src/apm_cli/commands/publish.py", "publish_cmd"): (
         "writes the publish archive and uploads it; no lifecycle state"
     ),

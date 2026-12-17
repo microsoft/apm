@@ -133,13 +133,16 @@ def render(
             logger.resolving_heartbeat(dep.to_dependency_ref().get_display_name())
     policy_fetch = run_policy_gate(project_root, manifest, lock, logger)
     _announce_targets(project_root, manifest, logger, targets)
-    for dep in locked:
+    from apm_cli.integration.same_name_winners import locked_integration_order
+
+    # The full run integrates, so prints, in the same-name ranking order (#6610).
+    for dep in locked_integration_order(lock, manifest):
         key = dep.get_unique_key()
         _package_header(dep, logger, cached=key not in fetched)
         body = (bodies or {}).get(key)
-        if body is None:
+        if body is None and dep.native_plugin is None:
             logger.tree_item("  |-- (files unchanged)")
-        else:
+        elif body is not None:
             body(logger)
     from apm_cli.install.helpers.gitignore import update_gitignore_for_apm_modules
 
@@ -151,6 +154,14 @@ def render(
     services = run_services(
         project_root, manifest, lock, logger, policy_fetch, frozen_disposition=frozen_disposition
     )
+    from apm_cli.install.native_replay import policy_warnings, route_notice
+
+    for dep in locked:
+        if dep.native_plugin is not None:
+            # The claude_plugins phase's notice, after services (install/pipeline.py).
+            logger.diagnostics.warn(route_notice(project_root, dep), package=dep.get_unique_key())
+    for line in policy_warnings(project_root, lock):
+        logger.diagnostics.warn(line)  # then its managed-policy check, read on every run
     result = render_post_install_summary(
         logger=logger,
         apm_count=installed,
@@ -361,6 +372,7 @@ def check_merged_mcp(
         mcp_gate_apm_deps,
     )
     from apm_cli.install.mcp.integration import prepare_mcp_integration
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
     prepared = prepare_mcp_integration(
         apm_package=manifest,
@@ -380,7 +392,7 @@ def check_merged_mcp(
     )
     view = prepared.current_view
     enforce_mcp_policy(
-        list(prepared.dependencies),
+        mcp_policy_subjects(list(prepared.dependencies), manifest),
         require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=None,

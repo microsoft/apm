@@ -70,6 +70,7 @@ _RULES: dict[str, tuple[Callable[[ApmPolicy], Any], Any]] = {
     "mcp.transport.allow": (lambda p: p.mcp.transport.allow, None),
     "mcp.self_defined": (lambda p: p.mcp.self_defined, "warn"),
     "mcp.trust_transitive": (lambda p: p.mcp.trust_transitive, None),
+    "mcp.require_pinned_version": (lambda p: p.mcp.require_pinned_version, False),
     "compilation.target.allow": (lambda p: p.compilation.target.allow, None),
     "compilation.target.enforce": (lambda p: p.compilation.target.enforce, None),
     "compilation.strategy.enforce": (lambda p: p.compilation.strategy.enforce, None),
@@ -79,6 +80,10 @@ _RULES: dict[str, tuple[Callable[[ApmPolicy], Any], Any]] = {
     "manifest.content_types": (_content_types_allow, None),
     "manifest.require_explicit_includes": (
         lambda p: p.manifest.require_explicit_includes,
+        False,
+    ),
+    "manifest.require_explicit_targets": (
+        lambda p: p.manifest.require_explicit_targets,
         False,
     ),
     "unmanaged_files.action": (lambda p: p.unmanaged_files.action, None),

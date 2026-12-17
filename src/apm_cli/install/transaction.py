@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import threading
 import weakref
 from collections.abc import Callable, Iterator, Sequence
@@ -13,7 +14,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
-from apm_cli.install.deploy_replay_state import report_deploy_restore
 from apm_cli.install.locking import acquire_lifecycle_lock
 from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
@@ -25,6 +25,7 @@ from apm_cli.install.manifest_journal import (
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
+from apm_cli.utils.path_security import entries_named, present, read_regular_or_none, rename_in
 
 if TYPE_CHECKING:
     from apm_cli.cache.deploy_store import StagedEvidence
@@ -179,49 +180,53 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     from apm_cli.install.deploy_replay_state import PRIOR_LOCK, ledger_hashes
     from apm_cli.install.deploy_snapshot import JournalReplayError, replay_abandoned_journals
     from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.install.manifest_journal import replay_abandoned_manifest
+    from apm_cli.install.manifest_journal import replay_abandoned_manifest, settle_marker
 
-    apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
-    store_parent = get_apm_home() / "install-snapshots"
-    stores = list(store_parent.glob("deploy-*"))
-    # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
-    # short, the lockfile goes back first: the manifest record is bound to it (#6398).
-    aborted = any(os.path.lexists(store / PRIOR_LOCK) for store in stores)
-    if not aborted:
-        replay_abandoned_manifest(apm_dir, logger, manifest_path)
-    if not stores:
-        return
     try:
-        root = _deploy_root_of(apm_modules_dir)
-        outcome = replay_abandoned_journals(
-            store_parent,
-            root,
-            lambda *prior: ledger_hashes(apm_dir, *prior),
-            receipts=_receipts_directory(root),
-            committed=lambda: _committed_lockfile(apm_dir),
-            workspace=apm_dir,
-        )
-    except JournalReplayError as exc:
-        _report_kept_journal(exc, logger)
-        raise InstallFailureAlreadyRendered(str(exc)) from None
-    if aborted:
-        replay_abandoned_manifest(apm_dir, logger, manifest_path)
-    if logger is None:
-        return
-    from apm_cli.core.remediation import kept_note
+        apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
+        store_parent = get_apm_home() / "install-snapshots"
+        stores = entries_named(store_parent, "deploy-", probe=True)  # unlistable: raise
+        # apm.yml first: the command reads it next (#5454). After a rollback a kill cut
+        # short, the lockfile goes back first: the manifest record is bound to it (#6398).
+        aborted = any(present(store / PRIOR_LOCK) for store in stores)
+        if not aborted:
+            replay_abandoned_manifest(apm_dir, logger, manifest_path)
+        if not stores:
+            return
+        try:
+            root = _deploy_root_of(apm_modules_dir)
+            outcome = replay_abandoned_journals(
+                store_parent,
+                root,
+                lambda *prior: ledger_hashes(apm_dir, *prior),
+                receipts=_receipts_directory(root),
+                committed=lambda: _committed_lockfile(apm_dir),
+                workspace=apm_dir,
+            )
+        except JournalReplayError as exc:
+            _report_kept_journal(exc, logger)
+            raise InstallFailureAlreadyRendered(str(exc)) from None
+        if aborted:
+            replay_abandoned_manifest(apm_dir, logger, manifest_path)
+        if logger is None:
+            return
+        from apm_cli.core.remediation import kept_note
 
-    copies = ", ".join(str(store) for store in outcome.retained)
-    for path, reason in outcome.kept:
-        note = kept_note(
-            path,
-            f"{reason}, so it was not restored",
-            f"Review it; the pre-install copies are kept at {copies}.",
-        )
-        logger.warning(note)
-    if outcome.restored:
-        logger.progress(
-            f"Restored {outcome.restored} deployed path(s) left by an interrupted install."
-        )
+        copies = ", ".join(str(store) for store in outcome.retained)
+        for path, reason in outcome.kept:
+            note = kept_note(
+                path,
+                f"{reason}, so it was not restored",
+                f"Review it; the pre-install copies are kept at {copies}.",
+            )
+            logger.warning(note)
+        if outcome.restored:
+            logger.progress(
+                f"Restored {outcome.restored} deployed path(s) left by an interrupted install."
+            )
+    finally:  # a replay that completed unmarks, even one ending "No apm.yml found"
+        if sys.exc_info()[0] is None:
+            settle_marker(Path(os.path.abspath(apm_modules_dir)).parent, manifest_path)
 
 
 def replay_before_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:
@@ -344,8 +349,8 @@ class InstallTransaction:
             if self._workspace_lock is not None and recover_deploys:
                 # Under the lifecycle lock, before this attempt reads or changes anything.
                 self._replay_abandoned_deploys()
-            self._manifest_existed = manifest_path.exists()
-            self._manifest_snapshot = manifest_path.read_bytes() if self._manifest_existed else None
+            self._manifest_snapshot = read_regular_or_none(manifest_path, follow_links=True)
+            self._manifest_existed = self._manifest_snapshot is not None
             self._manifest_link = manifest_link_identity(manifest_path)
             self._resolution = ResolutionStagingSession(apm_modules_dir)
             # Marketplace ref pins resolved by this attempt; written on commit only.
@@ -431,8 +436,8 @@ class InstallTransaction:
     def record_validation(self, validation: _ValidationOutcome) -> None:
         """Attach the validation outcome produced after transaction creation."""
         self._validation = validation
-        if self._manifest_journal is not None:
-            self._manifest_journal.seal()
+        if self._manifest_journal is not None and not validation.all_failed:
+            self._manifest_journal.seal()  # nothing validated: nothing was written
 
     def _settle_manifest_journal(self) -> None:
         """Drop the manifest record once the lockfile this attempt staged is on disk."""
@@ -447,8 +452,7 @@ class InstallTransaction:
             return
 
         def settle() -> None:  # the lock is on disk: name it, then drop the record (#6383)
-            committed = _committed_lockfile(journal.workspace)
-            if committed is not None:
+            if (committed := _committed_lockfile(journal.workspace)) is not None:
                 journal.mark_commit(committed)
             journal.discard()
 
@@ -467,7 +471,7 @@ class InstallTransaction:
     def _manifest_restored(self) -> bool:
         """Whether apm.yml holds its pre-attempt state; otherwise replay keeps trying."""
         try:
-            current = self.manifest_path.read_bytes() if self.manifest_path.exists() else None
+            current = read_regular_or_none(self.manifest_path, follow_links=True)
         except OSError:
             return False
         return current == self._manifest_snapshot
@@ -660,8 +664,8 @@ class InstallTransaction:
         from apm_cli.deps.lockfile_regular import read_lockfile_bytes
 
         with contextlib.suppress(OSError):
-            if not legacy.exists() and read_lockfile_bytes(current) == snapshot:
-                current.rename(legacy)
+            if not present(legacy) and read_lockfile_bytes(current) == snapshot:
+                rename_in(None, current, legacy)
 
     def journal_materialization_moves(
         self, moved: tuple[tuple[Path, Path, tuple[Path, ...]], ...]
@@ -829,11 +833,13 @@ class InstallTransaction:
         """
         from apm_cli.deps import lockfile_write_authority as authority
         from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.install.deploy_replay_state import report_deploy_restore
+        from apm_cli.install.journal_modes import note_abort
 
         lock = get_lockfile_path(self.apm_modules_dir.parent)
         written, prior = authority.replaced_lockfile(lock)
-        if written:
-            journal._note_abort(prior)
+        if written:  # durable if it can be; the rollback below runs from memory either way
+            note_abort(journal, prior)
         issues = journal.restore(keep=written)
         report_deploy_restore(self._logger, issues)  # before the commit error is re-raised
         authority.put_back_replaced_lockfile(lock)
@@ -855,6 +861,8 @@ class InstallTransaction:
         if not journal.units:
             journal.discard()
             return
+        from apm_cli.install.deploy_replay_state import report_deploy_restore
+
         report_deploy_restore(self._logger, journal.restore())
 
     def rollback(self) -> None:
@@ -987,5 +995,5 @@ def stage_existing_copy(ctx: Any, path: Path, locked: Any, *, skip: bool = False
     """
     if skip or not getattr(locked, "content_hash", None):
         return
-    if path.exists() or path.is_symlink():
+    if present(path):
         resolution_for_context(ctx).prepare_path(path)

@@ -1646,6 +1646,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     bundled_deps: Iterable[DependencyReference] | LocalBundleSubjects = (),
     depth_lockfile: LockFile | None = None,
     require_deps: Iterable[DependencyReference] | None = None,
+    root_mcp_deps: Sequence | None = None,
 ) -> CIAuditResult:
     """Evaluate :class:`ApmPolicy` against an already-resolved dependency set.
 
@@ -1823,6 +1824,12 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     # run MCP checks so they report "no X configured" for completeness.
     if mcp_deps is not None:
         mcp_checks = mcp_policy_checks(mcp_list, policy)
+        # Pins judge the root declarations themselves, never the merged set (#6590).
+        from .mcp_version_pinning import check_mcp_pinned_version
+
+        if root_mcp_deps is None:
+            raise TypeError("root_mcp_deps is required when mcp_deps is judged")
+        mcp_checks.append(check_mcp_pinned_version(list(root_mcp_deps), policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
     if effective_target is not None:
@@ -1864,6 +1871,11 @@ def _audit_source_dependencies(
     deps = list(project_manifest_dependencies(manifest))
     if lock is None:
         return deps
+    from ..deps.lockfile_support import locked_marketplace_sources, policy_source
+
+    # A marketplace declaration is judged as its locked verified source, as install judges it.
+    verified = locked_marketplace_sources(lock)
+    deps = [policy_source(dep, verified) for dep in deps]
     seen = {dep.get_unique_key() for dep in deps}
     for locked in lock.get_package_dependencies():
         if locked.depth <= 1 or locked.get_unique_key() in seen:
@@ -1881,6 +1893,7 @@ def run_policy_checks(
     modules_root: Path | None = None,
     no_policy: bool = False,
     policy_source: str | None = None,
+    audit: bool = False,
 ) -> CIAuditResult:
     """Run the full set of policy checks against a project on disk.
 
@@ -1892,6 +1905,10 @@ def run_policy_checks(
 
     *modules_root* and *no_policy* select the same MCP view the baseline
     config-consistency check reads (the CI scratch replay, when prepared).
+
+    *audit* adds the audit-only checks (``explicit-targets``, #1882). Only
+    ``apm audit`` sets it; the install no-op fast path never does, so an
+    audit-only requirement never changes what install does.
 
     These checks are ADDED to baseline checks -- caller runs both.
     When *fail_fast* is ``True`` (default), stops after the first
@@ -1962,6 +1979,7 @@ def run_policy_checks(
 
     # -- Delegate dependency + MCP checks to shared seam ---------------
     from ._constraint_pinning import collect_manifest_declarations
+    from .mcp_version_pinning import root_mcp_policy_inputs
     from .required_graph import LockEvidence, required_presence_graph
 
     dep_result = run_dependency_policy_checks(
@@ -1978,6 +1996,7 @@ def run_policy_checks(
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,
+        root_mcp_deps=root_mcp_policy_inputs(manifest),
         # effective_target=None: the manifest target check runs below.
         fail_fast=fail_fast,
         manifest_includes=manifest.includes,
@@ -2037,9 +2056,15 @@ def run_policy_checks(
     ):
         return result
 
-    # Manifest checks (14-15)
+    # Manifest checks (14-15); explicit targets is audit-only (#1882).
     if _run(_check_required_manifest_fields(raw_yml, policy.manifest)):
         return result
+    if audit:
+        # Imported here: install imports this module and has an import budget.
+        from .explicit_targets_check import check_explicit_targets
+
+        if _run(check_explicit_targets(raw_yml, policy.manifest)):
+            return result
     if lock is not None and policy.manifest.content_types is not None:
         from .content_types_check import audit_content_types
 

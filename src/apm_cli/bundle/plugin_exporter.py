@@ -197,6 +197,11 @@ def _collect_apm_components(
     return components
 
 
+def skill_source_roots(package_root: Path) -> tuple[Path, Path]:
+    """The two folders a package authors skills in: root ``skills/`` and ``.apm/skills/``."""
+    return package_root / "skills", package_root / ".apm" / "skills"
+
+
 def _packs_root_skills(package_root: Path) -> bool:
     """Whether pack takes skills from root ``skills/`` beside an ``.apm/`` tree.
 
@@ -207,8 +212,7 @@ def _packs_root_skills(package_root: Path) -> bool:
     """
     from ..integration.skill_integrator import SkillIntegrator
 
-    root = package_root / "skills"
-    authored = package_root / ".apm" / "skills"
+    root, authored = skill_source_roots(package_root)
     # A skill is a directory holding a SKILL.md file, as install counts them.
     if root.is_symlink() or (
         authored.is_dir()

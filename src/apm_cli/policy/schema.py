@@ -74,6 +74,10 @@ class McpPolicy:
     self_defined: str = "warn"  # deny | warn | allow
     # None: not set (effective false); an explicit value makes the policy non-empty.
     trust_transitive: bool | None = None
+    # When True, every registry MCP server the root apm.yml declares must name an
+    # exact version (pre-release allowed). Missing, empty, 'latest', ranges and
+    # wildcards are violations routed through ``policy.enforcement`` (#5542).
+    require_pinned_version: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,8 @@ class ManifestPolicy:
     scripts: str = "allow"  # allow | deny
     content_types: dict | None = None  # {"allow": [...]}
     require_explicit_includes: bool = False
+    # Audit-only: apm.yml must declare its targets (#1882). Never gates install or compile.
+    require_explicit_targets: bool = False
 
 
 @dataclass(frozen=True)

@@ -396,7 +396,15 @@ The check fails when:
 
 Fix a new violation by splitting the function, not by editing the baseline.
 Renaming a grandfathered function, or moving it to another file or class,
-counts as new code. After you bring a grandfathered function within limits,
+counts as new code unless you declare the move. Append
+`{"from": "path::qualname", "to": "path::qualname"}` to
+`tests/quality/complexity_moves.json` (append-only), then run
+`uv run --frozen --extra dev python scripts/check_complexity_ratchet.py --base-ref origin/main --apply-moves`.
+The ratchet proves the move against the base ref: the old function is gone,
+and the moved one has the same Ruff metrics and the same AST (body, docstring,
+decorators); only its name may change. That proof covers complexity only:
+behaviour in the new module is for CI to test. After you bring a grandfathered
+function within limits,
 prune its entry:
 
 ```bash

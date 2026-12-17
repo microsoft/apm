@@ -8,6 +8,7 @@ output when many packages are involved.
 """
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from apm_cli.core.remediation import LOCAL_FILES_COLLIDE
@@ -97,6 +98,7 @@ class DiagnosticCollector:
         self.verbose = verbose
         self._diagnostics: list[Diagnostic] = []
         self._warned_once: set[tuple[str, str]] = set()
+        self._grouped: dict[str, tuple[int, list[str]]] = {}
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -152,14 +154,35 @@ class DiagnosticCollector:
                 )
             )
 
-    def warn_once(self, message: str, package: str = "", *, key: str = "") -> None:
+    def warn_grouped(self, key: str, item: str, render: Callable[[list[str]], str]) -> None:
+        """One warning per *key* for the whole operation, naming every *item* (I9).
+
+        The first call records ``render([item])``; each later new item re-renders
+        the same warning in place, so N packages give one line, not N.
+        """
+        with self._lock:
+            index, items = self._grouped.get(key, (len(self._diagnostics), []))
+            if item in items:
+                return
+            items.append(item)
+            diagnostic = Diagnostic(message=render(list(items)), category=CATEGORY_WARNING)
+            if key in self._grouped:
+                self._diagnostics[index] = diagnostic
+            else:
+                self._grouped[key] = (index, items)
+                self._diagnostics.append(diagnostic)
+
+    def warn_once(
+        self, message: str, package: str = "", *, key: str = "", per_package: bool = True
+    ) -> None:
         """Record a warning once per package and *key* (I9: named once).
 
         For a per-file finding that every target's pass rediscovers; *key* is the
         file's identity, so two files with the same message are both named.
+        With *per_package* false, the first package to report *key* names it once.
         """
         with self._lock:
-            ident = (package, key or message)
+            ident = (package if per_package else "", key or message)
             if ident in self._warned_once:
                 return
             self._warned_once.add(ident)
@@ -534,7 +557,7 @@ class DiagnosticCollector:
     def _render_overwrite_group(self, items: list[Diagnostic]) -> None:
         count = len(items)
         noun = "skill" if count == 1 else "skills"
-        _rich_warning(f"  [!] {count} {noun} replaced by a different package (last installed wins)")
+        _rich_warning(f"  [!] {count} {noun} replaced by a different package")
         if not self.verbose:
             _rich_info("    Run with --verbose to see details")
         else:

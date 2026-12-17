@@ -14,6 +14,7 @@ import signal
 import sys
 import threading
 import warnings
+from typing import Any, NamedTuple
 
 import click
 
@@ -317,6 +318,14 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         False,
     ),
     (
+        "profile",
+        "apm_cli.commands.profile",
+        "profile",
+        None,
+        "Personal skill selections for one checkout (pilot)",
+        False,
+    ),
+    (
         "prune",
         "apm_cli.commands.prune",
         "prune",
@@ -605,26 +614,9 @@ def cli(ctx, verbose: bool) -> None:
 _PROJECT_STATE_READERS = frozenset(
     {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
     | {"uninstall", "view", "info", "approve", "deny", "preview"}
+    | {"export-patch", "targets", "publish", "lifecycle", "doctor", "find", "profile"}
+    | {"config"}  # bare ``apm config`` prints the project's apm.yml; see :func:`_stops`
 )
-
-
-def _journal_present(snapshots) -> bool:
-    """Whether an install record or deploy journal exists: one scandir (#6383).
-
-    Only a ``manifest-*.json`` record or a ``deploy-*`` store counts: never an
-    owner lock file (``*.owner``) nor the copies a failed restore retained.
-    """
-    try:
-        with os.scandir(snapshots) as entries:
-            return any(_is_journal(e.name) for e in entries)
-    except OSError:
-        return False
-
-
-def _is_journal(name: str) -> bool:
-    if name.startswith("manifest-"):
-        return name.endswith(".json")
-    return name.startswith("deploy-") and not name.endswith(".owner")
 
 
 def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
@@ -634,48 +626,197 @@ def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None
     Only a record whose install is no longer running counts, and ``audit`` keeps
     reporting what it finds, with the advice as one more line.
     """
-    verb = ctx.invoked_subcommand
-    if ctx.resilient_parsing or {"--help", "-h"} & set(raw_args):
+    if ctx.resilient_parsing or ctx.invoked_subcommand not in _GATED_VERBS:
         return
-    replays = verb in ("install", "update") and "--dry-run" not in raw_args
-    if replays or (verb not in _PROJECT_STATE_READERS and verb not in ("install", "update")):
+    cwd = os.getcwd()  # the workspaces this command reads, before any --root chdir
+    # An install holding or awaiting the lifecycle lock may die while this command
+    # waits for it: each lifecycle lock this command takes runs the gate again.
+    ctx.meta[_LIFECYCLE_RECHECK] = lambda: _gate(ctx, raw_args, cwd, locked=True)
+    _gate(ctx, raw_args, cwd, locked=False)
+
+
+_GATED_VERBS = _PROJECT_STATE_READERS | {"install", "update", "policy", "marketplace"}
+
+# The marketplace authoring commands read (``init`` and ``migrate`` rewrite) the project's
+# apm.yml; the consumer ones manage the user's registry only (#6383).
+_MARKETPLACE_AUTHORING = frozenset(
+    {"init", "check", "outdated", "audit", "package", "migrate", "doctor"}
+)
+
+# The context key ``install.locking.lifecycle_operation`` reads once it holds the lock.
+_LIFECYCLE_RECHECK = "apm.lifecycle_recheck"
+
+
+class _Invocation(NamedTuple):
+    """The command an invocation runs and its parameters, as Click parses them (#6383)."""
+
+    path: tuple[str, ...]
+    params: dict[str, Any]
+    help: bool = False
+
+
+def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
+    if ctx.invoked_subcommand in ("install", "update") and "--dry-run" not in raw_args:
+        return  # as _stops: they replay the record; never import their module here (#6649)
+    if not _may_read_marked(ctx.invoked_subcommand, raw_args, cwd):
         return
-    if verb == "deps" and "update" in raw_args:
+    invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
+    stops = _stops(invocation)
+    if stops is None or (locked and not stops):
         return
-    from apm_cli.core.scope import get_apm_home
-
-    if not _journal_present(get_apm_home() / "install-snapshots"):
-        return  # no journal anywhere: import and read nothing (imports.list budget)
-    from pathlib import Path
-
-    from apm_cli.install.unfinished_install import (
-        candidate_workspaces,
-        unfinished_install_advice,
-    )
-
-    stops = verb != "audit" or _audit_writes(raw_args)  # audit reports, unless it writes
-    advice = next(
-        (
-            found
-            for scope, workspace in candidate_workspaces(raw_args, Path.cwd())
-            if (found := unfinished_install_advice(scope, workspace, stops=stops)) is not None
-        ),
-        None,
-    )
+    advice = _unfinished_advice(invocation, cwd, stops=stops)
     if advice is None:
         return
     from apm_cli.utils.console import _rich_error, _rich_info
 
-    if verb == "audit" and not _audit_writes(raw_args):  # audit reports; one more line
+    if not stops:  # audit reports; one more line
         ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
         return
-    _rich_error(advice)
+    _rich_error(advice, symbol="error")
+    if locked:
+        raise SystemExit(1)
     ctx.exit(1)
 
 
-def _audit_writes(raw_args: list[str]) -> bool:
-    """``apm audit --strip`` rewrites files: on a half-applied project it stops instead."""
-    return "--strip" in raw_args and "--dry-run" not in raw_args
+def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
+    """Whether a workspace this invocation may read is marked, before anything is parsed or
+    the marker owners are imported (#6649): the current folder, the user workspace only
+    when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
+    resolved as Click resolves it (realpath), and the folder each one's linked apm.yml
+    names. ``lock`` and ``update`` find their project in an ancestor: the full check.
+    Cost: per probed project folder, one lstat of its apm.yml (a realpath more only for
+    a link) and one lstat with no ``apm_modules``, two with one: 2-3 for a project
+    command, which never probes APM home, 1-2 more with the user workspace, one realpath
+    more per ``--root``; bounded by the folders the command names (the cwd and each
+    explicit ``--root``), never per package. ``lock`` and ``update --dry-run`` take the
+    full check instead."""
+    if verb in ("lock", "update"):
+        return True
+    import os
+    from pathlib import Path
+
+    from apm_cli.core.scope import (
+        get_apm_home,
+        manifest_referent_workspace,
+        reads_user_workspace,
+        workspace_marked,
+    )
+
+    roots = [Path(cwd)]
+    if reads_user_workspace(verb, raw_args):
+        roots.append(get_apm_home())  # the user workspace is APM home (get_apm_dir)
+    for at, arg in enumerate(raw_args):
+        given = None
+        if arg.startswith("--root="):
+            given = arg.partition("=")[2]
+        elif arg == "--root" and at + 1 < len(raw_args):
+            given = raw_args[at + 1]
+        if given:  # where the command writes: a link resolved, as Click's resolve_path does
+            roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
+    linked = [manifest_referent_workspace(root) for root in roots]  # the user's apm.yml too
+    return any(workspace_marked(root) for root in [*roots, *filter(None, linked)])
+
+
+def _stops(invocation: _Invocation) -> bool | None:
+    """``True`` stops the command, ``False`` adds audit's line, ``None`` skips the gate."""
+    path, params = invocation.path, invocation.params
+    if invocation.help or not path or path[:2] == ("deps", "update"):
+        return None
+    if path[0] == "policy" and path[1:2] != ("explain",):  # only explain reads installed state
+        return None
+    if path[0] == "marketplace" and path[1:2] and path[1] not in _MARKETPLACE_AUTHORING:
+        return None
+    if path[0] == "profile" and path[1:2] not in (("apply",), ("reset",)):  # these read it
+        return None
+    if path[0] == "config" and path[1:]:  # its subcommands read APM's global settings only
+        return None
+    if path[0] in ("install", "update"):  # these entries replay the record; a dry run never does
+        return True if params.get("dry_run") else None
+    if path[0] == "audit":  # audit reports, unless ``--strip`` rewrites files
+        return bool(params.get("strip")) and not params.get("dry_run")
+    return True
+
+
+def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str | None:
+    """The advice of what an interrupted install left in a workspace this command reads."""
+    from pathlib import Path
+
+    from apm_cli.install.unfinished_install import (
+        candidate_workspaces,
+        scope_and_root,
+        unfinished_install_advice,
+        workspace_marked,
+    )
+
+    # -g reads only the user workspace: no project walk, so no "Not using" warning.
+    walk = not scope_and_root(invocation.params)[0]
+    discovered = _discovered_project(invocation.path[0], Path(cwd)) if walk else None
+    candidates = candidate_workspaces(invocation.path, invocation.params, Path(cwd), discovered)
+    # One stat per workspace: APM home is read only where an install left its marker.
+    candidates = [c for c in candidates if workspace_marked(c[0], c[1])]
+    return next(
+        (
+            found
+            for scope, workspace, deploys in candidates
+            if (
+                found := unfinished_install_advice(
+                    scope, workspace, stops=stops, deploys=deploys, cwd=Path(cwd)
+                )
+            )
+            is not None
+        ),
+        None,
+    )
+
+
+def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | None:
+    """The command *raw_args* runs, its parameters and whether it asks for help (#6383).
+
+    Click's own parser reads them: each group's options, then the subcommand it
+    resolves, down to the command whose parameters it reads. Values an option
+    consumes, short-option clusters, a repeated option and ``--`` behave as for the
+    command. Values stay as given: no option callback runs and no path is resolved,
+    so ``--root`` is joined to the directory the command started in. ``None`` when
+    Click cannot parse them.
+    """
+    command: click.Command = ctx.command
+    args, parent, name, path = list(raw_args), None, ctx.info_name, []
+    params: dict[str, Any] = {}
+    try:
+        while True:
+            local = click.Context(
+                command,
+                info_name=name,
+                parent=parent,
+                resilient_parsing=True,
+                **command.context_settings,
+            )
+            opts, rest, _ = command.make_parser(local).parse_args(args=list(args))
+            if opts.get("help"):
+                return _Invocation(tuple(path), {}, help=True)
+            exposed = {param.name for param in command.get_params(local) if param.expose_value}
+            # The values as given: no option callback runs, no path is resolved here.
+            params.update({key: value for key, value in opts.items() if key in exposed})
+            if not isinstance(command, click.Group) or not rest:
+                break
+            name, sub, args = command.resolve_command(local, rest)
+            if sub is None:
+                return None
+            path.append(name)
+            command = sub.resolved() if isinstance(sub, _LazyCommand) else sub
+            parent = local
+    except click.ClickException:
+        return None
+    return _Invocation(tuple(path), params)
+
+
+def _discovered_project(verb: str | None, cwd):
+    """The apm.yml ``lock`` and ``update`` find in the closest ancestor of *cwd*, else ``None``."""
+    if verb not in ("lock", "update"):
+        return None
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    return discover_project_manifest(cwd, quiet=True)[0]  # the command warns, once
 
 
 def _audit_reports_unfinished(advice: str, info) -> None:
@@ -854,6 +995,23 @@ def _interrupt_on_sigterm(signum: int, frame: object) -> None:
     request_termination()
 
 
+def _interrupt_on_sigint(signum: int, frame: object) -> None:
+    """Ctrl+C interrupts at once, as Python's handler does, until a lockfile commit is durable.
+
+    After it, Ctrl+C is recorded like SIGTERM: the command finishes with apm.yml and the
+    lockfile in agreement and exits interrupted. Python's handler is restored first, so a
+    second Ctrl+C stops at once (#6519).
+    """
+    termination = sys.modules.get("apm_cli.core.termination")  # loaded by any write scope
+    # Mid-import the accessor may not exist yet: nothing durable happened, interrupt at once.
+    durable = getattr(termination, "commit_durable", None)
+    if durable is None or not durable():
+        signal.default_int_handler(signum, frame)
+        return
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    termination.request_termination()
+
+
 def _raise_deferred_termination() -> None:
     """Raise a SIGTERM the command deferred; a process that saw none never loads the owner."""
     termination = sys.modules.get("apm_cli.core.termination")
@@ -864,9 +1022,15 @@ def _raise_deferred_termination() -> None:
 
 
 def _route_sigterm_to_interrupt() -> None:
-    """Install :func:`_interrupt_on_sigterm` for this process (main thread)."""
+    """Install :func:`_interrupt_on_sigterm` and :func:`_interrupt_on_sigint` (main thread).
+
+    Ctrl+C is routed only while Python's own handler holds it: an ignored SIGINT
+    (a background job) stays ignored.
+    """
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            signal.signal(signal.SIGINT, _interrupt_on_sigint)
 
 
 @contextlib.contextmanager
@@ -899,8 +1063,8 @@ def interrupts_deferred():
 
     A child started in its own session can be stopped only through its handle,
     and Popen returns only after the child has exec'd: an interrupt raised
-    inside it leaves nothing to reap (#5303). A deferred signal is replayed
-    through the saved handler on exit. Only signals with a Python handler are
+    inside it leaves nothing to reap (#5303). Deferred signals are replayed, in order,
+    through the saved handlers on exit. Only signals with a Python handler are
     deferred, so SIG_IGN and SIG_DFL keep their meaning; under
     ``_interrupt_on_sigterm`` a second SIGTERM still terminates at once.
     Handlers are swapped with both signals blocked, so an interrupt during the
@@ -934,8 +1098,9 @@ def interrupts_deferred():
         raise
     with _signals_blocked(signums):
         _restore_handlers(list(saved.items()))
-    if pending:
-        signal.raise_signal(pending[0])
+    # Every press counts: after a commit the first Ctrl+C is deferred and the next stops at once.
+    for num in pending:
+        signal.raise_signal(num)
 
 
 def main():

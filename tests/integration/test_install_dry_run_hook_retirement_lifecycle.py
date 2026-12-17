@@ -18,7 +18,6 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -33,6 +32,7 @@ from tests.integration.test_install_package_drops_hooks_lifecycle import (
     _retired_block,
     _user_manifest,
 )
+from tests.utils.apm_launcher import preloaded_env
 
 pytestmark = [
     pytest.mark.integration,
@@ -246,8 +246,8 @@ def test_dry_run_of_a_project_without_hooks_or_dependencies_prints_what_it_did(
         "[i] Dry run mode - showing what would change:",
         "[i] No dependencies found in apm.yml",
         "[i] [dry-run] Stale-file cleanup (renames within a package or in the project's "
-        ".apm/ content) is not previewed -- it requires running integration. Run without "
-        "--dry-run to apply.",
+        ".apm/ content) and same-name skill winners are not previewed -- they require "
+        "running integration. Run without --dry-run to apply.",
         "",
         "[i] Dry run completed: would make no changes in Ns.",
     ], preview.stdout
@@ -401,27 +401,29 @@ def test_dry_run_names_a_changed_remote_package_whose_hooks_deploy_no_file(
     assert retired and spec.split("#")[0] in retired[0], remedy.stdout
 
 
-# Runs the CLI in one process, then reports whether it registered the write
-# audit hook: sys.addaudithook cannot be undone, so only a dry run that
-# previews a package may ever carry it.
+# Preloaded into the shipped apm command (#6295): at exit it reports whether the
+# run registered the write audit hook: sys.addaudithook cannot be undone, so only
+# a dry run that previews a package may ever carry it.
 _AUDIT_HOOK_PROBE = """
+import atexit
 import sys
-from apm_cli.cli import main
-from apm_cli.integration import write_seam
-sys.argv = ["apm", *sys.argv[1:]]
-try:
-    main()
-except SystemExit as exc:
-    code = exc.code
-print("audit-hook-registered", write_seam._audit_installed, "rc", code, file=sys.stderr)
+
+def _report():
+    seam = sys.modules.get("apm_cli.integration.write_seam")
+    installed = bool(seam is not None and seam._audit_installed)
+    print("audit-hook-registered", installed, file=sys.stderr)
+
+atexit.register(_report)
 """
 
 
-def _probe(world: ReplayWorld, *args: str) -> subprocess.CompletedProcess[str]:
+def _probe(
+    world: ReplayWorld, engine: tuple[str, ...], preload: Path, *args: str
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-c", _AUDIT_HOOK_PROBE, *args],
+        [*engine, *args],
         cwd=world.project,
-        env=world.env,
+        env=preloaded_env(world.env, _AUDIT_HOOK_PROBE, preload),
         capture_output=True,
         text=True,
         check=False,
@@ -429,19 +431,22 @@ def _probe(world: ReplayWorld, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_only_a_dry_run_that_previews_registers_the_write_audit_hook(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
     """Cost: a plain install, and a dry run with nothing to preview, pay nothing."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     _hook_package(world.project / "vendor" / "p", "p")
     _manifest(world, ["./vendor/p"], ["./vendor/p"])
 
-    unlocked = _probe(world, "install", "--dry-run")
-    assert "audit-hook-registered False rc 0" in unlocked.stderr, unlocked.stderr
+    unlocked = _probe(world, apm_engine_command, tmp_path / "preload", "install", "--dry-run")
+    assert unlocked.returncode == 0, unlocked.stdout + unlocked.stderr
+    assert "audit-hook-registered False" in unlocked.stderr, unlocked.stderr
 
-    plain = _probe(world, "install")
-    assert "audit-hook-registered False rc 0" in plain.stderr, plain.stdout + plain.stderr
+    plain = _probe(world, apm_engine_command, tmp_path / "preload", "install")
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    assert "audit-hook-registered False" in plain.stderr, plain.stdout + plain.stderr
     assert (world.project / "apm.lock.yaml").is_file()
 
-    previewing = _probe(world, "install", "--dry-run")
-    assert "audit-hook-registered True rc 0" in previewing.stderr, previewing.stderr
+    previewing = _probe(world, apm_engine_command, tmp_path / "preload", "install", "--dry-run")
+    assert previewing.returncode == 0, previewing.stdout + previewing.stderr
+    assert "audit-hook-registered True" in previewing.stderr, previewing.stderr

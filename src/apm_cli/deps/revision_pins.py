@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -213,8 +213,14 @@ def resolve_revision_pin_updates(
     )
 
 
-def render_revision_pin_update_plan(updates: Iterable[RevisionPinUpdate]) -> str:
-    """Render revision-pin updates as an ASCII plan."""
+def render_revision_pin_update_plan(
+    updates: Iterable[RevisionPinUpdate], details: Mapping[str, Sequence[str]] | None = None
+) -> str:
+    """Render revision-pin updates as an ASCII plan.
+
+    *details* are extra indented lines per dependency key, such as the
+    primitives the update plan lists for that package (#6331).
+    """
     ordered = list(updates)
     if not ordered:
         return ""
@@ -226,6 +232,7 @@ def render_revision_pin_update_plan(updates: Iterable[RevisionPinUpdate]) -> str
         lines.append(
             f"      ref: {abbreviate_sha(update.old_sha)} -> {abbreviate_sha(update.new_sha)} ({update.tag})"
         )
+        lines.extend((details or {}).get(update.dep_key, ()))
         lines.append("")
     count = len(ordered)
     lines.append(f"  {count} revision pin {'update' if count == 1 else 'updates'}")

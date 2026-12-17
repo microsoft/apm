@@ -458,10 +458,17 @@ _MANIFEST_SCHEMA_OWNERS = (
     "src/apm_cli/agent_plugins/loader.py",
     "src/apm_cli/agent_plugins/validation.py",
     "src/apm_cli/install/primitive_classification.py",
+    # The org policy contract pin (#6626): apm-policy.yml's own schema boundary.
+    "src/apm_cli/policy/parser.py",
 )
 
 
 _MANIFEST_SCHEMA_PATTERN = r'get\(["\']\$schema["\']\)'
+
+
+_OPENAPM_SCHEMA_ID_OWNER = "src/apm_cli/models/openapm_schema_id.py"
+_OPENAPM_SCHEMA_ID_EXEMPT = (_OPENAPM_SCHEMA_ID_OWNER,)
+_OPENAPM_SCHEMA_BASE_PATTERN = r"microsoft\.github\.io/apm/specs/schemas/"
 
 
 _LIFECYCLE_DOC = "docs/src/content/docs/concepts/how-apm-works.md"
@@ -837,6 +844,60 @@ def _raw_user_config_parses(
                 )
 
 
+_RETIRED_RENDERS_OWNER = "src/apm_cli/install/retired_renders.py"
+# Every stale-render consumer routes through install/retired_renders.py (#6382).
+_RETIRED_RENDER_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "src/apm_cli/integration/hook_integrator.py",
+        "HookIntegrator.integrate_package_hooks",
+        (
+            "note_render_inputs('copilot', 'hooks', target_path, payload=dict(rewritten), "
+            "hooks=hooks, event_map=event_map)",
+        ),
+    ),
+    (_DRIFT_OWNER, "run_replay", ("begin_capture(scratch_root)",)),
+    (
+        "src/apm_cli/integration/cleanup.py",
+        "DeploymentEvidence.render_verdict",
+        ("same = same or retired_render_owned(rendered, physical, self._locked, claim)",),
+    ),
+    (
+        "src/apm_cli/policy/ci_checks.py",
+        "_check_drift",
+        (
+            "findings = _group_vcs_findings(mark_stale(_without_pre037_renders(findings, "
+            "lockfile, deployment_root), scratch, deployment_root, lockfile))",
+            "drift, _stale = split_stale(findings)",
+        ),
+    ),
+    (
+        "src/apm_cli/commands/audit.py",
+        "_audit_ci_gate",
+        ("drift_findings = stale_renders.add_checks(ci_result, drift_check, drift_findings)",),
+    ),
+    (
+        "src/apm_cli/commands/audit.py",
+        "_audit_content_scan",
+        ("drift_findings = stale_renders.warn_stale_files(drift_findings)",),
+    ),
+    (
+        "src/apm_cli/commands/audit.py",
+        "_report_passed",
+        ("stale, warned = stale_renders.split_warned(ci_result.checks)",),
+    ),
+)
+
+
+def _check_retired_render_routing(provider: FactsProvider) -> Iterable[Violation]:
+    """Stale-render capture, proof and reporting route through the one owner (#6382)."""
+    rule_id = "install-deployment-retired-render-stale"
+    paths = (_RETIRED_RENDERS_OWNER, *{path for path, _, _ in _RETIRED_RENDER_CONTRACTS})
+    _, failures = _read_required(provider, rule_id, paths)
+    if failures:
+        return failures
+    return list(_function_contract_violations(provider, rule_id, _RETIRED_RENDER_CONTRACTS))
+
+
 def _check_drift_unmanaged_classification(provider: FactsProvider) -> Iterable[Violation]:
     """Unclaimed differing files are unmanaged conflicts, never managed edits (#3682)."""
     rule_id = "install-deployment-drift-claim-classification"
@@ -1066,8 +1127,9 @@ def _check_manifest_schema_negotiation(provider: FactsProvider) -> Iterable[Viol
 
     The legacy shell expression was accidentally over-escaped and could not
     match a real ``.get("$schema")`` call.  The semantic rule applies the
-    intended expression while allowing the manifest-contract owner and the two
-    Agent Plugin contract readers that own their distinct schema boundary.
+    intended expression while allowing the manifest-contract owner, the Agent
+    Plugin contract readers and the policy parser, each owning a distinct
+    schema boundary.
     """
     rule_id = "registry_delegation.manifest_schema_negotiation"
     return line_pattern_violations(
@@ -1076,6 +1138,23 @@ def _check_manifest_schema_negotiation(provider: FactsProvider) -> Iterable[Viol
         paths=_python_paths(provider, under=_SRC, exclude=_MANIFEST_SCHEMA_OWNERS),
         pattern=_MANIFEST_SCHEMA_PATTERN,
         message="manifest schema negotiation belongs in models/manifest_contract.py",
+        exempt_marker=EXEMPT_MARKER,
+    )
+
+
+def _check_openapm_schema_id_grammar(provider: FactsProvider) -> Iterable[Violation]:
+    """The OpenAPM schema ``$id`` grammar belongs in ``models/openapm_schema_id.py``.
+
+    A module that spells the published schema base URL builds or parses
+    ``$id`` versions itself instead of calling the shared grammar (#6625).
+    """
+    rule_id = "registry_delegation.openapm_schema_id_grammar"
+    return line_pattern_violations(
+        provider,
+        rule_id=rule_id,
+        paths=_python_paths(provider, under=_SRC, exclude=_OPENAPM_SCHEMA_ID_EXEMPT),
+        pattern=_OPENAPM_SCHEMA_BASE_PATTERN,
+        message="the OpenAPM schema $id grammar belongs in models/openapm_schema_id.py",
         exempt_marker=EXEMPT_MARKER,
     )
 
@@ -1217,6 +1296,13 @@ RULES: tuple[Rule, ...] = (
         check=_check_drift_unmanaged_classification,
     ),
     Rule(
+        id="install-deployment-retired-render-stale",
+        group=GROUP,
+        guard_ids=("install-deployment-retired-render-stale",),
+        description="A stale render is proven and reported only through install/retired_renders.py.",
+        check=_check_retired_render_routing,
+    ),
+    Rule(
         id="hooks-integrations-native-instruction-projection",
         group=GROUP,
         guard_ids=("hooks-integrations-native-instruction-projection",),
@@ -1264,6 +1350,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=(),
         description="Manifest schema negotiation belongs in models/manifest_contract.py.",
         check=_check_manifest_schema_negotiation,
+    ),
+    Rule(
+        id="registry_delegation.openapm_schema_id_grammar",
+        group=GROUP,
+        guard_ids=("registry-delegation-openapm-schema-id-grammar",),
+        description="The OpenAPM schema $id grammar belongs in models/openapm_schema_id.py.",
+        check=_check_openapm_schema_id_grammar,
     ),
     Rule(
         id="registry_delegation.lifecycle_docs_aggregate",
