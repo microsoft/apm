@@ -9,6 +9,9 @@ helper module, so no check module outgrows the module size budget.
 from scripts.architecture_linter.checks.contracts_mcp_removal_ownership import (
     RULES as _MCP_REMOVAL_RULES,
 )
+from scripts.architecture_linter.checks.registry_body_description import (
+    RULES as _BODY_DESCRIPTION_RULES,
+)
 from scripts.architecture_linter.checks.registry_cli_startup import (
     COLLECTORS as _CLI_STARTUP_COLLECTORS,
 )
@@ -74,6 +77,7 @@ RULES = (
     + _MCP_REMOVAL_RULES
     + _MODULE_OWNERSHIP_RULES
     + _CONSOLE_STREAM_RULES
+    + _BODY_DESCRIPTION_RULES
     + _INTENTIONAL_STDOUT_RULES
     + _JSON_ERROR_MESSAGE_RULES
     + _HARNESS_LITERAL_RULES

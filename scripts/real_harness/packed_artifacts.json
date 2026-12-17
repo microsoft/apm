@@ -1,0 +1,9 @@
+{
+  "_doc": "Packed artifacts a real-harness run may select (#5752). Each is built in the job by packed_cells.py from this repository's code; a name outside this file fails the cell. Released APM assets are not selectable before 1.0 (INT, record 7714752697).",
+  "artifacts": {
+    "rh-probe": {
+      "description": "The probe plugin (skill, SessionStart hook, stdio MCP server), packed with apm pack in the cell's format",
+      "formats": ["claude-plugin", "agent-plugin"]
+    }
+  }
+}

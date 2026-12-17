@@ -1419,7 +1419,7 @@ class MCPIntegrator:
                 verify=owner("claude", user_client),
             )
 
-        from apm_cli.install.mcp.write_receipts import (
+        from apm_cli.install.mcp.cleanup_evidence import (
             forget_mcp_writes,
             forget_removed_mcp_writes,
         )
