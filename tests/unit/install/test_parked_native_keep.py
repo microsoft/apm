@@ -277,8 +277,8 @@ def test_a_parked_whole_plugin_records_the_native_refusal_not_the_split_status(
     """#6825 review FfJjl (QL): a whole-only plugin parked on a stale whole-plugin pin
     records the native refusal; the split gate's ``deployed`` (its loose hook pins
     still match) never reaches the lock. A held plugin keeps its carried row, and a
-    plugin parked for its bin/ (--no-trust-bin) whose pin still matches is never
-    recorded as deployed (capture #3)."""
+    plugin parked for its bin/ (--no-trust-bin) whose pin still matches records the
+    park's own status, never the pin's deployed (capture #3, QL)."""
     from unittest.mock import patch
 
     from apm_cli.claude_plugins.admission import queue_native_claude
@@ -290,7 +290,7 @@ def test_a_parked_whole_plugin_records_the_native_refusal_not_the_split_status(
         blocked_executables=[],
         claude_native_plugins={},
         exec_trust_ctx=object(),
-        package_exec_status={"acme/clawd": "deployed" if native != "deployed" else "gated"},
+        package_exec_status={"acme/clawd": "deployed"},
         package_exec_allowed_types={"acme/clawd": ("hooks",)},
     )
     plugin = ClaudeNativePlugin(
@@ -306,7 +306,9 @@ def test_a_parked_whole_plugin_records_the_native_refusal_not_the_split_status(
         assert ctx.package_exec_status == {"acme/clawd": "deployed"}
         assert ctx.native_carried_keys == {"acme/clawd"}
     elif native == "deployed":
-        assert ctx.package_exec_status == {"acme/clawd": "gated"}  # the split refusal stands
+        # Parked by the run's posture with a matching pin: the park owns the row.
+        assert ctx.package_exec_status == {"acme/clawd": "gated_pending_approval"}
+        assert ctx.package_exec_allowed_types == {}
     else:
         assert ctx.package_exec_status == {"acme/clawd": "gated_pending_approval"}
         assert ctx.package_exec_allowed_types == {}
