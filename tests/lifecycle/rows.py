@@ -59,10 +59,13 @@ from tests.utils.lifecycle_state import LifecycleStateSnapshot
 # entry. World convention (tests/lifecycle/world/packages.py): a package's skill
 # and canvas are named after it, its MCP server is "<pkg>-mcp" and its LSP
 # server "<pkg>-server". A (kind, target) with no entry has no surface there --
-# bin deploys only for Claude at user scope (integration/skill_integrator.py
-# _deploy_plugin_bin) -- so neither the model nor the observation counts it.
+# a package-root bin deploys only for Claude at user scope (integration/
+# skill_integrator.py _deploy_plugin_bin) -- so neither the model nor the
+# observation counts it. A skill's own bin/ ("skill-bin") deploys with the skill at
+# project scope under --trust-bin (model.expected TRUSTED_KINDS).
 _SURFACE_GLOBS: Mapping[tuple[str, str], str | tuple[str, str]] = {
     ("skill", "copilot"): ".agents/skills/{pkg}/SKILL.md",
+    ("skill-bin", "copilot"): ".agents/skills/{pkg}/bin/*",
     ("hook", "copilot"): ".github/hooks/{pkg}-*.json",
     ("mcp", "copilot"): (".mcp.json", '"{pkg}-mcp"'),
     ("lsp", "copilot"): (".github/lsp.json", '"{pkg}-server"'),
@@ -293,8 +296,13 @@ class RowReplay:
         """The model after the user's request, before the CLI reconciles it."""
         names = [name for name in args[1:] if name in self.kinds]
         command = args[0]
+        model = self.model
+        if command == "install" and "--trust-bin" in args:
+            model = model.trusting_bin()
         if command == "install" and names:
-            return self.model.declare(*names)
+            return model.declare(*names)
+        if command == "install":
+            return model
         if command == "uninstall":
             return self.model.undeclare(*names)
         if command == "approve":

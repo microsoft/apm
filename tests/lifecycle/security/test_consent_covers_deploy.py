@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -54,8 +55,8 @@ def _skill(folder: Path) -> None:
     (folder / "bin" / "tool").write_text(_TOOL, encoding="utf-8")
 
 
-def _package(root: Path, shape: str) -> Path:
-    """The authored package of *shape* (see the module docstring)."""
+def _package(root: Path, shape: str, skill: str = "review") -> Path:
+    """The authored package of *shape* (see the module docstring), its skill named *skill*."""
     root.mkdir(parents=True)
     (root / "apm.yml").write_text(f"name: {_NAME}\nversion: 1.0.0\n", encoding="utf-8")
     (root / ".apm").mkdir()
@@ -63,7 +64,7 @@ def _package(root: Path, shape: str) -> Path:
         _skill(root / "real" / "review")
         os.symlink("../real", root / ".apm" / "skills")
         return root
-    _skill(root / ".apm" / "skills" / "review")
+    _skill(root / ".apm" / "skills" / skill)
     if shape == "forged-receipt":
         decoy = root / "decoy" / "review"
         decoy.mkdir(parents=True)
@@ -82,13 +83,13 @@ def _gate_off(world: World) -> None:
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
-def _serve(world: World, shape: str) -> str:
+def _serve(world: World, shape: str, skill: str = "review") -> str:
     """Serve the *shape* package; return its install spec.
 
     Git sources materialize tracked links, so the linked shape is served as a
     local path (the copy keeps the link).
     """
-    authored = _package(world.root / f"authored-{shape}", shape)
+    authored = _package(world.root / f"authored-{shape}", shape, skill)
     if shape == "symlinked-apm-skills":
         local = world.project.parent / _NAME
         shutil.copytree(authored, local, symlinks=True)
@@ -181,3 +182,39 @@ def test_the_law_names_a_store_grant_the_ledger_withdrew(lifecycle_world: World)
         json.dumps({"executables": {"allow": resurrected, "deny": denied}}), encoding="utf-8"
     )
     assert consent_law.problems(roots) == []
+
+
+@pytest.mark.parametrize("trust_bin", [True, False], ids=["trust-bin", "no-trust-bin"])
+def test_a_skill_bin_deploys_at_project_scope_under_trust_bin(
+    lifecycle_world: World, trust_bin: bool
+) -> None:
+    """The replay model and observation count a skill's own bin/ at project scope.
+
+    rows._SURFACE_GLOBS had no (skill-bin, copilot) surface and model.expected said
+    bin deploys only for Claude, so a project-scope skill bin was invisible to both;
+    this cell fails on that glob. Without --trust-bin a non-interactive install
+    keeps the bin out (compose_trust_bin), and the model agrees.
+    """
+    world = lifecycle_world
+    _gate_off(world)
+    spec = _serve(world, "plain-skill-bin", skill=_NAME)
+    world.packages[_NAME] = PackageRef(_NAME, spec, frozenset({"skill", "skill-bin"}), "git")
+    flag = " --trust-bin" if trust_bin else ""
+    row = Row(
+        id=f"skill-bin-project-scope-{'trusted' if trust_bin else 'untrusted'}",
+        promises=("P-INV-I11",),
+        packages=(_NAME,),
+        targets=("copilot",),
+        scope="project",
+        given=(),
+        when=({"run": f"apm install {_NAME}{flag}", "exit": 0}, "apm install"),
+        then={"exit": 0, "deployed": "expected"},
+    )
+    replay = RowReplay(world, row)
+    replay.model = replace(replay.model, exec_gate=False)  # _gate_off: no executables block
+
+    replay.replay()
+
+    deployed = world.project / ".agents" / "skills" / _NAME / "bin" / "tool"
+    assert deployed.is_file() is trust_bin
+    assert (f"{_NAME}/skill-bin/copilot" in replay.observe().deployed) is trust_bin
