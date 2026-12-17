@@ -931,6 +931,14 @@ LOCKFILE_PIN_FORMAT_UPGRADE = _entry(
 DEPENDENCIES_NOT_INSTALLED = _entry(
     "dependencies-not-installed", "apm install", "install the dependencies apm.yml declares"
 )
+# With CI set and a lock present, plain `apm install` is frozen and refuses the same
+# out-of-sync lock (req-lk-018), so the remedy there names --no-frozen.
+DEPENDENCIES_NOT_INSTALLED_FROZEN = _entry(
+    "dependencies-not-installed-frozen",
+    "apm install --no-frozen",
+    "install the dependencies apm.yml declares",
+    then="commit apm.lock.yaml",
+)
 DEPENDENCY_UNPLACED = _entry(
     "dependency-unplaced", "apm install", "place it in the resolved dependency tree"
 )
@@ -1306,6 +1314,15 @@ UNINSTALL_NEW_TARGET_UNDEPLOYED = _entry(
     "deploy the remaining packages to {targets} and record them in apm.lock.yaml",
 )
 
+# ``apm update --format json`` outside a project; the call site adds the selection (#6727).
+UPDATE_JSON_PROJECT_REQUIRED = _entry(
+    "update-json-project-required",
+    "apm update --dry-run --format json",
+    "preview the dependency changes",
+    before="change into a project directory (or pass --global)",
+    then="remove --dry-run and add --yes to apply",
+)
+
 # -- end commands/** (W1) -----------------------------------------------------
 
 # -- W3 (every other src/apm_cli module) -------------------------------------
@@ -1647,6 +1664,8 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     CONTENT_HASH_LOCK_RESTORE_GLOBAL,
     CONTENT_HASH_UNVERIFIED,
     CONTENT_HASHES_MISSING,
+    COWORK_PERSONAL_PACKAGE,
+    COWORK_PERSONAL_USER_SCOPE,
     COWORK_SKILLS_DIR_REQUIRED,
     COWORK_TARGET_USER_SCOPE,
     DEPENDENCY_NOT_ALLOWED,

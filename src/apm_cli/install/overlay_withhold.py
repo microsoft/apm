@@ -490,9 +490,36 @@ def publish_established(ctx) -> None:
     if getattr(ctx, "personal_exclude_refused", None) or exclude_refused():
         ctx.personal_publish = []
         return
-    from apm_cli.install.harness_overlay import publish_personal
+    from apm_cli.install.harness_overlay import _after_commit, publish_personal
 
+    if served := tuple(getattr(ctx, "personal_targets", None) or ()):
+        _after_commit(ctx, lambda: note_served(ctx.project_root, served))
+        from apm_cli.install.overlay_revisions import note_committed_revisions
+
+        def note_revisions() -> None:  # only the packages this run deployed (#6616)
+            deployed = frozenset(getattr(ctx, "package_deployed_files", None) or {})
+            note_committed_revisions(ctx.project_root, deployed=deployed, personal=served)
+
+        _after_commit(ctx, note_revisions)
     publish_personal(ctx)
+
+
+_SERVED = "served"  # overlay state: the personal harnesses the last committed run deployed
+
+
+def note_served(project_root: Path, harnesses: Iterable[str]) -> None:
+    """Record the personal harnesses a committed run deployed, files or none, so a replay
+    never reads a saved harness the package gives nothing as not yet deployed (#6616)."""
+    from apm_cli.install.overlay_state_file import _write_state
+
+    _write_state(project_root, _SERVED, sorted(set(harnesses)))
+
+
+def _noted_served(project_root: Path) -> set[str]:
+    from apm_cli.install.overlay_state_file import _read_state
+
+    noted = _read_state(project_root).get(_SERVED)
+    return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
 
 
 def missing_personal(project_root: Path) -> frozenset[str]:
@@ -614,16 +641,16 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     saved = read_saved_choice(project_root)
     if not saved:
         return []
-    from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.install.overlay_state import load_receipt
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return []
     team = {*split.team, *(split.declared or ())}
     # A shared destination serves every harness that reads it (#6608 FERkR).
     served = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
+    served |= _noted_served(project_root)  # deployed by a committed run, even with no file
     return [name for name in saved if name not in team and name not in served]
 
 
@@ -721,9 +748,29 @@ def personal_replay_refusal(
 
     if unreadable_state(project_root) is not None:
         return "personal harness record unreadable"  # the full run names it once
+    if _team_notice_due(project_root, manifest):
+        return "team notice pending"  # the full run prints the clone's one team line
     return _readable_replay_refusal(
         project_root, manifest, policy_constrains=policy_constrains, probe_home=probe_home
     )
+
+
+def _team_notice_due(project_root: Path, manifest) -> bool:
+    """An inferred run whose clone has not printed its team-set line yet (#6616): one
+    full run per clone, once; a claimed notice costs one state-file read."""
+    from apm_cli.core.team_inputs import team_notice_pending
+    from apm_cli.integration.write_seam import is_previewing
+
+    if is_previewing() or not team_notice_pending(project_root):
+        return False
+    if manifest is None:
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import APMPackage
+
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+    from apm_cli.install.team_split import manifest_split
+
+    return manifest_split(project_root, manifest).mode == "inferred"
 
 
 def _readable_replay_refusal(
@@ -747,18 +794,22 @@ def _readable_replay_refusal(
         from apm_cli.models.apm_package import APMPackage
 
         manifest = APMPackage.from_apm_yml(manifest_file(project_root))
-    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
+    gone = unstated_receipt(project_root, manifest)
+    if gone and saved is None:  # the harnesses the full run would choose are stated (#6616)
+        gone -= set(found if probe else personal_choice(project_root).harnesses)
+    if unserved_personal(project_root, manifest) or gone:
         return "personal harness set changed"
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return None
     team = {*split.team, *(split.declared or ())}
     served = {name for entry in receipt.values() for name in entry.consumers}
-    if set(found) - team - served:
-        return "personal harness detected"
+    if unexplained := set(found) - team - served:
+        served |= _noted_served(project_root)  # served by a committed run, even with no file
+        if unexplained - served:
+            return "personal harness detected"
     if not (served or set(saved or ()) - team):
         return None
     if policy_constrains:
@@ -790,10 +841,9 @@ def _receipt_refusal(project_root: Path, receipt, state: dict | None = None) -> 
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:
     """For a replay (no --target): receipted harnesses a full run would retire."""
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return set()
     return unstated_personal(project_root, (), {*split.team, *(split.declared or ())})
@@ -862,13 +912,15 @@ def name_stageable_personal(ctx) -> None:
     from apm_cli.install.frozen_withdrawal import after_frozen_verdict
 
     def check() -> None:
-        from apm_cli.install.overlay_ignore import published_negations
+        from apm_cli.install.overlay_ignore import (
+            ignore_rules,
+            published_negations,
+            stageable_rule,
+        )
         from apm_cli.install.overlay_state import (
             contained_file,
-            ignore_rules,
             load_receipt,
             name_shared_exclusion,
-            stageable_rule,
         )
 
         root = ctx.project_root
@@ -892,36 +944,6 @@ def name_stageable_personal(ctx) -> None:
 
     if not after_frozen_verdict(check):
         after_lockfile_commit(check)
-
-
-def _read_hinted(project_root: Path) -> set[str]:
-    from apm_cli.install.overlay_state import _read_state
-
-    names = _read_state(project_root).get("hinted")
-    return set(names) if isinstance(names, list) else set()
-
-
-def _write_hinted(project_root: Path, names: set[str]) -> None:
-    from apm_cli.install.overlay_state import _write_state
-
-    _write_state(project_root, "hinted", sorted(names))
-
-
-def new_harness_hints(
-    project_root: Path, saved: Iterable[str], team: Iterable[str], detected
-) -> list[str]:
-    """One line per harness found here that is neither saved for this clone nor the team's.
-
-    Each harness is named once per clone (recorded in the clone's state dir);
-    it is never deployed until the developer adds it.
-    """
-
-    hinted = _read_hinted(project_root)
-    known = {*saved, *team, *hinted}
-    new = [name for name in detected.harnesses if name not in known]
-    if new:
-        _write_hinted(project_root, hinted | set(new))
-    return [f"Found {name} ({detected.source}); {local_remedy(name)}" for name in new]
 
 
 def kept_render(ctx, conflict) -> str:

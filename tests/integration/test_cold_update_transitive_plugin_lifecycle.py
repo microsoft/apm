@@ -222,6 +222,47 @@ def test_plugin_redownload_and_update_restamp_verify_on_fresh_clone(
         assert status(clone, env) == ""
 
 
+def test_a_remote_plugin_keeps_the_skill_mirror_its_lock_hashes(tmp_path, apm_binary_path) -> None:
+    """#6828 Copilot :291 (P-LAW-team.upgrade_is_silent): only a raw-hashed LOCAL install
+    drops the .apm/skills copy (#5838). A remote plugin's lock hashes its normalized
+    tree, so that tree keeps the mirror byte for byte, as every earlier release wrote
+    it, and a fresh clone's --frozen install verifies that hash."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
+    source = isolated.package_root / "plug"
+    write(source / ".claude-plugin/plugin.json", json.dumps({"name": "plug", "description": "P"}))
+    write(source / "skills/review/SKILL.md", skill("review", "Review it."))
+    write(source / "skills/review/references/r.md", "# r\n")
+    plug = factory.create("plug", source_tree=source)
+    factory.tag(plug, "v1.0.0", factory.commit(plug, message="v1"))
+    env = factory.url_rewrite_subprocess_env(plug, _url("plug"))
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["test/plug#v1.0.0"], "mcp": []},
+        },
+        project / "apm.yml",
+    )
+    write(project / ".gitignore", "apm_modules/\n")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    installed = runner.run(("install", "--no-policy"), cwd=project, env=env)
+
+    assert installed.returncode == 0, output(installed)
+    mirror = project / "apm_modules/test/plug/.apm/skills/review"
+    assert (mirror / "SKILL.md").read_bytes() == (source / "skills/review/SKILL.md").read_bytes()
+    assert (mirror / "references/r.md").read_bytes() == b"# r\n"
+    _commit_project(project, env)
+    clone = _fresh_clone(isolated, env, project, "fresh")
+    frozen = runner.run(("install", "--no-policy", "--frozen"), cwd=clone, env=env)
+    assert frozen.returncode == 0, output(frozen)
+    assert status(clone, env) == ""
+
+
 _BASELINE = os.environ.get("APM_BASELINE_BINARY", "")
 
 

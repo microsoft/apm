@@ -467,6 +467,24 @@ def _routes_to_locked_proxy(dep_ref: DependencyReference, locked_dep: Any) -> bo
     return ArtifactoryRouter.routes_to_locked_proxy(dep_ref, locked_dep)
 
 
+def _moved_pick(dep_ref, locked_dep) -> bool:
+    """A diamond pick at another commit than the lock's is a move, even at an equal
+    version and tag name: fetch that commit, never the locked one (#6797)."""
+    sha = getattr(dep_ref, "range_sha", None)
+    return isinstance(sha, str) and bool(sha) and sha != locked_dep.resolved_commit
+
+
+def _replays_lock(dep_ref, locked_dep) -> bool:
+    """A diamond pick of the locked release AT the locked commit: a row with no commit,
+    or a pick with no established commit, is never a replay (it re-resolves)."""
+    from apm_cli.deps.immutable_requirements import locked_release_version
+
+    pick, sha = getattr(dep_ref, "range_pick", None), getattr(dep_ref, "range_sha", None)
+    commit = locked_dep.resolved_commit
+    version = locked_release_version(locked_dep)  # the tag's, not a literal row's manifest
+    return isinstance(pick, str) and pick == version and bool(commit) and sha == commit
+
+
 def detect_ref_change(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency | None,
@@ -506,7 +524,7 @@ def detect_ref_change(
         return False  # new package — not drift, just a first install
     if getattr(dep_ref, "is_marketplace", False) is True:
         return marketplace_ref_mismatch(dep_ref, locked_dep) is not None
-    if not locked_dep.matches_replacement(dep_ref):
+    if not locked_dep.matches_replacement(dep_ref) or _moved_pick(dep_ref, locked_dep):
         return True
     selected_locked = (
         locked_dep.to_dependency_ref() if locked_dep.replacement is not None else locked_dep
@@ -569,8 +587,14 @@ def detect_ref_change(
     # until the user runs ``--update``).
     # A row locked without a constraint recorded the selector literally (an
     # exact pin under PROXY_REGISTRY_ONLY), so the literal comparison applies.
-    if getattr(dep_ref, "ref_kind", None) == "semver" and locked_dep.constraint is not None:
-        return dep_ref.reference != locked_dep.constraint
+    if getattr(dep_ref, "ref_kind", None) == "semver":
+        # A diamond pick that replays the locked release and commit is no drift: only
+        # its constraint/resolved_by pair is repaired (#6809 0.1.101 Replay, #6797),
+        # a literal row with no constraint included (F-6803 literal-row-replay-gate).
+        if _replays_lock(dep_ref, locked_dep):
+            return False
+        if locked_dep.constraint is not None:
+            return dep_ref.reference != locked_dep.constraint
 
     # Git/local deps: direct ref comparison. Handles None→value, value→None,
     # and value→value. No truthiness guard on locked_dep.resolved_ref —
@@ -898,6 +922,12 @@ def build_download_ref(
             raise ValueError("remote source has no immutable locked commit")
 
     fetch_commit = getattr(dep_ref, "fetch_commit", None)
+    pick_sha = getattr(dep_ref, "range_sha", None)
+    if isinstance(pick_sha, str) and is_full_revision_pin(pick_sha):
+        # An established diamond pick is fetched by its own commit, lock row or not: a
+        # tag that moved after selection, or a cache keyed by the tag, never serves
+        # another tree (Copilot drift:926).
+        fetch_commit = pick_sha
     if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
         # Resolution (update or --refresh) pinned this package's same-repository
         # children to this commit (#5525); the package comes from it too.

@@ -70,6 +70,10 @@ from scripts.architecture_linter.checks.install_deploy_write_seam import (
     check_deploy_write_seam,
 )
 from scripts.architecture_linter.checks.install_deployment_shared import _rule
+from scripts.architecture_linter.checks.install_diff_apply_personal import (
+    GUARD_DIFF_APPLY_PERSONAL,
+    check_diff_apply_personal,
+)
 from scripts.architecture_linter.checks.install_dry_run_plan import (
     _GUARD_DRY_RUN_PLAN,
     check_prospective_dry_run_plan,
@@ -109,6 +113,10 @@ from scripts.architecture_linter.checks.install_gate_retirement import (
 from scripts.architecture_linter.checks.install_harness_overlay import (
     GUARD_HARNESS_OVERLAY,
     check_harness_overlay_owner,
+)
+from scripts.architecture_linter.checks.install_journal_fs_safety import (
+    GUARD_JOURNAL_FS_SAFETY,
+    check_journal_fs_safety,
 )
 from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
@@ -310,6 +318,10 @@ from scripts.architecture_linter.checks.install_stat_token_racy import (
     GUARD_RACY_STAMP,
     check_stat_token_racy,
 )
+from scripts.architecture_linter.checks.install_team_inference import (
+    GUARD_TEAM_INFERENCE,
+    check_team_inference,
+)
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
     GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
@@ -491,6 +503,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_REANCHOR_RECEIPT_HISTORY,
         "A re-anchored local owner's receipts keep their hash history.",
         check_reanchor_receipt_history,
+    ),
+    _rule(
+        GUARD_TEAM_INFERENCE,
+        "The inferred team harness set has one pure owner, core/team_inference.py.",
+        check_team_inference,
     ),
     _rule(
         GUARD_RACY_STAMP,
@@ -706,6 +723,11 @@ RULES: tuple[Rule, ...] = (
         check_manifest_text_read,
     ),
     _rule(
+        GUARD_JOURNAL_FS_SAFETY,
+        "The unfinished-install journal, marker and store touch disk only through path_security.",
+        check_journal_fs_safety,
+    ),
+    _rule(
         GUARD_PACKAGE_HASH_WRITER,
         "Only source_helpers.record_package_digests writes ctx.package_hashes.",
         check_package_hash_writer,
@@ -754,6 +776,12 @@ RULES: tuple[Rule, ...] = (
         GUARD_HARNESS_OVERLAY,
         "One owner keeps personal harness files out of git and holds their receipts.",
         check_harness_overlay_owner,
+    ),
+    _rule(
+        GUARD_DIFF_APPLY_PERSONAL,
+        "Only diff_apply reaches the personal-overlay replay proof, which keeps the lock's "
+        "one matcher and the receipt's one reader.",
+        check_diff_apply_personal,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,

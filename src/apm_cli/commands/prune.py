@@ -41,6 +41,7 @@ from ..install.orphans import (
     ReachabilityProbe,
     decide_orphan_removal,
 )
+from ..install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
 from ..install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
 from ..integration.base_integrator import BaseIntegrator
 from ..integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
@@ -597,6 +598,7 @@ def prune(ctx, dry_run):
         unclaimed, prior_lockfile = _unclaimed_receipted_files(
             project_root, lockfile, unclaimed_targets
         )
+        dry_run or release_tracked_personal(project_root)  # a tracked personal path is git's
         if (
             not orphaned_packages
             and not missing_orphaned_keys
@@ -776,8 +778,10 @@ def prune(ctx, dry_run):
             for dep_key, (paths, hashes) in cleanup_claims.items():
                 trusted_paths = set(paths)
                 trusted_cleanup_paths.update(trusted_paths)
+                owned = sorted(trusted_paths - retained_paths)
+                kept = cleanup_keeps(project_root, owned)  # never a tracked personal file (t5a)
                 cleanup = remove_stale_deployed_files(
-                    trusted_paths - retained_paths,
+                    [path for path in owned if path not in kept],
                     project_root,
                     dep_key=dep_key,
                     targets=None,
@@ -1007,7 +1011,12 @@ def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None, ta
     """
     missing: list[Path] = []
     unclaimed = receipt_orphans(
-        project_root, InstallScope.PROJECT, lockfile, targets=targets, missing=missing
+        project_root,
+        InstallScope.PROJECT,
+        lockfile,
+        targets=targets,
+        missing=missing,
+        retires_personal=False,
     )
     return unclaimed, copy.deepcopy(lockfile) if unclaimed or missing else None
 
@@ -1028,6 +1037,7 @@ def _remove_unclaimed(project_root: Path, lockfile, prior, logger, targets) -> i
             diagnostics=logger.diagnostics,
             targets=targets,
             prior=prior,
+            retires_personal=False,
         )
     )
 

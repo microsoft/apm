@@ -84,6 +84,9 @@ class InstallContext:
     personal_outputs: frozenset[str] = frozenset()
     personal_source: str = ""
     personal_withheld: dict[str, frozenset[str]] = field(default_factory=dict)
+    # The run's one team split and the team it inferred (install/team_split.py).
+    target_split: Any = None  # TargetSplit
+    inferred_team: Any = None  # InferredTeam
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     trust_bin: bool | None = None

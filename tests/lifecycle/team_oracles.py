@@ -11,8 +11,13 @@ Snapshots are ``Dev.snapshot()`` maps of ``{relative path: sha256}``.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import tarfile
+import zipfile
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 from apm_cli.core.deployment_ledger import LOCAL_STATE_DIR
 from apm_cli.integration.targets import KNOWN_TARGETS, target_compile_family
@@ -30,6 +35,8 @@ _ROOT_FILES = {
     "gemini": ("GEMINI.md",),
     "opencode": ("opencode.json", "opencode.jsonc"),
 }
+# Files several harnesses read and no single one owns (the record's shared files).
+SHARED_FILES = ("AGENTS.md", ".mcp.json")
 # Workspace-root files several harnesses read: no harness is credited or blamed for
 # them, but a team target that writes one may. .mcp.json is the project MCP file of
 # the claude and copilot adapters (adapters/client/claude.py, copilot_project.py);
@@ -205,3 +212,100 @@ def harness_receives(dev: Dev, harness: str, skills: Iterable[str], *, args) -> 
         if not any((dev.project / folder / name / "SKILL.md").is_file() for folder in dirs)
     ]
     _fail("team.harness_receives", violations, args)
+
+
+def archive_entries(archive: Path) -> list[str]:
+    """Member paths of a tar or zip archive, or of a bundle folder: files and links
+    (symbolic, hard, to a folder or dangling), never plain folders."""
+    if archive.is_dir():
+        entries = []
+        for folder, dirs, names in os.walk(archive):
+            for name in [*dirs, *names]:
+                path = Path(folder) / name
+                if path.is_symlink() or (name in names and path.is_file()):
+                    entries.append(path.relative_to(archive).as_posix())
+        return sorted(entries)
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as bundle:
+            return sorted(name for name in bundle.namelist() if not name.endswith("/"))
+    with tarfile.open(archive) as bundle:
+        return sorted(member.name for member in bundle.getmembers() if not member.isdir())
+
+
+def archive_team_only(
+    entries: Iterable[str], *, personal: Iterable[str], team: Iterable[str] = (), args
+) -> None:
+    """archive.team_only: an archive (``apm pack``, or a project archived without git)
+    holds only team outputs, never a personal harness's files.
+
+    *entries* are project-relative paths, optionally under one bundle folder
+    (``web-1.0.0/.cursor/...``), as ``archive_entries`` lists them.
+    """
+    mine, shared = _owned(personal), _owned(team)
+    violations = [
+        f"archive holds {entry}"
+        for entry in entries
+        if _only(entry, mine, shared) or _only(entry.partition("/")[2], mine, shared)
+    ]
+    _fail("archive.team_only", violations, args)
+
+
+def shared_files_untouched(before: Snapshot, after: Snapshot, *, who: str, args) -> None:
+    """shared.files_untouched: a personal deploy never writes, rewrites or removes a file
+    no single harness owns (AGENTS.md, .mcp.json).
+
+    Call it around a command whose team set is already converged, so any change to
+    a shared file comes from the personal deploy.
+    """
+    violations = [
+        f"{who} {'wrote' if path not in before else 'removed' if path not in after else 'rewrote'}"
+        f" {path}"
+        for path in SHARED_FILES
+        if before.get(path) != after.get(path)
+    ]
+    _fail("shared.files_untouched", violations, args)
+
+
+def committed(dev: Dev) -> dict[str, bytes]:
+    """``{path: bytes}`` of every file git tracks in *dev*'s checkout."""
+    listed = dev.git("ls-files", "-z").stdout.split("\0")
+    return {path: (dev.project / path).read_bytes() for path in listed if path}
+
+
+def _path_markers(dev: Dev) -> dict[str, str]:
+    """Strings that would tie a committed file to *dev*'s machine: its checkout and
+    home paths, and the short sha256 an identifier derived from either would carry."""
+    markers: dict[str, str] = {}
+    for label, folder in (("checkout", dev.project), ("home", dev.home)):
+        for form in dict.fromkeys((str(folder), folder.as_posix(), str(folder.resolve()))):
+            markers[form] = f"{dev.name}'s {label} path"
+            markers[hashlib.sha256(form.encode("utf-8")).hexdigest()[:8]] = (
+                f"a hash of {dev.name}'s {label} path"
+            )
+    return markers
+
+
+def committed_files_path_independent(devs: Iterable[Dev], *, args) -> None:
+    """team.committed_files_path_independent: clones at different paths commit the same
+    bytes, and no committed file holds an absolute path or an identifier derived from one.
+
+    The first developer is the reference (the author); every other one is compared to it.
+    """
+    clones = list(devs)
+    files = {dev.name: committed(dev) for dev in clones}
+    author = clones[0].name
+    violations = [
+        f"{path} differs between {author} and {dev.name}"
+        for dev in clones[1:]
+        for path in sorted({*files[author], *files[dev.name]})
+        if files[author].get(path) != files[dev.name].get(path)
+    ]
+    markers = {marker: label for dev in clones for marker, label in _path_markers(dev).items()}
+    violations += [
+        f"{dev.name}: {path} holds {label} ({marker})"
+        for dev in clones
+        for path, data in sorted(files[dev.name].items())
+        for marker, label in markers.items()
+        if marker.encode("utf-8") in data
+    ]
+    _fail("team.committed_files_path_independent", sorted(dict.fromkeys(violations)), args)

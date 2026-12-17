@@ -605,7 +605,39 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
 
     if not (dep_ref.is_local and dep_ref.local_path):
-        return False
+        # A re-selection pass reuses this run's copy of a release it did not move (#6797).
+        from apm_cli.install.helpers.ref_reuse import reselected
+
+        if reselected(ctx, dep_ref):
+            staging_session.reselect(install_path)  # its fetch replaces this run's copy
+            return False
+        # A path this session already staged is this run's copy (a later pass reuses it),
+        # whether or not any range was resolved by download this run.
+        if not staging_session.owns_path(install_path):
+            return False
+        # A staged copy is reused only for the request it was fetched for: the selector
+        # and, for a range, the pick that chose it (Copilot local_content:621, :622). A
+        # changed tag, branch, range or pick re-stages and fetches; a pick made under a
+        # range the restart discarded never survives.
+        request = (dep_ref.reference, getattr(dep_ref, "range_pick", None))
+        staged = ctx.__dict__.setdefault("_staged_selectors", {})
+        if staged.get(install_path, (None,))[0] != request:
+            # Retired by retire_failed_pass if this fetch fails (Copilot local_content:626).
+            staged[install_path] = (request, dep_ref.get_unique_key())
+            staging_session.reselect(install_path)
+            if dep_ref.ref_kind != "semver":
+                # The request is no longer a range: an earlier pass's semver resolution
+                # must not reach the lock writer (Copilot local_content, B^2 -> B#v1).
+                resolved = getattr(ctx, "git_semver_resolutions", None) or {}
+                resolved.pop(dep_ref.get_unique_key(), None)
+            return False
+        resolutions = getattr(ctx, "git_semver_resolutions", None) or {}
+        cached = resolutions.get(dep_ref.get_unique_key())
+        if cached is not None and dep_ref.ref_kind == "semver":
+            # The tag this run fetched, as a download rewrites it: the next level's ranges
+            # check that release (the declared range stays in the resolution record).
+            dep_ref.reference = cached.resolved_tag
+        return True
     if staging_session.owns_path(install_path):
         return True
     source_dir = local_dependency_source_dir(
@@ -623,6 +655,39 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
     ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
+
+
+def record_fetched_selector(ctx, dep_ref, install_path) -> None:
+    """Record the request a remote fetch serves, before it runs (Copilot local_content:626).
+
+    A restart pass that reaches the same selector and pick then reuses this run's copy
+    (:func:`keeps_local_image`) instead of staging it again; a changed selector or pick
+    still re-fetches, and :func:`retire_failed_pass` drops the record if the fetch fails.
+    """
+    if dep_ref.is_local and dep_ref.local_path:
+        return
+    request = (dep_ref.reference, getattr(dep_ref, "range_pick", None))
+    staged = ctx.__dict__.setdefault("_staged_selectors", {})
+    staged.setdefault(install_path, (request, dep_ref.get_unique_key()))
+
+
+def retire_failed_pass(ctx, transitive_failures: list, callback_failures: set) -> None:
+    """A restart discards the pass that recorded these failures (#6797 class B).
+
+    The next pass re-fetches every edge it still reaches, so a failure fails nothing on
+    its own; a failed fetch also leaves no evidence behind: neither its semver
+    resolution (Copilot range_selection:94) nor its staged selector (local_content:626),
+    so the lock never pairs another release's metadata with the bytes fetched later.
+    """
+    failed = set(callback_failures)
+    resolutions = getattr(ctx, "git_semver_resolutions", None) or {}
+    for key in failed:
+        resolutions.pop(key, None)
+    staged = ctx.__dict__.get("_staged_selectors", {})
+    for path in [path for path, (_request, key) in staged.items() if key in failed]:
+        del staged[path]
+    transitive_failures.clear()
+    callback_failures.clear()
 
 
 def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) -> bool:

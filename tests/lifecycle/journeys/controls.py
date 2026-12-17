@@ -405,6 +405,49 @@ CONTROLS: tuple[Control, ...] = (
         ),
         writes={".claude/skills/x/SKILL.md": "---\nname: x\n---\n"},
     ),
+    # #6513: an inspecting command writes nothing; O11 checks the folder it names.
+    _control(
+        "O11",
+        "design-named-folder",
+        "the plugin tree a command names holds a plugin.json without a name",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n'},
+        ),
+        seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"version": "1"}\n'},
+    ),
+    # #6513 (VL): a native plugin command under the named folder is checked as a
+    # Claude command, so unsupported frontmatter there is never skipped.
+    _control(
+        "O11",
+        "design-plugin-command",
+        "a native plugin command carries frontmatter Claude Code does not read",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={
+                ".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n',
+                ".agents/plugins/p/commands/go.md": "---\ndescription: Go\n---\nGo.\n",
+            },
+        ),
+        seed_files={
+            ".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n',
+            ".agents/plugins/p/commands/go.md": "---\ndescription: Go\nbogus: 1\n---\nGo.\n",
+        },
+    ),
+    # #6513: an output that names no folder never passes O11 by checking nothing.
+    _control(
+        "O11",
+        "design-silent-output",
+        "the inspecting command prints no folder, so O11 has nothing to check",
+        Scenario(
+            _step(run=("apm deps list",)),
+            (Scripted(0, "[i] 1 native plugin(s) activated from .agents/plugins: p\n"),),
+            seed_files={".agents/plugins/p/.claude-plugin/plugin.json": '{"name": "p"}\n'},
+        ),
+        outputs=(Scripted(0, "[i] 1 native plugin(s) activated: p\n"),),
+    ),
     _control(
         "O12",
         "design",

@@ -60,7 +60,7 @@ steps:
     key_lines: ["[+] No drift detected"]
   - n: 7
     run:
-      - "python -c \"import yaml; from pathlib import Path as P; f = P('apm.lock.yaml'); d = yaml.safe_load(f.read_text()); d['lockfile_version'] = '1'; [r.update(content_hash='sha256:' + '0' * 64) if r.get('local_path') else r.pop('content_hash', None) for r in d['dependencies']]; f.write_text(yaml.safe_dump(d, sort_keys=False))\""
+      - "python -c \"import re; from pathlib import Path as P; N = chr(10); f = P('apm.lock.yaml'); t = f.read_bytes().decode('utf-8'); head, sep, rest = t.partition(N + 'dependencies:' + N); m = re.search('(?m)^[A-Za-z_]', rest); deps, tail = (rest[:m.start()], rest[m.start():]) if m else (rest, ''); zero = '  content_hash: sha256:' + '0' * 64; rows = [re.sub('(?m)^  content_hash: [^' + N + ']*', zero, r) if re.search('(?m)^  local_path: ', r) else re.sub('(?m)^  content_hash: [^' + N + ']*' + N, '', r) for r in re.split('(?m)^(?=- )', deps)]; head = re.sub('(?m)^lockfile_version: [^' + N + ']*', 'lockfile_version: ' + repr('1'), head); f.write_bytes((head + sep + ''.join(rows) + tail).encode('utf-8'))\""
     exit: 0
     files: [apm.lock.yaml]
     note: the lock an APM v0.8.6-v0.31 install wrote (lockfile_version '1', legacy content-hash stream on local rows)
@@ -111,7 +111,8 @@ steps:
       - git -c user.name=ana -c user.email=ana@example.com commit -qm team
       - apm targets add cursor --local
     exit: 0
-    files: ["*"]
+    # Step 11's detection already saved cursor for this clone: the add is a no-op.
+    files: []
     key_lines: ["Your harnesses in this clone: cursor (not in apm.yml or apm.lock.yaml)"]
     forbidden_lines: ["[x]"]
   # Step 13: codex appears in the home folder after the choice was saved, and the
@@ -134,7 +135,9 @@ steps:
       outcome: {has: {.git/apm/harness-overlay.json: ["\"codex\""]}}
     run: [apm targets add codex --local]
     exit: 0
-    files: [.git/apm/harness-overlay.json]
+    # The saved choice lives under .git/ (outside O9's project view); the hint
+    # outcome above proves it gains codex.
+    files: []
     key_lines: ["Your harnesses in this clone: codex, cursor (not in apm.yml or apm.lock.yaml)"]
     forbidden_lines: ["[x]"]
   # Step 15 runs step 13's share hint as printed: apm.yml targets: gains cursor.
@@ -147,5 +150,42 @@ steps:
     exit: 0
     files: [apm.yml]
     key_lines: ["Team targets in apm.yml: claude, cursor"]
+    forbidden_lines: ["[x]"]
+  # Steps 16-19: Carol pins a hand-copied skill with discovery (#6550) and the CI gate
+  # sees the pin was never installed. Under CI a plain install resolves frozen and
+  # refuses the same lock, so the gate names --no-frozen; run as printed, still
+  # under CI, it converges.
+  - n: 16
+    run: [git init -q --initial-branch=main ../carol]
+    exit: 0
+    chdir: ../carol
+    files: []
+  - n: 17
+    edit:
+      - {append: .claude/skills/review/SKILL.md, text: "---\nname: review\ndescription: Review code.\n---\n\nReview the change.\n"}
+    run: [apm init --discover --apply --yes]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml]
+    key_lines: ["[i] apm.yml dependencies.apm: path: ./.claude/skills/review"]
+  - n: 18
+    env: {CI: "true"}
+    run: [apm audit --ci]
+    exit: 1
+    files: []
+    key_lines:
+      - "Run 'apm install --no-frozen' to install the dependencies apm.yml declares, then commit apm.lock.yaml."
+  # Step 19 runs step 18's install as printed, still under CI: the pin is installed
+  # and the gate passes.
+  - n: 19
+    hint:
+      from: 18
+      advice: apm install --no-frozen
+      values: {}
+      outcome: {has: {apm.lock.yaml: ["deployed_files"]}}
+    env: {CI: "true"}
+    run: [apm install --no-frozen, apm audit --ci]
+    exit: 0
+    files: ["*"]
+    key_lines: ["check(s) passed"]
     forbidden_lines: ["[x]"]
 known_cells:

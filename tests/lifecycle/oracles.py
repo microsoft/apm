@@ -73,9 +73,7 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "packages with their remediation; it earns no I3 receipt; "
         "I3-X2, P-COMPAT-audit-ci-refuses-unknown-fields: audit --ci refuses non-x- "
         "unknown lockfile fields that install --frozen accepts (ruling D1); "
-        "I3-X3, P-COMPAT-recorded-target-fallback: after a multi-target fallback the same "
-        "checkout holds both harness dirs, so install --frozen exits 2 until apm.yml "
-        "declares targets: (promise 6); neither earns an I3 receipt)",
+        "it earns no I3 receipt)",
         ("outcome.status_matches_state", "lockfile.frozen_preserves_bytes"),
     ),
     "I4": OracleLaw(
@@ -96,7 +94,8 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
-        "files it names as written)",
+        "files it names as written; I7-X3: a path holding exactly the bytes a scenario "
+        "declared as a user write is the user's, not the command's)",
         ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
@@ -231,7 +230,11 @@ MUTATING_COMMANDS = frozenset(
 )
 # Subcommands that write the project: profile apply and reset write this checkout's
 # personal skill copies (save and delete write only APM_HOME).
-MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {"profile": frozenset({"apply", "reset"})}
+MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "profile": frozenset({"apply", "reset"}),
+    # `apm targets` lists; `add` and `remove` edit apm.yml's team set and may migrate (#6613).
+    "targets": frozenset({"add", "remove"}),
+}
 # Read-only by contract (the list read_only law): I5 holds them to an empty write
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
@@ -883,26 +886,18 @@ def _i3_frozen_retention(
 _UNCERTIFIABLE = re.compile(
     r"'apm audit --ci' cannot certify \S+: it records fields this APM does not know"
 )
-# I3-X3 (#5549 promise 6): the recorded-target fallback deployed every recorded target,
-# so a second install in the same checkout sees an ambiguous harness (v0.39.1 exit 2).
-_AMBIGUOUS_HARNESS = re.compile(r"Multiple harnesses detected")
 
 
 def _i3_designed_divergence(
     audit: int, frozen: int, audit_text: str | None, result
 ) -> list[Violation] | None:
-    """I3-X2 / I3-X3: ``None`` unless the pair diverges by design; then the failing
+    """I3-X2: ``None`` unless the pair diverges by design; then the failing
     side's remediation violations (an empty list when it names its repair)."""
     if audit_text is None:
         return None
-    frozen_text = " ".join((result.stdout + result.stderr).split())
     audit_flat = " ".join(audit_text.split())
     if frozen == 0 and audit != 0 and _UNCERTIFIABLE.search(audit_flat):
         failing = audit_flat
-    elif audit == 0 and frozen == 2 and _AMBIGUOUS_HARNESS.search(frozen_text):
-        failing = frozen_text
-        if "targets:" not in failing:
-            return [Violation("I3", "ambiguous harness without the 'targets:' remedy")]
     else:
         return None
     if _REMEDIATION.search(failing):
@@ -959,14 +954,45 @@ def user_kept_cells(after: Observation, allowed: frozenset[str]) -> frozenset[st
     )
 
 
+def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> bool:
+    """I7-X3: *path* ("project:<rel>") is a declared user write holding its declared
+    bytes, or a folder above one that did not exist before (its creation)."""
+    root, _, relative = path.partition(":")
+    # Declared user writes are deploy-root relative: the same relative path under
+    # another snapshot root (HOME in a user-scope scenario) is never covered.
+    if before.artifacts.snapshot(root).root.resolve() != before.deploy_root.resolve():
+        return False
+    held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
+    if relative in held:
+        return True
+    created = relative not in before.artifacts.snapshot(root).paths
+    # An exempt ancestor is a real folder the command created, never a link (#6668 review).
+    folder = after.deploy_root / relative
+    real = folder.is_dir() and not _crosses_link(after.deploy_root, relative)
+    return created and real and any(rel.startswith(relative + "/") for rel in held)
+
+
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
     declared = after.user_bytes.get(relative)
     path = after.deploy_root / relative
+    # A link is never the user's bytes, even to equal content, nor is a file
+    # reached through a linked folder (#6668 review).
     return (
         declared is not None
+        and not _crosses_link(after.deploy_root, relative)
         and path.is_file()
         and hashlib.sha256(path.read_bytes()).hexdigest() == declared
     )
+
+
+def _crosses_link(root: Path, relative: str) -> bool:
+    """Whether any component of *relative* below *root* is a symlink."""
+    path = root
+    for part in relative.split("/"):
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
 
 
 def _i4_keep_gap(surface: str, after: Observation, output: str) -> str | None:
@@ -1139,6 +1165,7 @@ def _i7_failure_preserves_state(
         and not _within_retirement(path, retirement)
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
+        and not _i7_x3_user_write(path, before, after)
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))

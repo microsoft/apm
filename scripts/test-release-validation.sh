@@ -54,6 +54,7 @@ fi
 # Global variables (needed for cleanup and cross-function access)
 test_dir=""
 BINARY_PATH=""
+copilot_cache_dir=""  # the pinned Copilot CLI's test-owned cache dir (COPILOT_CACHE_HOME)
 
 # Find the binary
 find_binary() {
@@ -104,16 +105,23 @@ test_runtime_setup() {
     # CI may pin the Copilot CLI via APM_RELEASE_VALIDATION_COPILOT_VERSION when an
     # upstream npm "latest" build is broken on a platform. The setup still runs and
     # its version check must report exactly the pinned version. Auto-update stays
-    # off and cached builds are cleared, or the CLI re-execs the newest build cached
-    # under ~/.copilot/pkg instead of the pin (github/copilot-cli#4534).
+    # off, or the CLI re-execs the newest build cached under ~/.copilot/pkg instead
+    # of the pin (github/copilot-cli#4534). The pin runs on a test-owned cache dir
+    # that cleanup removes: COPILOT_CACHE_HOME, documented for "auto-update
+    # packages" (https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference).
+    # COPILOT_PKG_CACHE_HOME, which the shipped loader (@github/copilot 1.0.122)
+    # reads before it, is unset so a runner's value never redirects the pin. The
+    # user's cache is never read or deleted.
     local copilot_pin="${APM_RELEASE_VALIDATION_COPILOT_VERSION:-}"
     local -a copilot_args=(runtime setup copilot)
     if [[ -n "$copilot_pin" ]]; then
         copilot_args+=(--version "$copilot_pin")
         export COPILOT_AUTO_UPDATE=false
-        if [[ -n "${CI:-}" ]]; then
-            rm -rf "$HOME/.copilot/pkg"
+        if [[ -z "$copilot_cache_dir" ]]; then
+            copilot_cache_dir="$(mktemp -d "${TMPDIR:-/tmp}/apm-release-copilot.XXXXXX")" || return 1
         fi
+        export COPILOT_CACHE_HOME="$copilot_cache_dir"
+        unset COPILOT_PKG_CACHE_HOME
     fi
     echo "Running: $BINARY_PATH ${copilot_args[*]}"
     echo "--- Command Output Start ---"
@@ -613,8 +621,13 @@ cleanup() {
         fi
         rm -rf "$test_dir" 2>/dev/null || true
     fi
+    if [[ -n "${copilot_cache_dir:-}" && -d "$copilot_cache_dir" ]]; then
+        rm -rf "$copilot_cache_dir" 2>/dev/null || true
+    fi
 }
-trap cleanup EXIT
 
-# Run main function
-main "$@"
+# Run main function (a test sources this file to call one step)
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    trap cleanup EXIT
+    main "$@"
+fi

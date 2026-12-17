@@ -159,7 +159,7 @@ class Dev:
         """Write a project file (an author editing the shared project)."""
         path = self.project / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))  # LF on every OS, as committed
         return path
 
     def __repr__(self) -> str:

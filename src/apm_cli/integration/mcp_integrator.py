@@ -76,6 +76,23 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 
+def _report_skipped_runtimes(message: str) -> None:
+    """Print one skipped-runtimes line once per command (I9).
+
+    The team pass, the personal pass and LSP install each gate the same
+    runtimes; a line already printed in this invocation is only logged.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    printed = invocation_memo("mcp-skipped-runtimes")
+    if printed is not None:
+        if message in printed:
+            _log.debug("%s (already reported)", message)
+            return
+        printed[message] = True
+    _rich_info(message, symbol="info")
+
+
 def _is_vscode_available(project_root: Path | str | None = None) -> bool:
     """Return True when VS Code can be targeted for MCP configuration.
 
@@ -1756,8 +1773,7 @@ class MCPIntegrator:
             "fallback to copilot" greenfield default);
           - no flag, no ``targets:``, and no harness-signal directory ->
             :class:`NoHarnessError` (red ``[x]``, write nothing);
-          - multiple ambiguous signals with no disambiguation ->
-            :class:`AmbiguousHarnessError` (same fail-closed shape).
+          - several harness signals resolve to their union (#5955 T3).
 
         ``explicit_target`` accepts ``str``, ``list[str]``, or a CSV
         string (``"claude,copilot"``) -- the latter is produced by
@@ -1787,6 +1803,7 @@ class MCPIntegrator:
             ConflictingTargetsError,
             EmptyTargetsListError,
             UnknownTargetError,
+            declares_empty_team,
         )
         from apm_cli.integration.targets import RUNTIME_TO_CANONICAL_TARGET
         from apm_cli.models.manifest_targets import manifest_target_restriction
@@ -1802,10 +1819,9 @@ class MCPIntegrator:
             if dropped:
                 active_csv = ", ".join(sorted(active)) or "<none>"
                 scope_label = ", scope: global" if user_scope else ""
-                _rich_info(
+                _report_skipped_runtimes(
                     f"Skipped MCP config for {', '.join(dropped)} "
-                    f"(active targets: {active_csv}{scope_label})",
-                    symbol="info",
+                    f"(active targets: {active_csv}{scope_label})"
                 )
             return out
 
@@ -1815,6 +1831,8 @@ class MCPIntegrator:
             try:
                 parsed = manifest_target_restriction(apm_config)
                 yaml_targets = parsed if parsed else None
+                if declares_empty_team(apm_config) and explicit_target is None:
+                    return []  # the team commits no harness files (req-mf-030)
             except (
                 ConflictingTargetsError,
                 EmptyTargetsListError,
@@ -1868,9 +1886,8 @@ class MCPIntegrator:
             dropped = sorted(set(target_runtimes) - set(out))
             if dropped:
                 active_csv = ", ".join(sorted(active)) or "<none>"
-                _rich_info(
-                    f"Skipped MCP config for {', '.join(dropped)} (active targets: {active_csv}, scope: global)",
-                    symbol="info",
+                _report_skipped_runtimes(
+                    f"Skipped MCP config for {', '.join(dropped)} (active targets: {active_csv}, scope: global)"
                 )
                 _log.debug(
                     "Active-targets gate dropped (user scope): %s (active=%s)",
@@ -1889,16 +1906,13 @@ class MCPIntegrator:
                     RUNTIME_TO_CANONICAL_TARGET.get(target, target)
                     for target in expand_all("install")
                 ]
-        from apm_cli.core.errors import (
-            AmbiguousHarnessError,
-            NoHarnessError,
-        )
+        from apm_cli.core.errors import NoHarnessError
         from apm_cli.core.target_detection import resolve_targets
 
         root = project_root or Path.cwd()
         try:
             resolved = resolve_targets(root, flag=flag, yaml_targets=yaml_targets)
-        except (NoHarnessError, AmbiguousHarnessError) as exc:
+        except NoHarnessError as exc:
             _rich_error(
                 "Skipping all MCP config writes -- could not resolve active targets.",
                 symbol="error",
@@ -1923,9 +1937,8 @@ class MCPIntegrator:
             # widens that contract we surface "<none>" rather than render
             # "(active targets: )" which reads as a renderer bug.
             active_csv = ", ".join(sorted(active)) or "<none>"
-            _rich_info(
-                f"Skipped MCP config for {', '.join(dropped)}  (active targets: {active_csv})",
-                symbol="info",
+            _report_skipped_runtimes(
+                f"Skipped MCP config for {', '.join(dropped)}  (active targets: {active_csv})"
             )
             _log.debug(
                 "Active-targets gate dropped: %s (active=%s)",

@@ -691,6 +691,11 @@ class InstallLogger(CommandLogger):
         from .json_envelope import local_path_field
 
         dep_name = local_path_field(dep_name, mode="text")
+        # Once per package per run: a re-selection pass fetches it again (#6797).
+        announced = self.__dict__.setdefault("_resolving_announced", set())
+        if dep_name in announced:
+            return
+        announced.add(dep_name)
         if self.dry_run:
             self.verbose_detail(f"Resolving {dep_name}...")
             return
@@ -1037,11 +1042,10 @@ class InstallLogger(CommandLogger):
             return
 
         if outcome == "empty":
+            from apm_cli.install.verdict_record import EMPTY_POLICY_BANNER
+
             src = source or "this project"
-            _rich_warning(
-                f"Org policy at {src} is present but empty; no enforcement applied",
-                symbol="warning",
-            )
+            _rich_warning(EMPTY_POLICY_BANNER.format(src=src), symbol="warning")
             return
 
         if outcome == "malformed":

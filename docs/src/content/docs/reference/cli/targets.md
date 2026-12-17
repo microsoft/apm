@@ -55,8 +55,12 @@ apm targets remove copilot       # remove from apm.yml targets:
   is a bare `apm targets add` with no names. An experimental harness is
   accepted once its flag is enabled; until then the refusal prints the
   `apm experimental enable <flag>` command.
-- Removing the last team harness is refused (exit 2): `targets:` must name
-  at least one harness.
+- Removing the last team harness writes `targets: []`: the team commits no
+  harness files. It also migrates the lockfile: each team file APM can prove
+  it deployed unchanged is deleted, each edited file is kept and named once,
+  and `apm.lock.yaml` keeps the dependencies with no harness output. Editing
+  `apm.yml` to `targets: []` by hand changes no file until you run this.
+- With no `targets:` declared there is nothing to remove (exit 2).
 
 ### Team targets and `--target`
 
@@ -69,6 +73,16 @@ targets. CI and `--frozen` installs detect no personal harness: only a
 harness named with `--target` deploys for you, `apm.yml` and
 `apm.lock.yaml` stay unchanged, and the next install without that
 `--target` removes its files.
+
+Without `targets:`, a git checkout's team set is inferred: the harnesses
+`apm.lock.yaml` records (the committed lock; until one is committed, the
+one in your clone) plus harness folders git tracks, such as `.claude/` or
+`CLAUDE.md`. Every other harness you use is personal, so a checkout with
+neither installs only your personal harnesses. In a new project (no
+`apm.lock.yaml` yet), a harness folder you have not committed stays yours,
+and one `[i]` line says how to share it. If the lock or git cannot be
+read, one `[!]` line says so and no personal file is written. Declare the
+team with `apm targets add <harness>`.
 
 ### Personal harnesses (`--local`)
 
@@ -86,7 +100,20 @@ apm targets remove cursor --local   # removes its deployed files
   recorded in `apm.lock.yaml`.
 - With no saved choice, install picks a personal harness from your
   `apm config` target, the harness you run in, a harness installed in your
-  home folder, or an untracked harness folder in the project.
+  home folder, or an untracked harness folder in the project. A harness it
+  finds is saved for this clone; your `apm config` target is not, so
+  changing it re-targets the next install.
+- `--local` accepts an experimental harness once `apm experimental enable
+  <flag>` has turned it on, and a saved one stays removable after the flag is
+  off. `x-<vendor>-<name>` team entries cannot be personal targets, and a
+  user-scope-only harness (`copilot-cowork`) is refused: install it with
+  `apm install --target copilot-cowork --global --only=apm` (your user
+  manifest's packages) or `apm install <package> --target copilot-cowork
+  --global --only=apm`. A harness that deploys
+  outside the project tree (`copilot-app`) is refused too: declare it in
+  `apm.yml` `targets:` as a team harness.
+- With no saved choice, a `--local` edit saves only the eligible harnesses of
+  your configured default target; one it leaves out is named once.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
 - Git treats excluded files as expendable: a teammate commit at the same
@@ -162,7 +189,10 @@ apm targets --json --all
 ## Detection signals
 
 Auto-detection walks the project root for these markers. The first
-match per target is enough to activate it.
+match per target is enough to activate it. When markers for several targets
+are present, APM deploys to each of them and names the markers it found, for
+example `Targets: claude, cursor  (source: auto-detect from claude (.claude/), cursor (.cursor/))`.
+Harnesses installed only in your home directory never add a team target.
 
 | Target | Signal(s) APM looks for | Deploy directory |
 |--------|-------------------------|------------------|
@@ -199,7 +229,7 @@ Notes:
 |------|---------|
 | 0 | Table or JSON printed (including the all-inactive case). |
 | 1 | `apm targets add` / `remove`: no `apm.yml` in the current directory. |
-| 2 | `apm targets add` / `remove`: an unknown or missing harness name, or removing the last team harness. |
+| 2 | `apm targets add` / `remove`: an unknown or missing harness name, or `remove` with no `targets:` declared in `apm.yml`. |
 
 ## Related
 

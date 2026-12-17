@@ -11,16 +11,21 @@ Faults enter only as named phases (``module:Class.method``), never as timers:
 ``APM_TEST_KILL_PHASE`` (``<phase>:<side>``) kills, ``APM_TEST_FAIL_PHASE``
 raises ``OSError`` instead of a call (so a scenario reaches rollback), and
 ``APM_TEST_DROP_PHASE`` turns a phase into a no-op (the seeded "dropped
-journal phase"). Every hit is appended to ``APM_TEST_KILL_LOG``.
+journal phase"), and ``APM_TEST_EDIT_PHASE`` (``<phase>:<side>``) writes the
+bytes of ``APM_TEST_EDIT_FROM`` to ``APM_TEST_EDIT_PATH`` once, as a user saving
+a file while the command runs (or re-points that link to ``APM_TEST_EDIT_LINK``,
+or, with ``APM_TEST_EDIT_INPLACE``, rewrites it in place at the same size and
+mtime and records the bytes in ``APM_TEST_EDIT_FROM``) (#6664). Every hit is appended to ``APM_TEST_KILL_LOG``.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import signal
 import stat
 import sysconfig
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,6 +78,52 @@ def _apm_test_arm():
             raise OSError(5, "injected failure instead of " + fail)
 
         setattr(owner, method, failing)
+    edit = os.environ.get("APM_TEST_EDIT_PHASE", "")
+    if edit:
+        edit_phase, edit_side = edit.rsplit(":", 1)
+        owner, method, edit_original = _apm_test_phase(edit_phase)
+        edited = [False]
+
+        def _apm_test_edit():
+            if edited[0]:
+                return
+            edited[0] = True
+            _apm_test_log("edit " + edit)
+            path = os.environ["APM_TEST_EDIT_PATH"]
+            relink = os.environ.get("APM_TEST_EDIT_LINK", "")
+            if os.environ.get("APM_TEST_EDIT_INPLACE"):
+                # Same inode, same size, mtime put back: a save inside the mtime
+                # granularity that only the bytes tell apart. The bytes saved are
+                # written to APM_TEST_EDIT_FROM for the test to compare.
+                before = os.stat(path)
+                with open(path, "r+b") as target:
+                    data = bytearray(target.read())
+                    at = data.index(b"name: ") + len(b"name: ")
+                    data[at : at + 1] = data[at : at + 1].swapcase()
+                    target.seek(0)
+                    target.write(data)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                with open(os.environ["APM_TEST_EDIT_FROM"], "wb") as record:
+                    record.write(bytes(data))
+                return
+            if relink:
+                os.unlink(path)
+                os.symlink(relink, path)
+                return
+            with open(os.environ["APM_TEST_EDIT_FROM"], "rb") as source:
+                data = source.read()
+            with open(path, "wb") as target:
+                target.write(data)
+
+        def editing(*args, **kwargs):
+            if edit_side == "before":
+                _apm_test_edit()
+            result = edit_original(*args, **kwargs)
+            if edit_side == "after":
+                _apm_test_edit()
+            return result
+
+        setattr(owner, method, editing)
     kill = os.environ.get("APM_TEST_KILL_PHASE", "")
     if kill:
         phase, side = kill.rsplit(":", 1)
@@ -132,10 +183,32 @@ _NOISE_DIRS = (
 )
 
 
+# The verified-state record (#4977) is a cache, not durable state (QL ruling on the
+# DeployJournal.discard cells): a run that verifies the install writes its key and
+# one record per verdict; the next run reads one or recomputes it, so it never
+# changes what is deployed (the next-install oracle in law_problems holds that).
+# Exact paths: the key file, the records folder and the *.json records directly in
+# it, matched on the walked path itself (never with a metadata suffix stripped, so a
+# file literally named ``verdict.key@dir`` is compared); the snapshot never keys a
+# left-out entry, so its ``@dir``/``@mode`` entries go with it. Any other HOME write,
+# a stray file in that folder included, is still compared.
+_VERDICT_KEY = "home/.apm/verdict.key"
+_VERDICT_RECORDS = "home/.apm/verdicts"
+
+
+def _verdict_cache(path: str) -> bool:
+    folder, _sep, name = path.rpartition("/")
+    return path in (_VERDICT_KEY, _VERDICT_RECORDS) or (
+        folder == _VERDICT_RECORDS and name.endswith(".json")
+    )
+
+
 def is_record(key: str) -> bool:
     """Whether the snapshot key names APM bookkeeping or a cache, by exact path."""
     path = key.removesuffix(_MODE).removesuffix(_LINK).removesuffix(_DIR)
-    return path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS)
+    return (
+        path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS) or _verdict_cache(key)
+    )
 
 
 # The lockfile write fails after every file is deployed and before apm.lock.yaml
@@ -232,7 +305,14 @@ def build(root: Path, scenario: str) -> World:
     """The world and command that reach every phase registered for *scenario*."""
     sel = SkillSelectionWorld.create(root, ("apm",))
     published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"])
-    sel.publish("pkg2", skills=["gamma"])
+    second = sel.publish("pkg2", skills=["gamma"])
+    if scenario in ("replayable-install", "install-skills"):
+        # Skills only: no deployed rule keeps the fast path off, so a record replays.
+        skills = sel.project("skills", dependencies=[second.slug], targets=("claude", "copilot"))
+        if scenario == "install-skills":
+            return World(sel, skills, ("install",))
+        # The second install is the converged no-op that writes the verified-state record.
+        return World(sel, skills, ("install",), setup=(("install",), ("install",)))
     dependency: object = published.slug
     if scenario == "update-revision-pin":
         old = published.commit
@@ -265,12 +345,25 @@ class Cell:
     control: CommandResult
     converged: dict[str, bytes]
     roots: tuple[str, str]
+    # One more `apm install` in each world: what the cache excluded above must not change.
+    next_install: CommandResult | None = None
+    next_state: dict[str, bytes] | None = None
+    control_next: CommandResult | None = None
+    control_next_state: dict[str, bytes] | None = None
 
 
 def _env(world: World, env: Mapping[str, str]) -> dict[str, str]:
+    """The world's child env, as on a user's machine: a CI runner's variables that the
+    owner reads to turn the verified-state record off (``verdict_record._NO_HIT_ENV``:
+    CI, GITHUB_ACTIONS, ...) never reach a command, so setup, the killed run, the rerun
+    and the control record and replay on a runner as they do on a laptop."""
+    from apm_cli.install.verdict_record import _NO_HIT_ENV
+
     root = Path(world.root).resolve()
     kept = {}
     for name, value in env.items():
+        if name in _NO_HIT_ENV:
+            continue
         upper = name.upper()
         if upper.endswith(_PROFILE_SUFFIXES) and upper != "HOME":
             if not value or not Path(value).resolve().is_relative_to(root):
@@ -287,6 +380,40 @@ def _run(command: tuple[str, ...], world: World, args, env, *, why: str | None =
         return runner.run(args, cwd=world.project, env=env, scenario_id="kill-point")
 
 
+# The fast-path trace contract's decision line for a verified-state record hit.
+HIT = "install fast path: no-op (verified-state record)"
+# Both lines replay the HMAC-checked record in <HOME>/.apm/verdicts: a verified no-op's
+# record, or the record a full install attested (verdict_attest), as the rerun after
+# a kill writes.
+REPLAYS = (HIT, "install fast path: no-op (attested record)")
+
+
+def replayed(result: CommandResult) -> bool:
+    """Whether *result* (run under the trace contract) replayed a verdict record."""
+    return any(line in result.stderr for line in REPLAYS)
+
+
+def run_next_install(command: tuple[str, ...], world: World, env, extra: Mapping[str, str] | None):
+    """The cache oracle's install: the first plain install after the world converged,
+    under the fast-path trace contract, so a verified-state hit prints :data:`HIT`
+    (:func:`replay_witness` proves the seam's env lets it happen)."""
+    return _run(
+        command, world, ("install",), {**env, "APM_INSTALL_FAST_PATH": "trace", **(extra or {})}
+    )
+
+
+def replay_witness(tmp: Path, extra: Mapping[str, str] | None = None) -> CommandResult:
+    """:func:`run_next_install` in this seam's env where the fast path applies (a
+    skills-only project; every kill-point world deploys a rule, which the fast path
+    legitimately declines): the control-side next install the oracle runs."""
+    command = candidate_command()
+    world = build(tmp / "witness", "replayable-install")
+    with world.sel.serve() as served:
+        env = _env(world, served)
+        require_setup(world.setup, [_run(command, world, args, env) for args in world.setup])
+        return run_next_install(command, world, env, extra)
+
+
 def require_setup(steps, results) -> None:
     """Every preparatory command must succeed: a cell never runs on a broken world."""
     for args, result in zip(steps, results, strict=True):
@@ -297,7 +424,13 @@ def require_setup(steps, results) -> None:
 
 
 def run_kill_cell(
-    tmp: Path, point: KillPoint, side: str, *, extra_faults: Mapping[str, str] | None = None
+    tmp: Path,
+    point: KillPoint,
+    side: str,
+    *,
+    extra_faults: Mapping[str, str] | None = None,
+    next_env: Mapping[str, str] | None = None,
+    before_next: Callable[[Path], None] | None = None,
 ) -> Cell:
     """Kill *point* on *side*, snapshot, rerun once; and the uninterrupted control."""
     command = candidate_command()
@@ -324,6 +457,10 @@ def run_kill_cell(
         after = snapshot(world.roots)
         rerun = _run(command, world, world.command, env)
         converged_after_rerun = snapshot(world.roots)
+        if before_next is not None:  # e.g. damage the record the rerun wrote (HOME)
+            before_next(world.sel.isolated.home)
+        next_install = run_next_install(command, world, env, next_env)
+        next_state = snapshot(world.roots)
     reached = log.is_file() and f"{point.phase}:{side}" in log.read_text(encoding="ascii")
     control = build(tmp / "control", point.scenario)
     with control.sel.serve() as served:
@@ -332,6 +469,8 @@ def run_kill_cell(
         require_setup(control.setup, control_setup)
         finished = _run(command, control, control.command, env)
         converged = snapshot(control.roots)
+        control_next = run_next_install(command, control, env, next_env)
+        control_next_state = snapshot(control.roots)
     return Cell(
         point,
         side,
@@ -344,6 +483,10 @@ def run_kill_cell(
         finished,
         converged,
         (world.root, control.root),
+        next_install,
+        next_state,
+        control_next,
+        control_next_state,
     )
 
 
@@ -380,4 +523,51 @@ def law_problems(cell: Cell) -> list[str]:
     after_rerun = differences(cell.converged, control, cell.converged_after_rerun, own)
     if after_rerun:
         problems.append(f"one rerun does not converge: {after_rerun[:6]}")
+    problems += _next_install_problems(cell)
+    return problems
+
+
+_SECONDS = re.compile(rb"\b\d+(?:\.\d+)?s\b")
+
+
+def _shown(stream: str, root: str) -> bytes:
+    """One output stream with the world root and timings neutral."""
+    text = stream.encode("utf-8", "surrogateescape").replace(root.encode(), b"<ROOT>")
+    return _SECONDS.sub(b"<T>s", text)
+
+
+def _untraced(stream: str) -> str:
+    """*stream* without the fast-path trace contract's decision line, which the oracle
+    itself turns on (APM_INSTALL_FAST_PATH=trace) and which names the path taken (a
+    replayed record, a computed no-op, a full run), not the outcome."""
+    return "".join(
+        line for line in stream.splitlines(keepends=True) if not line.startswith(_TRACE_LINE)
+    )
+
+
+_TRACE_LINE = "[i] install fast path: "
+
+
+def _next_install_problems(cell: Cell) -> list[str]:
+    """The cache oracle: one more install in the killed world and in the control gives
+    the same exit code, the same output and the same deployed bytes."""
+    if cell.next_install is None or cell.control_next is None:
+        return []
+    own, control = cell.roots
+    problems = []
+    if cell.next_install.returncode != cell.control_next.returncode:
+        problems.append(
+            f"the next install exits {cell.next_install.returncode}, "
+            f"the control's {cell.control_next.returncode}"
+        )
+    for name in ("stdout", "stderr"):  # a warning goes to stderr (console._get_stderr_console)
+        mine, theirs = getattr(cell.next_install, name), getattr(cell.control_next, name)
+        if _shown(_untraced(mine), own) != _shown(_untraced(theirs), control):
+            problems.append(
+                f"the next install's {name} differs from the control's: "
+                f"{mine[-600:]!r} vs {theirs[-600:]!r}"
+            )
+    drift = differences(cell.control_next_state or {}, control, cell.next_state or {}, own)
+    if drift:
+        problems.append(f"the next install leaves other bytes than the control's: {drift[:6]}")
     return problems

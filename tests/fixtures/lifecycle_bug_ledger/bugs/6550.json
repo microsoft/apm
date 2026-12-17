@@ -1,22 +1,31 @@
 {
   "issue": 6550,
-  "pr": 6658,
+  "pr": [
+    6658,
+    6950
+  ],
   "fixed_in": "Unreleased",
   "summary": "apm init --discover --apply pins skill folders in place without losing state. A lock row now counts as an init pin only while no install has recorded it (no deployed files, package type or content hash), so an unrelated partial apm install --force no longer reintegrates a collision-skipped skill over the user's own copy. A project still on the legacy apm.lock keeps every recorded row in the apm.lock.yaml the pin writes. A lock holding only init pins has had no install, so the first apm install after apply still creates the linguist-generated .gitattributes block; a pin over a pre-0.37 apm.lock keeps the stamp its MCP claims need.",
   "failure_modes": [
     "ownership"
   ],
   "properties": [
+    "ownership.consented_apply_records_offered_in_place",
     "ownership.preserve_unowned",
     "upgrade.previous_release_state_accepted"
   ],
   "regression_tests": [
+    "tests/integration/test_init_apply_list_in_place_lifecycle.py::test_apm_list_shows_a_skill_apply_recorded_in_place_as_managed",
     "tests/integration/test_brownfield_lifecycle.py::test_a_partial_force_install_keeps_a_skill_its_collision_blocked",
     "tests/integration/test_brownfield_lifecycle.py::test_apply_keeps_every_row_of_a_legacy_apm_lock",
     "tests/integration/test_brownfield_lifecycle.py::test_apply_over_a_legacy_apm_lock_keeps_its_untranslated_mcp_stamp",
     "tests/integration/test_gitattributes_generated_marking_lifecycle.py::test_the_first_install_after_an_init_pin_creates_the_block",
-    "tests/unit/install/test_package_selection.py::test_a_partial_install_integrates_only_a_pin_init_wrote"
+    "tests/unit/install/test_package_selection.py::test_a_partial_install_integrates_only_a_pin_init_wrote",
+    "tests/integration/test_init_apply_list_in_place_lifecycle.py::test_a_nested_skill_apply_recorded_in_place_is_listed_as_managed",
+    "tests/integration/test_init_apply_list_in_place_lifecycle.py::test_a_transitive_local_path_never_claims_the_projects_own_skill",
+    "tests/integration/test_init_apply_list_in_place_lifecycle.py::test_a_pin_behind_a_swapped_in_link_is_never_followed",
+    "tests/integration/test_init_apply_list_in_place_lifecycle.py::test_a_pin_behind_a_linked_parent_is_never_compared_with_a_same_name_copy"
   ],
-  "why_missed": "no cell ran a partial --force install over a zero-claim row an earlier release wrote, or applied discovery over a legacy apm.lock; the journey caught it; no cell tied the first-lock trigger to pin-created locks",
-  "negative_control": "On fcb8fec2 the partial --force cell is red: the install reintegrates ./skills/a over the user's .claude/skills/a/SKILL.md; the unit cell's init-pin row is red because the old discriminator read the folder layout. On e388f61b the legacy cell is red: apm.lock.yaml holds only the pin and owner/kept is gone. On 55c82417 the pins-only-lock marking cell is red (no .gitattributes after the first install) and J15 step 5 fails O9; on fb54337c the pre-0.37 stamp cell is red (apm_version restamped). On a8669416 the mcp-only marking case is red: an MCP-only installed lock plus a pin read as pins-only and the install created a block unasked."
+  "why_missed": "no cell ran a partial --force install over a zero-claim row an earlier release wrote, or applied discovery over a legacy apm.lock; the journey caught it; no cell tied the first-lock trigger to pin-created locks; no cell ran apm list after an apply, so the pinned skill read as untracked; the link cell had no same-name copy, so the copy comparison, which checked only a copy's last path component, never met a pin behind a linked parent",
+  "negative_control": "On fcb8fec2 the partial --force cell is red: the install reintegrates ./skills/a over the user's .claude/skills/a/SKILL.md; the unit cell's init-pin row is red because the old discriminator read the folder layout. On e388f61b the legacy cell is red: apm.lock.yaml holds only the pin and owner/kept is gone. On 55c82417 the pins-only-lock marking cell is red (no .gitattributes after the first install) and J15 step 5 fails O9; on fb54337c the pre-0.37 stamp cell is red (apm_version restamped). On a8669416 the mcp-only marking case is red: an MCP-only installed lock plus a pin read as pins-only and the install created a block unasked. On a574bc13 the apm list cell is red: the pinned review skill's layer is 'unrecorded', not 'apm-project'. At ca814cfd the nested cell is red (a pinned .claude/skills/team/review never becomes a list item) and the transitive cell is red (a child's './.claude/skills/review', relative to its declaring package, claims the project's own skill). At e3bd166f the swapped-link cell is red: the pin's SKILL.md is probed through the link and the external folder is reported present and not-checked, as the package's copy. At f5baa96a the linked-parent comparison cell is red: with a same-name review copy, apm list hashes the pin through its linked parent and opens SKILL.md outside the project; its plain-control param (a plain pin is still compared: its SKILL.md is read) is green before and after."
 }

@@ -112,6 +112,15 @@ def pin_local_skills(
             new[key] = reference
     if not new:
         return False
+    from apm_cli.install.ci_frozen import ci_freezes_lockfile
+
+    # First: under CI a plain `apm install` is frozen too and keeps a legacy stream, so
+    # the format remedy below could never converge there (#6917 review).
+    if ci_freezes_lockfile(lock_path.parent):
+        raise FrozenLockfileRefusal(
+            "CI is set and apm.lock.yaml exists, so discovery leaves it unchanged. "
+            "Apply discovery outside CI, then commit apm.yml and apm.lock.yaml."
+        )
     if existing is not None and not existing.framed_content_hashes:
         # A legacy stream holds no pin: upgrade it first (apm install promotes it), unless
         # it records no hash at all, which the pin moves to format 4 by itself.
@@ -123,13 +132,6 @@ def pin_local_skills(
                 f"{LOCKFILE_PIN_FORMAT_UPGRADE.sentence()}"
             )
         lock.set_content_hash_stream(framed=True)
-    from apm_cli.install.ci_frozen import ci_freezes_lockfile
-
-    if ci_freezes_lockfile(lock_path.parent):
-        raise FrozenLockfileRefusal(
-            "CI is set and apm.lock.yaml exists, so discovery leaves it unchanged. "
-            "Apply discovery outside CI, then commit apm.yml and apm.lock.yaml."
-        )
     for reference in new.values():
         row = LockedDependency.from_dependency_ref(
             reference, resolved_commit=None, depth=1, resolved_by=None

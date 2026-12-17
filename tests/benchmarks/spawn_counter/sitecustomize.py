@@ -16,7 +16,9 @@ them are not comparable.
 ``APM_PERF_COUNT_OPENED=<basename>[,...]`` (with the fs counters) also counts reads
 of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own oracle.
 
-``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
+``APM_PERF_COUNT_JOURNAL=1`` counts every durable install-journal write
+(``calls.journal_writes``, #6383). ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls, every
+``shutil.copyfile`` (``copyfile``: each file copy, inside a copytree or not) and
 ``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
 ``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
 (every skill-folder walk, #5990) calls, the install hint's instruction walks
@@ -62,6 +64,7 @@ if _LOG:
     _counts = {}
     _git_verbs = {}
     _fs = {}
+    _written = []  # each path counted in files_written, so a budget can name them
     _calls = {}
     _fallbacks = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
@@ -153,6 +156,8 @@ if _LOG:
         record["git_verbs"] = _git_verbs
         if _fs:
             record["fs"] = _fs
+        if _written:
+            record["written"] = _written
         if _calls:
             record["calls"] = _calls
         if _fallbacks:
@@ -215,6 +220,16 @@ if _LOG:
 
         shutil.copytree = _copytree
 
+        _real_copyfile = shutil.copyfile
+
+        def _copyfile(*a, **k):
+            # Every file copy, top level or inside a copytree (#5838): copy2 and
+            # copytree reach it through the module global.
+            _bump(_calls, "copyfile")
+            return _real_copyfile(*a, **k)
+
+        shutil.copyfile = _copyfile
+
         # module -> functions counted under their own name when it first loads.
         _COUNTED = {
             "apm_cli.deps.plugin_parser": ("normalize_plugin_directory",),
@@ -226,6 +241,10 @@ if _LOG:
             "apm_cli.integration.skill_discovery": ("discover_skills",),
             "apm_cli.install.retired_renders": ("render_retired",),
         }
+        if os.environ.get("APM_PERF_COUNT_STAGING") == "1":
+            # Opt-in, never a budget row: each staged copy the resolve phase publishes
+            # (one per fetch it did not reuse; #6901 restart reuse).
+            _COUNTED["apm_cli.install.phases.resolve"] = ("_activate_validated_candidate",)
 
         class _CallCounter(importlib.abc.MetaPathFinder):
             """Wrap each function in ``_COUNTED`` when its module first loads."""
@@ -265,6 +284,41 @@ if _LOG:
 
         pathlib.Path.home = classmethod(_home)
 
+    if os.environ.get("APM_PERF_COUNT_JOURNAL") == "1":
+        import importlib.abc
+        import importlib.machinery
+
+        # Every durable install-journal write (#6383): a deploy journal line, or a
+        # manifest record (re)write. Counted as calls.journal_writes.
+        _JOURNAL = {
+            "apm_cli.install.journal_modes": "append_held",
+            "apm_cli.install.manifest_journal": "_write",
+        }
+
+        class _JournalCounter(importlib.abc.MetaPathFinder):
+            def find_spec(self, name, path, target=None):
+                if name not in _JOURNAL:
+                    return None
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None or spec.loader is None:
+                    return spec
+                real_exec = spec.loader.exec_module
+
+                def exec_module(module):
+                    real_exec(module)
+                    real = getattr(module, _JOURNAL[name])
+
+                    def counted(*a, **k):
+                        _bump(_calls, "journal_writes")
+                        return real(*a, **k)
+
+                    setattr(module, _JOURNAL[name], counted)
+
+                spec.loader.exec_module = exec_module
+                return spec
+
+        sys.meta_path.insert(0, _JournalCounter())
+
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib
 
@@ -291,6 +345,27 @@ if _LOG:
             # Only the immediate caller decides: module code an import runs is still counted.
             return frame is not None and frame.f_code.co_filename.startswith("<frozen importlib")
 
+        # Read plumbing between a reader and the open: attribution skips it (rule (b), Smoke 4).
+        _LOCK_READ_PLUMBING = (
+            "utils/path_security.py",
+            "deps/lockfile_regular.py",
+            "install/read_set.py",
+            "install/verdict_core.py",
+            "utils/atomic_io.py",
+            "utils/yaml_io.py",
+        )
+
+        def _lockfile_reader():
+            """``<module path under apm_cli>:<function>`` of the code that read apm.lock.yaml."""
+            frame = sys._getframe(2)
+            while frame is not None:
+                name = frame.f_code.co_filename.replace("\\", "/")
+                _, found, module = name.rpartition("/apm_cli/")
+                if found and module not in _LOCK_READ_PLUMBING:
+                    return f"{module}:{frame.f_code.co_name}"
+                frame = frame.f_back
+            return "outside apm_cli"
+
         def _fs_hook(event, args):
             if event != "open":
                 return
@@ -302,11 +377,14 @@ if _LOG:
             )
             if writing:
                 _bump(_fs, "files_written")
+                with _bump_lock:
+                    _written.append(str(path))
                 return
             _bump(_fs, "open_reads")
             base = os.path.basename(str(path))
             if base == "apm.lock.yaml":
                 _bump(_fs, "lockfile_reads")
+                _bump(_fs, f"lockfile_read_by.{_lockfile_reader()}")
             if base in _OPENED:
                 _bump(_fs, f"opened.{base}")
 

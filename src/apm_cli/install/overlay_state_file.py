@@ -161,7 +161,15 @@ def load_state(path: Path) -> tuple[dict, bytes | None]:
         raise OverlayStateUnreadable(path, "not valid JSON") from error
     if not isinstance(data, dict):
         raise OverlayStateUnreadable(path, "not a JSON object")
+    for section, shape in _SECTION_SHAPES.items():
+        if section in data and not isinstance(data[section], shape):
+            raise OverlayStateUnreadable(path, f"its {section!r} section is not a JSON array")
     return data, raw
+
+
+# Sections whose readers iterate them: any other shape is an unreadable record, named
+# once and kept, never a TypeError after the install commits (#6616).
+_SECTION_SHAPES = {"rendered": list}
 
 
 def unreadable_state(project_root: Path) -> OverlayStateUnreadable | None:
