@@ -104,7 +104,9 @@ _INPUT_PLACEHOLDERS = {"claude": "named", "opencode": "positional"}
 _INPUT_REFERENCE = re.compile(r"\$\{\{?\s*input\s*:\s*([\w-]+)\s*\}?\}")
 # Native positional placeholders a body may already use: mapping an input onto them
 # would change what the author wrote, so the text is kept.
-_NATIVE_POSITIONAL = re.compile(r"\$(?:\d|ARGUMENTS\b|@|\{@\})")
+_NATIVE_POSITIONAL = re.compile(r"\$(?:[1-9]|ARGUMENTS\b|@|\{@\})")  # OpenCode counts from $1
+# A reference followed by a digit would render as another argument (``$1`` + ``0``).
+_REFERENCE_THEN_DIGIT = re.compile(_INPUT_REFERENCE.pattern + r"(?=\d)")
 
 
 def _input_style(target_name: str | None) -> str:
@@ -210,6 +212,13 @@ def _map_input_references(
             f"{target.capitalize()} command {command_name}: {shown} kept as written, because "
             "the prompt also uses native positional placeholders ($1, $ARGUMENTS). Use one "
             "form: input: names, or native $1..$n."
+        )
+        return content, []
+    if style == "positional" and _REFERENCE_THEN_DIGIT.search(content):
+        warnings.append(
+            f"{target.capitalize()} command {command_name}: {shown} kept as written, because "
+            "a digit follows a reference, so $1..$n would name another argument. Separate "
+            "the reference from the digit."
         )
         return content, []
     if style == "positional":
@@ -414,17 +423,18 @@ class CommandIntegrator(BaseIntegrator):
     def _warn_retained_withheld_keys(
         self, source: Path, target_name: str, diagnostics: Any, pkg_name: str
     ) -> None:
-        """Repeat the withheld-keys warning when the rendered command is retained.
+        """Repeat the render's warnings when the rendered command is retained.
 
         Adopted and receipted-unchanged commands skip ``integrate_command()``,
         so without this a source that only gained ``hooks:`` would keep the
-        hook-free command silently.  Called only for files identical to the
-        render (``on_identical``); planning passes stay quiet.
+        hook-free command silently, and a kept ``${input:name}`` would go unnamed
+        (#6935).  Called only for files identical to the render (``on_identical``);
+        planning passes stay quiet.
         """
-        if target_name != "claude" or diagnostics is None or self._overwrite_plan is not None:
+        if diagnostics is None or self._overwrite_plan is not None:
             return
         try:
-            command_name, _post, _warnings, dropped_keys = self._transform_prompt_to_command(
+            command_name, _post, warnings, dropped_keys = self._transform_prompt_to_command(
                 source, target_name
             )
         except (yaml.YAMLError, OSError, ValueError) as exc:
@@ -437,6 +447,10 @@ class CommandIntegrator(BaseIntegrator):
                 ),
                 package=pkg_name,
             )
+            return
+        for warning in warnings:  # e.g. a kept input placeholder (#6935), as on a write
+            diagnostics.warn(message=warning, package=pkg_name)
+        if target_name != "claude":
             return
         withheld = [k for k in dropped_keys if k in _CLAUDE_WITHHELD_COMMAND_KEYS]
         self._warn_withheld_command_keys(command_name, withheld, diagnostics, pkg_name)
