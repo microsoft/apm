@@ -1880,11 +1880,13 @@ def run_baseline_checks(
     if _run(_check_ref_consistency(manifest, lock)):
         return result
 
-    # Check 3: Canonical deployment owner references; 3b: the legacy hash mirror agrees (#6609)
-    if _run(_check_deployment_ledger_owners(lock)) or _run(
-        check_lock_mirror(lock, user_scope=user_scope)
-    ):
+    # Check 3: Canonical deployment owner references
+    if _run(_check_deployment_ledger_owners(lock)):
         return result
+    # 3b: the legacy hash mirror agrees (#6609). Reported, never a gate: a mirror that
+    # disagrees must not hide what the checks after it find (content-integrity), so
+    # both findings reach the report.
+    result.checks.append(check_lock_mirror(lock, user_scope=user_scope))
 
     claim_targets = resolve_claim_targets(
         project_root, lock, user_scope=user_scope, targets=resolved_targets
