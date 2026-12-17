@@ -17,18 +17,31 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
 
 
 def _edit_after_the_hash(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
-    """The file is rewritten in place right after its bytes are hashed."""
-    real = hashlib.sha256
+    """The file is rewritten in place right after its bytes are read (the read handle's
+    close), at the I/O boundary: one shot, never through the owner's hashing."""
+    real_open = open
+    fired = []
 
-    class _Hasher:
-        def __init__(self, data: bytes = b"") -> None:
-            self._digest = real(data)
+    class _ReadThenEdit:
+        def __init__(self, handle) -> None:
+            self._handle = handle
+
+        def __enter__(self):
+            return self._handle.__enter__()
+
+        def __exit__(self, *exc) -> bool | None:
+            closed = self._handle.__exit__(*exc)
             target.write_bytes(target.read_bytes() + b"edited after the hash\n")
+            return closed
 
-        def hexdigest(self) -> str:
-            return self._digest.hexdigest()
+    def _open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        if fired or Path(file) != target or "r" not in mode:
+            return handle
+        fired.append(file)
+        return _ReadThenEdit(handle)
 
-    monkeypatch.setattr(pinned_delete, "hashlib", type("H", (), {"sha256": _Hasher}))
+    monkeypatch.setattr(pinned_delete, "open", _open, raising=False)
 
 
 def test_a_file_edited_after_its_hash_is_kept_on_windows(
@@ -57,3 +70,33 @@ def test_an_unchanged_file_is_deleted_on_windows(tmp_path: Path) -> None:
 
     assert outcome == "deleted"
     assert not target.exists()
+
+
+@pytest.mark.parametrize("replacement", ["directory", "link"])
+def test_a_receipted_file_replaced_by_another_entry_is_kept_on_windows(
+    tmp_path: Path, replacement: str
+) -> None:
+    """#6836 FYurY: ``missing`` is reserved for an absent entry. A directory or link
+    that took the receipted name is kept and named (``edited``), as on POSIX, so
+    its receipt and exclude line stay and the path never becomes stageable."""
+    target = tmp_path / ".github" / "instructions" / "mine.instructions.md"
+    target.parent.mkdir(parents=True)
+    if replacement == "directory":
+        target.mkdir()
+    else:
+        (tmp_path / "elsewhere.md").write_bytes(b"receipted bytes\n")
+        target.symlink_to(tmp_path / "elsewhere.md")
+
+    outcome = pinned_delete._retire_windows(
+        target, hashlib.sha256(b"receipted bytes\n").hexdigest()
+    )
+
+    assert outcome == "edited"
+    assert target.is_symlink() or target.is_dir()
+
+
+def test_an_absent_receipted_file_is_missing_on_windows(tmp_path: Path) -> None:
+    """Control: nothing at the receipted name reads as ``missing``."""
+    outcome = pinned_delete._retire_windows(tmp_path / "gone.md", "0" * 64)
+
+    assert outcome == "missing"

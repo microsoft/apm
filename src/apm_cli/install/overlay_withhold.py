@@ -310,7 +310,7 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
 
     roots = _primitive_roots(harnesses)
-    if (refused := establish_exclude(ctx)) is not None:
+    if (refused := establish_exclude(ctx.project_root)) is not None:
         if getattr(ctx, "logger", None):
             ctx.logger.warning(f"Not writing your personal files: {refused}.")
         ctx.personal_exclude_refused = refused
@@ -349,7 +349,7 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
     return True
 
 
-def establish_exclude(ctx) -> str | None:
+def establish_exclude(root: Path, *, remember: bool = True) -> str | None:
     """Prove this clone's exclude block can be written before any personal write (#6608
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
     line before its bytes are written. A missing file is created; an existing one is
@@ -361,9 +361,9 @@ def establish_exclude(ctx) -> str | None:
     )
     from apm_cli.utils.atomic_io import atomic_write_text
 
-    located = exclude_target(ctx.project_root)
+    located = exclude_target(root)
     if located is None:
-        if recognized_checkout(ctx.project_root):  # git could not locate it: withheld
+        if recognized_checkout(root):  # git could not locate it: withheld
             return (
                 f"git could not locate {EXCLUDE_DISPLAY} in this checkout, so git could "
                 "stage them; make git runnable here (on PATH, the checkout readable), then retry"
@@ -383,7 +383,8 @@ def establish_exclude(ctx) -> str | None:
             _probe_writable(exclude.parent)
     except (OSError, ValueError) as error:
         return exclude_failure(error)
-    _remember_cover(Path(ctx.project_root), located, text)
+    if remember:
+        _remember_cover(Path(root), located, text)
     return None
 
 

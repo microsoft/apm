@@ -125,8 +125,10 @@ def _retire_windows(path: Path, expected: str) -> str:
     pinned = folder_identity(path.parent)
     if pinned is None:
         return _MOVED
-    if path.is_symlink() or not path.is_file():
+    if not os.path.lexists(path):
         return _MISSING
+    if path.is_symlink() or not path.is_file():
+        return _EDITED  # another entry took the name: kept and named, as on POSIX
     try:  # a denied read is kept and named, never dropped as missing (FSN04)
         with open(path, "rb") as handle:  # the token is the handle's: the bytes it read
             token = stamp_of(os.fstat(handle.fileno()))
