@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.install.overlay_choice import read_saved_choice as read_saved_choice  # re-exported
 from apm_cli.install.overlay_exclude import BLOCK_END as BLOCK_END  # re-exported
 from apm_cli.install.overlay_exclude import BLOCK_START as BLOCK_START  # re-exported
 from apm_cli.install.overlay_exclude import (
@@ -188,14 +189,6 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
         path = state_file(checkout.git_dir, _STATE_NAME, refuse_links=False)
         linked = next((p for p in (path.parent, path) if p.is_symlink()), path)
         raise OverlayStateUnreadable(linked, "a link, which APM never follows") from error
-
-
-def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
-    """The saved personal harnesses, ``()`` for a saved "none", or ``None`` when unset."""
-    harnesses = _read_state(project_root).get("choice")
-    if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
-        return None
-    return tuple(dict.fromkeys(harnesses))
 
 
 def _checkout(project_root: Path):

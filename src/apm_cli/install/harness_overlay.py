@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apm_cli.install.overlay_choice import write_choice
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     _under,
     is_personal_target,
@@ -163,14 +164,9 @@ class PersonalPlan:
     withheld: tuple[Withheld, ...] = field(default_factory=tuple)
 
 
-def save_choice(project_root: Path, harnesses: Iterable[str]) -> Path:
-    """Persist this clone's personal harnesses; returns the file written."""
-    path = _write_state(project_root, "choice", sorted(dict.fromkeys(harnesses)))
-    if path is None:
-        raise ValueError(
-            "Personal harnesses are saved per git checkout; this project is not in one."
-        )
-    return path
+def save_choice(project_root: Path, harnesses: Iterable[str], promoted: Iterable[str] = ()) -> Path:
+    """Persist this project's personal harnesses; returns the file written (#6867)."""
+    return write_choice(project_root, harnesses, promoted)
 
 
 def _harness_home_dir(name: str) -> str | None:
@@ -720,7 +716,7 @@ def promote_personal(project_root: Path, names: Iterable[str], *, stash: bool = 
             project_root, {p: c for p, c in claims.items() if p in harness_of}, harness_of
         )
     if saved is not None:
-        save_choice(project_root, [name for name in saved if name not in promoted])
+        save_choice(project_root, [name for name in saved if name not in promoted], promoted)
     save_receipt(
         project_root,
         {path: entry for path, entry in receipt.items() if not entry.consumers & promoted},
