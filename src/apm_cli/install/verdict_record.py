@@ -498,8 +498,9 @@ def _inputs(
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
     _key_policy_files(digest, policy_files)
-    _key_admin_policy(digest)
-    from apm_cli.install import verdict_inputs
+    from apm_cli.install import verdict_inputs, verdict_policy
+
+    verdict_policy._key_admin_policy(digest)
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
     for name in _GOVERNED_DIRS:
@@ -572,28 +573,6 @@ def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
     digest.put("policy-files", "\x00".join(policy_files).encode("utf-8", "surrogateescape"))
     for path in policy_files:
         digest.put(f"policy-file:{path}", content_identity(path).encode())
-
-
-def _key_admin_policy(digest: _Digest) -> None:
-    """The admin policy files are live inputs (#3703 slice 2, #6724 review): adding,
-    removing, tightening or replacing one never replays a verdict recorded without it.
-
-    The admin owner computes the identity; one it cannot compute never replays. A
-    writer records only against the bytes its run enforced (T1), and an admin layer
-    that governs unmanaged files outside the keyed target roots never records (T2).
-    """
-    from apm_cli.policy import admin_source
-
-    try:
-        identity, governed = admin_source.admin_record_inputs()  # silent (#6724 U2)
-    except Exception as exc:
-        raise ValueError("admin policy identity") from exc
-    enforced = admin_source.enforced_admin_identity()
-    if enforced is not None and enforced != identity:
-        raise ValueError("admin policy changed after the run enforced it")
-    if governs_outside_target_roots(governed):
-        raise ValueError("admin policy governs unmanaged files outside the target roots")
-    digest.put("admin-policy", repr(identity).encode("utf-8", "surrogateescape"))
 
 
 # deps/lockfile.FRAMED_CONTENT_HASH_VERSION (asserted equal in the cells): importing
@@ -738,13 +717,6 @@ class _Miss(Exception):
     """The record does not prove this run; the message (if any) is the trace reason."""
 
 
-def load_lock(lock_text: bytes) -> Any:
-    """The YAML lock as the replay reads it (the projection's writer parses the same way)."""
-    import yaml
-
-    return yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
-
-
 def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> Any:
     """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
     from apm_cli.install import lock_projection
@@ -753,7 +725,7 @@ def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> A
         projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
     except lock_projection.Stale:
         raise _Miss("record version") from None
-    return projected if projected is not None else load_lock(lock_text)
+    return projected if projected is not None else lock_projection.load_lock(lock_text)
 
 
 def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> tuple[dict, str]:

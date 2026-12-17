@@ -128,3 +128,10 @@ def verified(key: bytes, lock_tag: str) -> str | None:
     if _VERIFIED and _VERIFIED[0][:2] == (key, lock_tag):
         return _VERIFIED[0][2]
     return None
+
+
+def load_lock(lock_text: bytes) -> Any:
+    """The YAML lock as the replay reads it (the projection's writer parses the same way)."""
+    import yaml
+
+    return yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
