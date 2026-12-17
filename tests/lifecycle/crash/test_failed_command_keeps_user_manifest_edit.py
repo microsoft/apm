@@ -27,13 +27,24 @@ from tests.lifecycle.crash.seam import (
     _FAILURE,
     _PREAMBLE,
     _env,
-    _run,
     build,
     candidate_command,
     differences,
     require_setup,
     snapshot,
 )
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.lifecycle_evidence import expect_output_violation
+
+
+def _run(command, world, args, env, *, why: str | None = None):
+    """Run the installed apm (the candidate's console script) in *world*'s project."""
+    runner = ApmLifecycleRunner(command, timeout_seconds=180, scenario_timeout_seconds=900)
+    if why is None:
+        return runner.run(args, cwd=world.project, env=env, scenario_id="manifest-save")
+    with expect_output_violation("I8", reason=why):
+        return runner.run(args, cwd=world.project, env=env, scenario_id="manifest-save")
+
 
 pytestmark = [
     pytest.mark.integration,
@@ -214,5 +225,6 @@ def test_a_failed_command_with_no_user_edit_restores_apm_yml(tmp_path: Path) -> 
         tmp_path, "install-package", None, _FAILURE
     )
     assert differences(pre, world.root, after, world.root) == [], text
+    assert (world.project / "apm.yml").read_bytes() == pre["project/apm.yml"], text
     assert text.count(_RESTORED) == 1, text
     assert not _kept_lines(text), text
