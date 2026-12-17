@@ -322,14 +322,22 @@ def test_a_fifo_at_the_clone_state_path_never_blocks_the_read(tmp_path: Path) ->
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     state = overlay_state.state_path(tmp_path, create=True)
     os.mkfifo(state)
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
     answers: list = []
-    reader = threading.Thread(
-        target=lambda: answers.append(overlay.read_saved_choice(tmp_path)), daemon=True
-    )
+
+    def read() -> None:
+        try:
+            answers.append(overlay.read_saved_choice(tmp_path))
+        except OverlayStateUnreadable as exc:  # QL: a special file is named, never read as {}
+            answers.append(exc)
+
+    reader = threading.Thread(target=read, daemon=True)
     reader.start()
     reader.join(timeout=5)
     assert not reader.is_alive(), "reading the clone state blocked on a FIFO"
-    assert answers == [None]
+    assert len(answers) == 1 and isinstance(answers[0], OverlayStateUnreadable)
+    assert answers[0].path == state
 
 
 @pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX FIFO")
@@ -340,6 +348,7 @@ def test_a_fifo_at_the_clone_state_path_never_blocks_a_save(tmp_path: Path) -> N
     import threading
 
     from apm_cli.install import overlay_state
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
 
     _hand_checkout(tmp_path)
     state = overlay_state.state_path(tmp_path, create=True)
@@ -349,7 +358,7 @@ def test_a_fifo_at_the_clone_state_path_never_blocks_a_save(tmp_path: Path) -> N
     def save() -> None:
         try:
             overlay.save_choice(tmp_path, ["cursor"])
-        except OSError as exc:
+        except (OSError, OverlayStateUnreadable) as exc:
             errors.append(exc)
 
     writer = threading.Thread(target=save, daemon=True)

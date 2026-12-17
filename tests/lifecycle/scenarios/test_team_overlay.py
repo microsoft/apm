@@ -13,7 +13,10 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -983,6 +986,40 @@ def test_promoting_a_personal_harness_retires_its_receipt_and_exclude_lines(
     assert not [p for p, e in files.items() if e["harness"] == "cursor"], (files, args)
     assert not _exclude_block(bob), args
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for an unwritable exclude")
+@pytest.mark.parametrize("exclude", ["refused", "healthy"])
+def test_a_promotion_that_fails_midway_leaves_apm_yml_and_the_receipt_as_they_were(
+    tmp_path: Path, exclude: str
+) -> None:
+    # #6608 C3g (Copilot FSN2O, QL data): `apm targets add cursor` replaced apm.yml
+    # first, then promoted the personal state, so a .git/apm or exclude failure left
+    # apm.yml declaring cursor while cursor's receipt and exclude lines were half gone.
+    # Every promotion step that can fail runs first and the manifest is replaced last;
+    # on a failure both stay byte-equal. Control: a healthy exclude promotes.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    manifest, saved = (bob.project / "apm.yml").read_bytes(), state.read_bytes()
+    if exclude == "refused":
+        info = bob.project / ".git" / "info"
+        (info / "exclude").rename(info / "exclude.real")
+        (info / "exclude").symlink_to(info / "exclude.real")  # a linked exclude is refused
+
+    add = bob.apm("targets", "add", "cursor")
+
+    args = _args(bob, add)
+    if exclude == "healthy":
+        assert add.returncode == 0, args
+        assert b"cursor" in (bob.project / "apm.yml").read_bytes(), args
+        return
+    assert add.returncode != 0, args
+    assert (bob.project / "apm.yml").read_bytes() == manifest, args
+    assert state.read_bytes() == saved, args
 
 
 def test_a_harness_installed_later_is_named_once_and_never_picked_up(tmp_path: Path) -> None:
@@ -2692,14 +2729,33 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
     assert "copilot" in result.stdout + result.stderr, args
 
 
-@pytest.mark.parametrize("policy_present", [True, False], ids=["policy", "no-policy"])
+_ORG_TARGET_POLICIES = {
+    "block": 'name: claude-only\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n",
+    "warn": 'name: copilot-only\nversion: "1.0"\nenforcement: warn\n'
+    "compilation:\n  target:\n    allow:\n      - copilot\n",
+    "unrestricted": 'name: open\nversion: "1.0"\nenforcement: block\n'
+    "dependencies:\n  deny:\n    - evil/*\n",
+    "allow-all": 'name: any-target\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - all\n",
+}
+
+
+@pytest.mark.parametrize(
+    "policy_kind",
+    ["block", None, "warn", "unrestricted", "allow-all"],
+    ids=["policy", "no-policy", "warn-only", "unrestricted", "allow-all"],
+)
 def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
-    tmp_path: Path, policy_present: bool
+    tmp_path: Path, policy_kind: str | None
 ) -> None:
     # #6608 QL FPpH4 (fail closed): a server only a dependency's manifest declares is
     # unknown to the policy check on a first install, so the service stage writes it
     # to no target policy did not judge: one [!] names it, the rest of the run proceeds.
     # Control (QL): with no org target policy the server is written as before.
+    # QL (#6608 :121): only a blocking target rule withholds it; a warn-only policy
+    # (still printing its warning) or one without a target rule writes it as before.
+    # `allow: [all]` is unrestricted (the policy target owner reads it as no limit).
     from tests.lifecycle.world.packages import INERT_COMMAND
 
     world = TeamWorld(tmp_path)
@@ -2724,13 +2780,9 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
     lsp = bob.project / ".github" / "lsp.json"
     lsp.unlink(missing_ok=True)  # the service write would create it for this run
     (bob.project / "apm.lock.yaml").unlink(missing_ok=True)  # a first install
-    policy = tmp_path / "claude-only.yml"
-    policy.write_text(
-        'name: claude-only\nversion: "1.0"\nenforcement: block\n'
-        "compilation:\n  target:\n    allow:\n      - claude\n",
-        encoding="utf-8",
-    )
-    if policy_present:
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_ORG_TARGET_POLICIES[policy_kind or "block"], encoding="utf-8")
+    if policy_kind:
         bob.env["APM_POLICY_SOURCE"] = str(policy)
 
     result = bob.apm("install", "--target", "claude")
@@ -2739,12 +2791,14 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
     assert result.returncode == 0, args
     warned = [line for line in result.stdout.splitlines() if "[!]" in line and "dep-lsp" in line]
     assert (bob.project / ".claude" / "skills" / "review").is_dir(), args
-    if policy_present:
+    if policy_kind == "block":
         assert not lsp.exists(), args
         assert len(warned) == 1, args
     else:
         assert lsp.is_file() and "dep-lsp" in lsp.read_text(encoding="utf-8"), args
         assert warned == [], args
+    if policy_kind == "warn":
+        assert "[compilation-target]" in result.stdout, args
 
 
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
@@ -2805,6 +2859,37 @@ def test_a_home_harness_stays_team_when_target_narrows_a_singular_target_all(
     assert "personal file" not in result.stdout, args
     assert not (bob.project / ".claude" / "skills" / "review").exists(), args
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
+
+
+def test_a_home_claude_stays_team_on_a_plain_install_under_a_singular_target_all(
+    tmp_path: Path,
+) -> None:
+    # #6608 (#6761 T2, QL): `target: all` expands through the target owner before the
+    # personal subtraction, so a home Claude is team, never personal, and no team-root
+    # lookup sees the 'all' sentinel (KeyError) on a plain install with a skill.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="cursor")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntarget: all\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+    assert "KeyError" not in result.stdout + result.stderr, args
+    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
+    assert selection and all("yours" not in line for line in selection), (selection, args)
+    assert "personal file" not in result.stdout, args
+    assert _receipt_digests(bob) == {}, args
+    oracles.harness_receives(bob, "claude", ["review"], args=args)
 
 
 def test_a_personal_harness_mcp_entry_never_refuses_a_team_only_mcp_write(
@@ -2961,6 +3046,53 @@ def _receipted(dev: Dev, harness: str) -> list[Path]:
     state = json.loads((dev.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     files = state["receipt"]["files"]
     return [dev.project / p for p, e in files.items() if harness in e.get("consumers", [harness])]
+
+
+def test_a_dangling_home_harness_link_resolved_later_deploys_the_personal_harness(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    # #6608 (Copilot on verdict_record.py:451, QL ruling): Bob's ~/.cursor is a dangling
+    # link, so cursor is not detected and his installs replay the team-only record. Once
+    # the link's target exists detection finds cursor; the record keyed only "a link"
+    # and the replay skipped the new personal harness. The key follows the link.
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    source = tmp_path / "review-source"
+    source.mkdir()
+    (source / "apm.yml").write_text("name: review\nversion: 1.0.0\n", encoding="utf-8")
+    (source / "SKILL.md").write_text(_SKILL, encoding="utf-8")
+    world.base.services.publish("org/review", source, tag=None)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - org/review\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a git package")
+    bob = world.dev("bob", harness="claude")
+    bob.env.pop("SSL_CERT_DIR", None)  # a CA directory turns the record off
+    bob.env["APM_INSTALL_FAST_PATH"] = "verdict"
+    app = bob.home / "cursor-app"
+    try:
+        (bob.home / ".cursor").symlink_to(app, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot create a directory symlink")
+    for _ in range(2):  # deploy the team, then record the converged run
+        team = bob.apm("install")
+        assert team.returncode == 0 and "yours" not in team.stdout, _args(bob, team)
+    noop = bob.apm("install")
+    assert "[i] verdict record: hit" in noop.stderr, _args(bob, noop)  # control
+    app.mkdir()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "[i] verdict record: hit" not in result.stderr, args
+    assert "cursor yours" in result.stdout, args
+    files = _receipted(bob, "cursor")
+    assert files and all(p.is_file() for p in files), args
 
 
 def test_a_detected_harness_named_by_target_is_kept_by_a_plain_install(tmp_path: Path) -> None:
@@ -3249,6 +3381,142 @@ def test_a_linked_overlay_receipt_never_aborts_apm_list(tmp_path: Path, linked: 
     team = result.stdout.split("./.claude/skills (1 copy)", 1)
     assert len(team) == 2, args
     assert "review skill project locked" in " ".join(team[1].split("\n\n", 1)[0].split()), args
+
+
+_CORRUPT = {"invalid-json": b"{not json", "json-list": b"[1]\n", "undecodable": b"\xff\xfe"}
+
+
+def _corrupt_record(dev: Dev, data: bytes) -> Path:
+    state = dev.project / ".git" / "apm" / "harness-overlay.json"
+    state.parent.mkdir(exist_ok=True)
+    state.write_bytes(data)
+    return state
+
+
+def _warned(*results) -> list[str]:
+    return [ln for r in results for ln in (r.stdout + r.stderr).splitlines() if "[!]" in ln]
+
+
+@pytest.mark.parametrize("kind", sorted(_CORRUPT))
+def test_an_unreadable_overlay_record_withholds_every_personal_file_under_one_line(
+    tmp_path: Path, kind: str
+) -> None:
+    # #6608 QL (data): only an absent record reads as "nothing saved". One that cannot
+    # be parsed is never taken for no choice (no silent detection) and never written
+    # over: ONE [!] names it and the fix, every personal write is withheld as FN7M0's,
+    # and the team's claude install runs as usual.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    state = _corrupt_record(bob, _CORRUPT[kind])
+
+    result = bob.apm("install")  # cursor would be detected as yours
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert len(warned) == 1 and "harness-overlay.json" in warned[0], (warned, args)
+    assert "`mv " in warned[0] and re.search(r"\.bak-\d{14}(-\d+)?`", warned[0]), (warned, args)
+    assert state.read_bytes() == _CORRUPT[kind], args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert not (bob.project / ".agents").exists(), args
+    assert not (bob.project / ".cursor").exists(), args
+    assert _exclude_block(bob) is None, args
+
+
+def test_targets_and_list_name_an_unreadable_overlay_record_and_keep_its_bytes(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL: apm targets lists as usual, `targets add --local` refuses to save over
+    # a record it cannot read (naming it and the fix), and apm list names the personal
+    # layer once and still lists the team's files. No command changes the record.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    state = _corrupt_record(bob, _CORRUPT["invalid-json"])
+
+    listing = bob.apm("targets")
+    added = bob.apm("targets", "add", "codex", "--local")
+    listed = bob.apm("list")
+
+    args = (_args(bob, listing), _args(bob, added), _args(bob, listed))
+    outputs = "".join(r.stdout + r.stderr for r in (listing, added, listed))
+    named = [ln for ln in (added.stdout + added.stderr).splitlines() if "harness-overlay" in ln]
+    assert "Traceback" not in outputs, args
+    assert listing.returncode == 0, args
+    assert added.returncode == 2 and len(named) == 1 and "`mv " in named[0], (named, args)
+    team = [ln.split() for ln in listed.stdout.splitlines() if ln.strip().startswith("review ")]
+    assert listed.returncode == 0 and ".claude/skills" in listed.stdout, args
+    assert team and team[0][:2] == ["review", "skill"], (team, args)
+    said = _warned(listed)  # the listing wraps its own lines: the path is read unwrapped
+    assert len(said) == 1 and "personal overlay receipt" in said[0], (said, args)
+    assert re.search(
+        r"harness-overlay\.json\.bak-\d{14}(-\d+)?`", "".join(listed.stdout.split())
+    ), args
+    assert state.read_bytes() == _CORRUPT["invalid-json"], args
+
+
+@pytest.mark.parametrize(
+    "command", [("install",), ("targets", "add", "codex")], ids=["install-hint", "team-promote"]
+)
+def test_a_section_write_never_replaces_an_unreadable_overlay_record(
+    tmp_path: Path, command: tuple[str, ...]
+) -> None:
+    # #6608 QL (data): a hint, promotion or receipt write starts from the record's own
+    # bytes; a record cut short (here mid-write) is never replaced by one holding only
+    # the new section, and the personal files it proved stay where they are.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    assert personal.is_file()
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    cut = state.read_bytes()[:-7]
+    _corrupt_record(bob, cut)
+    (bob.home / ".codex").mkdir()  # a later harness: a full run would record its hint
+
+    result = bob.apm(*command)
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert len(warned) == 1 and "harness-overlay.json" in warned[0], (warned, args)
+    assert state.read_bytes() == cut, args
+    assert personal.is_file(), args
+
+
+def test_the_printed_fix_for_an_unreadable_overlay_record_restores_the_personal_install(
+    tmp_path: Path,
+) -> None:
+    # #6608 QL: the [!] line's own command is the fix. Run as printed, the next install
+    # detects and saves cursor as yours, deploys it, and names nothing. The move goes to
+    # a fresh timestamped name, so an earlier <record>.bak keeps its bytes.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    state = _corrupt_record(bob, _CORRUPT["invalid-json"])
+    earlier = state.with_name(state.name + ".bak")
+    earlier.write_bytes(b"an earlier copy\n")
+    first = bob.apm("install")
+    warned = _warned(first)
+    assert first.returncode == 0 and len(warned) == 1, _args(bob, first)
+    command = shlex.split(warned[0].split("`")[1])
+    assert command[0] == "mv" and Path(command[1]).name == state.name, command
+    assert re.fullmatch(re.escape(command[1]) + r"\.bak-\d{14}(-\d+)?", command[2]), command
+
+    if shutil.which("mv"):
+        subprocess.run(command, check=True)
+    else:  # no mv on this host: the same move
+        os.replace(command[1], command[2])
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0 and _warned(again) == [], args
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert _receipt_digests(bob), args
+    assert Path(command[2]).read_bytes() == _CORRUPT["invalid-json"], args
+    assert earlier.read_bytes() == b"an earlier copy\n", args
 
 
 def _replay_refusal(dev: Dev, *, policy_constrains: bool) -> str | None:

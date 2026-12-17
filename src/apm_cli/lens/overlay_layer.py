@@ -57,6 +57,11 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
     is one unreadable source, named once, and the listing goes on with the team's.
     """
     from ..install.overlay_state import load_receipt, state_path
+    from ..install.overlay_state_file import (
+        OverlayStateUnreadable,
+        name_unreadable,
+        unreadable_remedy,
+    )
 
     ctx = scope_context("project", cwd=cwd)
     root = Path(ctx.deploy_root)
@@ -66,7 +71,11 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
         return _unreadable(str(error))
     if path is not None and path.is_symlink():
         return _unreadable("the overlay receipt is a symbolic link, which is not followed")
-    receipt = load_receipt(root)
+    try:
+        receipt = load_receipt(root)
+    except OverlayStateUnreadable as error:  # this layer's cell names it once
+        name_unreadable(error, None)
+        return _unreadable(f"{error.path}: {error.reason}; {unreadable_remedy(error)}")
     if not receipt:
         return None
     unclassified = _Unclassified("project")

@@ -10,12 +10,12 @@ that declares no team set at all.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.core.target_catalog import canonical_target_token
-from apm_cli.models.manifest_targets import ManifestTargetDeclaration
+from apm_cli.models.manifest_targets import ManifestTargetDeclaration, rewrite_target_names
 
 
 class LastTeamTargetError(ValueError):
@@ -27,12 +27,18 @@ class LastTeamTargetError(ValueError):
 
 
 def _declared(declaration: ManifestTargetDeclaration) -> list[str]:
-    """The team set apm.yml declares, read and validated by the declaration owner."""
+    """The team set apm.yml declares, read and validated by the declaration owner.
+
+    A singular ``target:`` is spelled by the one rewrite owner, so a token with no
+    ``targets:`` equivalent (``intellij``) refuses before anything is written.
+    """
     if declaration.legacy_all:
         raise ValueError(
             "apm.yml declares the legacy 'all' target; list the team's harnesses "
             "in targets: instead"
         )
+    if declaration.spelling == "target":
+        return list(rewrite_target_names(declaration) or ())
     return [*declaration.canonical, *declaration.vendor_targets]
 
 
@@ -51,8 +57,13 @@ def _edit_in_place(declared: list, targets: list[str]) -> None:
     declared.extend(name for name in targets if name not in kept)
 
 
-def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
-    """Apply *update* to the declared list; return ``(team set, names left unchanged)``."""
+def _write(
+    project_root: Path, update, before_write: Callable[[], object] | None = None
+) -> tuple[list[str], list[str]]:
+    """Apply *update* to the declared list; return ``(team set, names left unchanged)``.
+
+    *before_write* runs once the edit is known to be valid and before apm.yml is
+    replaced: apm.yml is always the last write (#6608 FSN2O)."""
     from apm_cli.models.manifest_io import load_manifest_roundtrip
     from apm_cli.utils.yaml_io import write_yaml_text_atomic, yaml_roundtrip_for
 
@@ -65,6 +76,8 @@ def _write(project_root: Path, update) -> tuple[list[str], list[str]]:
     targets, unchanged = update(current)
     if not targets and declaration.spelling is None:
         raise LastTeamTargetError(current)
+    if before_write is not None:
+        before_write()
     if targets != current or declaration.spelling != "targets":
         data.pop("target", None)  # architecture-authority-exempt: team-set-writer
         declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
@@ -87,11 +100,19 @@ def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str]
             n for n in added if n in current
         ]
 
-    result = _write(project_root, update)
     from apm_cli.install.harness_overlay import promote_personal
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
-    promote_personal(project_root, added, stash=True)  # R6: a promoted harness leaves the overlay
-    return result
+    def promote() -> None:  # R6: a promoted harness leaves the overlay
+        try:
+            promote_personal(project_root, added, stash=True)
+        except OverlayStateUnreadable as error:  # an unreadable record keeps its bytes
+            name_unreadable(error)
+
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    with personal_state_restored(project_root):  # neither half lands alone (FSN2O)
+        return _write(project_root, update, promote)
 
 
 def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
