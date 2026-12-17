@@ -188,13 +188,14 @@ def test_a_user_scope_audit_names_the_global_install_and_it_rewrites_the_user_mi
     world = _world(tmp_path / "world", apm_binary_path)
     env = {"CI": "true"} if ci else {"CI": ""}
     elsewhere = world.project.root.parent
+    # The user manifest declares the fixture, as a project's does: the install resolves
+    # it through the local git rewrite, never a hosted lookup CI has no credential for.
+    world.apm_home.mkdir(parents=True, exist_ok=True)
+    (world.apm_home / "apm.yml").write_bytes((world.project.root / "apm.yml").read_bytes())
     _run(
         world,
         "install",
         "--global",
-        world.remote,
-        "--target",
-        "claude",
         "--parallel-downloads",
         "0",
         expected=0,
