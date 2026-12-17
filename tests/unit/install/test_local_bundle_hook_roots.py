@@ -240,3 +240,64 @@ def test_a_handler_normalization_copied_is_dropped_everywhere_and_named_once(
     assert len(logger.lines) == 1, logger.lines
     for config in (source, copy):
         assert "absent.sh" not in config.read_text(encoding="utf-8")
+
+
+def test_a_nested_script_with_the_same_tail_never_hides_a_real_skip() -> None:
+    """#6826 Fgiwc: the hook stage deployed nested/demo/scripts/start.sh; the bundle's
+    own scripts/start.sh was not deployed, and its skip is still reported."""
+    from apm_cli.install.local_bundle_paths import warn_bundle_skips
+
+    logger = _Warnings()
+
+    reported = warn_bundle_skips(
+        [("scripts/start.sh", "Skipped scripts/start.sh")],
+        {"nested/demo/scripts/start.sh"},
+        "demo",
+        None,
+        logger,
+    )
+
+    assert reported == 1
+    assert logger.lines == ["Skipped scripts/start.sh"]
+
+
+def test_a_script_the_hook_stage_rebased_is_not_reported_skipped(tmp_path: Path) -> None:
+    """#6826 Fgiwc: a hook in hooks/ runs scripts/start.sh beside it; the stage deploys
+    hooks/scripts/start.sh rebased to <hooks dir>/demo/scripts/start.sh, so the
+    bundle path it deployed is never reported skipped."""
+    from apm_cli.install.local_bundle_hooks import _bundle_sources
+    from apm_cli.install.local_bundle_paths import warn_bundle_skips
+    from apm_cli.integration.hook_bundle import copy_deployed_hook_bundle
+    from apm_cli.integration.hook_integrator import HookIntegrator
+
+    stage = tmp_path / "stage"
+    script = stage / "hooks" / "scripts" / "start.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("echo start\n", encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    integrator = HookIntegrator()
+
+    copy_deployed_hook_bundle(
+        integrator,
+        package_path=stage,
+        hook_file_dir=stage / "hooks",
+        project_root=project,
+        scripts=[(script.resolve(), ".claude/hooks/demo/scripts/start.sh")],
+        managed_files=None,
+        force=False,
+        target_paths=[],
+        selected_bundle_files=frozenset({script}),
+    )
+    logger = _Warnings()
+    reported = warn_bundle_skips(
+        [("hooks/scripts/start.sh", "Skipped hooks/scripts/start.sh")],
+        _bundle_sources(integrator, stage),
+        "demo",
+        None,
+        logger,
+    )
+
+    assert (project / ".claude" / "hooks" / "demo" / "scripts" / "start.sh").is_file()
+    assert reported == 0
+    assert logger.lines == []
