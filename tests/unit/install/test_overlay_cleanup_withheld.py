@@ -15,7 +15,7 @@ from apm_cli.core.deployment_personal import protect_tracked_personal
 from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.install.overlay_policy import cleanup_withheld
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-ownership.preserve_unowned")]
 
 
 def test_a_late_exclude_refusal_withholds_every_harness_from_team_cleanup() -> None:
