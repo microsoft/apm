@@ -586,7 +586,7 @@ def effective_bundle_allow_map(
 
     policy = resolve_trust_policy(
         manifest_root(project_root, user_scope=user_scope),
-        no_policy=no_policy,
+        consult_policy=not no_policy,
         announce=False,
         raise_blocking_errors=not dry_run,
         fetch_result=policy_fetch_result,

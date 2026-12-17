@@ -12,8 +12,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,11 +134,18 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     listed = _ls_files(project_root, wanted)
     if listed is None:
         return frozenset()  # outside any repository nothing is tracked
-    return frozenset(
-        path
-        for path in wanted
-        if path in listed or any(item.startswith(path.rstrip("/") + "/") for item in listed)
-    )
+    return tracked_among(wanted, listed)
+
+
+def tracked_among(wanted, listed) -> frozenset[str]:
+    """The *wanted* paths git *listed*: a file listed itself, or a folder holding a listed
+    file (#6836 FWc7j). cost: the listed paths' folders are built once, then one set
+    lookup per candidate (was a scan of every listed path per candidate)."""
+    folders: set[str] = set()
+    for item in listed:
+        parts = item.split("/")[:-1]
+        folders.update("/".join(parts[:end]) for end in range(1, len(parts) + 1))
+    return frozenset(path for path in wanted if path in listed or path.rstrip("/") in folders)
 
 
 class TrackingUnknownError(Exception):
@@ -223,6 +229,12 @@ def _moved_worktree(project_root: Path) -> bool:
     return False
 
 
+def recognized_checkout(project_root: Path) -> bool:
+    """Whether *project_root* is in a checkout with its own identity (not one moved
+    without git): where git must be able to locate the exclude file."""
+    return _checkout(project_root) is not None
+
+
 def in_git_checkout(project_root: Path) -> bool:
     """Whether *project_root* is in a git checkout (read from ``.git``, no spawn); a
     worktree moved without git is one, its personal layer disabled by :func:`state_path`."""
@@ -259,33 +271,20 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
     return common / "info" / "exclude", top
 
 
-def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path | None:
+def sync_exclude(
+    project_root: Path, files: Iterable[str], located=None, rows: Mapping | None = None
+) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
-    the worktree root. The file is rewritten only when its bytes change.
+    the worktree root. The file is rewritten only when its bytes change. Other
+    projects' lines come from *rows*, the receipt about to be saved, if given.
     """
     located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
         return None
     exclude, worktree = located
-    offset = project_root.resolve().relative_to(worktree).as_posix()
-    # Every project in this worktree keeps its own lines in the one block, by
-    # identity: another identity at this same folder (a reused inode) keeps its own.
-    identity = _root_identity(project_root)
-    others = [
-        path
-        for path, entry in _receipt_files(project_root).items()
-        if not _owned_by(entry, identity, offset)
-    ]
-    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
-    try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
-        data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
-        existing = data.decode("utf-8", errors="surrogateescape")
-    except FileNotFoundError:
-        existing = ""
-    previous = _moved_worktrees(project_root, identity, worktree)
-    updated = render_exclude(existing, worktree, rooted, previous)
+    existing, updated, previous = _rendered_exclude(project_root, files, located, rows)
     name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
     if updated != existing:
         from apm_cli.utils.atomic_io import atomic_write_text
@@ -293,6 +292,49 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
         exclude.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(exclude, updated, normalize_line_endings=False, errors="surrogateescape")
     return exclude
+
+
+def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
+    """Whether this worktree's block already holds exactly *files*: the check
+    :func:`sync_exclude` makes before writing, read-only. A replay needs it (FWc55):
+    present files with a removed block are stageable. ``True`` outside git."""
+    located = exclude_target(project_root)
+    if located is None:
+        return True
+    try:
+        existing, updated, _previous = _rendered_exclude(project_root, files, located)
+    except (OSError, ValueError):
+        return False
+    return updated == existing
+
+
+def _rendered_exclude(
+    project_root: Path, files: Iterable[str], located, rows: Mapping | None = None
+) -> tuple[str, str, list]:
+    """The exclude file's text now, its text with this worktree's block set to *files*,
+    and the worktree roots this checkout was saved under before a move."""
+    exclude, worktree = located
+    offset = project_root.resolve().relative_to(worktree).as_posix()
+    # Every project in this worktree keeps its own lines in the one block, by
+    # identity: another identity at this same folder (a reused inode) keeps its own.
+    identity = _root_identity(project_root)
+    others = [
+        path
+        for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
+        if not _owned_by(entry, identity, offset)
+    ]
+    if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
+        from apm_cli.install.overlay_rehome import orphan_paths
+
+        others += orphan_paths(project_root, identity, offset)
+    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
+    try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
+        data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
+        existing = data.decode("utf-8", errors="surrogateescape")
+    except FileNotFoundError:
+        existing = ""
+    previous = _moved_worktrees(project_root, identity, worktree)
+    return existing, render_exclude(existing, worktree, rooted, previous), previous
 
 
 # --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --
@@ -601,8 +643,8 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
         # folders each keep their own (#6608).
         identity = _root_identity(project_root)
         recorded = _recorded_offset(project_root, data["roots"], identity)
-        if recorded is None:
-            return {}
+        from apm_cli.install.overlay_rehome import owned_rows
+
         return {
             _entry_name(path, entry): ReceiptEntry(
                 str(entry["harness"]),
@@ -612,8 +654,7 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
                 tuple(int(part) for part in entry.get("stamp", ())),
                 int(entry.get("verified_at", 0)),
             )
-            for path, entry in data["files"].items()
-            if _owned_by(entry, identity, recorded)
+            for path, entry in owned_rows(data, identity, recorded).items()
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -679,34 +720,12 @@ def _worktree_root(project_root: Path) -> Path:
     return nearest_git_entry(project) or project  # unexaminable is not absent
 
 
-@contextmanager
-def personal_state_restored(project_root: Path) -> Iterator[None]:
-    """This checkout's personal state (its overlay state file and exclude file) restored
-    byte-for-byte when the work inside fails, so a half-applied promotion never lands
-    alone (#6608 FSN2O). A linked file is never written through: it was refused."""
-    located = exclude_target(project_root)
-    try:
-        state = state_path(project_root)
-    except OverlayStateUnreadable:  # a linked record is refused, never restored through
-        state = None
-    files = [p for p in (state, located and located[0]) if p]
-    before: dict[Path, bytes | None] = {}
-    for path in (p for p in files if not p.is_symlink()):
-        if path.exists() and not path.is_file():
-            continue  # a FIFO or folder there is never ours to restore or remove
-        data = path.read_bytes() if path.is_file() else None  # sealed-source-exempt: own state
-        before[path] = data
-    try:
-        yield
-    except BaseException:
-        for path, data in before.items():
-            if data is None:
-                path.unlink(missing_ok=True)
-                continue
-            scratch = path.with_name(f".{path.name}.restore")
-            scratch.write_bytes(data)
-            os.replace(scratch, path)
-        raise
+def personal_state_restored(project_root: Path):
+    """This checkout's personal state restored when the work inside fails (FSN2O); the
+    rollback owner is install/overlay_rollback."""
+    from apm_cli.install.overlay_rollback import personal_state_restored as restored
+
+    return restored(project_root)
 
 
 def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list[Path]:
@@ -786,40 +805,26 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
-    # Replace only this project's entries: another project's stay, even at this offset.
-    previous = _receipt_files(project_root)
-    merged = {
-        path: entry
-        for path, entry in previous.items()
-        if not _owned_by(entry, identity, offset if recorded is None else recorded)
-    }
-    unchanged = merged.copy()
-    for name, entry in files.items():
-        unchanged[prefix + name] = _receipt_row(
-            _settled_token(entry, previous.get(prefix + name), refresh=False), offset, identity
-        )
-    refresh = unchanged != previous  # the receipt is written anyway: settle racy tokens
-    for name, entry in files.items():
-        entry = _settled_token(entry, previous.get(prefix + name), refresh=refresh)
-        merged[prefix + name] = _receipt_row(entry, offset, identity)
-    roots = {root: ident for root, ident in roots.items() if ident != identity}
-    if files:
-        # An empty receipt claims no root: another identity's root at this folder (a
-        # reused inode) keeps its receipt, never overwritten by an empty save.
-        roots[project_root.resolve().as_posix()] = identity
-    live = {entry.get("project", ".") for entry in merged.values()}
-    payload = {
-        # A project whose receipt is empty leaves the map; the others keep theirs.
-        "roots": {
-            root: identity
-            for root, identity in sorted(roots.items())
-            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
-        },
-        "files": dict(sorted(merged.items())),
-    }
+    # Replace only this project's entries; one that swapped folders with it is re-homed.
+    from apm_cli.install.overlay_rehome import receipt_payload, rehome_displaced
+
+    orphans = data.get("orphans") if isinstance(data, dict) else None
+    previous, roots, orphans = rehome_displaced(
+        project_root,
+        _receipt_files(project_root),
+        roots,
+        identity,
+        recorded,
+        offset,
+        orphans,
+        writing=bool(files),
+    )
+    merged, payload = receipt_payload(
+        project_root, files, previous, roots, identity, recorded, offset, prefix, orphans
+    )
     # The ignore block first: a receipt is never published beside personal files git
     # could stage; if the exclude write fails, nothing is published (FERjR).
-    sync_exclude(project_root, files)
+    sync_exclude(project_root, files, rows=merged)
     return _write_state(project_root, "receipt", payload)
 
 
@@ -849,6 +854,9 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     deleted: list[str] = []
     edited: list[str] = []
     moved: list[str] = []
+    from apm_cli.install.overlay_rehome import keep_orphaned
+
+    wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
     for name, entry in sorted(receipt.items()):
         if name in tracked:
             continue

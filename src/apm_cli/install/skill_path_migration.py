@@ -55,6 +55,7 @@ from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
     safe_rmtree,
+    strip_extended_prefix_text,
     validate_path_segments,
 )
 
@@ -513,8 +514,12 @@ def run_skill_path_migration(ctx: Any) -> None:
     # Never through a link APM did not create, at either scope (#5830): at most
     # one lstat per path component below the scope root, per candidate folder.
     linked: set[str] = set()
+    if user_scope:
+        # The user-scope reach's one link owner (#6453): same check, same kept line.
+        paths = (plan.src_path for plan in (*detected, *unrecorded))
+        linked.update(linked_user_legacy_folders(ctx.project_root, paths))
     reported = _reported_messages(getattr(ctx, "diagnostics", None))
-    for plan in (*detected, *unrecorded):
+    for plan in () if user_scope else (*detected, *unrecorded):
         folder = _legacy_folder(plan.src_path, roots)
         if folder not in linked and linked_below(ctx.project_root, ctx.project_root / folder):
             linked.add(folder)
@@ -619,9 +624,11 @@ def _release_declared_sources(
 
 def _link_target(path: Path) -> str:
     try:
-        return os.readlink(path)
+        target = os.readlink(path)
     except OSError:
         return "a target APM cannot read"
+    # Shown to the user: Windows reports links and junctions with the \\?\ prefix.
+    return strip_extended_prefix_text(target)
 
 
 def _raise(error: OSError) -> None:
@@ -659,6 +666,63 @@ def _link_in(home: Path, folder: Path) -> tuple[Path, str] | None:
     return None
 
 
+def _link_reason(home: Path, folder_abs: Path) -> str | None:
+    """The kept reason for a user-scope legacy folder reached through a link, else None.
+
+    The one link verdict of the user-scope reach (#6254): every path that retires
+    a legacy skill folder under ``$HOME`` keeps and names it this way (#6453).
+    """
+    link = _link_in(home, folder_abs)
+    if link is None:
+        return None
+    where = "it" if link[0] == folder_abs else str(link[0])
+    return f"{where} is a link to {link[1]}"
+
+
+def _name_linked_user_folder(home: Path, folder: str, reason: str) -> None:
+    """Name a kept linked legacy folder once per command, whichever path met it first."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("user-legacy-links-kept")
+    if named is not None:
+        if folder in named:
+            return
+        named[folder] = True
+    _warn_kept_user_folder(str(home / folder), reason)
+
+
+def linked_user_legacy_folders(home: Path, paths: Iterable[str]) -> dict[str, str]:
+    """User-scope legacy skill folders holding *paths* that a link reaches (#6453).
+
+    Each is kept and named once with its link target: neither the stale-file
+    cleanup nor the migration ever deletes through it. Returns ``folder -> reason``.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    roots = legacy_skill_roots(user_scope=True)
+    # One walk per folder per command: the cleanup phase and the migration both ask.
+    memo = invocation_memo("user-legacy-link-verdicts")
+    verdicts: dict[str, str | None] = {} if memo is None else memo
+    asked: set[str] = set()
+    for path in paths:
+        if legacy_skill_split(path, roots) is None:
+            continue
+        folder = _legacy_folder(path, roots)
+        asked.add(folder)
+        if folder in verdicts:
+            continue
+        try:
+            reason = _link_reason(home, home / folder)
+        except FileNotFoundError:
+            reason = None  # nothing on disk to delete through
+        except OSError as exc:  # unreadable: keep and name it, never fail the install
+            reason = f"APM could not read it ({exc.strerror or type(exc).__name__})"
+        verdicts[folder] = reason
+        if reason is not None:
+            _name_linked_user_folder(home, folder, reason)
+    return {folder: verdicts[folder] for folder in asked if verdicts[folder] is not None}
+
+
 def _files_below(folder: Path, home: Path) -> set[str]:
     return {
         Path(current, name).relative_to(home).as_posix()
@@ -682,10 +746,9 @@ def _folder_kept_reason(
     folder_abs = home / folder
     if not os.path.lexists(folder_abs):
         return None  # nothing on disk: only the lockfile row moves
-    link = _link_in(home, folder_abs)
-    if link is not None:
-        where = "it" if link[0] == folder_abs else str(link[0])
-        return f"{where} is a link to {link[1]}"
+    linked = _link_reason(home, folder_abs)
+    if linked is not None:
+        return linked
     legacy_root = next((old for old, _new in roots if folder.startswith(f"{old}/")), None)
     try:
         if legacy_root is None:
