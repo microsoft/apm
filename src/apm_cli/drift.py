@@ -638,7 +638,10 @@ def should_force_ref_recheck(
     the download callback reuses the copy this run already staged for it
     (``ResolutionStagingSession.owns_path``) instead of staging it twice.
     """
-    if locked_dep is not None and not locked_dep.matches_replacement(dep_ref):
+    # An oci:// dependency rechecks withdrawal status and trust on every install (#6989).
+    if dep_ref.source == "oci" or (
+        locked_dep is not None and not locked_dep.matches_replacement(dep_ref)
+    ):
         return True
     if dep_ref.is_local:
         # #3401 / #3501: the apm_modules copy is from the previous install, so

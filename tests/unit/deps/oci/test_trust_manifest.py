@@ -517,3 +517,24 @@ def test_notation_cli_jws_signature_verifies():
 
     assert (ev.outcome, ev.scheme) == (OciOutcome.OK, "notation-jws")
     assert ev.signer.startswith("CN=APM Test Signer")
+
+
+def test_cosign_signature_wrapped_at_64_columns_verifies_and_an_unpinned_one_is_no_key():
+    """NGC's legacy .sig carries the base64 signature split by a newline, as cosign writes it."""
+    reg, key = FakeRegistry(), ec.generate_private_key(ec.SECP256R1())
+    layer = cosign_layer(reg, key)
+    flat = layer["annotations"]["dev.cosignproject.cosign/signature"]
+    layer["annotations"]["dev.cosignproject.cosign/signature"] = flat[:64] + "\n" + flat[64:] + "\n"
+    reg.legacy = json.dumps(
+        {"schemaVersion": 2, "mediaType": MANIFEST_MT, "layers": [layer]}
+    ).encode()
+    rule, pems = keyed_rule(key)
+
+    ok = verify_manifest_evidence(reg, DIGEST, rule, public_keys=pems)
+    unpinned = verify_manifest_evidence(
+        reg, DIGEST, keyed_rule(ec.generate_private_key(ec.SECP256R1()))[0]
+    )
+
+    assert (ok.outcome, ok.scheme) == (OciOutcome.OK, "cosign-simplesigning-tag")
+    assert unpinned.outcome is OciOutcome.MISSING_EVIDENCE
+    assert "no-key" in unpinned.detail and "malformed" not in unpinned.detail

@@ -128,7 +128,7 @@ def trust_rule_for(origin: str, rules: Sequence[TrustRule]) -> TrustRule:
             return rule
     raise OciError(
         OciOutcome.MISSING_EVIDENCE,
-        f"no trust rule covers {origin}; add one with 'apm trust add' (user or org policy)",
+        f"no trust rule covers {origin}; pin its signer in user or org trust policy first",
     )
 
 

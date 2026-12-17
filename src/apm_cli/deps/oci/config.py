@@ -15,10 +15,17 @@ File: ``$APM_HOME/oci.yml`` (``core.scope.get_apm_home``)::
       on_unknown: warn                     # or: block
       operator_keys: [sha256:...]
       publisher_keys: [sha256:...]
+      records_dir: status-records          # optional local status mirror (see below)
 
 Key and root material lives beside it, one file per fingerprint, under
 ``$APM_HOME/oci-trust/{keys,roots}/<hex>``; a file whose bytes do not hash to
 its name is ignored, so editing the YAML can never widen trust by itself.
+
+``status.records_dir`` (absolute, or relative to ``$APM_HOME``) holds signed
+status envelopes named ``<digest hex>.json``: a file-based status mirror for
+air-gapped installs and tests. Registry-hosted status (a referrer type agreed
+in cncf/toc#2377) is not wired yet; without a source the status is a genuine
+``unknown`` and ``on_unknown`` decides.
 
 Trust anchors come only from user scope (here) or, later, org policy; a
 project's apm.yml never adds one. TODO(#6989): merge org apm-policy anchors and
@@ -167,6 +174,24 @@ def _loopback_http(endpoint: str) -> bool:
     return parts.scheme == "http" and is_loopback_host(parts.hostname or "")
 
 
+def _status_source(status: dict[str, Any], home: Path | None, path: Path):
+    """A ``JsonStatusSource`` over ``status.records_dir``, or None."""
+    raw = status.get("records_dir")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw:
+        raise _config_error(path, "status.records_dir must be a path")
+    from .status import JsonStatusSource
+
+    root = Path(raw) if Path(raw).is_absolute() else _home(home) / raw
+
+    def fetch(_origin: str, digest: str) -> bytes | None:
+        record = root / f"{digest.split(':', 1)[1]}.json"
+        return record.read_bytes() if record.is_file() else None
+
+    return JsonStatusSource(fetch)
+
+
 @dataclass(frozen=True)
 class StatusKeys:
     operator: tuple[str, ...] = ()
@@ -230,6 +255,7 @@ def load_oci_settings(
         trust_rules=tuple(rules),
         public_keys=pems,
         anchor_certs=tuple(roots.values()),
+        status_source=_status_source(status, home, path),
         status_store=StatusStore(),
         status_policy=policy,
         status_verify=_status_verifier(skeys, pems),
