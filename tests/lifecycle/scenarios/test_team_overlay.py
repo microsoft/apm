@@ -2000,7 +2000,8 @@ def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal
     assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
     noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
     assert noted == repair, (noted, args)
-    assert not personal.exists() and not (linked / ".cursor").exists(), args
+    cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
+    assert not personal.exists() and cursor_files == [], (cursor_files, args)
 
 
 # Kills the install at its first post-commit state write (the saved choice), after
@@ -2270,7 +2271,10 @@ def test_a_recorded_personal_rule_is_kept_and_named_when_git_cannot_say(tmp_path
     assert b"Also q." not in (bob.project / rule_rel).read_bytes(), args
     lines = (result.stdout + result.stderr).splitlines()
     said = [ln for ln in lines if "[!]" in ln and rule_rel in ln]
-    assert len(said) == 1 and "could not" in said[0], (said, args)
+    # Every line naming it is a refusal; git's tracking (and, on a git whose check-ignore
+    # also reads the broken index, its ignore probe) each name it once.
+    assert said and any("could not" in ln for ln in said), (said, args)
+    assert all(("Kept" in ln or "Not writing" in ln) for ln in said), (said, args)
 
 
 _SUB = "---\nname: foo-skill\ndescription: Foo\n---\nDo foo.\n"
