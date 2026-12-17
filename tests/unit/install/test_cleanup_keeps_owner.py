@@ -79,3 +79,22 @@ def test_no_deleter_reads_the_personal_receipt_itself() -> None:
     assert reading == [], (
         f"these deleters read the personal receipt outside {_PREDICATE_OWNER}: {reading}"
     )
+
+
+def test_a_personal_file_the_run_skipped_is_never_retired() -> None:
+    """#6978: a receipted personal file this run skipped as an existing local file, or one
+    inside a skipped skill folder, stays out of retirement; an unskipped one does not."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_pull_risk import skipped_by_run
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    diagnostics = DiagnosticCollector()
+    diagnostics.skip(".claude/rules/kit.md")
+    diagnostics.skip(".claude/skills/kit/")
+    names = [".claude/rules/kit.md", ".claude/skills/kit/SKILL.md", ".claude/rules/notes.md"]
+
+    kept = skipped_by_run(SimpleNamespace(diagnostics=diagnostics), names)
+
+    assert kept == {".claude/rules/kit.md", ".claude/skills/kit/SKILL.md"}
+    assert skipped_by_run(SimpleNamespace(diagnostics=None), names) == frozenset()
