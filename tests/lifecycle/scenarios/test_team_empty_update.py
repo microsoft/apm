@@ -350,7 +350,6 @@ _LAST_DEP_PROVENANCE = KnownFailure(
 )
 
 
-@_LAST_DEP_PROVENANCE.mark()
 def test_dropping_the_last_dependency_keeps_the_empty_team_source(
     tmp_path: Path, lifecycle_world
 ) -> None:
