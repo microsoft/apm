@@ -12,8 +12,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,11 +134,18 @@ def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
     listed = _ls_files(project_root, wanted)
     if listed is None:
         return frozenset()  # outside any repository nothing is tracked
-    return frozenset(
-        path
-        for path in wanted
-        if path in listed or any(item.startswith(path.rstrip("/") + "/") for item in listed)
-    )
+    return tracked_among(wanted, listed)
+
+
+def tracked_among(wanted, listed) -> frozenset[str]:
+    """The *wanted* paths git *listed*: a file listed itself, or a folder holding a listed
+    file (#6836 FWc7j). cost: the listed paths' folders are built once, then one set
+    lookup per candidate (was a scan of every listed path per candidate)."""
+    folders: set[str] = set()
+    for item in listed:
+        parts = item.split("/")[:-1]
+        folders.update("/".join(parts[:end]) for end in range(1, len(parts) + 1))
+    return frozenset(path for path in wanted if path in listed or path.rstrip("/") in folders)
 
 
 class TrackingUnknownError(Exception):
@@ -223,6 +229,12 @@ def _moved_worktree(project_root: Path) -> bool:
     return False
 
 
+def recognized_checkout(project_root: Path) -> bool:
+    """Whether *project_root* is in a checkout with its own identity (not one moved
+    without git): where git must be able to locate the exclude file."""
+    return _checkout(project_root) is not None
+
+
 def in_git_checkout(project_root: Path) -> bool:
     """Whether *project_root* is in a git checkout (read from ``.git``, no spawn); a
     worktree moved without git is one, its personal layer disabled by :func:`state_path`."""
@@ -272,6 +284,36 @@ def sync_exclude(
     if located is None:
         return None
     exclude, worktree = located
+    existing, updated, previous = _rendered_exclude(project_root, files, located, rows)
+    name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
+    if updated != existing:
+        from apm_cli.utils.atomic_io import atomic_write_text
+
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(exclude, updated, normalize_line_endings=False, errors="surrogateescape")
+    return exclude
+
+
+def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
+    """Whether this worktree's block already holds exactly *files*: the check
+    :func:`sync_exclude` makes before writing, read-only. A replay needs it (FWc55):
+    present files with a removed block are stageable. ``True`` outside git."""
+    located = exclude_target(project_root)
+    if located is None:
+        return True
+    try:
+        existing, updated, _previous = _rendered_exclude(project_root, files, located)
+    except (OSError, ValueError):
+        return False
+    return updated == existing
+
+
+def _rendered_exclude(
+    project_root: Path, files: Iterable[str], located, rows: Mapping | None = None
+) -> tuple[str, str, list]:
+    """The exclude file's text now, its text with this worktree's block set to *files*,
+    and the worktree roots this checkout was saved under before a move."""
+    exclude, worktree = located
     offset = project_root.resolve().relative_to(worktree).as_posix()
     # Every project in this worktree keeps its own lines in the one block, by
     # identity: another identity at this same folder (a reused inode) keeps its own.
@@ -292,14 +334,7 @@ def sync_exclude(
     except FileNotFoundError:
         existing = ""
     previous = _moved_worktrees(project_root, identity, worktree)
-    updated = render_exclude(existing, worktree, rooted, previous)
-    name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
-    if updated != existing:
-        from apm_cli.utils.atomic_io import atomic_write_text
-
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(exclude, updated, normalize_line_endings=False, errors="surrogateescape")
-    return exclude
+    return existing, render_exclude(existing, worktree, rooted, previous), previous
 
 
 # --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --
@@ -685,34 +720,12 @@ def _worktree_root(project_root: Path) -> Path:
     return nearest_git_entry(project) or project  # unexaminable is not absent
 
 
-@contextmanager
-def personal_state_restored(project_root: Path) -> Iterator[None]:
-    """This checkout's personal state (its overlay state file and exclude file) restored
-    byte-for-byte when the work inside fails, so a half-applied promotion never lands
-    alone (#6608 FSN2O). A linked file is never written through: it was refused."""
-    located = exclude_target(project_root)
-    try:
-        state = state_path(project_root)
-    except OverlayStateUnreadable:  # a linked record is refused, never restored through
-        state = None
-    files = [p for p in (state, located and located[0]) if p]
-    before: dict[Path, bytes | None] = {}
-    for path in (p for p in files if not p.is_symlink()):
-        if path.exists() and not path.is_file():
-            continue  # a FIFO or folder there is never ours to restore or remove
-        data = path.read_bytes() if path.is_file() else None  # sealed-source-exempt: own state
-        before[path] = data
-    try:
-        yield
-    except BaseException:
-        for path, data in before.items():
-            if data is None:
-                path.unlink(missing_ok=True)
-                continue
-            scratch = path.with_name(f".{path.name}.restore")
-            scratch.write_bytes(data)
-            os.replace(scratch, path)
-        raise
+def personal_state_restored(project_root: Path):
+    """This checkout's personal state restored when the work inside fails (FSN2O); the
+    rollback owner is install/overlay_rollback."""
+    from apm_cli.install.overlay_rollback import personal_state_restored as restored
+
+    return restored(project_root)
 
 
 def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list[Path]:
