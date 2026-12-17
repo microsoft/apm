@@ -344,14 +344,19 @@ def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX unlinkat through a held folder")
-@pytest.mark.parametrize("replaced", [True, False], ids=["replaced-after-hash", "control"])
+@pytest.mark.parametrize(
+    "change",
+    ["replaced", "edited-in-place", None],
+    ids=["replaced-after-hash", "edited-in-place-after-hash", "control"],
+)
 def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, change: str | None
 ) -> None:
     """#6608 C3f (QL tightening): the delete runs inside the held folder, but the name
-    could point at another file by then. Right before unlinkat the name's (st_dev,
-    st_ino) must be the hashed file's; a file swapped in after the hash is kept and
-    named, never deleted. Control: removed. Cost: one fstatat per retired file."""
+    could point at another file by then. Right before unlinkat the name's stat token
+    (dev, ino, size, mtime, ctime) must be the hashed file's: a file swapped in after
+    the hash, or the same inode rewritten in place, is kept and named, never deleted.
+    Control: removed. Cost: one fstatat per retired file."""
     project = _repo(tmp_path / "p")
     target = ".cursor/rules/a.mdc"
     overlay.save_receipt(project, {target: _written(project, target)})
@@ -366,11 +371,18 @@ def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
 
     def close(fd):
         real_close(fd)
-        if replaced and fd in hashed:
+        if change and fd in hashed:
             hashed.clear()
-            swap = project / ".cursor" / "rules" / "other.mdc"
-            swap.write_text("theirs\n", encoding="utf-8")
-            swap.replace(project / target)
+            if change == "replaced":
+                swap = project / ".cursor" / "rules" / "other.mdc"
+                swap.write_text("theirs\n", encoding="utf-8")
+                swap.replace(project / target)
+                return
+            before = (project / target).stat()
+            with open(project / target, "r+b") as handle:  # same inode, new bytes
+                handle.write(b"theirs\n")
+                handle.truncate()
+            os.utime(project / target, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000))
 
     monkeypatch.setattr(os, "open", open_)
     monkeypatch.setattr(os, "close", close)
@@ -378,13 +390,17 @@ def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
     result = overlay.retire_personal(project, keep=[])
 
     monkeypatch.undo()
-    if not replaced:
+    if not change:
         assert result.deleted == (target,) and not (project / target).exists(), result
         return
     assert result.deleted == (), result
     assert (project / target).read_text(encoding="utf-8") == "theirs\n"
-    assert result.kept_moved == (target,), result
-    assert [line for line in result.unknown_lines() if target in line], result
+    if change == "replaced":
+        assert result.kept_moved == (target,), result
+        assert [line for line in result.unknown_lines() if target in line], result
+        return
+    assert result.kept_edited == (target,), result
+    assert set(overlay.load_receipt(project)) == {target}, result
 
 
 def _main_and_linked(tmp_path: Path) -> tuple[Path, Path]:
