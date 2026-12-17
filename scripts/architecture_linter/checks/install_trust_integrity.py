@@ -37,12 +37,15 @@ from scripts.architecture_linter.groups.common import violation
 from scripts.architecture_linter.models import Violation
 
 GUARD_TRUST_POLICY_OUTCOME = "install-deployment-trust-policy-outcome"
+GUARD_TRUST_POLICY_SKIP = "install-deployment-trust-policy-skip-callers"
+GUARD_TRUST_POLICY_SKIP_WRAPPERS = "install-deployment-trust-policy-skip-wrappers"
 GUARD_UPDATE_CONTENT_INTEGRITY = "install-deployment-update-content-integrity"
 GUARD_UPDATE_MARKETPLACE_PROVENANCE = "install-deployment-update-marketplace-provenance"
 GUARD_UPDATE_REGISTRY_INTEGRITY = "install-deployment-update-registry-integrity"
 GUARD_UNPACK_EXECUTABLES = "install-deployment-unpack-executable-refusal"
 GUARD_BUNDLE_USER_SCOPE_ROOT = "install-deployment-bundle-user-scope-root"
 GUARD_LOCAL_BUNDLE_HOOK_TRUST = "install-deployment-local-bundle-hook-trust"
+GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE = "install-deployment-bundle-markdown-recheck-once"
 GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT = "install-deployment-local-bundle-hook-retirement"
 GUARD_BUNDLE_ADMISSION = "install-deployment-bundle-admission-owner"
 
@@ -81,9 +84,7 @@ _DISCOVERY_CALLERS = frozenset(
     }
 )
 _TRUST_READERS: dict[str, str] = {
-    _EXECUTABLES: (
-        "manifest_root(project_root, user_scope=user_scope), no_policy=no_policy, logger=logger"
-    ),
+    _EXECUTABLES: "policy = resolve_trust_policy(root, consult_policy=not no_policy, logger=logger)",
     _EXEC_GATE: "manifest_root(self._project_root, user_scope=self._user_scope), announce=False",
     _LOCAL_BUNDLE: "policy = resolve_trust_policy(",
     "src/apm_cli/commands/approve.py": "policy = resolve_trust_policy(project_root, logger=logger)",
@@ -92,6 +93,129 @@ _TRUST_READERS: dict[str, str] = {
         "return resolve_trust_policy(cfg.project_root, announce=False, fetch_result=fetch_policy())"
     ),
 }
+
+
+#: Readers whose command refused a --no-policy bypass at entry (#6724 H1): only these
+#: may skip the trust reader, and only as ``consult_policy=not no_policy``.
+_TRUST_POLICY_SKIP_CALLERS = frozenset(
+    {
+        _EXECUTABLES,
+        "src/apm_cli/install/frozen_retirement.py",
+        _LOCAL_BUNDLE,
+    }
+)
+_TRUST_POLICY_SKIP_FORM = "consult_policy=not no_policy,"
+
+
+#: One hop out: the ``no_policy=`` each caller of the two trust-reader wrappers passes
+#: (#6724 QL ruling), keyed on (file, enclosing function qualname, argument). A
+#: pass-through carries a flag its command refused at entry; a literal ``True`` skips
+#: policy only where nothing policy-governed is decided.
+_SKIP_WRAPPERS = frozenset({"scope_bundle_hook_inputs", "resolve_project_exec_allow_map"})
+_SCOPE = "src/apm_cli/install/local_bundle_hook_scope.py"
+_SKIP_WRAPPER_ARGS: dict[tuple[str, str, str], str] = {
+    (_SCOPE, "scope_bundle_hook_inputs.allow_provider", "no_policy"): "forwards its own parameter",
+    (_BUNDLE_HOOK_TRUST, "reconcile_scope_bundle_hooks", "no_policy"): "install refused at entry",
+    (_CI_CHECKS, "_check_local_bundle_hooks.allow_provider", "no_policy"): "audit refused at entry",
+    (_CI_CHECKS, "_check_hook_approval_pins.trust_ctx", "no_policy"): "audit refused at entry",
+    ("src/apm_cli/install/lsp/integration.py", "prepare_lsp_integration", "no_policy"): (
+        "install's ctx.no_policy, refused at entry"
+    ),
+    ("src/apm_cli/commands/prune.py", "_prune_may_rewrite_hooks", "True"): (
+        "reads deployed hook keys only; allow map unused"
+    ),
+    ("src/apm_cli/commands/uninstall/local_bundle.py", "_resolve_scope", "True"): (
+        "cleanup targets for removal only; allow map unused"
+    ),
+    ("src/apm_cli/commands/update.py", "_parked_local_bundles", "True"): (
+        "reports parked bundles; runs nothing"
+    ),
+    (_BUNDLE_HOOK_TRUST, "installed_local_bundles", "True"): (
+        "reports hooked bundles; allow map unused"
+    ),
+}
+
+
+def _wrapper_skip_calls(source: str) -> list[tuple[str, str, str]]:
+    """Every ``no_policy=`` given to a trust-reader wrapper, at any nesting depth, as
+    (enclosing qualname, wrapper, argument source)."""
+    import ast
+
+    found: list[tuple[str, str, str]] = []
+
+    def visit(node: ast.AST, scope: tuple[str, ...]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                visit(child, (*scope, child.name))
+                continue
+            if isinstance(child, ast.Call):
+                func = child.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name in _SKIP_WRAPPERS:
+                    found.extend(
+                        # A **mapping can carry no_policy unseen: it is never allowlisted.
+                        (".".join(scope), name, ast.unparse(keyword.value))
+                        if keyword.arg == "no_policy"
+                        else (".".join(scope), name, f"**{ast.unparse(keyword.value)}")
+                        for keyword in child.keywords
+                        if keyword.arg in ("no_policy", None)
+                    )
+            visit(child, scope)
+
+    try:
+        visit(ast.parse(source), ())
+    except SyntaxError:
+        return []
+    return found
+
+
+def check_trust_policy_skip_wrappers(provider: FactsProvider) -> tuple[Violation, ...]:
+    """One hop out from :func:`check_trust_policy_skip`: every ``no_policy=`` passed to
+    the trust-reader wrappers is a refused-at-entry flag or an allowlisted literal."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, "src/apm_cli/"):
+        facts, failures = _facts_for(provider, path, GUARD_TRUST_POLICY_SKIP_WRAPPERS)
+        if failures:
+            continue
+        for scope, wrapper, argument in _wrapper_skip_calls("\n".join(_lines(facts))):
+            if (path, scope, argument) not in _SKIP_WRAPPER_ARGS:
+                findings.append(
+                    _summary(
+                        GUARD_TRUST_POLICY_SKIP_WRAPPERS,
+                        path,
+                        f"{scope}: {wrapper}(no_policy={argument}) is not an allowlisted "
+                        "skip of the trust reader",
+                    )
+                )
+    return tuple(findings)
+
+
+def check_trust_policy_skip(provider: FactsProvider) -> tuple[Violation, ...]:
+    """``resolve_trust_policy(consult_policy=...)`` skips the bypass-refusal owner, so it
+    is a closed world: the named entry readers pass ``not no_policy``; nothing else."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, "src/apm_cli/"):
+        if path == _OWNER:
+            continue
+        facts, failures = _facts_for(provider, path, GUARD_TRUST_POLICY_SKIP)
+        if failures:
+            continue
+        for line in _lines(facts):
+            code = line.split("#", 1)[0]
+            if "consult_policy=" not in code:
+                continue
+            if path in _TRUST_POLICY_SKIP_CALLERS and _TRUST_POLICY_SKIP_FORM in code:
+                continue
+            findings.append(
+                _summary(
+                    GUARD_TRUST_POLICY_SKIP,
+                    path,
+                    "Only entry readers whose command refused --no-policy may skip the trust "
+                    f"reader, as {_TRUST_POLICY_SKIP_FORM.rstrip(',')}",
+                )
+            )
+            break
+    return tuple(findings)
 
 
 def check_trust_policy_outcome(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -434,6 +558,12 @@ _MARKER_TOKENS = (
     '"local-bundle-markdown-hooks"',
     '"apm-bundle-markdown-hooks.json"',
 )
+# The bundle Markdown hook preflight and retirement run once per command, from
+# the scope re-check only: a second caller prints every diagnostic twice (#6469).
+_MARKDOWN_RECHECK_CALLS = (
+    "preflight_bundle_markdown_records(",
+    "retire_unadmitted_bundle_markdown(",
+)
 
 
 def check_local_bundle_hook_trust(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -471,6 +601,41 @@ def check_local_bundle_hook_trust(provider: FactsProvider) -> tuple[Violation, .
             if any(token in line for token in _MARKER_TOKENS)
         )
     return tuple(findings)
+
+
+def check_bundle_markdown_recheck_once(provider: FactsProvider) -> tuple[Violation, ...]:
+    """Closed world: only the scope re-check runs the Markdown preflight and retirement."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, "src/apm_cli/"):
+        facts, failures = _facts_for(provider, path, GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE)
+        if not failures:
+            findings.extend(_markdown_recheck_callers(path, facts))
+    return tuple(findings)
+
+
+def _markdown_recheck_callers(path: str, facts: object) -> list[Violation]:
+    """Closed world: only the scope re-check calls the Markdown preflight and retirement."""
+    found = [
+        (number, line)
+        for number, line in enumerate(_lines(facts), start=1)
+        if any(call in line for call in _MARKDOWN_RECHECK_CALLS)
+        and not line.lstrip().startswith("def ")
+    ]
+    calls = [line for _, line in found]
+    if path == _BUNDLE_HOOK_TRUST and all(
+        sum(call in line for line in calls) == 1 for call in _MARKDOWN_RECHECK_CALLS
+    ):
+        return []
+    return [
+        violation(
+            GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
+            path,
+            "Run the bundle Markdown hook preflight and retirement once, from "
+            "reconcile_scope_bundle_hooks only (#6469)",
+            line=number,
+        )
+        for number, _ in found
+    ]
 
 
 _ADMISSION = "src/apm_cli/install/bundle_admission.py"
@@ -613,7 +778,8 @@ _PROVENANCE_REQUIRED = {
     _CATALOG_ORIGIN: (
         "def reverify_locked_provenance(",
         "require_locked_row_origin(dep)",
-        "resolution = resolve_marketplace_plugin(plugin, alias, enforce_ref_pins=False)",
+        "resolution = resolve_marketplace_plugin(",
+        "plugin, alias, enforce_ref_pins=False, report_shadows=False",
     ),
 }
 # Lock catalog provenance is written by the lockfile phase and the origin owner only.

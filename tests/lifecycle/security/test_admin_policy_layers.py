@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.world import World
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import ALLOWED_PACKAGE, DENIED_PACKAGE, policy_documents
@@ -158,12 +159,23 @@ def test_policy_status_lists_a_policy_flag_as_its_own_layer(lifecycle_world: Wor
     _admin(world, policy_documents()["allow"])
     flag = _policy_file(world, "flag-policy.yml", policy_documents()["deny-pkg"])
 
-    layers = _layers(world, "--policy-source", str(flag))
+    status = driver.run(world, ["policy", "status", "--json", "--policy-source", str(flag)])
 
+    assert status.returncode == 0, _output(status)
+    layers = json.loads(status.stdout)["layers"]
     assert [layer["layer"] for layer in layers] == ["test seam", "--policy"], layers
     assert str(flag) in layers[1]["source"], layers
 
 
+_USER_KEY = KnownFailure(
+    "#3703",
+    "the user-scope policy-source config key is slice 1, which lands with #6659",
+    r"policy-source",
+    kind="deferred-design",
+)
+
+
+@_USER_KEY.mark()
 def test_policy_status_lists_the_user_key_layer_at_user_scope(lifecycle_world: World) -> None:
     """Needs slice 1's ``policy-source`` key (#6659)."""
     world = lifecycle_world

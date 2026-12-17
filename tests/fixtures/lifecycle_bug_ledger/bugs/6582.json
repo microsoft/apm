@@ -1,0 +1,26 @@
+{
+  "issue": 6582,
+  "pr": [
+    6585,
+    6729
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "`apm runtime setup` printed success when the installed runtime failed its `--version` check: every setup script (copilot, codex, gemini, llm; bash and PowerShell) warned and exited 0. Setup now fails with a reinstall or pin remedy.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "runtime.setup_success_means_runnable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_runtime_setup_runnable_lifecycle.py::test_setup_fails_when_the_installed_runtime_cannot_run",
+    "tests/integration/test_runtime_setup_runnable_check.py::test_bash_check_fails_setup_when_version_fails",
+    "tests/integration/test_runtime_setup_runnable_check.py::test_codex_setup_fails_when_the_installed_codex_cannot_run",
+    "tests/integration/test_runtime_setup_runnable_check.py::test_llm_setup_fails_when_the_installed_llm_cannot_run",
+    "tests/integration/test_runtime_setup_runnable_check.py::test_powershell_check_reads_the_native_exit_code",
+    "tests/integration/test_runtime_setup_runnable_check.py::test_every_setup_script_checks_its_runtime_through_the_shared_check",
+    "tests/unit/test_runtime_manager.py::TestRuntimeManagerSetupRuntime::test_a_refused_version_is_echoed_as_one_printable_line"
+  ],
+  "why_missed": "setup cells stub npm success and never install a binary that exists but cannot run",
+  "negative_control": "tests/integration/test_runtime_setup_runnable_lifecycle.py::test_setup_succeeds_when_the_installed_runtime_runs and tests/integration/test_runtime_setup_runnable_check.py::test_bash_check_passes_a_runtime_that_runs: a working stub still prints the [+] success line ; tests/unit/test_runtime_manager.py::TestRuntimeManagerSetupRuntime::test_a_refused_version_is_echoed_as_one_printable_line[1.0 --vanilla-1.0 --vanilla]: a printable refused version stays verbatim"
+}

@@ -883,10 +883,10 @@
     },
     "uninstall-g-50-skills": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 13,
+        "measured": 13,
+        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
+        "pr": "#6717"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -951,10 +951,10 @@
     },
     "uninstall-g-50-skills-linked": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 13,
+        "measured": 13,
+        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
+        "pr": "#6717"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -1685,10 +1685,10 @@
         "pr": "#6376"
       },
       "fs.lstat_calls": {
-        "budget": 404,
-        "measured": 384,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 431; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 405,
+        "measured": 385,
+        "reason": "admin policy existence probe (lstat, #6724): +1 lstat of /etc/apm/policy.yml per install, the minimal cost of knowing a required admin layer is absent (CI run 49719171580 observed 405); was: baseline: a converged claude + copilot project with one git native plugin, insta...",
+        "pr": "#6724"
       },
       "fs.open_reads": {
         "budget": 128,

@@ -7,7 +7,6 @@ unusable selected source into a fail-closed result; discovery owns fetching.
 
 from __future__ import annotations
 
-import hashlib
 import os
 from dataclasses import replace
 
@@ -63,28 +62,6 @@ def bind_selected_policy_source(*, user_scope: bool = False) -> None:
         _NOT_A_CALLER_FILE = ref  # a URI or git-ish ref stays rejected, never a path
         return
     os.environ[POLICY_SOURCE_ENV] = str(_expand_policy_path(ref).absolute())
-
-
-def selected_file_fingerprint(ref: str) -> bytes | None:
-    """The selected local policy's content identity, for the install replay record.
-
-    ``None`` for a URL, which the record keys through the policy cache like a
-    discovered policy. The bytes of every local ``extends:`` ancestor follow, as
-    the loader resolves the chain (the leaf is always parsed by the loader's own
-    parser). A missing or unreadable file is its own state, so an edit or a
-    deletion never replays a past success.
-    """
-    if "://" in ref:
-        return None
-    try:
-        data = _expand_policy_path(ref).read_bytes()
-    except OSError:
-        return b"\x00absent"
-    from .discovery import local_ancestor_identity
-
-    parts = [b"\x01" + hashlib.sha256(data).hexdigest().encode()]
-    parts.extend(local_ancestor_identity(ref, data))
-    return b"\n".join(parts)
 
 
 def selected_source_label(ref: str) -> str:

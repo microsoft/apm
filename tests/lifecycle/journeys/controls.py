@@ -61,6 +61,9 @@ class Scenario:
     replies: Mapping[str, tuple[Scripted, ...]] = field(default_factory=dict)
     journey: Mapping[str, object] = field(default_factory=dict)
     egress: tuple[Mapping[str, object], ...] = ()
+    # Content twins the world serves (O10): slug -> edits of its authored files
+    # (None removes one); ``{}`` serves the twin as authored.
+    twins: Mapping[str, Mapping[str, str | None]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -347,8 +350,6 @@ CONTROLS: tuple[Control, ...] = (
         "a surface the gate does not allow stays deployed after the install",
         Scenario(_step(), (), replies={_INSTALL: (Scripted(0, _INSTALLED),)}),
         writes={".kiro/settings/mcp.json": '{"mcpServers": {"x": {}}}\n'},
-        # QL ruling on #5511: journeys stop crediting I4 until #6372 observes it.
-        survivor="journey observation carries no deployed surfaces (#6372)",
     ),
     # #5448 / #5497: a project install under HOME adopts ~/apm.yml and writes there.
     _control(
@@ -373,6 +374,25 @@ CONTROLS: tuple[Control, ...] = (
             writes={"apm.lock.yaml": _LOCK_OK},
         ),
         writes={"apm.lock.yaml": _LOCK_OK, ".claude/settings.json": "{}\n"},
+    ),
+    # #6512: a served twin drifts from its upstream's recorded primitive layout.
+    _control(
+        "O10",
+        "design",
+        "the sample-package twin's design-review prompt loses its mode key",
+        Scenario(
+            _step(),
+            (Scripted(0, _INSTALLED),),
+            twins={"microsoft/apm-sample-package": {}},
+        ),
+        twins={
+            "microsoft/apm-sample-package": {
+                ".apm/prompts/design-review.prompt.md": (
+                    '---\ndescription: "Review code for design compliance"\n---\n\n'
+                    "# Design Review\n\nReview the code.\n"
+                )
+            }
+        },
     ),
     _control(
         "O11",

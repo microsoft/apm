@@ -910,8 +910,9 @@
       "conformance_class": "producer",
       "id": "req-mf-005",
       "keyword": "MUST",
+      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted under `target:`, which v0.1 requires rejecting; every other unregistered value is rejected",
       "section": "4.2.1",
-      "status": "active",
+      "status": "partial",
       "test_count": 2,
       "tests": [
         "tests/spec_conformance/test_manifest_behavior_reqs.py::test_vendor_extension_target_identifier_is_accepted",
@@ -1761,8 +1762,9 @@
       "conformance_class": "governance",
       "id": "req-pl-009",
       "keyword": "MUST",
+      "partial": "unknown keys warn and never fail parsing, except in a policy that sets schema_required: true, which fails closed on any unknown top-level or nested key (amendment ahead: proposed 0.1.92 in the editor's draft; pinned by tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)",
       "section": "6.6",
-      "status": "active",
+      "status": "partial",
       "test_count": 3,
       "tests": [
         "tests/integration/test_policy_vendor_keys_lifecycle.py::test_policy_vendor_key_loads_without_warning",
@@ -2479,14 +2481,16 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
-        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]"
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver[or-union]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver[tilde-0_x]"
       ],
       "conformance_class": "consumer",
       "id": "req-rs-007",
       "keyword": "MUST",
       "section": "7.3",
       "status": "active",
-      "test_count": 12,
+      "test_count": 14,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-ignored]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-tiebreak-ascii-highest]",
@@ -2499,6 +2503,8 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver[or-union]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_reads_partial_and_union_ranges_as_node_semver[tilde-0_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_semver_dialect_oracle_present_and_well_formed"
       ]
     },
@@ -3367,8 +3373,9 @@
       "conformance_class": "consumer",
       "id": "req-tg-008",
       "keyword": "MUST",
+      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected",
       "section": "8.5.3",
-      "status": "active",
+      "status": "partial",
       "test_count": 8,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
@@ -3604,24 +3611,24 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
-      "partial": 3,
+      "active": 109,
+      "partial": 4,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,
       "xfail": 0
     },
     "governance": {
-      "active": 22,
-      "partial": 0,
+      "active": 21,
+      "partial": 1,
       "skipped": 0,
       "text-only": 0,
       "unbound": 0,
       "xfail": 0
     },
     "producer": {
-      "active": 9,
-      "partial": 0,
+      "active": 8,
+      "partial": 1,
       "skipped": 0,
       "text-only": 3,
       "unbound": 0,

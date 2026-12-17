@@ -26,30 +26,45 @@ if TYPE_CHECKING:
 # Re-export for backward compatibility: prior to #832 this class was
 # defined here, and external test/integration code imports it via
 # ``from apm_cli.install.phases.policy_gate import PolicyViolationError``.
-__all__ = ["PolicyViolationError", "direct_mcp_policy_inputs", "run"]
+__all__ = [
+    "PolicyViolationError",
+    "direct_mcp_policy_brought",
+    "direct_mcp_policy_inputs",
+    "run",
+]
 
 
-def direct_mcp_policy_inputs(ctx: InstallContext) -> list:
+def direct_mcp_policy_inputs(ctx: InstallContext, apm_package=None) -> list:
     """The root-manifest MCP servers this gate judges, for the install and its preview.
 
     A named install (``apm install <pkg>``) never writes a root-only server
     (``CurrentMcpConfigView.for_targeted_install``), so it judges only the root
     servers a resolved dependency also declares: those it writes root-first,
     as the project's own (#5555). Every other install judges the whole root
-    manifest.
+    manifest; see :func:`apm_cli.policy.mcp_version_pinning.root_mcp_policy_inputs`.
     """
-    declared = list(ctx.apm_package.get_all_mcp_dependencies())
+    from apm_cli.policy.mcp_version_pinning import root_mcp_policy_inputs
+
+    return root_mcp_policy_inputs(
+        apm_package or ctx.apm_package, brought=direct_mcp_policy_brought(ctx)
+    )
+
+
+def direct_mcp_policy_brought(ctx: InstallContext) -> set[str] | None:
+    """The root server names this install judges, or ``None`` for every root declaration."""
+    entry = getattr(ctx, "mcp_entry", None)
+    if entry is not None:  # apm.yml already holds the written entry
+        return {entry.dependency.name}
     if not getattr(ctx, "named_install", False):
-        return declared
+        return None
     graph = getattr(ctx, "dependency_graph", None)
     tree = getattr(graph, "dependency_tree", None)
-    brought = {
+    return {
         server.name
         for node in (tree.nodes.values() if tree is not None else ())
         if node.package is not None
         for server in node.package.get_mcp_dependencies()
     }
-    return [server for server in declared if server.name in brought]
 
 
 def run(ctx: InstallContext) -> None:
@@ -147,6 +162,7 @@ def run(ctx: InstallContext) -> None:
         lockfile=ctx.existing_lockfile,
         policy=policy,
         mcp_deps=mcp_deps,
+        root_mcp_deps=None if mcp_deps is None else direct_mcp_policy_inputs(ctx),
         effective_target=None,  # target-aware checks after targets phase
         fetch_outcome=fetch_result.outcome,
         fail_fast=(enforcement == "block"),
@@ -262,15 +278,24 @@ def _with_prefetch_denials(ctx: InstallContext) -> list:
 
 
 def _is_policy_disabled(ctx: InstallContext) -> bool:
-    """Check escape hatches: ctx.no_policy flag and APM_POLICY_DISABLE env."""
-    logger = ctx.logger
+    """Check escape hatches: ctx.no_policy flag and APM_POLICY_DISABLE env.
 
-    if getattr(ctx, "no_policy", False):
+    A required admin policy file refuses both, on every route into this gate
+    (``deps update`` included), with the one line that names the file.
+    """
+    from apm_cli.policy.admin_source import refuse_disabled_under_required_admin
+    from apm_cli.policy.discovery import policy_disabled_by_env
+
+    logger = ctx.logger
+    no_policy = bool(getattr(ctx, "no_policy", False))
+    refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
+    if refusal is not None:
+        raise PolicyViolationError(refusal)
+
+    if no_policy:
         if logger:
             logger.policy_disabled("--no-policy")
         return True
-
-    from apm_cli.policy.discovery import policy_disabled_by_env
 
     if policy_disabled_by_env():
         if logger:

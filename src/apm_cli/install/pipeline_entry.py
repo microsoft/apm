@@ -179,14 +179,16 @@ def declared_policy_subjects(
     return RequiredGraphSubjects(tuple(apm_deps), graph, sources if changed else None)
 
 
-def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
-    """Preview org policy on the declared dependencies when no pipeline ran."""
+def preview_declared_policy(ctx: Any, plan: Any, logger: Any, apm_package: Any) -> None:
+    """Preview org policy on the declared dependencies of *apm_package* when no pipeline ran."""
     from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
+    selected = list(plan.selected_mcp_dependencies)
     run_policy_preflight(
         project_root=ctx.project_root,
         apm_deps=declared_policy_subjects(ctx.project_root, list(plan.selected_apm_dependencies)),
-        mcp_deps=list(plan.selected_mcp_dependencies) or None,
+        mcp_deps=mcp_policy_subjects(selected, apm_package) if selected else None,
         no_policy=ctx.no_policy,
         logger=logger,
         dry_run=True,
@@ -200,13 +202,17 @@ def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
 def enforce_declared_policy(
     project_root: Any,
     apm_deps: list,
-    mcp_deps: list | None,
+    mcp_deps: Any,
     logger: Any,
     *,
     dry_run: bool,
     verified_sources: Any = None,
+    no_policy: bool = False,
 ) -> None:
-    """Apply org policy to declared dependencies when no install pipeline runs (#4458)."""
+    """Apply org policy to declared dependencies when no install pipeline runs (#4458).
+
+    *mcp_deps* is an ``McpPolicySubjects`` (servers with their root declarations) or ``None``.
+    """
     from apm_cli.policy.install_preflight import run_policy_preflight
 
     run_policy_preflight(
@@ -215,23 +221,31 @@ def enforce_declared_policy(
         mcp_deps=mcp_deps,
         logger=logger,
         dry_run=dry_run,
+        no_policy=no_policy,
     )
 
 
 def enforce_explicit_policy_without_deps(
-    project_root: Any, apm_package: Any, logger: Any, *, dry_run: bool = False
+    project_root: Any,
+    apm_package: Any,
+    logger: Any,
+    *,
+    dry_run: bool = False,
+    no_policy: bool = False,
 ) -> None:
     """Route a named ``--policy`` source when no APM dependency gate runs (#1925).
 
     Without APM dependencies the install pipeline and its policy gate never
     run, so an unloadable explicit source would pass silently. This loads and
-    routes it (failing closed) before any write.
+    routes it (failing closed) before any write. An authorized ``--no-policy``
+    is forwarded so the preflight honours it (a required admin file refuses it
+    at command entry).
     """
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
     if not explicit_source_needs_standalone_check(apm_package, project_root):
         return
-    enforce_declared_policy(project_root, [], None, logger, dry_run=dry_run)
+    enforce_declared_policy(project_root, [], None, logger, dry_run=dry_run, no_policy=no_policy)
 
 
 def install_pipeline_options(

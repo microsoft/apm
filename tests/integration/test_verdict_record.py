@@ -2245,3 +2245,155 @@ def test_a_nested_directory_link_present_before_recording_is_never_recorded(
     _record()
 
     assert not (_home(project) / "verdicts").exists()
+
+
+@pytest.mark.parametrize("change", ["added", "tightened", "none"])
+def test_an_admin_policy_file_change_misses_the_replay(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, change: str
+) -> None:
+    """#6724 review: the machine policy file is a verdict input, so adding or tightening
+    it never replays the success recorded before; an unchanged one still hits."""
+    from apm_cli.policy import admin_source
+
+    # A real admin layer through the test seam; the admin owner is never patched.
+    admin = project.parent / "admin" / "policy.yml"
+    admin.parent.mkdir()
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+    if change != "added":
+        admin.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
+        admin.chmod(0o644)
+    _record()
+    capsys.readouterr()
+    if change != "none":
+        admin.write_text("dependencies:\n  deny: [o/p]\n", encoding="utf-8")
+        admin.chmod(0o644)
+
+    assert verdict_record.replay(["install"]) is (change == "none")
+    replayed = capsys.readouterr().out
+    assert ("Installing" in replayed) is (change == "none"), replayed
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_a_record_is_written_only_against_the_admin_bytes_the_run_enforced(
+    project: Path, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    """#6724 T1: the writer settles after the invocation scope closes; an admin edit
+    between enforcement and settlement never gets the earlier success recorded
+    against the new bytes. An unedited admin file still records."""
+    from apm_cli.policy import admin_source
+
+    admin = project.parent / "admin" / "policy.yml"
+    admin.parent.mkdir()
+    admin.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+
+    with verdict_record.recording(["install"]):
+        admin_source.discover_admin_layer(project, no_cache=False, cache_only=False)
+        if edited:
+            admin.write_text("dependencies:\n  deny: [o/p]\n", encoding="utf-8")
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+
+    assert (_home(project) / "verdicts").exists() is not edited
+
+
+@pytest.mark.parametrize("source", ["admin", "cached-policy"])
+@pytest.mark.parametrize(
+    ("entry", "records"),
+    [
+        pytest.param(".github/../custom", False, id="dotdot-escape"),
+        pytest.param("./.github/../custom", False, id="dot-escape"),
+        pytest.param(".github//x", False, id="empty-segment"),
+        # M1, the absolute class: every flavour is outside the keyed trees.
+        pytest.param("/.github/x", False, id="abs-slash"),
+        pytest.param("\\.github\\x", False, id="abs-backslash"),
+        pytest.param("C:/.github/x", False, id="abs-drive"),
+        pytest.param("//host/.github/x", False, id="abs-unc"),
+        pytest.param("~/.github/x", False, id="abs-home"),
+        pytest.param(".github/agents", True, id="canonical-control"),
+    ],
+)
+def test_a_governed_directory_is_judged_as_the_scanner_resolves_it(
+    project: Path, monkeypatch: pytest.MonkeyPatch, source: str, entry: str, records: bool
+) -> None:
+    """#6724 N1: ``.github/../custom`` passed the target-root prefix test, but the
+    unmanaged-file scanner resolves it to custom/, outside the keyed trees, so a
+    record could replay without the deny. A non-canonical entry never records, for
+    the admin layer and a cached org policy alike (one owner); a canonical entry
+    under a target root still records (control)."""
+    import json
+    import time
+
+    document = f"unmanaged_files:\n  action: deny\n  directories: ['{entry}']\n"
+    if source == "admin":
+        from apm_cli.policy import admin_source
+
+        admin = project.parent / "admin" / "policy.yml"
+        admin.parent.mkdir()
+        admin.write_text(document, encoding="utf-8")
+        admin.chmod(0o644)
+        monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+    else:
+        cache = project.parent / "cache" / "policy_v1"
+        cache.mkdir(parents=True)
+        (cache / "k.yml").write_text(
+            f"enforcement: warn\ncache:\n  ttl: 3600\n{document}", encoding="utf-8"
+        )
+        (cache / "k.meta.json").write_text(json.dumps({"cached_at": time.time()}), "utf-8")
+
+    _record()
+
+    assert (_home(project) / "verdicts").exists() is records
+
+
+def test_the_seam_notice_prints_once_per_install_with_the_recorder_armed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6724 U2: replay verification and record settlement run outside the invocation
+    scope and keyed the admin layer through reads that each printed the seam notice.
+    They read one silent snapshot now: each command prints the notice exactly once,
+    a miss from the command's own read, a hit from the recorded output it replays."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.policy import admin_source
+
+    admin = project.parent / "admin" / "policy.yml"
+    admin.parent.mkdir()
+    admin.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+    notice = f"{admin_source.SEAM_ENV} adds a test-only policy layer"
+
+    assert verdict_record.replay(["install"]) is False
+    with verdict_record.recording(["install"]):
+        with invocation_scope():  # the command's own scope, as cli.main opens it
+            admin_source.discover_admin_layer(project, no_cache=False, cache_only=False)
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+    missed = capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True
+    hit = capsys.readouterr()
+
+    assert (_home(project) / "verdicts").exists()
+    assert (missed.out + missed.err).count(notice) == 1, missed.err
+    assert (hit.out + hit.err).count(notice) == 1, hit.err
+
+
+def test_an_admin_layer_governing_unmanaged_dirs_outside_the_targets_never_records(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6724 T2: the record keys only the target roots, so an admin policy that denies
+    unmanaged files in another directory (custom/) is never replayed."""
+    from apm_cli.policy import admin_source
+
+    admin = project.parent / "admin" / "policy.yml"
+    admin.parent.mkdir()
+    admin.write_text(
+        "unmanaged_files:\n  action: deny\n  directories: [custom]\n", encoding="utf-8"
+    )
+    admin.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(admin))
+
+    _record()
+
+    assert not (_home(project) / "verdicts").exists()

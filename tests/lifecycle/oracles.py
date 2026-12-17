@@ -220,6 +220,9 @@ _MODIFIER_FLAGS = {
 MUTATING_COMMANDS = frozenset(
     {"install", "update", "uninstall", "prune", "compile", "lock", "approve", "deny"}
 )
+# Subcommands that write the project: profile apply and reset write this checkout's
+# personal skill copies (save and delete write only APM_HOME).
+MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {"profile": frozenset({"apply", "reset"})}
 # Read-only by contract (the list read_only law): I5 holds them to an empty write
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
@@ -236,7 +239,11 @@ def mutates(args: Sequence[str]) -> bool:
     """
     # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
     own = _split_argv_at_double_dash(list(args))[0]
-    return bool(own) and own[0] in MUTATING_COMMANDS and not _NO_WRITE_FLAGS & set(own)
+    if not own or _NO_WRITE_FLAGS & set(own):
+        return False
+    return own[0] in MUTATING_COMMANDS or (
+        len(own) > 1 and own[1] in MUTATING_SUBCOMMANDS.get(own[0], ())
+    )
 
 
 def user_scope(args: Sequence[str]) -> bool:
@@ -901,11 +908,19 @@ def _i4_gate_monotonicity(
 
     A deny, revoke or tightening shrinks the allowed set, so the next mutating
     step must retire what it no longer allows. One violation per surface, so a
-    known cell never hides another surface.
+    known cell never hides another surface. A failed mutating step need not
+    retire anything, but it never widens what is deployed: every surface it
+    leaves that was not deployed before must be allowed (#6372). A step that
+    only edits inputs (an approve or deny decision) retires nothing itself.
     """
-    del before
-    if not op.mutating or (result is not None and result.returncode != 0):
+    if not op.mutating or op.edit_only:
         return None
+    if result is not None and result.returncode != 0:
+        widened = after.deployed - before.deployed - model.allowed_surfaces()
+        return [
+            Violation("I4", f"{surface} deployed by a failed {op.name} but not allowed")
+            for surface in sorted(widened)
+        ]
     output = "" if result is None else f"{result.stdout}\n{result.stderr}"
     found: list[Violation] = []
     exempt = False
@@ -995,6 +1010,33 @@ def _exact_write(
 _VERDICT_STORE = (".apm/verdicts", ".apm/verdict.key")
 
 
+# The user lockfile, per snapshot root that holds the user scope (never a project).
+_USER_LOCKFILES = {"home": ".apm/apm.lock.yaml", "apm-home": "apm.lock.yaml"}
+
+
+def kept_previous_pair(root_id: str, before, after) -> frozenset[str]:
+    """The kept previous/ pair a step declares as written (#6330, QL rule (e)).
+
+    Read from the product's own predicate on the user lockfile's fingerprints;
+    empty for a project root and for a step that leaves an existing user
+    lockfile unchanged (or creates or removes it).
+    """
+    from apm_cli.deps.previous_user_state import PREVIOUS_DIR, keeps_previous_pair
+
+    def fingerprint(snapshot, path: str):
+        entry = next((e for e in snapshot.entries if e.relative_path == path), None)
+        return None if entry is None else entry.fingerprint
+
+    lockfile = _USER_LOCKFILES.get(root_id)
+    if lockfile is None:
+        return frozenset()
+    if not keeps_previous_pair(fingerprint(before, lockfile), fingerprint(after, lockfile)):
+        return frozenset()
+    folder = lockfile.rsplit("/", 1)[0] + "/" if "/" in lockfile else ""
+    kept = f"{folder}{PREVIOUS_DIR}"
+    return frozenset({kept, f"{kept}/apm.yml", f"{kept}/apm.lock.yaml"})
+
+
 def _i5_write_set(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
@@ -1016,6 +1058,7 @@ def _i5_write_set(
         kinds = {entry.relative_path: entry.kind for entry in later.entries}
         if root_id == "home":
             observed = {p for p in observed if not any(_within(p, s) for s in _VERDICT_STORE)}
+        observed -= kept_previous_pair(root_id, snapshot, later)
         # An allowed prefix admits its subtree and its exact ancestor directories.
         observed -= {
             path

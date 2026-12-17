@@ -872,6 +872,9 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
                 "Check the source or set policy.fetch_failure_default=block."
             )
     cause = _policy_outcome_cause(fetch_result)
+    if fetch_result.policy is not None and not route.blocks:
+        # Before an empty policy is discarded: a typo can empty it (#6638).
+        _announce_policy_load_notices(fetch_result)
 
     if route.disabled:
         if auto_discovered:
@@ -898,6 +901,16 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
         if auto_discovered or fetch_result.policy is None:
             fetch_result = None
     return fetch_result
+
+
+def _announce_policy_load_notices(fetch_result) -> None:
+    """The newer-minor notice and unknown nested keys, once, on stderr (#6626, #6638)."""
+    from ..policy.parser import nested_key_warnings, schema_notice
+
+    notice = schema_notice(fetch_result.warnings)
+    lines = ([notice] if notice else []) + nested_key_warnings(fetch_result.warnings)
+    for line in dict.fromkeys(lines):  # a parent and leaf naming one key print it once
+        click.echo(f"{STATUS_SYMBOLS['warning']} {line}", err=True)
 
 
 def _echo_replay_summary(verbose: bool) -> None:
@@ -1850,9 +1863,7 @@ def _warn_generated_marking_drift(project_root: Path) -> None:
     "--no-policy",
     "no_policy",
     is_flag=True,
-    help=(
-        "Skip org policy discovery and enforcement. Overridden when --policy is passed explicitly."
-    ),
+    help=("Skip org policy discovery and enforcement. Not valid with --policy."),
 )
 @click.option(
     "--no-fail-fast",
@@ -2007,11 +2018,20 @@ def audit(  # noqa: PLR0913 -- Click handler
             "(those modes do not run drift detection)"
         )
 
+    from ._helpers import exit_if_policy_bypass_refused, refuse_policy_with_no_policy
+
+    # A required admin policy file refuses every bypass, in every audit mode,
+    # whatever else is passed (#6724 R2): --policy only adds a layer. In --format json
+    # the refusal is the JSON error document too (#6724 U1).
+    with _json_error_envelope(output_format):
+        exit_if_policy_bypass_refused(bool(no_policy))
+    refuse_policy_with_no_policy(policy_source, bool(no_policy))
+
     # -- CI mode: lockfile consistency gate -------------------------
     if ci:
         from ._helpers import refuse_no_policy_with_selected_source
 
-        refuse_no_policy_with_selected_source(bool(no_policy) and not policy_source)
+        refuse_no_policy_with_selected_source(bool(no_policy))
         if verbose:
             logger.warning("--verbose has no effect in --ci mode (output is structured)")
         if strip or dry_run or file_path or package:
