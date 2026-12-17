@@ -228,24 +228,23 @@
       ]
     },
     "update-plan": {
-      "accepted_survivors": [
-        "apm_cli.install.plan.build_update_plan__mutmut_121",
-        "apm_cli.install.plan.build_update_plan__mutmut_147",
-        "apm_cli.install.plan.build_update_plan__mutmut_175",
-        "apm_cli.install.plan.build_update_plan__mutmut_196",
-        "apm_cli.install.plan.build_update_plan__mutmut_204",
-        "apm_cli.install.plan.build_update_plan__mutmut_206",
-        "apm_cli.install.plan.build_update_plan__mutmut_207",
-        "apm_cli.install.plan.build_update_plan__mutmut_25",
-        "apm_cli.install.plan.build_update_plan__mutmut_26",
-        "apm_cli.install.plan.build_update_plan__mutmut_40",
-        "apm_cli.install.plan.build_update_plan__mutmut_60"
-      ],
-      "equivalent_survivors": {},
+      "accepted_survivors": [],
+      "equivalent_survivors": {
+        "apm_cli.install.plan.build_update_plan__mutmut_121": "_display_name reads dep_key only when locked is None; old is non-None here (its fields are read beside it), so the label is the same.",
+        "apm_cli.install.plan.build_update_plan__mutmut_147": "_display_name reads dep_key only when locked is None; old is non-None here (its fields are read beside it), so the label is the same.",
+        "apm_cli.install.plan.build_update_plan__mutmut_175": "_display_name reads dep_key only when locked is None; old is non-None here (its fields are read beside it), so the label is the same.",
+        "apm_cli.install.plan.build_update_plan__mutmut_196": "_display_name reads dep_key only when locked is None; old is non-None here (its fields are read beside it), so the label is the same.",
+        "apm_cli.install.plan.build_update_plan__mutmut_204": "Every PlanEntry action is a key of _ACTION_ORDER, so the get() default is never used.",
+        "apm_cli.install.plan.build_update_plan__mutmut_206": "Every PlanEntry action is a key of _ACTION_ORDER, so the get() default is never used.",
+        "apm_cli.install.plan.build_update_plan__mutmut_207": "Every PlanEntry action is a key of _ACTION_ORDER, so the get() default is never used.",
+        "apm_cli.install.plan.build_update_plan__mutmut_26": "_recorded_ref never reads its old argument, so passing None for it changes nothing.",
+        "apm_cli.install.plan.build_update_plan__mutmut_40": "DependencyReference always defines source (default None), so the getattr default is never used.",
+        "apm_cli.install.plan.build_update_plan__mutmut_60": "LockedDependency always defines resolved_tag (default None), so the getattr default is never used."
+      },
       "functions": [
         "build_update_plan"
       ],
-      "kill_rate_floor": 0.9476,
+      "kill_rate_floor": 0.9541,
       "source": "src/apm_cli/install/plan.py",
       "test_seams": [
         "tests/unit/install/test_plan.py"
