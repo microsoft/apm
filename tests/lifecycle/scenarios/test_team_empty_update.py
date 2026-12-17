@@ -164,14 +164,6 @@ def test_a_hosted_bot_update_locks_only_the_graph_and_the_team_follows(
     assert again.returncode == 0 and ana.snapshot() == converged, _args(ana, again)
 
 
-_CI_RUNNER_HOME_HARNESS = KnownFailure(
-    tracking="#6977",
-    reason="a CI update under targets: [] on a runner with a harness home never moves the lock",
-    match=r"CI runner update did not move the lock",
-)
-
-
-@_CI_RUNNER_HOME_HARNESS.mark()
 def test_a_ci_update_on_a_runner_with_a_home_harness_moves_the_lock(
     tmp_path: Path, lifecycle_world
 ) -> None:
