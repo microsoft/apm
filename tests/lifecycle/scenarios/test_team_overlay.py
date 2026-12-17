@@ -4218,8 +4218,11 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         if case.startswith("receipted-shared-root"):  # t5a step B: a tracked claim drops
             tracked = set(bob.git("ls-files", "--", *receipt_before).stdout.split())
             assert tracked and "solo" not in str(tracked), tracked
+            # QL: a dropped claim never means a deleted file; the tracked bytes stay.
+            assert all((bob.project / t).read_bytes() == kept[bob.project / t] for t in tracked)
             receipt_before = {k: v for k, v in receipt_before.items() if k not in tracked}
             exclude_before = [ln for ln in exclude_before if ln.lstrip("/") not in tracked]
+            assert ".agents/skills/solo/SKILL.md" in receipt_before, receipt_before
         assert _receipt_digests(bob) == receipt_before, args
         assert _exclude_block(bob) == exclude_before, args
 
