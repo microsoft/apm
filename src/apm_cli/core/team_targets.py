@@ -14,6 +14,7 @@ import os
 import stat
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
 from apm_cli.core.scope import manifest_file
 from apm_cli.core.target_catalog import canonical_target_token
@@ -55,12 +56,17 @@ def requested_team_targets(names: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(_validated(names)))
 
 
-def _edit_in_place(declared: list, targets: list[str]) -> None:
-    """Drop and append single items so every kept item keeps its style and comments."""
-    for index in reversed(range(len(declared))):
-        if canonical_target_token(str(declared[index]).strip().lower()) not in targets:
-            del declared[index]
-    kept = {canonical_target_token(str(item).strip().lower()) for item in declared}
+def _edit_in_place(data: Any, targets: list[str]) -> None:
+    """Drop and append single items so every kept item keeps its style and comments;
+    a dropped item's comment moves, never goes (S1: a user's apm.yml text survives)."""
+    from apm_cli.utils.yaml_io import drop_sequence_items
+
+    def token(item: Any) -> str:
+        return canonical_target_token(str(item).strip().lower())
+
+    drop_sequence_items(data, "targets", lambda item: token(item) in targets)
+    declared = data["targets"]  # architecture-authority-exempt: team-set-writer
+    kept = {token(item) for item in declared}
     declared.extend(name for name in targets if name not in kept)
 
 
@@ -97,7 +103,7 @@ def _write(
         data.pop("target", None)  # architecture-authority-exempt: team-set-writer
         declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
         if isinstance(declared, list):
-            _edit_in_place(declared, targets)
+            _edit_in_place(data, targets)
         else:
             data["targets"] = targets  # architecture-authority-exempt: team-set-writer
         # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).

@@ -18,6 +18,7 @@ Public API::
 import copy
 import sys
 import threading
+from collections.abc import Callable
 from io import StringIO
 from pathlib import Path
 from typing import Any, NoReturn
@@ -687,6 +688,51 @@ def yaml_roundtrip_for(path: str | Path, data: Any) -> str:
     except OSError:
         keep = False
     return "\ufeff" + text if keep and not text.startswith("\ufeff") else text
+
+
+def drop_sequence_items(mapping: Any, key: Any, keep: Callable[[Any], bool]) -> None:
+    """Delete the items of the round-trip sequence ``mapping[key]`` that *keep* rejects,
+    never their comments.
+
+    ruamel stores the text after an item (its end-of-line note and the full-line
+    comments that follow) on that item, so deleting it would delete user text. Each
+    dropped item's comment moves to the kept item before it, else after the key's
+    value; an emptied sequence is written ``[]`` so that comment follows it.
+    """
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    sequence = mapping[key]
+    moved: dict[int, list[str]] = {}
+    previous = -1
+    kept = [keep(item) for item in sequence]
+    for index, keeps in enumerate(kept):
+        if keeps:
+            previous = index
+            continue
+        slot = sequence.ca.items.get(index)
+        if slot and slot[0] is not None and slot[0].value:
+            moved.setdefault(previous, []).append(slot[0].value)
+    for index in reversed(range(len(sequence))):
+        if not kept[index]:
+            del sequence[index]  # ruamel drops and re-indexes the item comments
+    if not sequence:
+        sequence.fa.set_flow_style()
+    for origin, comments in moved.items():
+        if origin >= 0:
+            slots, at = sequence.ca.items, sum(kept[:origin])
+            position = 0
+        else:
+            slots, at, position = mapping.ca.items, key, 2
+        slot = slots.setdefault(at, [None, None, None, None])
+        existing = slot[position]
+        text = existing.value if existing is not None else ""
+        for comment in comments:
+            # A comment that opens with a line break follows a line that is already
+            # ended once *text* holds a comment; an end-of-line note becomes a line.
+            text += comment[1:] if text and comment.startswith("\n") else comment
+        mark = existing.start_mark if existing is not None else CommentMark(0)
+        slot[position] = CommentToken(text, mark)  # the kept note keeps its column
 
 
 def yaml_roundtrip_to_str(data: Any) -> str:
