@@ -15,6 +15,6 @@
     "tests/unit/core/test_autodetect_corpus.py::test_each_user_scope_class_selects_its_harnesses_under_an_isolated_home[C22]",
     "tests/spec_conformance/test_targets_behavior_reqs.py::test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder"
   ],
-  "why_missed": "The user-scope probe asked whether each profile's effective root existed; agent-skills' root (~/.agents/) is the weak signal it is at project scope, so it stayed explicit-only, and the lifecycle world seeds a declared targets: [copilot], so no CLI cell ever ran user-scope detection.",
+  "why_missed": "No oracle checked that a user-scope run authorizes every harness whose user root is present: the probe asked only whether each profile's effective root existed, and agent-skills' root (~/.agents/) is a weak signal, so ~/.agents/skills/ never selected it; the lifecycle world also seeds a declared targets: [copilot], so no CLI cell ran user-scope detection. The true promise is team.harness_receives (#5955's forward law); this row moves to it when that law graduates from forward.",
   "negative_control": "corpus C23: a bare ~/.agents/ without skills/ selects only claude; with targets: [copilot] declared in ~/.apm/apm.yml detection is not consulted (corpus C17)"
 }
