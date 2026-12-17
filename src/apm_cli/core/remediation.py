@@ -1314,6 +1314,15 @@ UNINSTALL_NEW_TARGET_UNDEPLOYED = _entry(
     "deploy the remaining packages to {targets} and record them in apm.lock.yaml",
 )
 
+# ``apm update --format json`` outside a project; the call site adds the selection (#6727).
+UPDATE_JSON_PROJECT_REQUIRED = _entry(
+    "update-json-project-required",
+    "apm update --dry-run --format json",
+    "preview the dependency changes",
+    before="change into a project directory (or pass --global)",
+    then="remove --dry-run and add --yes to apply",
+)
+
 # -- end commands/** (W1) -----------------------------------------------------
 
 # -- W3 (every other src/apm_cli module) -------------------------------------
