@@ -1660,7 +1660,9 @@ def _sync_integrations_after_uninstall(
                     targets=authorized_targets,
                     integrators=_integrator_bundle,
                     force=False,
-                    managed_files=None,
+                    managed_files=BaseIntegrator.survivor_recorded_files(
+                        lockfile, dep_key, project_root
+                    ),
                     diagnostics=reintegration_diagnostics,
                     package_name=dep_ref.get_identity(),
                     logger=_SurvivorRebuildLogger(logger),

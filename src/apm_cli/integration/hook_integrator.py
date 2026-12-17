@@ -1944,9 +1944,7 @@ class HookIntegrator(BaseIntegrator):
             build_hook_reintegration_source_plan,
             merged_hook_state,
         )
-        from apm_cli.models.apm_package import (
-            surviving_dependency_refs_for_reintegration,
-        )
+        from apm_cli.models.apm_package import surviving_dependency_refs_for_reintegration
         from apm_cli.security.executables import closed_exec_map, resolve_project_exec_allow_map
 
         from .targets import resolve_targets
@@ -2002,12 +2000,14 @@ class HookIntegrator(BaseIntegrator):
         )
 
         for dep_ref, pkg_info, target_selection, source_plan in rebuild_plan:
+            owned = self.survivor_recorded_files(lockfile, dep_ref.get_unique_key(), project_root)
             try:
                 for target in target_selection.targets:
                     self.integrate_hooks_for_target(
                         target,
                         pkg_info,
                         project_root,
+                        managed_files=owned,
                         user_scope=user_scope,
                         source_plan=source_plan,
                     )

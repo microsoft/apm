@@ -549,6 +549,27 @@ class BaseIntegrator:
             yield root, is_primary, root_targets[resolved]
 
     @staticmethod
+    def survivor_recorded_files(lockfile, dep_key: str, deploy_root: Path) -> set[str] | None:
+        """The survivor's lock-recorded files that still hold the recorded bytes.
+
+        Removing one package keeps a survivor's files (a gated hook, a canvas
+        bundle); rebuilding the survivor then meets them on disk. Judged with no
+        managed set, each was reported as a local file not managed by APM, with a
+        hint to move it aside. Only a path whose bytes match the lock's recorded
+        hash is the survivor's: an edited or unhashed file stays unmanaged, so a
+        rebuild never overwrites a user's edit.
+        """
+        from apm_cli.install.phases.lockfile import compute_deployed_hashes
+
+        locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+        if locked is None or not locked.deployed_file_hashes:
+            return None
+        recorded = locked.deployed_file_hashes
+        current = compute_deployed_hashes(list(recorded), deploy_root)
+        intact = {path for path, digest in recorded.items() if current.get(path) == digest}
+        return BaseIntegrator.normalize_managed_files(intact) or None
+
+    @staticmethod
     def normalize_managed_files(managed_files: set[str] | None) -> set[str] | None:
         """Normalize path separators once for O(1) lookups."""
         if managed_files is None:
