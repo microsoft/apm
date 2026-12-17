@@ -2067,6 +2067,15 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_echo_scopes | apm targets add <harness> --local",
+      "command": "apm targets add <harness> --local",
+      "placeholders": [
+        "<harness>"
+      ],
+      "step": "J15:11",
+      "outcome": "the clone's saved choice gains the harness: .git/apm/harness-overlay.json names codex"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_hold_native_registration | apm install --global",
       "command": "apm install --global",
       "placeholders": [],
