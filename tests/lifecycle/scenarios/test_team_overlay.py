@@ -3396,7 +3396,10 @@ def _clause8_team(world: TeamWorld, case: str) -> None:
     if not case.startswith("receipted-shared-root"):
         _team_project(world)
         return
-    ana = _team_project(world, declared=("claude", "copilot"))
+    # The team adds copilot (a .agents/skills reader) only after bob's personal cursor
+    # wrote "solo" there (_team_reads_the_shared_root): a planned personal output never
+    # lands in a root a team harness already reads (#6612 FYmfb).
+    ana = _team_project(world)
     ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
     ana.write("packages/solo/.apm/skills/solo/SKILL.md", _SKILL.replace("review", "solo"))
     manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
@@ -3404,6 +3407,28 @@ def _clause8_team(world: TeamWorld, case: str) -> None:
     setup = ana.apm("install")
     assert setup.returncode == 0, _args(ana, setup)
     ana.commit_push("a cursor-only package")
+
+
+def _team_reads_the_shared_root(world: TeamWorld, bob: Dev) -> None:
+    """Ana adds copilot, which reads .agents/skills, and bob pulls it: bob's receipted
+    personal "solo" copy now sits under a root a team harness reads."""
+    ana = world.devs["ana"]
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: [claude, copilot]", 1))
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("the team adds copilot")
+    bob.pull()
+    # Precondition, asserted before clause 8 so the cell never passes vacuously: the
+    # receipted personal copy exists AND a team harness now reads its root.
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert solo in _receipted(bob, "cursor"), _receipted(bob, "cursor")
+    team = re.search(r"^targets: \[(.*)\]$", (bob.project / "apm.yml").read_text("utf-8"), re.M)
+    declared = [name.strip() for name in team.group(1).split(",")] if team else []
+    readers = [n for n in declared if KNOWN_TARGETS[n].skills_rel_root == ".agents/skills"]
+    assert readers, declared
 
 
 _PERSONAL_TARGET_POLICIES = {
@@ -3465,6 +3490,8 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         first = bob.apm("install", *flag)
         assert first.returncode == 0, _args(bob, first)
         assert _receipted(bob, "cursor"), _args(bob, first)
+        if case.startswith("receipted-shared-root"):
+            _team_reads_the_shared_root(world, bob)
     receipted = case.startswith("receipted")
     collision = bob.project / ".cursor"
     outside = tmp_path / "outside-cursor"
@@ -3583,6 +3610,7 @@ def test_a_withheld_harness_keeps_its_unedited_file_and_ledger_row(tmp_path: Pat
     assert first.returncode == 0 and solo in _receipted(bob, "cursor"), _args(bob, first)
     before = solo.read_bytes()
     assert _ledger_rows(bob, ".agents/skills/solo"), _args(bob, first)
+    _team_reads_the_shared_root(world, bob)
     policy = tmp_path / "org-policy.yml"
     policy.write_text(_PERSONAL_TARGET_POLICIES["receipted-shared-root"], encoding="utf-8")
     bob.env["APM_POLICY_SOURCE"] = str(policy)
