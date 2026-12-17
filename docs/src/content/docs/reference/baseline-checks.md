@@ -138,7 +138,16 @@ the [policy schema](../policy-schema/).
   hash and the `deployments` hash. A lockfile without a `deployments`
   ledger is not compared.
 - **Remediation.** Restore `apm.lock.yaml` from version control, or run
-  `apm install` to rewrite the mirror from the `deployments` ledger.
+  the rewrite the check prints for its scope. It rewrites the mirror from
+  the `deployments` ledger:
+  - Project: `Run 'apm install' to rewrite the lockfile mirror.`
+  - Project with `CI` set (a plain install resolves frozen there):
+    `Run 'apm install --no-frozen' to rewrite the lockfile mirror, then commit apm.lock.yaml.`
+  - User scope (an audit run from `$APM_HOME`):
+    `Run 'apm install --global' to rewrite the lockfile mirror.`
+  - User scope with `CI` set (the user lockfile is not committed):
+    `Run 'apm install --global --no-frozen' to rewrite the lockfile mirror.`
+
 ### `deployed-files-present`
 
 - **What it verifies.** That every path in each lockfile entry's `deployed_files` exists on disk under the project root. Gitignored paths are considered expected-absent and do not cause a failure.
