@@ -247,3 +247,46 @@ def test_a_bounded_listing_stops_past_its_entry_or_depth_budget(
     assert raised.value.errno == errno.EFBIG
     assert not [name for name in opened if name.endswith(".txt")]
     assert ample.startswith("sha256:")
+
+
+def test_the_entry_budget_stops_the_listing_before_a_wide_directory_is_buffered(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6342 review (content_hash.py:240): the walk charges each entry as the directory
+    is read, so a directory far wider than the budget is never listed whole first."""
+    import errno
+
+    from apm_cli.utils.content_hash import bounded_native_reads, compute_native_plugin_hash
+
+    for index in range(200):
+        (tmp_path / f"{index:03}.txt").write_text("x", encoding="utf-8")
+    pulled: list[str] = []
+    real_scandir = os.scandir
+
+    class _Counted:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._inner.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            entry = next(self._inner)
+            pulled.append(entry.name)
+            return entry
+
+        def close(self):
+            self._inner.close()
+
+    monkeypatch.setattr(os, "scandir", lambda path=".": _Counted(real_scandir(path)))
+    with pytest.raises(OSError) as raised, bounded_native_reads(1 << 20, max_entries=3):
+        compute_native_plugin_hash(tmp_path)
+
+    assert raised.value.errno == errno.EFBIG
+    assert len(pulled) <= 4, len(pulled)
