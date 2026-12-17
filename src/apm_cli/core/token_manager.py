@@ -26,6 +26,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -179,8 +180,16 @@ def credential_fill_env(base_env: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
-def _stop_credential_process_tree(process: subprocess.Popen) -> None:
-    """Kill a ``git credential`` child, every helper it started, and reap it.
+# Every live ``git credential`` child, so an interrupt on the main thread can stop
+# the trees worker threads started (their own sessions never see a terminal
+# Ctrl+C). Re-entrant: the interrupt handler runs on the main thread, which may
+# hold the lock in run_credential_command when the signal lands.
+_LIVE_CREDENTIAL_CHILDREN: set[subprocess.Popen] = set()
+_LIVE_CREDENTIAL_LOCK = threading.RLock()
+
+
+def _kill_credential_process_tree(process: subprocess.Popen) -> None:
+    """Kill a ``git credential`` child and every helper it started; never waits.
 
     POSIX: the child leads its own session, so one ``killpg`` reaches git, the
     helper and the helper's own children while git is still unreaped (its pid
@@ -202,7 +211,27 @@ def _stop_credential_process_tree(process: subprocess.Popen) -> None:
         pass
     with contextlib.suppress(OSError):
         process.kill()
+
+
+def _stop_credential_process_tree(process: subprocess.Popen) -> None:
+    """Kill a ``git credential`` child's whole tree and reap the child."""
+    _kill_credential_process_tree(process)
     process.wait()
+
+
+def stop_live_credential_children() -> None:
+    """Kill every live ``git credential`` tree; the one stop for an interrupt (#5490).
+
+    APM's SIGINT/SIGTERM handlers call this on the main thread before the
+    interrupt unwinds, so executor shutdown never waits out a worker's helper.
+    A child that already exited (``poll()`` set) is skipped, so a reused pid is
+    never signalled. Idempotent; the runner that started each child reaps it.
+    """
+    with _LIVE_CREDENTIAL_LOCK:
+        live = list(_LIVE_CREDENTIAL_CHILDREN)
+    for process in live:
+        if process.poll() is None:
+            _kill_credential_process_tree(process)
 
 
 def run_credential_command(
@@ -217,7 +246,9 @@ def run_credential_command(
     already off (``credential_fill_env``), so no helper needs the terminal.
     Raises ``subprocess.TimeoutExpired`` and ``OSError`` like ``subprocess.run``.
     An interrupt that lands while ``Popen`` builds the handle is deferred and
-    replayed once the handle exists, so it too stops the tree.
+    replayed once the handle exists, so it too stops the tree. The live child is
+    registered so :func:`stop_live_credential_children` reaches a worker thread's
+    tree, which a terminal Ctrl+C never signals.
     """
     from apm_cli.cli import interrupts_deferred
 
@@ -234,6 +265,8 @@ def run_credential_command(
                 env=dict(env),
                 start_new_session=os.name != "nt",
             )
+            with _LIVE_CREDENTIAL_LOCK:
+                _LIVE_CREDENTIAL_CHILDREN.add(process)
         stdout, stderr = process.communicate(input, timeout=timeout)
     except BaseException:
         if process is not None:
@@ -241,6 +274,8 @@ def run_credential_command(
         raise
     finally:
         if process is not None:
+            with _LIVE_CREDENTIAL_LOCK:
+                _LIVE_CREDENTIAL_CHILDREN.discard(process)
             for stream in (process.stdin, process.stdout, process.stderr):
                 if stream is not None:
                     with contextlib.suppress(OSError):
