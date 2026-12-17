@@ -80,3 +80,30 @@ steps:
     exit: 0
     files: [apm_modules/]
     key_lines: ["Its change is not recovered: this install applies only what apm.yml declares now"]
+  # Step 9: an uninstall whose lockfile commit fails (#6966) exits 1, never claims
+  # "Uninstall complete", and names the one install that reconciles what it changed.
+  - n: 9
+    run: [apm uninstall ./pkg]
+    env: {APM_TEST_FAIL_LOCK_REPLACE: "1"}
+    exit: 1
+    files: [apm.yml, apm_modules/, .claude/skills/s1/SKILL.md]
+    key_lines: ["Run 'apm install' to bring apm.lock.yaml in line with apm.yml."]
+    forbidden_lines: ["Uninstall complete"]
+  # Step 10 runs step 9's advice as printed: one install converges the lock with apm.yml.
+  - n: 10
+    hint:
+      from: 9
+      advice: apm install
+      values: {}
+      outcome:
+        lacks: {apm.lock.yaml: [_local/pkg]}
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, apm_modules/]
+known_cells:
+  # S2b (#6966): the failed uninstall keeps its file removal and apm.yml edit; QL rules it.
+  - id: uninstall-lock-commit-keeps-its-writes
+    law: I7
+    tracking: "#6966"
+    step: 9
+    match: ".*"

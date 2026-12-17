@@ -43,6 +43,7 @@ from apm_cli.core.remediation import (
     LOCKFILE_UNMANAGED_PATHS,
     MCP_ENTRY_STALE,
     PROJECT_MANIFEST_MISSING,
+    UNINSTALL_LOCK_UNSAVED,
 )
 from apm_cli.deps.lockfile import lockfile_parent_identity as lockfile_parent_identity
 
@@ -229,6 +230,14 @@ def _report_still_needed_packages(
             logger.progress(f"{label} stays installed because {needed_by}")
 
 
+def _report_complete_once_committed(logger: CommandLogger, line: str) -> None:
+    """Print the success *line* only once the lockfile commit lands: a failed or
+    discarded commit never claims the uninstall is complete (#6966)."""
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+    after_lockfile_commit(lambda: logger.success(line))
+
+
 def _report_uninstall_outcome(
     logger: CommandLogger,
     summary: str,
@@ -257,7 +266,7 @@ def _report_uninstall_outcome(
         logger.error(f"Uninstall incomplete: {package_failures} {noun} failed (see above).")
     elif not mcp_cleanup_fatal and lsp_cleanup_error is None and not integration_incomplete:
         if integration_cleanup_error is None:
-            logger.success(f"Uninstall complete: {summary}")
+            _report_complete_once_committed(logger, f"Uninstall complete: {summary}")
         else:
             logger.warning("Package removal finished, but integration cleanup is incomplete.")
     elif integration_incomplete:
@@ -347,7 +356,8 @@ def _persist_uninstall_lockfile(
         raise
     except Exception:
         logger.warning(
-            "Failed to update lockfile -- it may be out of sync with uninstalled packages."
+            "Failed to update lockfile -- it may be out of sync with uninstalled packages. "
+            f"{UNINSTALL_LOCK_UNSAVED.sentence()}"
         )
         saved = False
     else:
@@ -1081,9 +1091,10 @@ def _finish_selected_profile_uninstall(
             IntegrationCleanupOutcome(counts={}, deployed_files={}, failed_paths=[], error_count=0),
             keep_empty=False,
         )
-    logger.success(
+    _report_complete_once_committed(
+        logger,
         f"Uninstall complete: removed {_count_noun(retained_count, 'package')} "
-        "from the selected profile only"
+        "from the selected profile only",
     )
     _fire_uninstall_scripts(
         "post-uninstall",

@@ -4523,6 +4523,35 @@ journeys:
     - O3
     - O6
     - O9
+  - n: 9
+    cmd: 'apm uninstall ./pkg (its lockfile commit fails, #6966)'
+    argv:
+    - - apm
+      - uninstall
+      - ./pkg
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 10
+    cmd: 'apm install (step 9''s printed remedy)'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J33
   persona: consumer
   title: JSON update preview after a refused --check
