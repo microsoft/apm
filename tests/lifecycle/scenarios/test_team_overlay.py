@@ -592,6 +592,52 @@ def test_unknown_tracking_never_lets_a_receipted_personal_file_be_overwritten(
     assert len(said) == 1 and "could not" in said[0], (said, args)
 
 
+@pytest.mark.parametrize("tracked", [True, False])
+def test_a_force_added_personal_file_is_unmanaged_under_deny(tmp_path: Path, tracked: bool) -> None:
+    # #6836 FYuqz (policy): a receipt-proven, unchanged personal file that git now
+    # tracks is no longer personal. Under unmanaged_files: deny the install refuses
+    # (rc 1) and names it, as the audit does; its bytes and the lock never move.
+    # Control: left untracked it stays personal and the install passes.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    # Bob's receipted personal skill under .agents/, which the policy below governs.
+    rel = next(
+        (
+            p.lstrip("/")
+            for p in sorted(_receipt_digests(bob))
+            if p.lstrip("/").startswith(".agents/")
+        ),
+        None,
+    )
+    assert rel is not None, (sorted(_receipt_digests(bob)), _args(bob, first))
+    if tracked:
+        bob.git("add", "-f", rel)
+    source = tmp_path / "deny-policy.yml"
+    source.write_text(
+        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n'
+        "  directories: [.agents]\n",
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(source)
+    before, lock_before = (bob.project / rel).read_bytes(), world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert (bob.project / rel).read_bytes() == before, args
+    assert world.lock_bytes(bob) == lock_before, args
+    named = [line for line in (result.stdout + result.stderr).splitlines() if rel in line]
+    if not tracked:
+        assert result.returncode == 0, args
+        assert not [line for line in named if "unmanaged_files.action: deny" in line], args
+        return
+    assert result.returncode == 1, args
+    assert [line for line in named if "unmanaged_files.action: deny" in line], (named, args)
+
+
 @pytest.mark.parametrize("mode", ["negated", "unknown", "control"])
 def test_an_install_never_writes_the_personal_file_a_gitignore_negation_keeps_stageable(
     tmp_path: Path, mode: str
@@ -2629,7 +2675,8 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
     if policy == "deny":
         source = tmp_path / "deny-policy.yml"
         source.write_text(
-            'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+            'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n'
+            "  directories: [.agents]\n",
             encoding="utf-8",
         )
         bob.env["APM_POLICY_SOURCE"] = str(source)
@@ -2801,7 +2848,8 @@ def test_widening_the_team_under_unmanaged_deny_refuses_an_edited_personal_file(
     bob = world.dev("bob", harness="cursor")
     policy = tmp_path / "deny-policy.yml"
     policy.write_text(
-        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n',
+        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n'
+        "  directories: [.agents]\n",
         encoding="utf-8",
     )
     first = bob.apm("install")
