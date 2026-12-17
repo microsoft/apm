@@ -48,6 +48,10 @@ _NOISE = (
 )
 
 
+#: The stderr line a seeded fault prints when it fires, before APM runs.
+FAULT_FIRED = "upgrade-lane: seeded fault fired"
+
+
 @dataclass(frozen=True)
 class Engine:
     """One APM build: a label (its version) and the argv that starts it."""
@@ -55,6 +59,8 @@ class Engine:
     label: str
     command: tuple[str, ...]
     env: Mapping[str, str] = field(default_factory=dict)
+    # A seeded engine: its fault may end the interpreter before APM prints anything.
+    seeded: bool = False
 
 
 @dataclass(frozen=True)

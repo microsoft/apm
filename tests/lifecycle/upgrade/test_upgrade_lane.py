@@ -20,6 +20,7 @@ last tag" in ``docs/src/content/docs/contributing/release-proof-design.md``.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.lifecycle.known import KnownFailure, signature_mismatch
 from tests.lifecycle.upgrade import producers
 from tests.lifecycle.upgrade.lane import (
+    FAULT_FIRED,
     Cell,
     Engine,
     Run,
@@ -58,11 +60,11 @@ N_1 = producers.previous_release(CANDIDATE)
 
 # The 0.38 -> 0.39 escape, seeded into the candidate: from HOME, a missing git
 # executable stops the command before it reads any state.
-GIT_FROM_HOME_FAULT = """
+GIT_FROM_HOME_FAULT = f"""
 import os, shutil, sys
 from pathlib import Path
 if Path.cwd().resolve() == Path.home().resolve() and shutil.which("git") is None:
-    sys.stderr.write("[x] git executable not found on PATH\\n")
+    sys.stderr.write("[x] git executable not found on PATH\\n" + {FAULT_FIRED!r} + "\\n")
     sys.stderr.flush()
     os._exit(1)
 """
@@ -89,7 +91,9 @@ def seeded(engine: Engine, fault: str, directory: Path) -> Engine:
     """
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "sitecustomize.py").write_text(fault + _CHAIN, encoding="utf-8")
-    return Engine(f"{engine.label}+fault", engine.command, {"PYTHONPATH": str(directory)})
+    return Engine(
+        f"{engine.label}+fault", engine.command, {"PYTHONPATH": str(directory)}, seeded=True
+    )
 
 
 # Cells that fail on a filed product bug: strict, so a fix turns them green and
@@ -128,13 +132,14 @@ WINDOWS_RELEASED_0_40 = KnownFailure(
 _ON_WINDOWS_RELEASED_0_40 = (
     WINDOWS_RELEASED_0_40.mark() if sys.platform == "win32" else (lambda test: test)
 )
-# The seeded-fault control on Windows: the 0.40.3 baseline refuses too (#6332), so
-# exit parity hides U3 and the fault shows only as the control's U2 finding.
+# The seeded-fault control on Windows: the producer baseline refuses its recreated
+# root too (#6332), so exit parity hides the fault's U3 'install' finding. Keyed on
+# the baseline's own exit, which the assertion names, not on a later finding.
 _ON_WINDOWS_FAULT_AS_U2 = (
     KnownFailure(
         "#6332",
-        "on Windows the producer baseline refuses on a recreated root, so the fault is U2 not U3",
-        r"U2 control 'install' by candidate\+fault exit 1",
+        "on Windows the producer baseline refuses on a recreated root, so exit parity hides U3",
+        r"producer baseline 'install' by \S+ exit 1",
     ).mark()
     if sys.platform == "win32"
     else (lambda test: test)
@@ -280,7 +285,34 @@ def test_a_candidate_that_needs_git_from_home_turns_the_home_cell_red(tmp_path: 
     assert upgraded.returncode == 1
     assert "git executable not found" in upgraded.stderr
     problems = findings(cell)
-    assert any(problem.startswith("U3 'install' exit 1") for problem in problems), problems
+    baseline = cell.baseline.step("install")
+    assert any(problem.startswith("U3 'install' exit 1") for problem in problems), (
+        f"producer baseline 'install' by {cell.producer.label} exit {baseline.returncode}",
+        problems,
+    )
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["fault-fired", "unmarked-crash"])
+def test_a_command_the_seeded_fault_ends_is_the_faults_finding_never_i6(
+    tmp_path: Path, marked: bool
+) -> None:
+    """A seeded fault that ends the interpreter before APM prints leaves no JSON to
+    check: no I6 finding (the 06:00 Windows lane red, #6332). A crash without the
+    fault's line is still held to I6."""
+    line = FAULT_FIRED if marked else "[x] an unmarked crash"
+    fault = f"import os, sys\nsys.stderr.write({line!r} + '\\n')\nos._exit(1)\n"
+    engine = seeded(candidate_engine(instrumented=True), fault, tmp_path / "fault")
+    world = SimpleNamespace(
+        name="fault", cwd=tmp_path, scope_args=(), state_roots={"home": tmp_path / "h"}
+    )
+
+    step = run_command(world, engine, ("list", "--format", "json"), dict(os.environ))
+
+    assert step.returncode == 1 and step.stdout == "", step
+    if marked:
+        assert step.oracle_error is None, step.oracle_error
+    else:
+        assert (step.oracle_error or "").startswith("I6: JSON mode printed invalid JSON"), step
 
 
 @pytest.mark.slow
