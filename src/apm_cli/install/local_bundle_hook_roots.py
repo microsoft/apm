@@ -67,8 +67,23 @@ def markdown_plugin_root_skip(rel: str, source: Path, fix: str) -> str | None:
     ``${CLAUDE_PLUGIN_ROOT}``, or ``None`` (FU-6826a).
 
     The loose bundle route sets no plugin root and never rewrites Markdown, so such a
-    file would deploy a hook that cannot run. Frontmatter that cannot be read is the
-    approval gate's to judge (it counts as declaring hooks), not this check's.
+    file would deploy a hook that cannot run.
+    """
+    command = _frontmatter_plugin_root_command(source)
+    if command is None:
+        return None
+    return (
+        f"Skipped packed bundle file {_shown_name(rel)}: its frontmatter hook "
+        f"'{_shown(command)}' runs from ${{CLAUDE_PLUGIN_ROOT}}, which "
+        f"this install can neither set nor rewrite. {fix}"
+    )
+
+
+def _frontmatter_plugin_root_command(source: Path) -> str | None:
+    """The first frontmatter hook command of *source* that needs the plugin root.
+
+    Frontmatter that cannot be read is the approval gate's to judge (it counts as
+    declaring hooks), not this check's.
     """
     import yaml
 
@@ -87,11 +102,7 @@ def markdown_plugin_root_skip(rel: str, source: Path, fix: str) -> str | None:
         if next(iter_plugin_root_paths(command), None) or unresolved_plugin_root_references(
             command
         ):
-            return (
-                f"Skipped packed bundle file {_shown_name(rel)}: its frontmatter hook "
-                f"'{_shown(declaration.command)}' runs from ${{CLAUDE_PLUGIN_ROOT}}, which "
-                f"this install can neither set nor rewrite. {fix}"
-            )
+            return declaration.command
     return None
 
 

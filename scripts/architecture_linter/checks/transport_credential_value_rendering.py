@@ -371,7 +371,6 @@ _HOOK_DISPLAY_SITES: frozenset[tuple[str, str]] = frozenset(
     {
         ("src/apm_cli/hook_contract.py", "summarize_hook_command"),
         ("src/apm_cli/integration/hook_ownership.py", "_commands_suffix"),
-        ("src/apm_cli/install/local_bundle_hook_roots.py", "markdown_plugin_root_skip"),
         ("src/apm_cli/security/trust.py", "_hook_lines"),
     }
 )
@@ -383,6 +382,7 @@ _HOOK_COMMAND_NON_DISPLAY: frozenset[tuple[str, str]] = frozenset(
         ("src/apm_cli/hook_contract.py", "walk_hook_commands"),
         ("src/apm_cli/install/hook_script_refs.py", "_every_command_field"),
         ("src/apm_cli/install/local_bundle_hook_configs.py", "set_aside_running_entries"),
+        ("src/apm_cli/install/local_bundle_hook_roots.py", "_frontmatter_plugin_root_command"),
         ("src/apm_cli/install/local_bundle_hook_roots.py", "_unrewritable_handlers"),
         ("src/apm_cli/install/local_bundle_hook_cwd.py", "_handler_cwds"),
         ("src/apm_cli/install/local_bundle_hook_entries.py", "hook_entry_commands"),
