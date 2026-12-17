@@ -54,15 +54,24 @@ def _split(project_root, package, explicit, *, user_scope: bool):
     manifest_target = package_target_selection(package)
     inferred = None
     if manifest_target is None and project_root is not None and not user_scope:
-        inferred = _inferred_team(Path(project_root))
-        if inferred is not None and explicit and _new_project(project_root):
-            # A new project's explicit --target selects its team, as before team
-            # inference: the user chose it on purpose (INT on #6616, P01).
-            inferred = None
+        inferred = _team_for(Path(project_root), explicit)
     split = split_declared_targets(
         manifest_target, explicit, inferred=inferred, user_scope=user_scope
     )
     return inferred, split
+
+
+def _team_for(project_root: Path, explicit):
+    """The inferred team a ``--target`` of *explicit* splits against, ``None`` for none.
+
+    A new project's explicit ``--target`` selects its team, as before team inference:
+    the user chose it on purpose (INT on #6616, P01). The one rule the package split
+    and the service split share, so MCP/LSP land where the package files do.
+    """
+    inferred = _inferred_team(project_root)
+    if inferred is not None and explicit and _new_project(project_root):
+        return None
+    return inferred
 
 
 def _new_project(project_root) -> bool:
@@ -146,12 +155,15 @@ def manifest_split(
     return _split(project_root, manifest, explicit, user_scope=user_scope)[1]
 
 
-def split_against_team(ctx, package, names: list[str] | None) -> TargetSplit:
+def split_against_team(
+    ctx, package, names: list[str] | None, *, from_flag: bool = False
+) -> TargetSplit:
     """Split a service decision's *names* against the run's team set.
 
     MCP and LSP decide their runtimes apart from the targets phase; this keeps
     that split in the one owner, against the same team (declared, or inferred
-    for this run) the package targets use.
+    for this run) the package targets use. *from_flag*: *names* are a real
+    ``--target``, which in a new project selects the team (:func:`_team_for`).
     """
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import package_target_selection
@@ -164,7 +176,8 @@ def split_against_team(ctx, package, names: list[str] | None) -> TargetSplit:
         # the run's one inference (memoized per command), never legacy (#6616 :100).
         root = getattr(ctx, "project_root", None)
         bare = manifest_target is None and root is not None and not _user_scope(ctx)
-        inferred = _inferred_team(Path(root)) if bare else None
+        explicit = names if from_flag else None
+        inferred = _team_for(Path(root), explicit) if bare else None
     return split_declared_targets(
         manifest_target, names, inferred=inferred, user_scope=_user_scope(ctx)
     )
