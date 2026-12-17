@@ -205,6 +205,34 @@ def test_policy_status_shows_a_configured_user_key_that_fails_to_load(
     assert "user key" in table.stdout and rows[0]["state"] in table.stdout, table.stdout
 
 
+@pytest.mark.parametrize(
+    ("selection", "state"),
+    [("APM_POLICY_SOURCE", "cache_miss_fetch_fail"), ("--policy", "absent")],
+    ids=["selected-source-shows-its-routed-failure", "policy-flag-keeps-its-outcome"],
+)
+def test_policy_status_names_a_failing_project_selection_with_its_state(
+    lifecycle_world: World, selection: str, state: str
+) -> None:
+    """#6929 rule (e): a selected source that fails to load is projected by its owner
+    with its routed failure, so the APM_POLICY_SOURCE row reads that failure (it read
+    ``absent``); a failing ``--policy`` row keeps its own outcome, unchanged."""
+    world = lifecycle_world
+    missing = world.root / "policies" / "missing-policy.yml"
+    flags: list[str] = []
+    if selection == "--policy":
+        flags = ["--policy-source", str(missing)]
+    else:
+        world.env["APM_POLICY_SOURCE"] = str(missing)
+
+    status = driver.run(world, ["policy", "status", "--json", *flags])
+    table = driver.run(world, ["policy", "status", *flags])
+
+    assert status.returncode == 0, _output(status)
+    named = [row for row in json.loads(status.stdout)["layers"] if str(missing) in row["source"]]
+    assert len(named) == 1 and named[0]["state"] == state, status.stdout
+    assert table.returncode == 0 and f"({state})" in table.stdout, _output(table)
+
+
 def test_policy_status_without_a_user_key_still_names_none(lifecycle_world: World) -> None:
     """Control: with no ``policy-source`` configured the user key layer says none."""
     layers = _layers(lifecycle_world, "-g")
