@@ -128,20 +128,19 @@ def _package(dev, folder: str, name: str, deps: tuple[str, ...] = ()) -> None:
 def test_a_personal_cleanup_failure_never_rolls_a_committed_reanchor_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # FU-6853b red-first (QL): uninstall re-anchors e under d (still declared there)
-    # and removes x. The personal receipt's final write fails after the lock commits;
-    # the uninstall stays committed (no restore of apm.yml or the lock), exits 1 and
-    # names the failure once.
+    # FU-6853b red-first (QL): uninstall re-anchors e under d, which still declares it.
+    # Once the lock is committed, reading the personal receipt fails (an error no
+    # deletion path converts); the uninstall stays committed (no restore of apm.yml or
+    # the lock), exits 1 and names the failure once.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
     _package(ana, "vendor/e", "e")
     _package(ana, "vendor/d", "d", ("../e",))
-    _package(ana, "vendor/x", "x")
     ana.write(
         "apm.yml",
         "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
-        "    - ./vendor/e\n    - ./vendor/d\n    - ./vendor/x\n",
+        "    - ./vendor/e\n    - ./vendor/d\n",
     )
     assert ana.apm("install").returncode == 0
     ana.commit_push("team setup")
@@ -151,21 +150,32 @@ def test_a_personal_cleanup_failure_never_rolls_a_committed_reanchor_back(
     for name, value in bob.env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.chdir(bob.project)
-    replace = os.replace
+    replace, open_ = os.replace, os.open
+    committed: list = []
 
-    def failing_receipt_save(source, destination, *args, **kwargs):
-        if str(destination).endswith("harness-overlay.json"):
-            raise RuntimeError("injected failure saving the personal receipt")
-        return replace(source, destination, *args, **kwargs)
+    def noting_commit(source, destination, *args, **kwargs):
+        result = replace(source, destination, *args, **kwargs)
+        if str(destination).endswith("apm.lock.yaml"):
+            committed.append(destination)
+        return result
 
-    with patch("os.replace", side_effect=failing_receipt_save):
-        result = CliRunner().invoke(cli, ["uninstall", "./vendor/e", "./vendor/x"])
+    def failing_receipt_read(path, *args, **kwargs):
+        if committed and str(path).endswith("harness-overlay.json"):
+            raise RuntimeError("injected failure reading the personal receipt")
+        return open_(path, *args, **kwargs)
+
+    with (
+        patch("os.replace", side_effect=noting_commit),
+        patch("os.open", side_effect=failing_receipt_read),
+    ):
+        result = CliRunner().invoke(cli, ["uninstall", "./vendor/e"])
 
     output = result.output
     manifest = (bob.project / "apm.yml").read_text(encoding="utf-8")
     lock = (bob.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert committed, output
     assert result.exit_code == 1, output
-    assert "./vendor/e" not in manifest and "./vendor/x" not in manifest, output
-    assert "_local/e" in lock and "_local/x" not in lock, output
+    assert "./vendor/e" not in manifest and "./vendor/d" in manifest, output
+    assert "_local/e" in lock, output
     assert "were restored" not in output, output
-    assert output.count("injected failure saving the personal receipt") == 1, output
+    assert output.count("injected failure reading the personal receipt") == 1, output
