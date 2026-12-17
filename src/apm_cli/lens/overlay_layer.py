@@ -3,7 +3,8 @@
 A project install for a harness outside the team's ``targets:`` is personal
 (#6608): its files land only in this clone's overlay receipt, never in
 apm.lock.yaml. Items come only from that receipt, read through its owner
-(:func:`apm_cli.install.overlay_state.load_receipt`); outside git there is no
+(:func:`apm_cli.install.overlay_state.load_receipt`, less the team's paths by
+:func:`~apm_cli.install.overlay_state.personal_entries`); outside git there is no
 receipt and so no personal row. Each recorded file goes through the same
 layout grouping and hash check as a lockfile row, so a personal skill lists
 once, as its folder, exactly like a team one. A path the team lock claims (its
@@ -58,7 +59,7 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
     A linked ``.git/apm`` folder or receipt is never followed (#6608 FSN3C): the layer
     is one unreadable source, named once, and the listing goes on with the team's.
     """
-    from ..install.overlay_state import load_receipt, state_path
+    from ..install.overlay_state import load_receipt, personal_entries, state_path
     from ..install.overlay_state_file import (
         OverlayStateUnreadable,
         name_unreadable,
@@ -78,6 +79,9 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
     except OverlayStateUnreadable as error:  # this layer's cell names it once
         name_unreadable(error, None)
         return _unreadable(f"{error.path}: {error.reason}; {unreadable_remedy(error)}")
+    # Team claims win (#6628 FTFRc): a path the lock or git now holds, as after a
+    # teammate promoted the harness and this clone pulled, is never personal.
+    receipt = personal_entries(root, receipt) if receipt else receipt
     if not receipt:
         return None
     unclassified = _Unclassified("project")

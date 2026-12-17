@@ -233,6 +233,24 @@ def golden_path(journey: str, step: int, root: Path = GOLDENS) -> Path:
     return root / journey / f"{step:02d}.txt"
 
 
+def is_json_document(text: str) -> bool:
+    """Whether *text* is exactly one JSON document (O4 scope, ruling on #6734).
+
+    "No duplicate output lines" is a human-output law: a JSON document legitimately
+    repeats ``{``, ``}`` and keys. Mixed output (a human line beside JSON) is not one
+    document and stays fully checked.
+    """
+    import json
+
+    if not text.strip():
+        return False
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
 def duplicate_lines(lines: Iterable[str], allow: Iterable[str] = ()) -> list[str]:
     """O4 (i): non-blank lines printed twice; block children and table rules are per-item."""
     allowed = set(allow)
@@ -271,15 +289,22 @@ def golden_problems(text: str, allow: Iterable[str] = ()) -> list[str]:
     if not text.isascii():
         bad = sorted({hex(ord(char)) for char in text if ord(char) > 0x7E})[:5]
         problems.append(f"non-ASCII characters {bad}")
-    command: list[str] = []
+    streams: dict[str, list[str]] = {"stdout": [], "stderr": []}
+    stream = "stdout"
     helps = False
     for line in [*text.split("\n"), "$ <end>"]:
         if line.startswith("$ "):
+            # A whole-JSON stdout is machine output (#6734 ruling A); stderr stays checked.
+            out, err = streams["stdout"], streams["stderr"]
+            checked = err if is_json_document("\n".join(out)) else out + err
             if not helps:
                 problems.extend(
-                    f"duplicate line {dup!r}" for dup in duplicate_lines(command, allow)
+                    f"duplicate line {dup!r}" for dup in duplicate_lines(checked, allow)
                 )
-            command, helps = [], asks_apm_help(line.split())
+            streams, stream = {"stdout": [], "stderr": []}, "stdout"
+            helps = asks_apm_help(line.split())
+        elif line in ("--- stdout", "--- stderr"):
+            stream = line[4:]
         elif not line.startswith(("--- ", "[exit ", "#")):
-            command.append(line)
+            streams[stream].append(line)
     return problems

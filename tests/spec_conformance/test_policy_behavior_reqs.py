@@ -135,6 +135,41 @@ def test_operator_selected_source_replaces_every_provider(
         assert "not found" in (report["error"] or ""), report
 
 
+@pytest.mark.req("req-pl-001")
+def test_a_project_operation_keeps_the_operator_selected_source_over_the_user_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Project operations take APM_POLICY_SOURCE; the user-scope config key never applies.
+
+    The ``policy-source`` key (an editor's-draft amendment for user-scope
+    operations) must not change v0.1's project-operation selection.
+    """
+    from click.testing import CliRunner
+
+    from apm_cli.commands.policy import policy
+
+    project = _git_project(tmp_path / "app", {"origin": "git@ssh.example.com:acme/app.git"})
+    (project / "apm.yml").write_text("name: app\nversion: 1.0.0\n", encoding="utf-8")
+    fetches = _Fetches(monkeypatch, found={"acme/.github": "org-policy"})
+    selected = _policy_file(tmp_path, "selected")
+    user_file = _policy_file(tmp_path, "user-scope")
+    home = tmp_path / "apm-home"
+    home.mkdir()
+    (home / "config.json").write_text(
+        json.dumps({"policy_source": str(user_file)}), encoding="utf-8"
+    )
+    monkeypatch.setenv("APM_HOME", str(home))
+    monkeypatch.setenv("APM_POLICY_SOURCE", str(selected))
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(policy, ["status", "--no-cache", "--json"])
+
+    assert fetches.calls == []
+    assert result.exit_code == 0, result.output
+    source = json.loads(result.stdout)["source"]
+    assert source.endswith("selected.yml"), source
+
+
 # --- req-pl-004: extends pinned to the leaf host -------------------------------
 
 
