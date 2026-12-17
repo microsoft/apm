@@ -17,6 +17,7 @@ path and the offline world's ``SSL_CERT_DIR`` stay set, as a user's would.
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -29,7 +30,7 @@ import pytest
 
 from tests.fixtures.perf import serve_offline
 from tests.fixtures.perf.count_budgets import ENTRYPOINT_JOURNEYS, flatten
-from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.counters import run_counted as _run_counted
 from tests.integration.test_perf_count_budgets import _assert_within_budget, _claude_plugin_tree
 
 pytestmark = [
@@ -41,6 +42,9 @@ pytestmark = [
 ]
 
 _FIXED_ROOT = os.path.realpath("/tmp")
+# Like every count journey: the child's PATH and PYTHONPATH are pinned under the row
+# root, so the host's PATH (a verdict input the record MACs) never sizes a row.
+run_counted = functools.partial(_run_counted, pin=False)
 _HIT = "install fast path: no-op (verified-state record)"
 # Every counter the full path records; a record hit must not exceed any of them (QL D1).
 # Hashed bytes are bounded by the hit's own row instead: a hit MACs its inputs.
@@ -99,9 +103,11 @@ def _entrypoint_runs(apm_wheel_binary: Path, *, stable: bool) -> Iterator[dict[s
             )
             assert setup.returncode == 0, setup.stdout[-3000:] + setup.stderr[-3000:]
             runs: dict[str, tuple] = {}
+            padded = {**env, "PATH": os.pathsep.join((f"/{'x' * 300}", env.get("PATH", "")))}
             for label, run_env in (
                 ("record", env),
                 ("hit", env),
+                ("hit-padded-host-path", padded),
                 ("full", {**env, "APM_INSTALL_FAST_PATH": "0"}),
             ):
                 before = _project_state(tree.project)
@@ -139,6 +145,14 @@ def test_a_record_hit_costs_no_more_than_the_full_path(stable_runs) -> None:
     assert set(hit) - {"fs.hashed_bytes"} <= recorded, set(hit) - recorded
     over = {name: (hit.get(name, 0), full[name]) for name in sorted(_COMPARED)}
     assert all(h <= f for h, f in over.values()), f"hit vs full path: {over}"
+
+
+def test_a_record_hit_counts_the_same_on_any_host_path(stable_runs) -> None:
+    """A longer host PATH changes no hit counter: the child runs in the pinned env."""
+    result, hit, _changed = stable_runs["hit"]
+    padded_result, padded, _changed = stable_runs["hit-padded-host-path"]
+    assert _HIT in result.stderr and _HIT in padded_result.stderr, padded_result.stderr[-3000:]
+    assert padded == hit
 
 
 @pytest.mark.parametrize("run", ["record", "hit"])
@@ -193,6 +207,7 @@ def test_the_perf_counters_never_change_what_an_install_deploys(apm_wheel_binary
                 env=env,
                 log=work / "c.jsonl",
                 calls=True,
+                pin=False,  # only APM_PERF_* (and the counter hook) differ from the plain run
             )
             assert counted.returncode == 0, counted.stdout[-3000:] + counted.stderr[-3000:]
             with_counters = _deployed_tree(project, keep)
