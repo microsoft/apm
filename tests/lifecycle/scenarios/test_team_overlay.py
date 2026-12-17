@@ -3127,6 +3127,71 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         assert _exclude_block(bob) == exclude_before, args
 
 
+def _ledger_rows(dev: Dev, prefix: str) -> list[str]:
+    """The paths under *prefix* this OS user's deployment ledger (receipts) holds a row for."""
+    folder = dev.home / ".apm" / "deployment-receipts"
+    return sorted(
+        row["value"]
+        for path in (sorted(folder.glob("*.json")) if folder.is_dir() else ())
+        for row in json.loads(path.read_text("utf-8")).get("records", [])
+        if str(row.get("value", "")).startswith(prefix)
+    )
+
+
+def test_a_withheld_harness_keeps_its_unedited_file_and_ledger_row(tmp_path: Path) -> None:
+    # #5955 clause 8 (QL, CI shard 3): team cleanup protects only a policy-withheld
+    # harness's personal files; its unedited shared-root copy and the ledger row stay.
+    world = TeamWorld(tmp_path)
+    _clause8_team(world, "receipted-shared-root")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert first.returncode == 0 and solo in _receipted(bob, "cursor"), _args(bob, first)
+    before = solo.read_bytes()
+    assert _ledger_rows(bob, ".agents/skills/solo"), _args(bob, first)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_PERSONAL_TARGET_POLICIES["receipted-shared-root"], encoding="utf-8")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert solo.read_bytes() == before, args
+    assert _ledger_rows(bob, ".agents/skills/solo"), args
+
+
+def test_a_personal_file_the_overlay_retires_leaves_no_team_ledger_row(tmp_path: Path) -> None:
+    # #5955 clause 8 (QL, CI shard 3 file-delete): with no policy, a personal-only skill
+    # the package drops is deleted and leaves no team-ledger row after ONE install, as a
+    # fresh install would (red at 81618f9d: team cleanup skipped every receipted path).
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    for name in ("solo", "keep"):
+        ana.write(f"packages/solo/.apm/skills/{name}/SKILL.md", _SKILL.replace("review", name))
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest + "    - path: ./packages/solo\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("a cursor-only package")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert first.returncode == 0 and solo in _receipted(bob, "cursor"), _args(bob, first)
+    (ana.project / "packages/solo/.apm/skills/solo/SKILL.md").unlink()
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("drop the solo skill")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert not solo.exists(), args
+    assert _ledger_rows(bob, ".agents/skills/solo") == [], args
+    assert solo not in _receipted(bob, "cursor"), args
+
+
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
     # #6608 review :857: no overlay outside git, so MCP/LSP keep legacy semantics.
     world = TeamWorld(tmp_path)
