@@ -16,6 +16,7 @@ import pytest
 from tests.lifecycle.generator import team_shape as ts
 from tests.lifecycle.generator.team_shape_exec import execute
 from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.team_world import TeamWorld
 
 pytestmark = [
     pytest.mark.e2e,
@@ -87,8 +88,9 @@ def _params():
 
 @pytest.mark.parametrize("row", _params())
 def test_team_shape_row(tmp_path: Path, row: ts.TsRow) -> None:
-    outcome = execute(tmp_path, row)
+    outcome = execute(TeamWorld(tmp_path), tmp_path, row)
     assert outcome.asserted, row.key
+    assert outcome.exit_code in (0, 1, 2), outcome.evidence  # I8, before the law lines
     if outcome.problems:
         lines = [f"{row.key}:", *(f"  {line}" for line in outcome.problems)]
         raise AssertionError("\n".join([*lines, f"args={outcome.evidence}"]))

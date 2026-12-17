@@ -263,9 +263,9 @@ class TsOutcome:
     evidence: str = ""
 
 
-def build_team(tmp_path: Path, row: TsRow) -> Dev:
+def build_team(world: TeamWorld, tmp_path: Path, row: TsRow) -> Dev:
     member, _ = team_harnesses()
-    ana = TeamWorld(tmp_path).dev("ana", harness=member)
+    ana = world.dev("ana", harness=member)
     (ana.project / KNOWN_TARGETS[member].root_dir).mkdir(parents=True, exist_ok=True)
     ana.write(".gitignore", "apm_modules/\n")
     for name in PACKAGES:
@@ -311,9 +311,10 @@ def _failed_state(ana, row, exit_code, states, output, lock_before, outcome) -> 
     return [*held, *progress] if progress else []
 
 
-def execute(tmp_path: Path, row: TsRow) -> TsOutcome:
+def execute(world: TeamWorld, tmp_path: Path, row: TsRow) -> TsOutcome:
+    """Run *row* as one developer of *world* (the CLI runs through the lifecycle driver)."""
     outcome = TsOutcome(row)
-    ana = build_team(tmp_path, row)
+    ana = build_team(world, tmp_path, row)
     _given(ana, row, outcome)
     manifest, lockfile = ana.project / "apm.yml", ana.project / "apm.lock.yaml"
     before, yml_before = ana.snapshot(), manifest.read_bytes()
