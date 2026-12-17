@@ -690,11 +690,13 @@ def _remove_stale_normalized_skills(
     byte copy of its source; the receipt now maps the deploy to that source.
     """
     previous_sources, _ = _read_plugin_skill_sources(plugin_path)
-    if _ONE_COPY_SKILLS.get():
+    candidates = sorted(previous_sources.keys() & current_sources.keys())
+    if _ONE_COPY_SKILLS.get() and candidates:
         # Every declared source path, a skill directory or a single file: a legacy
-        # copy holding any of them is never retired (Copilot :654, :690).
-        declared = {Path(os.path.realpath(path)) for path in declared_paths}
-        for name in sorted(previous_sources.keys() & current_sources.keys()):
+        # copy holding any of them is never retired (Copilot :654, :690). Built only
+        # when there is a candidate, one realpath per distinct path.
+        declared = {Path(os.path.realpath(path)) for path in set(declared_paths)}
+        for name in candidates:
             _retire_legacy_skill_copy(
                 plugin_path, target_skills / name, current_sources[name], declared
             )
