@@ -395,10 +395,25 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
 
 
 def _claude_bin_world_after_a_yes(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, *, narrowed: bool = False
 ) -> tuple[Path, dict[str, str], Path, str]:
-    """A Claude-only plugin with bin/, installed with a yes to its whole-plugin pin."""
+    """A Claude-only plugin with bin/, installed with a yes to its whole-plugin pin.
+
+    *narrowed* deploys it in a Claude plus OpenCode workspace whose dependency
+    entry narrows it to ``targets: [claude]``: still a whole-only route.
+    """
     cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+    if narrowed:
+        dump_yaml(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["claude", "opencode"],
+                "executables": {"allow": {}},
+                "dependencies": {"apm": [{"path": str(plugin), "targets": ["claude"]}]},
+            },
+            cwd / "apm.yml",
+        )
     tool = plugin / "bin" / "clawd-tool"
     tool.parent.mkdir()
     tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
@@ -445,16 +460,21 @@ def test_a_yes_to_a_claude_only_plugin_with_bin_records_it_deployed_not_parked(
     assert "parked" not in text.lower(), text
 
 
+@pytest.mark.parametrize("narrowed", [False, True], ids=["claude-workspace", "dep-narrowed"])
 def test_a_frozen_replay_accepts_the_whole_claude_plugin_lock_it_wrote(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, narrowed: bool
 ) -> None:
-    """#6825 review (FcO7P): install and replay take ONE routing decision.
+    """#6825 review (FcO7P, Fc5MH): install and replay take ONE routing decision.
 
     The yes records the Claude-only plugin deployed; an unchanged ``--frozen``
-    replay must reach the same verdict and keep the lock byte for byte. A bin/
-    change after the pin is still stale: the pin stays bound to the content.
+    replay must reach the same verdict on the targets install deployed it to (a
+    dependency narrowed to claude in a Claude plus OpenCode workspace too) and keep
+    the lock byte for byte. Replacing only the saved whole-plugin pin, the source
+    unchanged, is refused as an executables decision the gate no longer makes.
     """
-    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(
+        tmp_path, apm_binary_path, narrowed=narrowed
+    )
     lock = cwd / "apm.lock.yaml"
     before = lock.read_bytes()
 
@@ -463,22 +483,31 @@ def test_a_frozen_replay_accepts_the_whole_claude_plugin_lock_it_wrote(
     assert frozen.returncode == 0, frozen.stdout + frozen.stderr
     assert lock.read_bytes() == before
 
-    (plugin / "bin" / "clawd-tool").write_text("#!/bin/sh\necho changed\n", encoding="ascii")
-    changed = _apm(apm_binary_path, cwd, env, "install", "--frozen")
+    store = Path(env["APM_HOME"]) / "config.json"
+    config = json.loads(store.read_text(encoding="utf-8"))
+    (entry,) = config["executables"]["allow"].values()
+    entry["plugin"] = "sha256:" + "0" * 64  # another approval; the source is unchanged
+    store.write_text(json.dumps(config), encoding="utf-8")
+    revoked = _apm(apm_binary_path, cwd, env, "install", "--frozen")
 
-    assert changed.returncode != 0, changed.stdout + changed.stderr
+    refusal = " ".join((revoked.stdout + revoked.stderr).split())
+    assert revoked.returncode != 0, refusal
+    assert "records an executables decision the gate no longer makes" in refusal, refusal
     assert lock.read_bytes() == before
 
 
+@pytest.mark.parametrize("narrowed", [False, True], ids=["claude-workspace", "dep-narrowed"])
 def test_audit_ci_accepts_the_whole_claude_plugin_lock_install_wrote(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, narrowed: bool
 ) -> None:
     """#6825 review (FcO7P): ``audit --ci`` is the other replay of the recorded verdict.
 
     Policy is consulted (no ``--no-policy``): only then does audit compare the
     locked exec status with the gate's decision now.
     """
-    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(
+        tmp_path, apm_binary_path, narrowed=narrowed
+    )
 
     audit = _apm(apm_binary_path, cwd, env, "audit", "--ci")
 
