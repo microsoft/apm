@@ -1,7 +1,8 @@
 {
   "issue": 3110,
+  "pr": 6944,
   "fixed_in": "Unreleased",
-  "summary": "Behind PROXY_REGISTRY_URL, an archive the proxy served but extraction refused (a symlink member) was reported as the HTTP 404 of a later fallback URL; apm install now reports the refused archive, its URL and reason, writes nothing, keeps the registry token out of the output, and a valid archive at a later URL still installs. A refused or failed proxy download now keeps the previously installed copy byte-for-byte (the archive is staged beside the target and promoted only on success), and a link refusal names the member relative to the package with one action to take.",
+  "summary": "Behind PROXY_REGISTRY_URL, an archive the proxy served but extraction refused (a symlink member) was reported as the HTTP 404 of a later fallback URL; apm install now reports the refused archive, its URL and reason, writes nothing, keeps the registry token out of the output, and a valid archive at a later URL still installs. A refused or failed proxy download now keeps the previously installed copy byte-for-byte (the archive is staged beside the target and promoted only on success), and a link refusal names the member relative to the package with one action to take. A proxy install of a subdirectory dependency (path:) is no longer refused by a link elsewhere in the repository (the reporter's root AGENTS.md -> CLAUDE.md): link members outside the selected subtree are left out, never written and never followed, and no filesystem link is created; a link inside the subtree or on its path still refuses (req-sc-002), and the installed files match a git install of the same commit. A skills: subset is still a whole-package download that the root link refuses; that refusal now names each selected skill's folder to install with path:. The truthful whole-package refusal was already on main (#3375, #4661, #6103); materializing link members is a post-1.0 specification change.",
   "failure_modes": [
     "outcome"
   ],
@@ -13,6 +14,16 @@
     "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_rejected_proxy_archive_is_reported_instead_of_later_404",
     "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_fallback_to_a_valid_proxy_archive_still_installs",
     "tests/unit/test_artifactory_support_io.py::TestArtifactoryArchiveDownload::test_archive_rejection_not_masked_by_later_404",
-    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_refused_link_update_keeps_the_installed_copy"
-  ]
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_refused_link_update_keeps_the_installed_copy",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_reporter_skill_by_folder_installs_past_a_root_link",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_reporter_skills_subset_still_refuses_and_names_the_folder",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_link_inside_the_selected_folder_still_refuses_and_keeps_the_install",
+    "tests/integration/test_registry_proxy_archive_rejection_lifecycle.py::test_reporter_skill_by_folder_matches_the_git_install",
+    "tests/unit/utils/test_archive.py::test_link_in_or_on_the_selected_subtree_still_refuses",
+    "tests/unit/utils/test_archive.py::test_link_outside_the_selected_subtree_is_not_written",
+    "tests/unit/utils/test_archive.py::test_a_left_out_link_still_passes_the_name_checks"
+  ],
+  "why_missed": "the subdirectory filter ran after extraction, and extraction refused every link member of the whole archive first",
+  "security_cost": "none added: a link member outside the selected subtree still passes every member name check (traversal, absolute, non-portable) and is then left out, never written, never followed and never created as a filesystem link; links inside the subtree or on its path, and every link in bundle, local-bundle and registry archives, still refuse; size, entry and containment limits are unchanged",
+  "negative_control": "mutation: the proxy download passes skip_link=None (every link refuses, as on main) -> test_reporter_skill_by_folder_installs_past_a_root_link and test_reporter_skill_by_folder_matches_the_git_install fail on the AGENTS.md refusal. Mutation: the refusal drops the skill folders -> test_reporter_skills_subset_still_refuses_and_names_the_folder fails on the missing path: line. Mutation: link_outside_subtree forgets ancestors of the subtree -> test_link_in_or_on_the_selected_subtree_still_refuses[pkg] fails. Mutation: names compare without the collision key -> the [PKG/Sub/Alias.md] and [./pkg/sub/x] cells fail. Mutation: a left-out link skips the member name checks -> the three test_a_left_out_link_still_passes_the_name_checks cells (../evil, /abs/evil, con/x:y) fail."
 }

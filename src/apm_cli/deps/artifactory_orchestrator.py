@@ -378,6 +378,7 @@ class ArtifactoryOrchestrator:
             target_path,
             scheme=scheme,
             fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
+            skill_subset=dep_ref.skill_subset,
         )
         self._progress(progress_obj, progress_task_id, completed=70)
 
@@ -439,6 +440,8 @@ class ArtifactoryOrchestrator:
                 temp_path,
                 scheme=scheme,
                 fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
+                # Only links the selected package contains can refuse it (#3110).
+                subdir=subdir_path,
             )
             self._progress(progress_obj, progress_task_id, completed=60)
             source_subdir = temp_path / subdir_path

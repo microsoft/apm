@@ -724,3 +724,58 @@ def test_a_failed_restore_keeps_the_only_copy_and_names_it(tmp_path: Path) -> No
         ["pkg/apm.yml", f"{kept[0].parent.parent.name}/.payload/apm.yml"]
     )
     assert _scan_installed_packages(tmp_path) == ["pkg"]
+
+
+def _zip_with_link(link: str) -> zipfile.ZipFile:
+    import stat
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("pkg/sub/apm.yml", b"name: sub\n")
+        member = zipfile.ZipInfo(link)
+        member.create_system = 3
+        member.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(member, "apm.yml")
+    return zipfile.ZipFile(io.BytesIO(buf.getvalue()))
+
+
+@pytest.mark.parametrize(
+    "link", ["pkg/sub/alias.md", "pkg/sub", "pkg", "PKG/Sub/Alias.md", "./pkg/sub/x"]
+)
+def test_link_in_or_on_the_selected_subtree_still_refuses(tmp_path: Path, link: str) -> None:
+    """#3110: only links outside the selected subtree are left out."""
+    with pytest.raises(ArchiveError, match="Refusing to extract symlink"):
+        archive_mod.safe_extract_zip(
+            _zip_with_link(link),
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+        )
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("link", ["AGENTS.md", "pkg/subs/alias.md", "pkg/other", "other/pkg/sub"])
+def test_link_outside_the_selected_subtree_is_not_written(tmp_path: Path, link: str) -> None:
+    out = tmp_path / "out"
+    written = archive_mod.safe_extract_zip(
+        _zip_with_link(link),
+        out,
+        error_type=ArchiveError,
+        skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+    )
+
+    assert written == ["pkg/sub/apm.yml"]
+    assert not any(p.is_symlink() for p in out.rglob("*"))
+    assert not os.path.lexists(out / link)
+
+
+@pytest.mark.parametrize("link", ["../evil", "/abs/evil", "con/x:y"])
+def test_a_left_out_link_still_passes_the_name_checks(tmp_path: Path, link: str) -> None:
+    with pytest.raises(ArchiveError, match="Refusing to extract"):
+        archive_mod.safe_extract_zip(
+            _zip_with_link(link),
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+        )
+    assert not (tmp_path / "out").exists()

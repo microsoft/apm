@@ -464,6 +464,33 @@ def _link_refusal(
     return describe(shown or name)
 
 
+def link_outside_subtree(subtree: str) -> Callable[[str], bool]:
+    """Return a predicate true for member names neither in *subtree* nor on its path.
+
+    Names compare by collision key, so a spelling that lands inside the
+    subtree on a case-insensitive filesystem counts as inside.
+    """
+    scope = _member_key(subtree)
+
+    def outside(member_name: str) -> bool:
+        key = _member_key(member_name)
+        return not (key == scope or key.startswith(f"{scope}/") or scope.startswith(f"{key}/"))
+
+    return outside
+
+
+def _skipped_link(
+    name: str,
+    transform: Callable[[str], str | None] | None,
+    skip_link: Callable[[str], bool] | None,
+) -> str | None:
+    """The transformed name of a link member ``skip_link`` leaves out, else None."""
+    if skip_link is None:
+        return None
+    shown = transform(name) if transform is not None else name
+    return shown if shown is not None and skip_link(shown) else None
+
+
 def safe_extract_zip(
     zf: zipfile.ZipFile,
     dest_root: Path,
@@ -473,13 +500,16 @@ def safe_extract_zip(
     error_type: type[_ErrorT] = ValueError,
     member_name_transform: Callable[[str], str | None] | None = None,
     describe_link: Callable[[str], str] | None = None,
+    skip_link: Callable[[str], bool] | None = None,
 ) -> list[str]:
     """Safely stream-extract *zf* under *dest_root* with the shared archive limits.
 
     The uncompressed-size limit is enforced against bytes actually read from
     each entry, not against attacker-controlled ZipInfo.file_size metadata.
     Every entry is validated before the first file is written, and a link
-    member always refuses the archive. ``member_name_transform`` can strip or
+    member refuses the archive unless ``skip_link`` is true for its
+    transformed name, in which case the member is not written at all; no
+    link is ever created. ``member_name_transform`` can strip or
     reject names before validation; the returned list contains the
     transformed member names that were written. ``describe_link`` words the
     link refusal from the member's transformed name.
@@ -497,6 +527,11 @@ def safe_extract_zip(
         unix_mode = (info.external_attr >> 16) & 0xFFFF
         file_type = unix_mode & _ZIP_FILE_TYPE_MASK
         if file_type == _ZIP_SYMLINK:
+            skipped = _skipped_link(info.filename, member_name_transform, skip_link)
+            if skipped is not None:
+                # A left-out link still passes every name check; it is never written.
+                _archive_member_target(skipped, dest_root, error_type=error_type)
+                continue
             _raise(error_type, _link_refusal(info.filename, member_name_transform, describe_link))
         if file_type not in _ZIP_ALLOWED_FILE_TYPES:
             _raise(error_type, f"Refusing to extract special file: {info.filename!r}")

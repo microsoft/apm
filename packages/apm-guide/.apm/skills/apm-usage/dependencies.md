@@ -120,6 +120,11 @@ escape the repository, are broken or loop fail the install with an error
 naming the link. See [Install packages: when things go
 wrong](https://microsoft.github.io/apm/consumer/install-packages/#when-things-go-wrong).
 
+Through `PROXY_REGISTRY_URL`, archive members that are links are refused
+instead. A `path:` dependency is refused only by links inside that
+subdirectory; for a `skills:` subset the error names the skill folder to
+install with `path:`.
+
 ### Line endings in dependency checkouts
 
 APM checks out dependencies with `core.autocrlf=false` and `core.eol=lf` on
