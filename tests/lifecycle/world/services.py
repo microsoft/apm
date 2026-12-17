@@ -104,6 +104,7 @@ POLICY_VARIANTS = (
     "garbage_response",
     "cached_stale",
     "deny-all-deps",
+    "deny-range-tags",
     "mcp-deny-all",
     "allow-list",
     "scripts-deny",
@@ -200,6 +201,12 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
                 ]
             },
             "mcp": {"deny": ["**"]},
+        },
+        # #6803: a version-range diamond on a denied repository lists none of its tags.
+        "deny-range-tags": {
+            "name": "deny-range-tags",
+            **base,
+            "dependencies": {"deny": ["**/g-tags"]},
         },
         "scripts-deny": {"name": "scripts-deny", **base, "manifest": {"scripts": "deny"}},
         "unmanaged-deny": {

@@ -19,12 +19,14 @@ if TYPE_CHECKING:
 def team_records(ctx: InstallContext, records: dict, prior_ledger) -> dict:
     """Keep only the team's deployment records (declared mode)."""
     from apm_cli.core.target_detection import lock_records_for
+    from apm_cli.install import empty_team
     from apm_cli.install.overlay_state import in_git_checkout
     from apm_cli.install.team_split import team_split
 
     # Outside git there is no team/personal split: the lock records what was
-    # deployed, as before team targets (legacy behaviour, #5955 record).
-    if not in_git_checkout(ctx.project_root):
+    # deployed, as before team targets (legacy behaviour, #5955 record). A declared
+    # empty team (``targets: []``) records no harness output anywhere (req-mf-030 (b)).
+    if not in_git_checkout(ctx.project_root) and not empty_team.declared(ctx):
         return records
     split = team_split(ctx)
     if split is None:

@@ -1082,3 +1082,61 @@ def test_a_group_writable_apm_home_defers_replay_until_chmod_then_restores(
     assert replayed.returncode == 0, _evidence(replayed)
     assert _tree_state(chain.project) == before, _evidence(replayed)
     assert _stores(chain) == [], _evidence(replayed)
+
+
+_SEAL_KILL = "apm_cli.install.manifest_journal:ManifestJournal.seal:after"
+
+
+def _killed_bootstrap(tmp_path: Path, binary: Path) -> Chain:
+    """``apm install --target kiro ./pkg`` with no apm.yml, killed once it wrote apm.yml."""
+    chain = Chain(tmp_path / "bootstrap", binary)
+    _write_package(chain, revision="v1", description="agent helper", extra=False)
+    _kill_mid_refusal(chain, "", "--target", "kiro", "./pkg", APM_TEST_KILL_PHASE=_SEAL_KILL)
+    assert (chain.project / "apm.yml").is_file(), "the killed bootstrap wrote no apm.yml"
+    assert [s for s in _stores(chain) if s.name.startswith("manifest-")], "no install record"
+    return chain
+
+
+def test_a_killed_bootstrap_the_user_edits_keeps_the_users_apm_yml(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649 modelling row 25 (data loss): a bootstrap install killed after it wrote
+    apm.yml; the user then edits that apm.yml. The next install replays the record and
+    keeps the user's bytes, never deleting the file the killed install created."""
+    chain = _killed_bootstrap(tmp_path, apm_binary_path)
+    manifest = chain.project / "apm.yml"
+    mine = manifest.read_bytes() + b"# my note, written after the crash\n"
+    manifest.write_bytes(mine)
+
+    result = chain.run("install", "--target", "kiro")
+
+    assert result.returncode == 0, _evidence(result)
+    assert manifest.read_bytes() == mine, _evidence(result)
+    assert "changed since, so it was kept as is" in _text(result), _evidence(result)
+    assert not [s for s in _stores(chain) if s.name.startswith("manifest-")], _stores(chain)
+    _assert_lock_matches_disk(chain.project)
+
+
+def test_a_marker_listing_a_user_file_never_touches_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6649 modelling row 25 (data loss): the project-local install marker lists records
+    by path, so a line naming a user's file (even one that reads as a torn record) is
+    never read, set aside or deleted, by a reader or by the install that settles it."""
+    chain = _killed_bootstrap(tmp_path, apm_binary_path)
+    marker = chain.project / "apm_modules" / ".apm-install-unfinished"
+    assert marker.is_file(), "the killed install left no marker"
+    victim = chain.project / "notes.json"
+    victim.write_bytes(b"{not json\n")
+    with open(marker, "a", encoding="utf-8") as handle:
+        handle.write(f"{victim}\n")
+
+    reader = chain.run("list")
+    settled = chain.run("install", "--target", "kiro", "./pkg")  # the reader's printed retry
+
+    assert reader.returncode == 1, _evidence(reader)
+    assert str(victim) not in _text(reader), _evidence(reader)
+    assert settled.returncode == 0, _evidence(settled)
+    assert victim.read_bytes() == b"{not json\n", _evidence(settled)
+    assert sorted(p.name for p in chain.project.glob("notes.json*")) == ["notes.json"]
+    assert not marker.exists(), _evidence(settled)
