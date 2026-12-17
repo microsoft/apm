@@ -1389,6 +1389,22 @@ def test_an_unverifiable_literal_queued_after_the_excluding_edge_is_discarded_un
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2"
 
 
+def test_a_cycle_in_the_selected_graph_refuses(tmp_path) -> None:
+    """#6809 Cycles paragraph (#6891, QL): the root declares org/a ``>=1.0.0`` and
+    ``v3.0.0``; both admit a@3, the release the range fetched, and a@3 requires a itself.
+    The selection holds the cycle, so the install is refused and writes no lock."""
+    deps = {
+        ("org/a", "v1.0.0"): [],
+        ("org/a", "v3.0.0"): ["org/a#>=1.0.0"],
+    }
+
+    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v3.0.0"], deps)
+
+    assert not graph.is_valid()
+    assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/a"]]
+    assert not (tmp_path / "apm.lock.yaml").exists()
+
+
 def test_a_cycle_only_in_a_losing_duplicate_no_longer_refuses(tmp_path) -> None:
     """Former named residual (#6797, QL ruling i; #6809 Cycles paragraph), removed by
     #6891: the root declares org/a ``>=1.0.0`` and ``v1.0.0``; a@3, fetched for the range
