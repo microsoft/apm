@@ -219,6 +219,9 @@ def announce_inferred_team(ctx) -> None:
     """
     inferred = getattr(ctx, "inferred_team", None)
     logger = getattr(ctx, "logger", None)
+    if logger is not None and _previewed_without_inference(ctx):
+        logger.info(PREVIEW_UNINFERRED)  # an honest preview: it cannot run git (#6616)
+        return
     quiet = getattr(ctx, "dry_run", False) or getattr(ctx, "lockfile_only", False)
     if inferred is None or quiet or logger is None:
         return
@@ -230,6 +233,39 @@ def announce_inferred_team(ctx) -> None:
     for line in (team_line, uncommitted_harness_hint(ctx.project_root, inferred)):
         if line:
             logger.info(line)
+
+
+PREVIEW_UNINFERRED = (
+    "The team set is inferred from git at install time; this preview shows the "
+    "selection without that inference."
+)
+
+
+def _previewed_without_inference(ctx) -> bool:
+    """A preview of a git project without apm.yml ``targets:``, said once per command.
+
+    Inference needs git, which a preview never spawns, so the preview names that
+    instead of showing another selection silently. Filesystem checks only.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.utils.paths import nearest_git_entry
+
+    package = getattr(ctx, "apm_package", None)
+    root = getattr(ctx, "project_root", None)
+    if not is_previewing() or package is None or root is None or _user_scope(ctx):
+        return False
+    if package_target_selection(package) is not None:
+        return False
+    if nearest_git_entry(Path(root).resolve()) is None:
+        return False
+    memo = invocation_memo("preview-uninferred")
+    if memo is not None:
+        if memo:
+            return False
+        memo[True] = True
+    return True
 
 
 def _named_by_recorded_fallback(ctx, inferred) -> bool:
