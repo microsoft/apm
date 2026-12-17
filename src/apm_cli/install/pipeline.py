@@ -567,18 +567,17 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         return InstallResult()
 
     if target_decision is None:
-        from apm_cli.core.target_detection import resolve_effective_target_decision
-        from apm_cli.models.apm_package import package_target_selection
+        from apm_cli.install.team_split import project_target_decision
 
         defer_auto_detection = (
             lockfile_only
             or dry_run
             or bool(plan_callback is not None and logger is not None and logger.dry_run)
         )
-        target_decision = resolve_effective_target_decision(
+        target_decision = project_target_decision(
             project_root,
+            apm_package,
             explicit_target=target,
-            manifest_target=package_target_selection(apm_package),
             user_scope=scope is InstallScope.USER,
             auto_detect=not defer_auto_detection,
         )
@@ -700,14 +699,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         )
 
     if target_decision.value is None and scope is InstallScope.PROJECT and not lockfile_only:
-        from apm_cli.core.target_detection import resolve_effective_target_decision
-        from apm_cli.models.apm_package import package_target_selection
+        from apm_cli.install.team_split import project_target_decision
 
-        target_decision = resolve_effective_target_decision(
-            project_root,
-            explicit_target=target,
-            manifest_target=package_target_selection(apm_package),
-        )
+        target_decision = project_target_decision(project_root, apm_package, explicit_target=target)
         ctx.target_decision = target_decision
         ctx.target_override = target_decision.value
         ctx.target_override_source = target_decision.source

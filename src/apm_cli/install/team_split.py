@@ -129,6 +129,33 @@ def team_decision(ctx, decision: EffectiveTargetDecision) -> EffectiveTargetDeci
     return EffectiveTargetDecision(list(split.team), split.source)
 
 
+def project_target_decision(
+    project_root, package, *, explicit_target, user_scope=False, auto_detect=True
+):
+    """The run's effective target decision; an inferred team defers a markerless one.
+
+    A checkout with no harness marker raises "No harness detected" at auto-detection.
+    With an inferred team the targets phase decides instead (:func:`inferred_resolution`),
+    once this developer's harnesses are known.
+    """
+    from apm_cli.core.errors import NoHarnessError
+    from apm_cli.core.target_detection import resolve_effective_target_decision
+    from apm_cli.models.apm_package import package_target_selection
+
+    try:
+        return resolve_effective_target_decision(
+            project_root,
+            explicit_target=explicit_target,
+            manifest_target=package_target_selection(package),
+            user_scope=user_scope,
+            auto_detect=auto_detect,
+        )
+    except NoHarnessError:
+        if user_scope or manifest_split(project_root, package).mode != "inferred":
+            raise
+        return EffectiveTargetDecision(None, "auto-detect")
+
+
 def inferred_resolution(ctx):
     """The targets of an inferred run whose checkout holds no harness marker, else ``None``.
 
