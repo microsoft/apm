@@ -840,6 +840,39 @@ def test_a_linked_claude_registry_misses_for_a_copilot_only_native_row(
         claude_marketplaces._refuse_linked(registry, plugins.parent)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_claude_config_dir_reached_back_over_a_link_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot review on 0b3f53a7 (QL FOLD, security; red at 0b3f53a7): with
+    CLAUDE_CONFIG_DIR=$HOME/profiles/alias/../claude, a link swapped in at alias after
+    recording moves the registry the full run reads, and its owner refuses it; the
+    replay's link check ran on the abspath()'d form, which drops alias."""
+    from apm_cli.native_plugins import claude_marketplaces
+
+    home = project.parent / "user"
+    (home / "profiles" / "alias").mkdir(parents=True)
+    plugins = home / "profiles" / "claude" / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "known_marketplaces.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", f"{home}/profiles/alias/../claude")
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW.replace("- claude", "- copilot"))
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    (home / "profiles" / "alias").rmdir()
+    (home / "elsewhere" / "sub").mkdir(parents=True)
+    (home / "profiles" / "alias").symlink_to(home / "elsewhere" / "sub")
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+    with pytest.raises(claude_marketplaces._Skip, match="symbolic link"):
+        claude_marketplaces._registry()
+
+
 _CLAUDE_ROW = (
     "  native_plugin:\n    name: x\n    root: .agents/plugins/x\n"
     f"    fingerprint: sha256:{'0' * 64}\n"

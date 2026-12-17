@@ -173,20 +173,27 @@ def _trust_file() -> str:
 
 def _plugins_dir() -> str:
     """Claude's plugins directory, from the user-root owner, no link in it. The owner is
-    a leaf module: the target registry costs a hit more than the whole replay (#6824)."""
+    a leaf module: the target registry costs a hit more than the whole replay (#6824).
+
+    Each registry is checked on the configured path as given, through the registry
+    owner's own refusal (claude_marketplaces._refuse_linked, as its _registry does),
+    before any normalization: a ``..`` stepping back over a link is a link. The
+    normalized path only serves the install-tree containment check after it.
+    """
     from pathlib import Path
 
     from apm_cli.integration.user_root_paths import resolve_user_root
-    from apm_cli.utils.path_security import user_config_crosses_link
+    from apm_cli.native_plugins import claude_marketplaces
 
-    root = os.path.abspath(resolve_user_root("claude"))
-    plugins = os.path.join(root, "plugins")
+    root = Path(resolve_user_root("claude"))
+    if not root.is_absolute():
+        raise ValueError("relative claude config dir")  # the owner's own refusal
     for name in (_KNOWN, _INSTALLED):
-        # The registry owner's own refusal (claude_marketplaces._registry): a registry
-        # that is, or is reached through, a link; under HOME every component counts.
-        if user_config_crosses_link(Path(plugins, name), Path(root)):
-            raise ValueError("linked claude registry")
-    return plugins
+        try:
+            claude_marketplaces._refuse_linked(root / "plugins" / name, root)
+        except claude_marketplaces._Skip as exc:
+            raise ValueError("linked claude registry") from exc
+    return os.path.join(os.path.abspath(root), "plugins")
 
 
 def _registry(path: str) -> dict:
