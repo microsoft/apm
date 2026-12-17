@@ -206,6 +206,7 @@ def install_local_bundle(  # noqa: PLR0913
             archive=bundle_info.is_archive,
             logger=logger,
             kind="LSP",
+            user_scope=global_,
         )
         bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)
         bundle_record = _stage_bundle_executables(
@@ -485,8 +486,7 @@ def install_local_bundle(  # noqa: PLR0913
 
 
 def _plan_native(bundle_info, targets, **plan):
-    """A native-eligible Claude bundle goes to the trust owner's native side (#6823):
-    ``(native plan, loose targets)``, so Claude gets no loose copy."""
+    """``(native plan, loose targets)``: a native Claude bundle gets no loose copy (#6823)."""
     native = plan_bundle_native(bundle_info, targets, **plan)
     return native, (targets if native is None else native.loose_targets)
 
