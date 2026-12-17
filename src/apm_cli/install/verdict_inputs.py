@@ -265,6 +265,8 @@ def _head_commit(git_dir) -> str:
     if not head.startswith("ref: "):
         return head
     ref = head[5:].strip()
+    if not ref.startswith("refs/") or ".." in ref.split("/") or "\\" in ref:
+        return "unsafe ref"  # no read outside the git dir: a missed replay, never a hit
     common = git_dir
     try:
         pointer = _git_text(git_dir / "commondir").strip()
@@ -272,7 +274,7 @@ def _head_commit(git_dir) -> str:
     except (OSError, UnicodeDecodeError):
         pass
     try:
-        return _git_text(common / ref).strip()
+        return _git_text(common / ref, common).strip()
     except (OSError, UnicodeDecodeError):
         pass
     try:
@@ -282,5 +284,8 @@ def _head_commit(git_dir) -> str:
     return next((ln.split()[0] for ln in packed.splitlines() if ln.endswith(" " + ref)), "")
 
 
-def _git_text(path) -> str:
+def _git_text(path, root=None) -> str:
+    """A git metadata file under *root* (its git dir); a path leaving it is never read."""
+    if root is not None and not path.resolve().is_relative_to(root.resolve()):
+        raise OSError(f"outside the git dir: {path}")
     return path.read_text(encoding="utf-8")  # sealed-source-exempt: git metadata, not a package
