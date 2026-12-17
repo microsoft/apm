@@ -1047,6 +1047,7 @@ def test_a_kill_before_the_rollback_of_a_failed_lock_write_leaves_the_pre_state(
         APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
         APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
     )
+    assert not (world.project / "apm.lock.yaml").exists(), "the failed lockfile write landed"
     assert (_state(world), _dirs(world)) == (before, before_dirs)
 
 
@@ -1057,6 +1058,7 @@ def test_a_rolled_back_install_leaves_no_directory_it_created(
     world = _world(tmp_path / "failed", apm_binary_path)
     before, before_dirs = _state(world), _dirs(world)
     _failed_lock_write(world)
+    assert not (world.project / "apm.lock.yaml").exists(), "the failed lockfile write landed"
     assert (_state(world), _dirs(world)) == (before, before_dirs)
 
 
