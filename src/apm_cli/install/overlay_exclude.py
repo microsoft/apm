@@ -3,11 +3,14 @@
 Pure rendering: which lines a worktree's block holds, keyed by its path. Sibling
 worktrees' blocks and lines APM did not write keep every byte. A moved checkout's
 previous block is re-keyed only by the caller's verified receipt identity (FQ6YE).
+:func:`_rendered_exclude` is the one reader: it gathers the block's lines from the
+receipt (moved verbatim from ``overlay_state``, its 1000-line cap); that module stays
+the exclude file's only writer.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 BLOCK_START = "# >>> APM-managed personal harness files: "
@@ -135,3 +138,44 @@ def name_unmatched_blocks(
             ),
             symbol="warning",
         )
+
+
+def _rendered_exclude(
+    project_root: Path,
+    files: Iterable[str],
+    located,
+    rows: Mapping | None = None,
+    keep: Iterable[str] = (),
+) -> tuple[str, str, list]:
+    """The exclude file's text now, its text with this worktree's block set to *files*,
+    and the worktree roots this checkout was saved under before a move."""
+    from apm_cli.install.overlay_state import (
+        _moved_worktrees,
+        _owned_by,
+        _receipt_files,
+        _root_identity,
+    )
+    from apm_cli.install.overlay_withhold import exclude_bytes
+
+    exclude, worktree = located
+    offset = project_root.resolve().relative_to(worktree).as_posix()
+    # Every project in this worktree keeps its own lines in the one block, by
+    # identity: another identity at this same folder (a reused inode) keeps its own.
+    identity = _root_identity(project_root)
+    others = [
+        path
+        for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
+        if not _owned_by(entry, identity, offset)
+    ]
+    if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
+        from apm_cli.install.overlay_rehome import orphan_paths
+
+        others += orphan_paths(project_root, identity, offset)
+    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
+    try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
+        data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
+        existing = data.decode("utf-8", errors="surrogateescape")
+    except FileNotFoundError:
+        existing = ""
+    previous = _moved_worktrees(project_root, identity, worktree)
+    return existing, render_exclude(existing, worktree, rooted, previous, keep), previous
