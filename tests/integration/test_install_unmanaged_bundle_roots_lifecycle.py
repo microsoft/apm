@@ -369,7 +369,7 @@ def test_user_scope_bundle_dry_run_still_skips_an_unapproved_hook_script(
 
     preview = _ok(world, "install", "--dry-run", "--target", "claude", bundle, scope="user")
 
-    text = _text(preview)
+    text = " ".join(f"{preview.stdout} {preview.stderr}".split())
     assert _tree(world.home) == before
     assert "Skipped 2 bundle hook file(s) from p-scripthook" in text, _evidence(preview)
     assert _count(r"Would deploy (\d+) file\(s\) from local bundle", text) == 0, text
