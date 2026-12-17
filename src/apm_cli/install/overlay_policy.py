@@ -107,8 +107,8 @@ def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
     value = decision.value if decision is not None else None
     named = [] if value is None else ([value] if isinstance(value, str) else list(value))
     team = [name for name in named if name not in names]
-    if not names or _refused(team, policy):
-        return ()
+    if not names or _refused(team, policy) or not _refused([*team, *names], policy):
+        return ()  # a selection that passes as a whole refuses no member alone (#6915)
     return tuple(name for name in names if _refused([*team, name], policy))
 
 

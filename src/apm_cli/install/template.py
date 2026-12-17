@@ -299,9 +299,12 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     this run, claimed from its overlay receipt (core.deployment_personal): APM's own,
     like the files the lock claims (#6608)."""
     promoted = getattr(ctx, "promoted_claims", None) or {}
-    # A policy-withheld harness's receipted copy stays APM's own: a team harness that
-    # now writes the same path adopts it, never refuses it as unknown (#6915).
-    personal = (*getattr(ctx, "personal_targets", ()), *getattr(ctx, "policy_withheld", ()))
+    from apm_cli.install.overlay_policy import policy_withheld
+
+    # A policy-withheld harness's receipted copy stays APM's own, even one only the
+    # receipt still holds: a team harness that now writes the same path adopts it,
+    # never refuses it as unknown (#6915).
+    personal = (*getattr(ctx, "personal_targets", ()), *policy_withheld(ctx))
     if not personal and not promoted:
         return frozenset(getattr(ctx, "personal_claimed", ()) or ())
     from apm_cli.core.deployment_personal import adopt_personal_receipts, refuse_personal_edits
