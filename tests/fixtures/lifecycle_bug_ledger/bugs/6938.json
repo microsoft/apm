@@ -10,7 +10,7 @@
     "outcome.status_matches_state",
     "ownership.preserve_unowned"
   ],
-  "why_missed": "pull-risk was celled only with a writable state dir; and no cell made the state unreadable between the pull-risk scan and its deferred write No cell queued both deferred steps (record and forget) before the record turned unreadable: once named, the record read as no state, and save_receipt rewrote the exclude block before its state write refused.",
+  "why_missed": "pull-risk was celled only with a writable state dir; and no cell made the state unreadable between the pull-risk scan and its deferred write. No cell queued both deferred steps (record and forget) before the record turned unreadable: once named, the record read as no state, and save_receipt rewrote the exclude block before its state write refused.",
   "regression_tests": [
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_pull_risk_record_that_cannot_be_saved_never_fails_the_team_install",
     "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_never_fails_the_publish",
