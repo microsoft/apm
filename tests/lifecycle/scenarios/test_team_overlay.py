@@ -3409,6 +3409,14 @@ def _clause8_team(world: TeamWorld, case: str) -> None:
     ana.commit_push("a cursor-only package")
 
 
+def _review_refusal(result) -> list[str]:
+    """The install's refusal lines for the team's .agents/skills/review copy."""
+    text = result.stdout + result.stderr
+    return [
+        " ".join(ln.split()) for ln in text.splitlines() if "Skipped .agents/skills/review/" in ln
+    ]
+
+
 def _team_reads_the_shared_root(world: TeamWorld, bob: Dev) -> None:
     """Ana adds copilot, which reads .agents/skills, and bob pulls it: bob's receipted
     personal "solo" copy now sits under a root a team harness reads."""
@@ -3514,6 +3522,7 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     )
     bob.env["APM_POLICY_SOURCE"] = str(policy)
     selection = {"stated": ("--target", "cursor"), "runtime": ("--runtime", "cursor")}
+    lock_before = world.lock_bytes(bob)
 
     result = bob.apm("install", *selection.get(case, ()))
 
@@ -3525,10 +3534,25 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         assert len(skip) == 1, args
         named = [ln for ln in named if ln not in skip]
     if record is not None:  # the unreadable-record contract, and solo survives cleanup
+        # QL ruling: the team's copilot now writes .agents/skills/review over bob's copy,
+        # which an unreadable record cannot prove is APM's own, so the install fails
+        # closed on that collision; the record adds no failure of its own (#6946 E2).
         unreadable = [ln for ln in _warned(result) if "harness-overlay.json" in ln]
-        assert result.returncode == 0 and len(unreadable) == 1, (unreadable, args)
+        assert result.returncode == 1 and len(unreadable) == 1, (unreadable, args)
         assert record.read_bytes() == _CORRUPT["invalid-json"], args
         assert solo.is_file() and solo.read_bytes() == kept[solo], args
+        refusal = _review_refusal(result)
+        assert len(refusal) == 1 and "Move the conflicting file aside" in refusal[0], args
+        assert "No install transaction changes were committed" in output, args
+        assert world.lock_bytes(bob) == lock_before, args
+        # Parity: the same world with NO overlay record fails the same way.
+        record.unlink()
+        bare = bob.apm("install")
+        bare_args = _args(bob, bare)
+        assert bare.returncode == result.returncode, bare_args
+        assert _review_refusal(bare) == refusal, bare_args
+        assert "No install transaction changes were committed" in bare.stdout + bare.stderr
+        assert world.lock_bytes(bob) == lock_before, bare_args
         return
     if case == "tracked-mcp":
         assert result.returncode == 0, args
