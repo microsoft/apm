@@ -132,6 +132,33 @@ def _plugin_tree(root: Path, body: bytes) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory links; Windows refuses by lstat")
+def test_a_kept_digest_never_answers_for_a_directory_linked_back_after_listing(
+    tmp_path: Path,
+) -> None:
+    """One walk serves a root's hash and pin (#6342 perf); a member directory moved out and
+    linked back after listing still reruns the anchored walk, which refuses it."""
+    from apm_cli.utils.content_hash import (
+        _listed_native_hash,
+        compute_native_plugin_hash,
+        compute_native_plugin_pin,
+        native_plugin_files,
+    )
+
+    root = tmp_path / "plugin"
+    _plugin_tree(root, b"inside")
+    assert compute_native_plugin_hash(root) != compute_native_plugin_pin(root)
+
+    def list_then_link_back(path: Path) -> list[Path]:
+        files = native_plugin_files(path)
+        (path / "skills").rename(tmp_path / "moved")
+        (path / "skills").symlink_to(tmp_path / "moved", target_is_directory=True)
+        return files
+
+    with pytest.raises(OSError):
+        _listed_native_hash(root, list_then_link_back, include_mode=False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links; Windows refuses by lstat")
 def test_a_linked_plugin_root_is_refused_and_never_read(tmp_path: Path) -> None:
     """The root itself must not be a link: its target is outside the listed boundary (#6342)."""
     from apm_cli.utils.content_hash import compute_native_plugin_hash

@@ -609,16 +609,28 @@ def _read_native_member(root: _NativeRoot, relative: PurePath) -> tuple[bytes, i
 
     A member or any of its directories swapped for a link or a special file
     after the file list was taken raises ``OSError`` instead of reading
-    outside the plugin root.
+    outside the plugin root. The bytes are read on the anchored descriptor
+    itself: no second open of it (#6342 perf).
     """
     budget = _NATIVE_READ_BUDGET.get()
     descriptor = _anchored_member_fd(root, relative)
     where = str(root.path / relative)
-    with os.fdopen(descriptor, "rb") as handle:
-        mode = os.fstat(handle.fileno()).st_mode
+    try:
+        mode = os.fstat(descriptor).st_mode
         if not stat.S_ISREG(mode):
             raise NotRegularFileError(errno.EINVAL, "not a regular file", where)
-        data = handle.read() if budget is None else handle.read(budget[0] + 1)
+        limit = None if budget is None else budget[0] + 1
+        chunks: list[bytes] = []
+        size = 0
+        while limit is None or size < limit:
+            chunk = os.read(descriptor, 1 << 16 if limit is None else min(1 << 16, limit - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(descriptor)
     if budget is not None:
         budget[0] -= len(data)
         if budget[0] < 0:
@@ -627,16 +639,13 @@ def _read_native_member(root: _NativeRoot, relative: PurePath) -> tuple[bytes, i
 
 
 def _hash_native_files(
-    root_path: Path,
-    files: list[Path],
-    *,
-    identity: tuple[int, int],
-    include_mode: bool = True,
-) -> str:
-    """Digest *files* under *root_path*, bound to the directory *identity* it was listed as."""
+    root_path: Path, files: list[Path], *, identity: tuple[int, int]
+) -> dict[bool, str]:
+    """Both digests of *files* under *root_path*, keyed by whether the exec bit is framed,
+    bound to the directory *identity* it was listed as: one anchored walk serves both."""
     from apm_cli.utils.sealed_probe import verified_bytes
 
-    hasher = hashlib.sha256()
+    digests = {True: hashlib.sha256(), False: hashlib.sha256()}
     with _opened_root(root_path, identity) as root:
         for relative in files:
             # A plugin sealed for its write is hashed on the bytes that are copied (#6802).
@@ -645,9 +654,20 @@ def _hash_native_files(
                 data, mode = sealed, os.lstat(root_path / relative).st_mode
             else:
                 data, mode = _read_native_member(root, relative)
-            flag = (b"x" if mode & stat.S_IXUSR else b"-") if include_mode else b""
-            hasher.update(_frame_entry(relative, data, flag))
-    return f"sha256:{hasher.hexdigest()}"
+            for include_mode, hasher in digests.items():
+                flag = (b"x" if mode & stat.S_IXUSR else b"-") if include_mode else b""
+                hasher.update(_frame_entry(relative, data, flag))
+    return {
+        include_mode: f"sha256:{hasher.hexdigest()}" for include_mode, hasher in digests.items()
+    }
+
+
+# The last few roots' digest pairs (#6342 perf): a root's integrity hash and approval pin
+# come from one anchored walk. A pair is reused only while the root's identity, its file
+# list and every member's lstat signature (taken BEFORE the walk) are unchanged; never
+# for a sealed member or under a read budget, whose answers are not the plain tree's.
+_DIGEST_PAIRS: dict[tuple, tuple[tuple, dict[bool, str]]] = {}
+_DIGEST_PAIRS_MAX = 8
 
 
 def _listed_native_hash(
@@ -655,7 +675,49 @@ def _listed_native_hash(
 ) -> str:
     """Take the root's identity, list its files, then digest them bound to that identity."""
     identity = _root_identity(root)
-    return _hash_native_files(root, list_files(root), identity=identity, include_mode=include_mode)
+    files = list_files(root)
+    if _NATIVE_READ_BUDGET.get() is not None or _any_sealed(root, files):
+        return _hash_native_files(root, files, identity=identity)[include_mode]
+    key = (os.fspath(root), identity, tuple(path.as_posix() for path in files))
+    signature = _members_signature(root, files)
+    held = _DIGEST_PAIRS.pop(key, None)
+    if held is not None and signature is not None and held[0] == signature:
+        _DIGEST_PAIRS[key] = held
+        return held[1][include_mode]
+    digests = _hash_native_files(root, files, identity=identity)
+    if signature is not None:
+        while len(_DIGEST_PAIRS) >= _DIGEST_PAIRS_MAX:
+            _DIGEST_PAIRS.pop(next(iter(_DIGEST_PAIRS)))
+        _DIGEST_PAIRS[key] = (signature, digests)
+    return digests[include_mode]
+
+
+def _members_signature(root: Path, files: list[Path]) -> tuple | None:
+    """Every member's lstat identity and change stamps, and every directory's on the way to
+    it: a directory swapped for a link reads as a link here, so the anchored walk reruns."""
+    directories = sorted({parent for relative in files for parent in PurePath(relative).parents})
+    try:
+        walked = tuple(
+            (st.st_dev, st.st_ino, st.st_mode)
+            for st in (os.lstat(root / directory) for directory in directories)
+        )
+        members = tuple(
+            (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            for st in (os.lstat(root / relative) for relative in files)
+        )
+    except OSError:
+        return None
+    return walked, members
+
+
+def _any_sealed(root: Path, files: list[Path]) -> bool:
+    """Whether a seal binds any member: its bytes come from the seal, not the plain tree."""
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    return registry is not None and any(
+        registry.member_digest(root / relative) is not None for relative in files
+    )
 
 
 def _canonical_hash_bytes(raw: bytes) -> bytes:
