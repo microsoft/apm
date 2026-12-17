@@ -248,7 +248,9 @@ _KILL_VALUES = frozenset({"0", "false", "no", "off"})
 _WARNING_LINE = re.compile(r"^\s*\[[!x]\]")
 _LIVE_NOTICES = (re.compile(r"^\s*\[!\] Parked MCP server '"),)
 _ELAPSED = "\x00elapsed\x00"
-_ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
+# The one elapsed stamp a verified no-op prints: the up-to-date line, or the summary a
+# converged native plugin row renders, as the full run does (core/command_logger.py).
+_ELAPSED_RE = re.compile(r"(up to date in |\d APM dependenc(?:y|ies) in )\d+\.\d(s\.)")
 _CLOCK_RE = re.compile(
     r"\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|min|sec|seconds|minutes|hours|days) (?:ago|left|remaining)\b|expires in"
 )
@@ -414,8 +416,14 @@ def _inputs(
     notice: str,
     policy_files: list[str],
     home_roots: list[str],
+    *,
+    lock: Any,
 ) -> None:
-    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state."""
+    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state.
+
+    *lock* is the parsed form of *lock_text* (the MAC'd bytes): what the lock holds is
+    read from it, never from a byte search a YAML escape could spell around.
+    """
     if os.path.lexists(os.path.join(root, ".apm")):
         raise ValueError("root .apm sources")  # not verdict inputs: never recorded, never a hit
     digest.put("version", str(RECORD_VERSION).encode())
@@ -491,6 +499,10 @@ def _inputs(
             here = f"{name}/{rel}" if rel else name
             listing = [entry.name for entry in files] + ["/", *dirs]
             digest.put(f"listing:{here}", "\x00".join(listing).encode("utf-8", "surrogateescape"))
+            if here == _NATIVE_ROOTS or here.startswith(f"{_NATIVE_ROOTS}/"):
+                from apm_cli.install.verdict_native import key_modes
+
+                key_modes(digest, here, files)
             for entry in files:
                 if f"{here}/{entry.name}" in deployed and not entry.is_symlink():
                     continue  # its bytes are judged against the MAC'd lock (_deployed_intact)
@@ -501,6 +513,20 @@ def _inputs(
                     )
                 else:
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
+    native = [
+        row
+        for row in (lock.get("dependencies") or [] if isinstance(lock, dict) else [])
+        if isinstance(row, dict) and row.get("native_plugin") is not None
+    ]
+    if native or not isinstance(lock, dict):
+        from apm_cli.install import verdict_native
+
+        verdict_native.key_native_rows(digest, native, str(root), lock=lock)  # #6332
+
+
+# native_plugins/record.PLUGINS_RELATIVE (asserted equal in the cells): importing the
+# record owner costs a hit more than the whole replay.
+_NATIVE_ROOTS = ".agents/plugins"
 
 
 def governs_outside_target_roots(directories) -> bool:
@@ -713,7 +739,10 @@ def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> A
     """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
     from apm_cli.install import lock_projection
 
-    projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    try:
+        projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    except lock_projection.Stale:
+        raise _Miss("record version") from None
     return projected if projected is not None else load_lock(lock_text)
 
 
@@ -772,6 +801,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
             notice,
             policy_files,
             home_roots,
+            lock=lock,
         )
         if attested:
             digest.put("disposition", str(record.get("disposition")).encode())
