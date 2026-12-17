@@ -296,10 +296,10 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
                 project_root, names
             )
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
-        _rich_error(str(exc))
+        _rich_error(str(exc), symbol="error")
         raise SystemExit(2) from exc
     except OverlayStateUnreadable as exc:  # never written over: it keeps its bytes
-        _rich_error(unreadable_line(exc))
+        _rich_error(unreadable_line(exc), symbol="error")
         raise SystemExit(2) from exc
     state = "already one of your harnesses" if action == "add" else "not one of your harnesses"
     for name in unchanged:
