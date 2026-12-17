@@ -588,84 +588,81 @@ def _gh_json(path: str) -> object:
     return json.loads(out.stdout)
 
 
-def green_ci_started(head_sha: str, fetch: Callable[[str], object] = _gh_json) -> str | None:
-    """``created_at`` of the head's latest successful pull_request CI run, else None.
+@dataclass(frozen=True)
+class CiRun:
+    """The green CI run a landing cites: the base it tested, never a timestamp guess."""
 
-    ``created_at``, not ``run_started_at``: a re-run moves its start, never what it tested.
+    base: str | None
+    run_id: int | None = None
+    created_at: str = ""
+
+
+def green_ci_run(head_sha: str, fetch: Callable[[str], object] = _gh_json) -> CiRun | None:
+    """The head's latest successful pull_request CI run and the base SHA it tested.
+
+    The tested base is the run's own ``pull_requests[0].base.sha``; a run without
+    one (for example a fork PR) cites no base, so the landing needs fresh CI.
     """
-    path = f"repos/{REPO}/actions/runs?head_sha={head_sha}&event=pull_request&status=success&per_page=100"
-    try:
-        runs = fetch(path)["workflow_runs"]
-        starts = [
-            run["created_at"]
-            for run in runs
-            if run["name"] == CI_WORKFLOW and run["conclusion"] == "success"
-        ]
-    except (KeyError, TypeError) as exc:
-        raise Undecidable(f"unreadable workflow runs for {head_sha} ({exc})") from exc
-    return max(starts, default=None)
-
-
-def green_ci_run(
-    head_sha: str, fetch: Callable[[str], object] = _gh_json
-) -> tuple[str, int] | None:
-    """(``created_at``, id) of the head's latest successful pull_request CI run, else None."""
     path = f"repos/{REPO}/actions/runs?head_sha={head_sha}&event=pull_request&status=success&per_page=100"
     try:
         runs = [
-            (run["created_at"], run["id"])
+            run
             for run in fetch(path)["workflow_runs"]
-            if run["name"] == CI_WORKFLOW and run["conclusion"] == "success"
+            if run["name"] == CI_WORKFLOW
+            and run["conclusion"] == "success"
+            and run.get("head_sha", head_sha) == head_sha
         ]
-    except (KeyError, TypeError) as exc:
+        if not runs:
+            return None
+        run = max(runs, key=lambda candidate: candidate["created_at"])
+        pulls = run.get("pull_requests") or []
+        base = (pulls[0].get("base") or {}).get("sha") if pulls else None
+    except (KeyError, TypeError, AttributeError) as exc:
         raise Undecidable(f"unreadable workflow runs for {head_sha} ({exc})") from exc
-    return max(runs, default=None)
+    return CiRun(base=base or None, run_id=run.get("id"), created_at=run["created_at"])
 
 
-Cited = str | tuple[str, int] | None
+def _has_commit(repo: Path, sha: str) -> bool:
+    if _run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], repo).returncode == 0:
+        return True
+    _run(["git", "fetch", "--quiet", "--no-tags", "origin", sha], repo)
+    return _run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], repo).returncode == 0
 
 
-def _cited_when(cited: object) -> tuple[str | None, int | None]:
-    """A cited green run as (created_at, run id); a bare timestamp has no run id."""
-    if isinstance(cited, tuple):
-        return cited[0], cited[1]
-    return cited, None
+def stale_ci(repo: Path, main: str, head: str, paths: list[str], cited: CiRun | None) -> str:
+    """Why the head's green CI no longer vouches for landing on *main*, else ''.
 
-
-def _main_then(repo: Path, main: str, when: str) -> str:
-    return git(repo, "log", "-1", "--first-parent", "--format=%H", f"--before={when}", main)
-
-
-def stale_ci(repo: Path, main: str, head: str, paths: list[str], cited: Cited) -> str:
-    """Why the head's green CI no longer vouches for landing on *main*, else ''."""
-    when, _ = _cited_when(cited)
-    if when is None:
+    The base the run tested comes from the run itself; commit timestamps never
+    stand in for it (a back-dated or fast-forwarded main cannot hide a move).
+    """
+    if cited is None:
         return f"no green {CI_WORKFLOW} pull_request run on {head[:8]}"
-    main_then = _main_then(repo, main, when)
-    if main_then == main:
+    if not cited.base:
+        return f"green CI run {cited.run_id} recorded no tested base"
+    if not _has_commit(repo, cited.base):
+        return f"the tested base {cited.base[:8]} of run {cited.run_id} is not available"
+    if cited.base == main:
         return ""
-    if not main_then:
-        return f"main has no commit before the CI run started at {when}"
-    moved = set(git(repo, "diff", "--name-only", "--no-renames", main_then, main).splitlines())
+    moved = set(git(repo, "diff", "--name-only", "--no-renames", cited.base, main).splitlines())
     touched = sorted(path for path in moved if path in paths or path.startswith(FRESH_CI_INPUTS))
     if touched:
-        return f"main moved since {main_then[:8]} ({when}) touching {', '.join(touched[:5])}"
+        return (
+            f"main moved since the tested base {cited.base[:8]} touching {', '.join(touched[:5])}"
+        )
     return ""
 
 
-def ci_tree_equal(repo: Path, main: str, head: str, tree: str, cited: Cited) -> str:
-    """'CI-tree-equal <tree> run <id>' when the cited green run tested this exact tree.
+def ci_tree_equal(repo: Path, head: str, tree: str, cited: CiRun | None) -> str:
+    """'CI-tree-equal <tree> run <id>' when the cited run tested this exact tree.
 
-    That run tested the merge of the head onto main as it was when the run was
-    created; a bare timestamp (no run id) never trims.
+    That run tested merge-tree(tested base, head); only a cited run with a tested
+    base and an id can trim.
     """
-    when, run_id = _cited_when(cited)
-    if when is None or run_id is None:
+    if cited is None or not cited.base or cited.run_id is None:
         return ""
-    main_then = _main_then(repo, main, when)
-    if not main_then or merged_tree(repo, main_then, head) != tree:
+    if merged_tree(repo, cited.base, head) != tree:
         return ""
-    return f"CI-tree-equal {tree[:8]} run {run_id}"
+    return f"CI-tree-equal {tree[:8]} run {cited.run_id}"
 
 
 def launcher_version(tree: Path) -> str:
@@ -859,7 +856,7 @@ def check(
     *,
     steps: Sequence[Step] | None = None,
     runner: Runner | None = None,
-    ci_started: Callable[[str], Cited] | None = None,
+    ci_started: Callable[[str], CiRun | None] | None = None,
     scratch_dir: Path | None = None,
     step_timeout: float = STEP_TIMEOUT,
     log_dir: Path | None = None,
@@ -889,7 +886,7 @@ def check(
         result.wall = time.monotonic() - started
         return result
     result.tree = tree
-    result.trimmed = ci_tree_equal(repo, result.main, result.head, tree, cited)
+    result.trimmed = ci_tree_equal(repo, result.head, tree, cited)
     if result.trimmed:
         print(result.trimmed)
     names: list[str] = []

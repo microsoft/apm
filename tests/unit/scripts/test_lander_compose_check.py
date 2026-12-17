@@ -122,32 +122,38 @@ def test_a_loaded_host_is_waited_out_before_anything_runs(
     ]
 
 
-def _runs(*runs: tuple[str, str, str]):
-    return lambda path: {
-        "workflow_runs": [
-            {"name": name, "conclusion": conclusion, "created_at": created, "run_started_at": "z"}
-            for name, conclusion, created in runs
-        ]
-    }
+def _runs(*runs: tuple[str, str, str, str | None]):
+    def run(name: str, conclusion: str, created: str, base: str | None) -> dict:
+        pulls = [] if base is None else [{"base": {"sha": base}, "head": {"sha": "h"}}]
+        return {
+            "id": len(created), "name": name, "conclusion": conclusion, "head_sha": "h",
+            "created_at": created, "run_started_at": "9999", "pull_requests": pulls,
+        }  # fmt: skip
+
+    return lambda path: {"workflow_runs": [run(*fields) for fields in runs]}
 
 
 @pytest.mark.parametrize(
-    ("fetch", "started"),
+    ("fetch", "cited"),
     [
         (
             _runs(
-                ("CI", "success", "2026-12-16T20:00:00Z"),
-                ("CI", "success", "2026-12-16T21:00:00Z"),
-                ("Merge Gate", "success", "2026-12-16T22:00:00Z"),
+                ("CI", "success", "2026-12-16T20:00:00Z", "b1"),
+                ("CI", "success", "2026-12-16T21:00:00Z", "b2"),
+                ("Merge Gate", "success", "2026-12-16T22:00:00Z", "b3"),
             ),
-            "2026-12-16T21:00:00Z",
+            lander.CiRun(base="b2", run_id=20, created_at="2026-12-16T21:00:00Z"),
         ),
-        (_runs(("CI", "failure", "2026-12-16T21:00:00Z")), None),
+        (
+            _runs(("CI", "success", "2026-12-16T21:00:00Z", None)),
+            lander.CiRun(base=None, run_id=20, created_at="2026-12-16T21:00:00Z"),
+        ),
+        (_runs(("CI", "failure", "2026-12-16T21:00:00Z", "b1")), None),
         (_runs(), None),
     ],
 )
-def test_the_fresh_ci_rule_starts_at_the_heads_latest_green_ci_run(fetch, started) -> None:
-    assert lander.green_ci_started("abc123", fetch=fetch) == started
+def test_the_cited_run_carries_the_base_it_tested_never_a_timestamp(fetch, cited) -> None:
+    assert lander.green_ci_run("h", fetch=fetch) == cited
 
 
 def test_duplication_covers_the_architecture_linter_and_a_src_landing_only() -> None:

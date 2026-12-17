@@ -134,7 +134,8 @@ PASS_THROUGH = lander.Sandbox("test pass-through", ())
 def _check(repo: Path, head: str, **kwargs: object) -> lander.Result:
     kwargs.setdefault("steps", [GATE])
     kwargs.setdefault("sandbox", PASS_THROUGH)
-    kwargs.setdefault("ci_started", lambda sha: "2030-01-01T00:00:00Z")
+    # The cited green run tested main as it is now, unless a cell says otherwise.
+    kwargs.setdefault("ci_started", lambda sha: lander.CiRun(base=_git(repo, "rev-parse", "main")))
     return lander.check(repo, "main", head, scratch_dir=repo.parent, **kwargs)
 
 
@@ -324,9 +325,10 @@ def test_the_gate_python_imports_the_composed_tree_without_pythonpath(tmp_path: 
     assert out.stdout.strip() == "composed tree"
 
 
-def _ci_started_now() -> object:
-    when = _now()
-    return lambda sha: when
+def _tested_now(repo: Path) -> object:
+    """A green run that tested the PR on main as it is right now."""
+    base = _git(repo, "rev-parse", "main")
+    return lambda sha: lander.CiRun(base=base, run_id=7)
 
 
 @pytest.mark.parametrize(
@@ -342,7 +344,7 @@ def test_main_moving_under_its_inputs_since_the_pr_ci_ran_needs_fresh_ci(
     repo: Path, moved: dict[str, str], exit_code: int
 ) -> None:
     head = _pr(repo, "pr", {"docs/x.md": "x\n"})
-    ci_started = _ci_started_now()
+    ci_started = _tested_now(repo)
     _pr(repo, "other", moved)
     _land(repo, "other")
     recorder = _Recorder()
@@ -403,22 +405,34 @@ def test_the_real_plan_runs_the_registry_gates_and_only_the_quality_modules_touc
     assert len(calls) == 8  # no src/ change, so no pylint duplication run
 
 
-def _runs_api(created_at: str, run_started_at: str):
+def _runs_api(head: str, created_at: str, pull_requests: list[dict]):
     def fetch(path: str) -> object:
-        run = {"name": "CI", "conclusion": "success", "created_at": created_at}
-        return {"workflow_runs": [{**run, "run_started_at": run_started_at}]}
+        run = {"id": 99, "name": "CI", "conclusion": "success", "head_sha": head}
+        return {
+            "workflow_runs": [{**run, "created_at": created_at, "pull_requests": pull_requests}]
+        }
 
     return fetch
 
 
-def test_a_rerun_after_main_moved_does_not_refresh_the_pr_ci(repo: Path) -> None:
+def _backdated_commit(repo: Path, files: Mapping[str, str], when: str) -> None:
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+    subprocess.run(["git", "commit", "-q", "-m", "back-dated"], cwd=repo, env=env, check=True)
+
+
+def test_a_backdated_main_commit_cannot_make_a_stale_run_count(repo: Path) -> None:
     head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    tested = _git(repo, "rev-parse", "main")
     created_at = _now()
-    _pr(repo, "other", {"tests/fixtures/lifecycle_bug_ledger/bugs/1.json": "{}\n"})
-    _land(repo, "other")
-    _NOW[0] += 1
-    rerun_started_at = _now()  # the run was re-run after main moved
-    fetch = _runs_api(created_at, rerun_started_at)
+    # Lands after the run, dated before it: a timestamp rule would call it tested.
+    _backdated_commit(
+        repo, {"tests/fixtures/lifecycle_bug_ledger/bugs/1.json": "{}\n"}, "2026-01-01T00:00:00Z"
+    )
+    fetch = _runs_api(head, created_at, [{"base": {"sha": tested}}])
     recorder = _Recorder()
 
     result = _check(
@@ -426,10 +440,32 @@ def test_a_rerun_after_main_moved_does_not_refresh_the_pr_ci(repo: Path) -> None
         head,
         steps=STUBBED,
         runner=recorder,
-        ci_started=lambda sha: lander.green_ci_started(sha, fetch=fetch),
+        ci_started=lambda sha: lander.green_ci_run(sha, fetch=fetch),
     )
 
     assert result.exit_code == 4
+    assert result.stale.startswith(f"main moved since the tested base {tested[:8]} touching")
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize("pull_requests", [[], [{}], [{"base": {}}], [{"base": {"sha": ""}}]])
+def test_a_green_run_without_a_tested_base_needs_fresh_ci(
+    repo: Path, pull_requests: list[dict]
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    fetch = _runs_api(head, _now(), pull_requests)
+    recorder = _Recorder()
+
+    result = _check(
+        repo,
+        head,
+        steps=STUBBED,
+        runner=recorder,
+        ci_started=lambda sha: lander.green_ci_run(sha, fetch=fetch),
+    )
+
+    assert result.exit_code == 4
+    assert result.stale == "green CI run 99 recorded no tested base"
     assert recorder.calls == []
 
 
@@ -709,7 +745,7 @@ def test_a_scratch_dir_with_whitespace_is_refused(
 
     result = lander.check(
         repo, "main", head, steps=STUBBED, runner=recorder, sandbox=PASS_THROUGH,
-        ci_started=lambda sha: "2030-01-01T00:00:00Z", scratch_dir=scratch,
+        ci_started=lambda sha: lander.CiRun(base=None), scratch_dir=scratch,
     )  # fmt: skip
 
     assert result.exit_code == 3
@@ -744,7 +780,7 @@ def test_a_landing_tree_ci_already_tested_runs_only_the_registry_joins(
 ) -> None:
     _commit(repo, "quality", {"tests/quality/test_touched.py": "def test_t():\n    pass\n"})
     head = _pr(repo, "pr", {"tests/quality/test_touched.py": "def test_t():\n    assert 1\n"})
-    created_at = _now()
+    tested = _git(repo, "rev-parse", "main")
     if main_moved:
         _pr(repo, "other", {"docs/unrelated.md": "u\n"})
         _land(repo, "other")
@@ -755,7 +791,11 @@ def test_a_landing_tree_ci_already_tested_runs_only_the_registry_joins(
         return 0
 
     result = _check(
-        repo, head, steps=None, runner=runner, ci_started=lambda sha: (created_at, 4242)
+        repo,
+        head,
+        steps=None,
+        runner=runner,
+        ci_started=lambda sha: lander.CiRun(base=tested, run_id=4242),
     )
 
     assert result.exit_code == 0
@@ -766,9 +806,11 @@ def test_a_landing_tree_ci_already_tested_runs_only_the_registry_joins(
         assert ("-m", "pytest", *lander.PYTEST_FLAGS, "tests/quality/test_touched.py") in calls
         assert not any(line.startswith("CI-tree-equal") for line in out)
     else:
+        # merge-tree(tested base, head) is the landing tree: only the registry joins.
         assert calls[0] == trimmed
         assert f"CI-tree-equal {result.tree[:8]} run 4242" in out
-        assert not any("tests/quality/test_touched.py" in call for call in calls)
+        quality = ("-m", "pytest", *lander.PYTEST_FLAGS, "tests/quality/test_touched.py")
+        assert quality not in calls
 
 
 RED_GATE = """\
@@ -903,7 +945,7 @@ def test_no_environment_variable_turns_the_cli_sandbox_off(
         detected.append(scratch)  # the CLI always asks the OS; here it has none
 
     monkeypatch.setattr(lander, "wait_for_load", lambda: None)
-    monkeypatch.setattr(lander, "green_ci_run", lambda sha: "2030-01-01T00:00:00Z")
+    monkeypatch.setattr(lander, "green_ci_run", lambda sha: lander.CiRun(base=main, run_id=1))
     monkeypatch.setattr(lander, "detect_sandbox", no_sandbox_here)
 
     code = lander.main(["--main", main, "--head", head, "--repo-root", str(repo)])
