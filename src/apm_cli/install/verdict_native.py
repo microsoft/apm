@@ -50,7 +50,7 @@ def key_native_rows(digest: Any, rows: list[dict], root: str, *, lock: Any) -> N
 def _key_source_modes(digest: Any, root: str, row: dict) -> None:
     """The mode of every file in the row's source copy (the native digest's exec bit)."""
     from apm_cli.install.verdict_inputs import walk_governed
-    from apm_cli.install.verdict_record import _key_modes, _package_parts
+    from apm_cli.install.verdict_record import _package_parts
 
     parts = _package_parts(row.get)
     if parts is None:
@@ -58,7 +58,7 @@ def _key_source_modes(digest: Any, root: str, row: dict) -> None:
     base = os.path.join(root, "apm_modules", *parts)
     rel_base = "/".join(("apm_modules", *parts))
     for rel, files, _dirs in walk_governed(base):
-        _key_modes(digest, f"{rel_base}/{rel}" if rel else rel_base, files)
+        key_modes(digest, f"{rel_base}/{rel}" if rel else rel_base, files)
 
 
 def _key_claude_rows(digest: Any, rows: list[tuple[str, str]], root: str) -> None:
@@ -240,3 +240,13 @@ def _key_install_tree(digest: Any, plugins: str, install_path: Any) -> None:
             mode = entry.stat(follow_symlinks=False).st_mode & 0o7777
             digest.put(f"{here}/{entry.name}:mode", b"%o" % mode)
             digest.file(f"{here}/{entry.name}", entry.path)
+
+
+def key_modes(digest: Any, here: str, files: list[os.DirEntry[str]]) -> None:
+    """A native root's permission bits, besides its bytes: the full run narrows a file
+    wider than owner-only (registrar._wider_than_owner), so a changed mode is a
+    changed deployment (#6332). Links are keyed by their target, never by a mode."""
+    for entry in files:
+        if not entry.is_symlink():
+            mode = entry.stat(follow_symlinks=False).st_mode & 0o7777
+            digest.put(f"mode:{here}/{entry.name}", b"%o" % mode)

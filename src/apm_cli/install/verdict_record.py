@@ -488,7 +488,9 @@ def _inputs(
             listing = [entry.name for entry in files] + ["/", *dirs]
             digest.put(f"listing:{here}", "\x00".join(listing).encode("utf-8", "surrogateescape"))
             if here == _NATIVE_ROOTS or here.startswith(f"{_NATIVE_ROOTS}/"):
-                _key_modes(digest, here, files)
+                from apm_cli.install.verdict_native import key_modes
+
+                key_modes(digest, here, files)
             for entry in files:
                 if f"{here}/{entry.name}" in deployed and not entry.is_symlink():
                     continue  # its bytes are judged against the MAC'd lock (_deployed_intact)
@@ -513,16 +515,6 @@ def _inputs(
 # native_plugins/record.PLUGINS_RELATIVE (asserted equal in the cells): importing the
 # record owner costs a hit more than the whole replay.
 _NATIVE_ROOTS = ".agents/plugins"
-
-
-def _key_modes(digest: _Digest, here: str, files: list[os.DirEntry[str]]) -> None:
-    """A native root's permission bits, besides its bytes: the full run narrows a file
-    wider than owner-only (registrar._wider_than_owner), so a changed mode is a
-    changed deployment (#6332). Links are keyed by their target, never by a mode."""
-    for entry in files:
-        if not entry.is_symlink():
-            mode = entry.stat(follow_symlinks=False).st_mode & 0o7777
-            digest.put(f"mode:{here}/{entry.name}", b"%o" % mode)
 
 
 def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
