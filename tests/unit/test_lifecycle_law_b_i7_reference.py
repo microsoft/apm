@@ -1,0 +1,75 @@
+"""Law B in I7: the failure reference is the state before plus the actor's writes.
+
+I7 judged a failed command against the pre-command snapshot only, so a rollback
+that put the old apm.yml over a save the user made while the command ran passed
+(the bytes equal the snapshot). With ``Operation.actor_writes`` declared, every
+save the actor made must still hold its bytes; these cells plant the overwrite
+and keep I7 red on it, and silent when the save survives.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from tests.lifecycle import oracles
+from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.promise("P-INV-I7", "P-LAW-transaction.failed_command_keeps_concurrent_user_edit"),
+]
+
+_PRIOR = b"name: p\nversion: 1.0.0\n"
+_SAVE = _PRIOR + b"# the user's own save\n"
+
+
+def _observe(project: Path) -> oracles.Observation:
+    return oracles.Observation(
+        state=LifecycleStateSnapshot.capture(project),
+        artifacts=ArtifactSnapshotSet.capture({"project": project}),
+        deployed=frozenset(),
+        deploy_root=project,
+        lock=None,
+    )
+
+
+def _i7(tmp_path: Path, end: bytes, actor: dict[str, str]) -> list[str]:
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest = project / "apm.yml"
+    manifest.write_bytes(_PRIOR)
+    before = _observe(project)
+    manifest.write_bytes(end)  # what the failed command leaves after the actor's save
+    after = _observe(project)
+    result = CommandResult(("apm", "install"), 1, "", "Error: the lockfile write failed", project)
+    op = oracles.Operation(name="install", command="install", actor_writes=actor)
+    found = oracles._CHECKS["I7"](before, after, result, None, op) or []
+    return [violation.message for violation in found]
+
+
+def test_a_rollback_over_the_users_save_is_an_i7_violation(tmp_path: Path) -> None:
+    """The planted violation: the save is declared, the rollback put the prior bytes back."""
+    found = _i7(tmp_path, _PRIOR, {"apm.yml": hashlib.sha256(_SAVE).hexdigest()})
+
+    assert found == ["failed install overwrote the user's save of apm.yml"]
+    assert (tmp_path / "project" / "apm.yml").read_bytes() == _PRIOR
+
+
+def test_a_kept_save_is_the_reference_not_a_changed_manifest(tmp_path: Path) -> None:
+    found = _i7(tmp_path, _SAVE, {"apm.yml": hashlib.sha256(_SAVE).hexdigest()})
+
+    assert found == []
+    assert (tmp_path / "project" / "apm.yml").read_bytes() == _SAVE
+
+
+def test_without_an_actor_a_changed_manifest_is_still_a_violation(tmp_path: Path) -> None:
+    """Negative control: no declared save, so the changed apm.yml is the command's."""
+    found = _i7(tmp_path, _SAVE, {})
+
+    assert found == ["failed install changed the manifest"]
+    assert (tmp_path / "project" / "apm.yml").read_bytes() == _SAVE
