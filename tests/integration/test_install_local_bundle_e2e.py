@@ -2212,3 +2212,91 @@ class TestLocalBundleCompileRoundTrip:
             f"compile did not include staged instruction marker in {out_name} "
             f"for target={target}; body head: {body[:400]!r}"
         )
+
+
+class TestClaudeBundleFolderPolicy:
+    """#6823: a Claude bundle folder installed for Claude stays on the local-bundle route,
+    whose bundle admission owner judges it before anything is written: org policy over the
+    packages it records and require_hashes refuse it, and --root reads it from the source
+    root, so its integrity is checked there."""
+
+    @staticmethod
+    def _install_under(policy, project: Path, bundle: Path, monkeypatch: pytest.MonkeyPatch):
+        from apm_cli.policy.discovery import PolicyFetchResult
+
+        def discover_policy(project_root: Path, **_kwargs) -> PolicyFetchResult:
+            if project_root == project.resolve():
+                return PolicyFetchResult(policy=policy, source="test", outcome="found")
+            return PolicyFetchResult(policy=None, source="", outcome="absent")
+
+        with (
+            patch(
+                "apm_cli.policy.discovery.discover_policy_with_chain", side_effect=discover_policy
+            ),
+            patch(
+                "apm_cli.policy.install_preflight.discover_policy_with_chain",
+                side_effect=discover_policy,
+            ),
+        ):
+            return _invoke_install(
+                project, str(bundle), "--target", "claude", monkeypatch=monkeypatch
+            )
+
+    def test_a_lockless_folder_is_refused_when_policy_requires_hashes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.policy.schema import ApmPolicy, IntegrityPolicy, SecurityPolicy
+
+        bundle = _make_plugin_bundle(tmp_path / "source", include_lockfile=False)
+        project = _make_project(tmp_path / "consumer", targets=["claude"])
+        before = (project / "apm.yml").read_bytes()
+        policy = ApmPolicy(security=SecurityPolicy(integrity=IntegrityPolicy(require_hashes=True)))
+
+        result = self._install_under(policy, project, bundle, monkeypatch)
+
+        assert result.exit_code == 1, result.output
+        assert "requires integrity hashes" in result.output
+        assert (project / "apm.yml").read_bytes() == before
+        assert not (project / ".claude").exists()
+
+    def test_a_folder_recording_a_denied_package_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
+
+        bundle = _make_plugin_bundle(tmp_path / "source")  # its lock records owner/test-plugin
+        project = _make_project(tmp_path / "consumer", targets=["claude"])
+        before = (project / "apm.yml").read_bytes()
+        policy = ApmPolicy(enforcement="block", dependencies=DependencyPolicy(deny=("owner/*",)))
+
+        result = self._install_under(policy, project, bundle, monkeypatch)
+
+        assert result.exit_code == 1, result.output
+        assert "owner/test-plugin" in result.output
+        assert (project / "apm.yml").read_bytes() == before
+        assert not (project / ".claude").exists()
+
+    def test_root_reads_a_relative_bundle_from_the_source_root_and_checks_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--root deploys elsewhere, but ./dist/bundle names the source root's folder,
+        so the bundle is detected there and its integrity is checked before hand-off."""
+        project = _make_project(tmp_path / "consumer", targets=["claude"])
+        bundle = _make_plugin_bundle(project / "dist")
+        (bundle / "skills" / "coding" / "SKILL.md").write_text("# tampered\n", encoding="utf-8")
+        before = (project / "apm.yml").read_bytes()
+
+        result = _invoke_install(
+            project,
+            "./dist/bundle",
+            "--root",
+            "out",
+            "--target",
+            "claude",
+            "--no-policy",
+            monkeypatch=monkeypatch,
+        )
+
+        assert result.exit_code == 1, result.output
+        assert "integrity" in result.output.lower(), result.output
+        assert (project / "apm.yml").read_bytes() == before

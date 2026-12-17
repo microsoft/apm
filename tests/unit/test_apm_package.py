@@ -355,27 +355,35 @@ class TestClearCache:
         assert pkg1.name == "test-pkg"
         assert pkg2.name == "changed-pkg"
 
-    def test_a_rewritten_manifest_is_reparsed_without_a_clear(self, tmp_path):
-        """A read, then a write that adds a dependency: the next read sees it (#6823)."""
+    def test_a_manifest_rewritten_by_the_install_writer_is_reparsed(self, tmp_path):
+        """A read, then the write `apm install <pkg>` makes: the next read sees it (#6823)."""
+        from apm_cli.utils.yaml_io import dump_yaml_roundtrip
+
         yml = _write_apm_yml(tmp_path, {"name": "consumer", "version": "1.0.0"})
         probed = APMPackage.from_apm_yml(yml)
         assert APMPackage.from_apm_yml(yml) is probed  # an unchanged file stays cached
 
-        yml.write_text(
-            yaml.dump(
-                {
-                    "name": "consumer",
-                    "version": "1.0.0",
-                    "dependencies": {"apm": ["./bundle"]},
-                }
-            ),
-            encoding="utf-8",
+        dump_yaml_roundtrip(
+            {"name": "consumer", "version": "1.0.0", "dependencies": {"apm": ["./bundle"]}}, yml
         )
 
         assert probed.get_apm_dependencies() == []
         assert [d.local_path for d in APMPackage.from_apm_yml(yml).get_apm_dependencies()] == [
             "./bundle"
         ]
+
+    def test_a_rewritten_non_mapping_manifest_fails_the_same_way_twice(self, tmp_path):
+        """After a writer replaces a cached apm.yml with a list, both reads raise the same error."""
+        from apm_cli.utils.atomic_io import atomic_write_text
+
+        yml = _write_apm_yml(tmp_path, {"name": "consumer", "version": "1.0.0"})
+        APMPackage.from_apm_yml(yml)
+
+        atomic_write_text(yml, "- not-a-mapping\n")
+
+        for _read in range(2):
+            with pytest.raises(ValueError, match=r"apm\.yml must contain a YAML object"):
+                APMPackage.from_apm_yml(yml)
 
 
 class TestIncludesField:
