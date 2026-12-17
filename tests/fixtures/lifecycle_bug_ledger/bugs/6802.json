@@ -49,7 +49,8 @@
     "tests/unit/security/test_native_prompt_approval.py::test_a_native_plugin_with_its_whole_plugin_pin_is_recorded_by_it",
     "tests/unit/install/test_frozen_trust_question.py::test_a_staged_yes_is_never_reported_as_saved",
     "tests/unit/install/test_frozen_trust_question.py::test_a_staged_yes_is_saved_only_when_the_install_commits",
-    "tests/unit/copilot_plugins/test_pr2705_folds.py::test_a_late_native_deny_records_denied_never_pending"
+    "tests/unit/copilot_plugins/test_pr2705_folds.py::test_a_late_native_deny_records_denied_never_pending",
+    "tests/unit/install/test_claude_native_registration.py::test_a_sealed_image_refusal_mid_registration_restores_earlier_changes"
   ],
   "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route",
   "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_non_interactive_install_parks_without_a_question"

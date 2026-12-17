@@ -71,6 +71,7 @@ from apm_cli.native_plugins.settings import (
 )
 from apm_cli.utils.content_hash import compute_native_plugin_hash
 from apm_cli.utils.paths import portable_relpath
+from apm_cli.utils.sealed_files import SealedImageChangedError
 
 from .admission import (
     ClaudeNativePlugin,
@@ -446,7 +447,9 @@ def reconcile_native_plugins(
     except (NativeLayoutError, NativeSettingsError, OSError) as exc:
         rollback.undo(prior_names)
         raise ClaudeNativePluginError(f"Native plugin declaration failed: {exc}") from exc
-    except ClaudeNativePluginError:
+    except (ClaudeNativePluginError, SealedImageChangedError):
+        # A sealed member that changed after its seal (hashing or staging) rolls back
+        # like any refusal, and its integrity diagnostic reaches the caller (#6825).
         rollback.undo(prior_names)
         raise
     rollback.commit()

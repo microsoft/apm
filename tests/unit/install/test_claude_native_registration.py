@@ -245,6 +245,37 @@ def test_failed_settings_commit_restores_replaced_roots_and_settings_bytes(
     assert sorted(path.name for path in home.plugins.iterdir()) == [".claude-plugin", "alpha"]
 
 
+def test_a_sealed_image_refusal_mid_registration_restores_earlier_changes(
+    home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6825 FaJQY: a sealed member that changed after its seal refuses while a later
+    plugin stages; the registrar's rollback restores the plugin it already replaced
+    and the settings, and the integrity refusal itself reaches the caller."""
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    home.source("owner/alpha", "alpha")
+    home.reconcile(None)
+    previous = native_ownership(home.lock)
+    deployed_fingerprint = previous["owner/alpha"].record.fingerprint
+    before = home.settings.read_bytes()
+    home.source("owner/alpha", "alpha", body="v2", commit="b")
+    home.source("owner/beta", "beta")
+    real_deploy = registrar.deploy_plugin
+
+    def refuse_beta(root, name, *args, **kwargs):
+        if name == "beta":
+            raise SealedImageChangedError("beta: commands/status.md changed after its seal")
+        return real_deploy(root, name, *args, **kwargs)
+
+    monkeypatch.setattr(registrar, "deploy_plugin", refuse_beta)
+    with pytest.raises(SealedImageChangedError, match="changed after its seal"):
+        home.reconcile(previous)
+    assert fingerprint_native_claude_source(home.plugins / "alpha") == deployed_fingerprint
+    assert (home.plugins / "alpha/commands/status.md").read_text() == "v1"
+    assert not (home.plugins / "beta").exists()
+    assert home.settings.read_bytes() == before
+
+
 def test_unreadable_retiring_root_is_kept_without_undoing_the_commit(
     home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
