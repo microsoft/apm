@@ -617,11 +617,16 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
 
     Raises:
         CommitNotReachableError: The commit is not admitted.
+        UnsupportedObjectFormatError: The commit is a SHA-256 object id (#6503).
     """
+    from apm_cli.utils.object_format import refuse_unsupported_object_id
+
+    refuse_unsupported_object_id(sha)
     if sha and len(sha) in (40, 64) and _COMMIT_RE.match(sha):
         _require_at_origin(downloader, dep_ref, sha.lower())
         return
     commit, fresh_tip = _resolved_commit(downloader, dep_ref, resolved)
+    refuse_unsupported_object_id(commit)
     hex_name = bool(sha) and bool(_COMMIT_RE.match(sha))
     if commit is None:
         if hex_name:
@@ -655,6 +660,16 @@ def _list_origin_once(downloader, dep_ref) -> None:
 
 
 def admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
+    """Return what to fetch for *ref* (see :func:`_admit_fetch_ref`), refusing a
+    SHA-256 repository before any cache, bare or clone fetch (#6503)."""
+    from apm_cli.utils.object_format import refuse_unsupported_object_id
+
+    admitted = _admit_fetch_ref(downloader, dep_ref, ref)
+    refuse_unsupported_object_id(admitted)
+    return admitted
+
+
+def _admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
     """Admit *ref*'s commit and return what to fetch: any named ref by its commit.
 
     A branch or tag can move after admission, and ``git clone --branch``

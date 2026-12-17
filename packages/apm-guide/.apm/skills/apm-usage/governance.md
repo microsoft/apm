@@ -22,6 +22,16 @@ git remote. `apm install -g` (user scope) has no git remote, so user-scope
 installs, updates and uninstalls are not governed by org policy today
 (including lifecycle `executables.deny_all`).
 
+- **Machine (admin) policy:** `/etc/apm/policy.yml` (Linux),
+  `/Library/Application Support/apm/policy.yml` (macOS) or
+  `%ProgramData%\apm\policy.yml` (Windows) applies at user and project scope,
+  beneath every other source (they only tighten it). APM refuses a linked file
+  or one writable by a non-administrator, and one it cannot read, parse or
+  validate (or whose local `extends:` parent is missing). `extends:` may name
+  only a local file (URLs and `owner/repo`/`org` shorthand are refused before
+  any fetch). `required: true` refuses `--no-policy` and `APM_POLICY_DISABLE=1`. Recovery is
+  administrator-only: edit or remove the file; `apm policy status` prints its path.
+
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer
 repository references with the normal host authentication chain.
@@ -561,7 +571,7 @@ These checks run without a policy file:
 - `native-mcp-ownership` -- no unrecorded same-name native MCP entry differs from its self-defined declaration on a runtime the declaration targets; `apm install --frozen` refuses the same entry
 - `native-mcp-drift` -- reported only when a native MCP entry the lockfile records APM writing for a self-defined server was edited since (detail names the server and config file); undo the edit or remove the entry, then run `apm install` (`-g` at user scope)
 - `kept-mcp-entries` -- reported only when an install without `apm.lock.yaml` kept an MCP entry it could not confirm it wrote for a server it no longer deploys, kept a declared server's entry for a runtime `targets:` no longer selects, or met an unusable MCP write record (still reported after the lockfile is rewritten; every later install announces kept entries); remove the entry, declare the server or target its runtime again, remove an unusable record file, then run `apm install`. An entry the lockfile still claims for a runtime the manifest no longer selects (a refused deselection) also fails `apm install --frozen`, with the same remedy: remove each from its file, then run 'apm install' to confirm no kept MCP entry remains. Without this machine's records (CI) the kind of kept entry is not shown
-- `shared-mcp-entries` -- warn-only (never fails the audit or changes its exit code; the summary calls it advisory); reported only when an entry this project's install wrote on this machine for a runtime with one user-wide MCP config (Windsurf, Hermes, IntelliJ) is missing from that shared file (detail names the server, runtime and file), or when that file cannot be read (reported as unusable); without this machine's MCP write records (fresh clone, CI) or with the file absent nothing is judged; a server apm.yml no longer declares, that the trust or executables gate withholds, or that a local bundle wired, is not judged; fix or remove an unreadable file, then run the printed command (`apm install`, or with IntelliJ `apm install --target <project targets>,intellij`).
+- `shared-mcp-entries` -- warn-only (never fails the audit or changes its exit code; the summary calls it advisory); reported only when an entry this project's install wrote, or adopted (found already there, identical), on this machine for a runtime with one user-wide MCP config (Windsurf, Hermes, IntelliJ) is missing from that shared file (detail names the server, runtime and file), or when that file cannot be read (reported as unusable); without this machine's MCP records (fresh clone, CI) or with the file absent nothing is judged; a server apm.yml no longer declares, that the trust or executables gate withholds, or that a local bundle wired, is not judged; fix or remove an unreadable file, then run the printed command (`apm install`, or with IntelliJ `apm install --target <project targets>,intellij`; it adds `--no-frozen` for an adopted entry).
 - `content-integrity` -- no critical Unicode in deployed files, and no SHA-256 drift between on-disk content and the hash recorded at install time (line endings are normalized, so CRLF/LF platform differences never false-positive)
 - `hook-approval-pins` -- every hook file the lockfile records as deployed still matches its pinned approval; `apm install --frozen` refuses on the same mismatch. It also fails, naming the path, on a file the lockfile does not record at a denied or unapproved package's own hook path, or on a merged hook config entry (`.claude/settings.json`, `.cursor/hooks.json`, `.codex/hooks.json`, ...) matching that package's hook that no other source owns (`apm install` keeps it and warns; it never deletes it)
 - `includes-consent` -- advisory notice when local content lacks an explicit `includes:` declaration

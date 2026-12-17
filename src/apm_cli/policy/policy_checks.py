@@ -1232,6 +1232,7 @@ def _check_unmanaged_files(
     dependency_deny: tuple[str, ...] | None = None,
     mcp_deny: tuple[str, ...] | None = None,
     projected_writes: Iterable[str] = (),
+    personal_files: Iterable[str] = (),
 ) -> CheckResult:
     """Check 16: surface files in governance dirs not tracked in apm.lock.yaml.
 
@@ -1269,6 +1270,11 @@ def _check_unmanaged_files(
                 if f.endswith("/"):
                     deployed_dir_prefixes.append(cleaned + "/")
 
+    # Personal files are never locked, but receipt-proven ones APM keeps out of git are
+    # APM's, not unmanaged (#5955 (c)); an install adds the ones it proved or wrote.
+    from apm_cli.install.overlay_state import excluded_personal_files
+
+    deployed |= {*personal_files, *excluded_personal_files(project_root)}
     dir_prefix_tuple = tuple(deployed_dir_prefixes)
 
     scan = unmanaged_scan.scan_governed_files(project_root, policy.directories)

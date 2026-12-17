@@ -22,6 +22,15 @@
       "guards": ["audit-primitive-discovery"]
     },
     {
+      "id": "derived-body-description",
+      "decision": "Description derived from a Markdown body for a Cursor rule or a Codex agent that declares none",
+      "owner": "integration/body_description.py (body_description: past HTML comments and fenced code blocks, a heading kept whole, else the first sentence); integration/instruction_integrator.py and integration/agent_integrator.py call it",
+      "selectors": [
+        "src/apm_cli/integration/body_description.py"
+      ],
+      "guards": ["hooks-integrations-body-description"]
+    },
+    {
       "id": "native-instruction-projection",
       "decision": "Native instruction filename and rendered content projection shared by installation and per-source user-root coverage",
       "owner": "integration/instruction_integrator.py (InstructionIntegrator._prepare_rule_plan, deployed_rule_matches)",
