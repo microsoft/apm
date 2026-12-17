@@ -140,8 +140,9 @@ def _outcomes(lines: Iterable[str]) -> tuple[dict[str, str], dict[str, list]]:
             outcomes[node] = "failed" if when == "call" else "error"
             if when == "call":
                 frames[node] = record.get("frames") or []
-        elif outcome == "skipped":
-            outcomes.setdefault(node, "skipped")
+        elif outcome == "skipped":  # any skipped phase earns no fault credit (#6342 review)
+            if outcomes.get(node) != "error":
+                outcomes[node] = "skipped"
         elif when == "call":
             outcomes.setdefault(node, "passed")
     return outcomes, frames

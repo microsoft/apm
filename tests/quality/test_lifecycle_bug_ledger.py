@@ -555,3 +555,23 @@ def test_a_base_with_the_gate_but_no_baseline_fails_closed() -> None:
     )
     assert bootstrap_problem(None) is None  # the rule's first landing
     assert bootstrap_problem("def test_lifecycle_bug_ledger_regression_nodeids_exist():") is None
+
+
+@pytest.mark.parametrize("call", ["passed", "failed"])
+def test_a_skipped_teardown_earns_no_fault_credit(call: str) -> None:
+    """#6342 review (fault_executor.py:144): a teardown skip follows the call report, so a
+    cell whose teardown skipped is recorded skipped, never the call's creditable outcome."""
+    import json
+
+    from tests.lifecycle.fault_executor import _outcomes
+
+    node = "tests/x.py::test_cell"
+    lines = [
+        json.dumps({"nodeid": node, "when": "setup", "outcome": "passed"}),
+        json.dumps({"nodeid": node, "when": "call", "outcome": call}),
+        json.dumps({"nodeid": node, "when": "teardown", "outcome": "skipped"}),
+    ]
+
+    outcomes, _ = _outcomes(lines)
+
+    assert outcomes == {node: "skipped"}

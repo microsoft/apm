@@ -798,8 +798,9 @@ def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | 
             if opts.get("help"):
                 return _Invocation(tuple(path), {}, help=True)
             exposed = {param.name for param in command.get_params(local) if param.expose_value}
-            # The values as given: no option callback runs, no path is resolved here.
-            params.update({key: value for key, value in opts.items() if key in exposed})
+            # The values as given: no option callback runs, no path is resolved here. Only
+            # the invoked command's own: a group's -g/--root never reaches its subcommand.
+            params = {key: value for key, value in opts.items() if key in exposed}
             if not isinstance(command, click.Group) or not rest:
                 break
             name, sub, args = command.resolve_command(local, rest)
