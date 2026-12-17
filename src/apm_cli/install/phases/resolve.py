@@ -399,7 +399,11 @@ def _resolve_dependencies(
     )
     from apm_cli.install.local_plugin_image import record_resolved_local_plugin as record_image
     from apm_cli.install.package_selection import selected_dependency_keys
-    from apm_cli.install.phases.local_content import copy_local_dependency, keeps_local_image
+    from apm_cli.install.phases.local_content import (
+        copy_local_dependency,
+        keeps_local_image,
+        record_fetched_selector,
+    )
 
     # 3b. Dedicated registry resolver (design §3.1, §8)
     # Built when:
@@ -508,6 +512,7 @@ def _resolve_dependencies(
                 ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
                     return install_path
             replacement_path = staging_session.prepare_replacement(install_path)
+            record_fetched_selector(ctx, dep_ref, install_path)
             # Emit progress only after the cache fast path decides to fetch.
             if logger:
                 with callback_lock:
