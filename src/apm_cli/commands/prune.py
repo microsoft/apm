@@ -1012,7 +1012,7 @@ def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None, ta
         lockfile,
         targets=targets,
         missing=missing,
-        keep_personal=True,
+        retires_personal=False,
     )
     return unclaimed, copy.deepcopy(lockfile) if unclaimed or missing else None
 
@@ -1033,7 +1033,7 @@ def _remove_unclaimed(project_root: Path, lockfile, prior, logger, targets) -> i
             diagnostics=logger.diagnostics,
             targets=targets,
             prior=prior,
-            keep_personal=True,
+            retires_personal=False,
         )
     )
 

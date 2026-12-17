@@ -4672,3 +4672,39 @@ def test_prune_still_removes_a_personal_output_no_longer_proven(tmp_path: Path) 
     args = _args(bob, pruned)
     assert pruned.returncode == 0, args
     assert not solo.exists(), args
+
+
+def test_the_next_install_retires_a_withheld_unedited_personal_render(tmp_path: Path) -> None:
+    # #6916 negative control (QL): prune keeps Bob's proven personal file, and the next
+    # install, which withholds codex from the team-read folder and names why, retires
+    # APM's unedited render (only a deploying command retires personal outputs).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    pruned = bob.apm("prune")
+    assert pruned.returncode == 0 and solo.is_file(), _args(bob, pruned)
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert "Not deploying ./packages/solo to your codex" in installed.stdout, args
+    assert ".agents/skills/solo/SKILL.md" in installed.stdout, args
+    assert not solo.exists(), args
+
+
+def test_the_next_install_keeps_and_names_an_edited_withheld_personal_file(
+    tmp_path: Path,
+) -> None:
+    # #6916 (QL): an EDITED personal file in a team-read folder is never retired: the
+    # install keeps its bytes and names it; only APM's unedited render may go.
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    edited = solo.read_text(encoding="utf-8") + "Bob's own note.\n"
+    solo.write_text(edited, encoding="utf-8")
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert solo.read_text(encoding="utf-8") == edited, args
+    assert ".agents/skills/solo/SKILL.md" in installed.stdout + installed.stderr, args

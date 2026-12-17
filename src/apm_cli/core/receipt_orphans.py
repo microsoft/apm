@@ -183,14 +183,15 @@ def _select(
     *,
     held_only: bool = False,
     missing: list[Path] | None = None,
-    keep_personal: bool = False,
+    retires_personal: bool = True,
 ) -> tuple[ReceiptOrphan, ...]:
     """Unclaimed receipted candidates; *missing* collects unclaimed ones already gone.
 
-    *keep_personal* drops this clone's proven personal files: commands that deploy
-    nothing (prune, audit --ci, install --frozen) cannot tell a live personal output
-    from a retired one, so they keep it. An install re-derives the personal set (its
-    *deployed* claims every live one) and retires the rest.
+    Only a deploying command retires personal outputs: *retires_personal* is True
+    for an install alone, which re-derives the personal set (its *deployed* claims
+    every live one) and retires the rest. A command that deploys nothing (prune,
+    audit --ci, install --frozen) passes False and keeps this clone's proven
+    personal files, as it cannot tell a live personal output from a retired one.
     """
     receipts = session.receipt_hashes()
     if not receipts:
@@ -243,7 +244,7 @@ def _select(
     if not survivors:
         return ()
     claimed = _claimed_spellings(root, values, resolved=True)
-    personal = _live_personal(session) if keep_personal else frozenset()
+    personal = frozenset() if retires_personal else _live_personal(session)
     return tuple(
         ReceiptOrphan(rel, held)
         for path, rel, held in survivors
@@ -274,7 +275,7 @@ def receipt_orphans(
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
     missing: list[Path] | None = None,
-    keep_personal: bool = False,
+    retires_personal: bool = True,
 ) -> tuple[ReceiptOrphan, ...]:
     """Read-only: receipted files under *deploy_root* nothing current claims.
 
@@ -291,7 +292,12 @@ def receipt_orphans(
     if session is None:
         return ()
     return _select(
-        session, (lockfile, prior), deployed, targets, missing=missing, keep_personal=keep_personal
+        session,
+        (lockfile, prior),
+        deployed,
+        targets,
+        missing=missing,
+        retires_personal=retires_personal,
     )
 
 
@@ -308,7 +314,7 @@ def held_orphan_paths(
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     project = [target for target in targets if target.managed_deploy_root is None]
-    orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project, keep_personal=True)
+    orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project, retires_personal=False)
     held = [orphan for orphan in orphans if orphan.held]
     return [orphan.path for orphan in _untracked(deploy_root, user_scope, held)]
 
@@ -417,7 +423,7 @@ def remove_receipt_orphans(
     targets: Iterable[TargetProfile],
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
-    keep_personal: bool = False,
+    retires_personal: bool = True,
 ) -> CleanupResult:
     """Delete receipted files nothing current claims and that hold their receipted bytes.
 
@@ -440,7 +446,12 @@ def remove_receipt_orphans(
         return CleanupResult(user_scope=user_scope)
     missing: list[Path] = []
     orphans = _select(
-        session, (lockfile, prior), deployed, targets, missing=missing, keep_personal=keep_personal
+        session,
+        (lockfile, prior),
+        deployed,
+        targets,
+        missing=missing,
+        retires_personal=retires_personal,
     )
     if missing:
         # A receipt for a file the user moved aside is stale: identical bytes the
