@@ -4934,6 +4934,7 @@ journeys:
     - '[x]'
     - Not deploying
     - Could not determine org
+    - Instructions installed for claude
     files:
     - .agents/skills/live/SKILL.md
     - .agents/skills/review/SKILL.md
@@ -5034,6 +5035,7 @@ journeys:
     - '[*] Pruned 1 orphaned package(s)'
     forbidden_lines:
     - '[x]'
+    - Instructions removed for claude
     files:
     - apm_modules/
     - .agents/skills/live/SKILL.md

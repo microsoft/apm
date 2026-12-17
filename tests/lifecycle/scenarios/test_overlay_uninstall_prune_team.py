@@ -55,7 +55,7 @@ _UNINSTALL_SWEEPS = KnownFailure(
 )
 # J38: prune retires personal outputs only when it drops lock rows; after a pull it drops none.
 _PRUNE_SKIPS = KnownFailure(
-    "#5955",
+    "#6972",
     "prune after a pull neither previews nor retires the dropped package's personal outputs",
     r"PRUNE-PERSONAL",
 )
