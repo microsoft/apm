@@ -70,6 +70,7 @@ def rehome_displaced(
 
 def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
     """Move *displaced* identities' rows and roots out of the keyed maps into orphans."""
+    from apm_cli.core.remediation import kept_note
     from apm_cli.utils.console import _rich_info
 
     lost = list(displaced)
@@ -77,12 +78,12 @@ def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[
     new = [{"path": key, **row} for key, row in previous.items() if row.get("root") in lost]
     if new:
         names = ", ".join(sorted(o["path"] for o in new))
-        _rich_info(
-            f"Kept personal files another project recorded at {names}: that project moved "
-            "and was not found where this one came from. They stay excluded from git; "
-            "that project's next install reclaims them.",
-            symbol="info",
+        note = kept_note(
+            f"personal files another project recorded at {names}",
+            "that project moved and was not found where this one came from",
+            "They stay excluded from git; that project's next install reclaims them.",
         )
+        _rich_info(note, symbol="info")
     remaining = {root: ident for root, ident in roots.items() if ident not in lost}
     return rows, remaining, [*kept, *new]
 

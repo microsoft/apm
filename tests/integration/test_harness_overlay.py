@@ -908,6 +908,7 @@ def test_two_monorepo_projects_that_swap_folders_each_keep_rows_identity_and_exc
     assert {k: v.sha256 for k, v in overlay.load_receipt(q_now).items()} == {name: q_entry.sha256}
     status = stageable()
     assert "b/.cursor/x.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+    assert (p_now / name).is_file() and (q_now / name).read_text(encoding="utf-8") == "theirs\n"
 
 
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
