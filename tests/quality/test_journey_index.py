@@ -139,7 +139,7 @@ def test_index_matches_the_pinned_schema() -> None:
     ("mutation", "expected"),
     [
         (lambda idx: idx["journeys"][0].update(id="J16"), "bad journey id"),
-        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "33 unique"),
+        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "34 unique"),
         (lambda idx: idx["journeys"][0]["steps"].pop(0), "steps must number"),
         (lambda idx: idx["journeys"][0]["steps"][0].update(oracles=["O99"]), "undefined"),
         (lambda idx: idx["oracles"].pop("O13"), "exactly O1-O13"),
