@@ -343,8 +343,8 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
 
     if (error := unreadable_state(ctx.project_root)) is None:
         return False
-    if (logger := getattr(ctx, "logger", None)) is not None:
-        name_unreadable(error, logger.warning)
+    if (logger := getattr(ctx, "logger", None)) is not None:  # a silent preview holds, never shows
+        name_unreadable(error, logger.warning, shown=getattr(logger, "discards", False) is not True)
     else:
         name_unreadable(error)
     ctx.personal_exclude_refused = unreadable_line(error)
