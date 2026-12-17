@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-from apm_cli.utils.git_env import get_gh_executable, get_git_executable
+from apm_cli.utils.git_env import get_gh_executable, get_git_executable, trusted_executable
 from apm_cli.utils.github_host import (
     default_host,
     is_azure_devops_hostname,
@@ -188,16 +188,16 @@ def _stop_credential_process_tree(process: subprocess.Popen) -> None:
     still-running child. Best effort; never raises.
     """
     try:
-        if os.name == "nt":
+        if os.name != "nt":
+            os.killpg(process.pid, signal.SIGKILL)
+        elif taskkill := trusted_executable("taskkill"):
             subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                [taskkill, "/T", "/F", "/PID", str(process.pid)],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=GitHubTokenManager.CREDENTIAL_REPORT_TIMEOUT,
                 check=False,
             )
-        else:
-            os.killpg(process.pid, signal.SIGKILL)
     except (OSError, subprocess.TimeoutExpired):
         pass
     with contextlib.suppress(OSError):
