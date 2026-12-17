@@ -623,7 +623,8 @@ def test_discovery_after_a_global_install_into_an_outside_hermes_home_completes(
     assert again.returncode == 0, again.stdout + again.stderr
     report = json.loads(again.stdout)
     named = [f for f in report["findings"] if "demo" in f["path"]]
-    assert named, report["findings"]
+    # Negative control (#6941): a plain claim under a root the scan reads stays managed.
+    assert named and {f["status"] for f in named} == {"managed"}, report["findings"]
 
 
 def test_a_claim_outside_every_read_root_is_named_once_and_never_offered(
@@ -658,3 +659,104 @@ def test_a_claim_outside_every_read_root_is_named_once_and_never_offered(
     assert {f["status"] for f in named} == {"unsupported"}, findings
     others = [f for f in findings if f not in named and "demo" in f["path"]]
     assert others == [], findings
+
+
+def _global_hermes_install(tmp_path: Path, apm_binary_path: Path, hermes_parts: tuple[str, ...]):
+    """apm install -g --target hermes into a HERMES_HOME outside HOME (scenario/<parts>)."""
+    env = _env(tmp_path)
+    hermes = env.home.parent.joinpath(*hermes_parts)
+    _skill(hermes, "skills")
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    with_root = {**env.subprocess_env(), "HERMES_HOME": str(hermes)}
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    steps = [
+        runner.run(("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=with_root),
+        runner.run(("install", "--global", "--target", "hermes"), cwd=cwd, env=with_root),
+    ]
+    return env, hermes, cwd, runner, with_root, steps
+
+
+def test_a_claim_under_coworks_chosen_folder_is_managed_never_offered(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6941 (:292): claims are admitted through the very roots the scan reads,
+    Cowork's chosen folder included, so a deployed skill under it reads as managed and is
+    never also named skipped or offered for adoption."""
+    env, hermes, cwd, runner, _, steps = _global_hermes_install(
+        tmp_path, apm_binary_path, ("external-hermes",)
+    )
+    assert [step.returncode for step in steps] == [0, 0], [s.stdout + s.stderr for s in steps]
+    cowork = {**env.subprocess_env(), "APM_COPILOT_COWORK_SKILLS_DIR": str(hermes / "skills")}
+    enabled = runner.run(("experimental", "enable", "copilot-cowork"), cwd=cwd, env=cowork)
+    assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+
+    again = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=cowork)
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    findings = json.loads(again.stdout)["findings"]
+    demo = [f for f in findings if "demo" in f["path"]]
+    assert demo and {f["status"] for f in demo} == {"managed"}, findings
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged directory symlink")
+def test_a_claim_relinked_into_another_client_root_is_never_managed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6941 (:314, security): the claim is checked for links within the root
+    that holds it as written, before it is resolved, and never retried on another root.
+    A Hermes claim swapped for a link to Codex's own skill is named and skipped; the
+    Codex skill is never read as managed."""
+    env, hermes, cwd, runner, with_root, steps = _global_hermes_install(
+        tmp_path, apm_binary_path, ("external-hermes",)
+    )
+    assert [step.returncode for step in steps] == [0, 0], [s.stdout + s.stderr for s in steps]
+    codex = env.home.parent / "external-codex"
+    _skill(codex, "skills", "native")
+    claimed = hermes / "skills" / "demo"
+    for member in claimed.iterdir():
+        member.unlink()
+    claimed.rmdir()
+    claimed.symlink_to(codex / "skills" / "native", target_is_directory=True)
+
+    again = runner.run(
+        (*_DISCOVER, "--global"), cwd=cwd, env={**with_root, "CODEX_HOME": str(codex)}
+    )
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    findings = json.loads(again.stdout)["findings"]
+    native = [f for f in findings if "native" in f["path"]]
+    assert native and "managed" not in {f["status"] for f in native}, findings
+    assert any("crosses a link" in f["reason"] for f in findings), findings
+
+
+def test_a_relative_claim_is_never_reanchored_on_a_client_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6941 (:317): a relative locator names a path under the scan root that
+    wrote it. '../hermes/skills/demo' from HOME is never read as the same suffix under
+    HERMES_HOME (scenario/storage/hermes): discovery refuses it as on main, and the
+    unrelated HERMES_HOME skill is never suppressed as managed."""
+    env, hermes, cwd, runner, with_root, steps = _global_hermes_install(
+        tmp_path, apm_binary_path, ("storage", "hermes")
+    )
+    assert [step.returncode for step in steps] == [0, 0], [s.stdout + s.stderr for s in steps]
+    lock_path = env.home / ".apm" / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    spellings = sorted({str(hermes), os.path.realpath(hermes)}, key=len, reverse=True)
+    rewritten = 0
+    for row in lock.get("deployments") or ():
+        for spelling in spellings:
+            if str(row.get("value", "")).startswith(spelling):
+                row["value"] = "../hermes" + str(row["value"])[len(spelling) :]
+                row["kind"] = "project-relative"
+                rewritten += 1
+                break
+    assert rewritten, lock.get("deployments")
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+    again = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=with_root)
+
+    output = again.stdout + again.stderr
+    assert again.returncode != 0, output
+    assert '"status": "managed"' not in again.stdout, output
