@@ -572,6 +572,21 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
     return found
 
 
+def guard(world, label: str, action):
+    """Run *action* (an in-process product step) under Law A; returns its result.
+
+    For defects inside one command that no CLI world can reach (a record turning
+    unreadable mid-command): the cell calls the product's own step on a real clone.
+    """
+    before = observe(world)
+    result = action()
+    after = observe(world)
+    if before is not None and after is not None:
+        if found := judge(before, after, ()):
+            raise LawAViolation(message(label, found))
+    return result
+
+
 class JudgedRunner:
     """An ``ApmLifecycleRunner`` stand-in that judges Law A around each command.
 
