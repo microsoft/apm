@@ -107,15 +107,11 @@ def _count_primitives(package_path: Path) -> dict[str, int]:
             if path.exists() and path.is_dir():
                 counts[key] += len(list(path.glob(pattern)))
 
-        skills_path = apm_dir / "skills"
-        if skills_path.exists() and skills_path.is_dir():
-            counts["skills"] += len(
-                [
-                    d
-                    for d in skills_path.iterdir()
-                    if d.is_dir() and (d / SKILL_MD_FILENAME).exists()
-                ]
-            )
+        from ...deps.plugin_parser import deployable_skill_dirs
+
+        counts["skills"] += sum(
+            (d / SKILL_MD_FILENAME).exists() for d in deployable_skill_dirs(package_path).values()
+        )
 
     # Also count root-level .prompt.md files
     counts["prompts"] += len(list(package_path.glob("*.prompt.md")))
