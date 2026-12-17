@@ -4683,7 +4683,7 @@ journeys:
     - O3
     - I5
   - n: 5
-    cmd: edit the deployed claude skill; drop claude from ~/.apm/apm.yml targets:; apm install -g (run the printed refresh)
+    cmd: edit the deployed claude skill; drop claude from ~/.apm/apm.yml targets:; apm install -g (the edited skill is kept and named)
     argv:
     - - apm
       - install
@@ -4695,7 +4695,6 @@ journeys:
     files: []
     oracles:
     - O3
-    - O8a
     - I7
   - n: 6
     cmd: apm compile -g twice (the second run converges)

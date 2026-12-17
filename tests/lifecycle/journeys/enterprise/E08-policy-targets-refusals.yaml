@@ -187,15 +187,16 @@ known_cells:
   - {id: allow-skipped-personal-key, law: KEY, tracking: "#6968", step: 4, match: "Install blocked by org policy"}
   - {id: allow-skipped-personal-exit, law: O5, tracking: "#6968", step: 4, match: "'apm install' exited 0, step expects 1"}
   # A refused --target install still records the team harness as left
-  # (harness_overlay.py _remember_left_team before the gate; QL SUSPECT 4).
-  - {id: refused-install-writes-left-team, law: I7, tracking: "#0", step: 5, match: "harness-overlay\\.json"}
+  # (harness_overlay.py _remember_left_team before the gate). Interim tracker: #5955,
+  # whose slice S4 (b08228884) brought it; the fixer PR number replaces it.
+  - {id: refused-install-writes-left-team, law: I7, tracking: "#5955", step: 5, match: "harness-overlay\\.json"}
   # Ruling B: a team that drops the enforced harness is told to add it back; today
   # the refusal says to contact the policy admin.
   - {id: enforce-remedy-not-named, law: KEY, tracking: "#6968", step: 8, match: "key line not printed: 'apm targets add copilot'"}
   - {id: enforce-remedy-not-runnable, law: O8a, tracking: "#6968", step: 8, match: "advice 'apm targets add copilot' is not printed"}
   # A declared empty team: audit --ci replays the lock's recorded targets and reports
-  # the files 'targets remove' deleted as unintegrated; install --frozen passes (QL SUSPECT 5).
-  - {id: empty-team-audit-replays-recorded-targets, law: I3, tracking: "#0", step: 9, match: "audit --ci exited 1 but install --frozen exited 0"}
+  # the files 'targets remove' deleted as unintegrated; install --frozen passes (resolve_audit_targets; #6968 commit c3).
+  - {id: empty-team-audit-replays-recorded-targets, law: I3, tracking: "#6968", step: 9, match: "audit --ci exited 1 but install --frozen exited 0"}
   # Ruling B: a declared empty team fails enforce (install under block, audit) and
   # names the add; today the install passes enforce silently.
   - {id: empty-team-enforce-key, law: KEY, tracking: "#6968", step: 9, match: "key line not printed: 'apm targets add copilot'"}
@@ -209,4 +210,4 @@ known_cells:
   - {id: target-run-judged-without-team-line, law: FORBID, tracking: "#6968", step: 6, match: "Enforced target 'copilot' not present in \\['claude'\\]"}
   # A --target run records the declared copilot as left_team (QL SUSPECT 4 (b)); step 5
   # already wrote it on the refusal (a).
-  - {id: target-run-records-team-as-left, law: KEY, tracking: "#0", step: 6, match: "harness-overlay\\.json lacks|harness-overlay\\.json.*left_team"}
+  - {id: target-run-records-team-as-left, law: KEY, tracking: "#5955", step: 6, match: "harness-overlay\\.json lacks|harness-overlay\\.json.*left_team"}

@@ -96,12 +96,9 @@ steps:
       - "  - ~/.claude/rules/live.md"
       - "[i] Removed stale MCP server 'fetch' from <HOME>/.claude/.claude.json"
       - "[!] [acme/live-kit] Kept .claude/skills/live/SKILL.md: edited since APM deployed it."
-    forbidden_lines: ["[x]"]
-    # The step also warns that the Claude copy is stale because claude "is not part of
-    # this install" and prints a refresh; run as printed, the warning stays (O8a).
-    remediate:
-      - advice: apm install -g --target codex,claude
-    rerun: [apm install -g]
+    # A dropped target is not a --target-narrowed run: no "stale skill copy" refresh
+    # that re-adds claude (#6979). Step 10 follows the kept-file remedy above.
+    forbidden_lines: ["[x]", Kept stale skill copy]
     outcome:
       has:
         $HOME/.claude/skills/live/SKILL.md: [My own note.]
@@ -190,12 +187,12 @@ known_cells:
     step: 4
     match: "key line not printed: '\\|-- 1 skill\\(s\\) integrated -> \\.agents/skills/'"
   # A target dropped from the manifest is reported as "not part of this install",
-  # and the printed refresh does not clear the warning (skill_adoption.py, #4692 path).
+  # with a refresh that re-adds it (skill_adoption.py, #4692 path; #6979).
   - id: dropped-target-stale-copy-refresh-advice
-    law: O8a
+    law: FORBID
     tracking: "#6973"
     step: 5
-    match: "still warns: .*Kept stale skill copy ~/.claude/skills/live"
+    match: "forbidden 'Kept stale skill copy' printed"
   # The same check then warns "Kept stale skill copy" in the install that cleans it.
   - id: dropped-target-cleaned-copy-reported-kept
     law: FORBID
