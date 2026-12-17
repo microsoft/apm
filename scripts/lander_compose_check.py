@@ -436,10 +436,19 @@ def _bwrap_prefix(binary: str, home: Path, scratch: Path) -> tuple[str, ...]:
         if (home / rel).exists():
             hide += ["--ro-bind", os.devnull, str(home / rel)]
     return (
-        binary, "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/",
+        binary, "--die-with-parent", "--unshare-net", "--unshare-pid", "--ro-bind", "/", "/",
         "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",  # noqa: S108 - a fresh tmpfs
         "--bind", str(scratch), str(scratch), *hide,
     )  # fmt: skip
+
+
+def sandbox_works(prefix: Sequence[str]) -> bool:
+    """Whether the sandbox actually starts a command (a present but unusable one is none)."""
+    true = shutil.which("true") or "/usr/bin/true"
+    try:
+        return _run([*prefix, true], Path("/")).returncode == 0
+    except Undecidable:
+        return False
 
 
 def detect_sandbox(
@@ -447,19 +456,22 @@ def detect_sandbox(
     home: Path | None = None,
     platform: str = sys.platform,
     which: Callable[[str], str | None] = shutil.which,
+    probe: Callable[[Sequence[str]], bool] = sandbox_works,
 ) -> Sandbox | None:
     """The OS sandbox gates run in: sandbox-exec (macOS) or bwrap (Linux), else None.
 
-    None means no gate may run (fail closed); there is no unsandboxed fallback.
+    None means no gate may run (fail closed); there is no unsandboxed fallback, and
+    no flag or environment variable selects one.
     """
     home = Path.home() if home is None else home
+    sandbox = None
     if platform == "darwin" and (binary := which("sandbox-exec")):
         profile = scratch / "gate.sb"
         _write_new(Path(os.path.realpath(scratch)), profile, macos_profile(home, scratch))
-        return Sandbox("sandbox-exec", (binary, "-f", str(profile)))
-    if platform.startswith("linux") and (binary := which("bwrap")):
-        return Sandbox("bwrap", _bwrap_prefix(binary, home, scratch))
-    return None
+        sandbox = Sandbox("sandbox-exec", (binary, "-f", str(profile)))
+    elif platform.startswith("linux") and (binary := which("bwrap")):
+        sandbox = Sandbox("bwrap", _bwrap_prefix(binary, home, scratch))
+    return sandbox if sandbox is not None and probe(sandbox.prefix) else None
 
 
 def _text(output: object) -> str:

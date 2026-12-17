@@ -822,3 +822,114 @@ def test_the_macos_sandbox_hides_the_landers_secrets_from_a_gate(
         "id_ed25519 PermissionError",
         "notes.txt readable",
     ]
+
+
+NETWORK_AND_SECRET_PROBE = """\
+import socket, sys
+try:
+    print("read", open(sys.argv[1]).read().strip())
+except OSError as exc:
+    print("read", type(exc).__name__)
+try:
+    socket.create_connection(("1.1.1.1", 53), timeout=3).close()
+    print("net", "open")
+except OSError as exc:
+    print("net", type(exc).__name__)
+"""
+
+
+def _bwrap_usable(home: Path, scratch: Path) -> bool:
+    """Whether this runner's bwrap starts a command in the lander's exact jail."""
+    binary = shutil.which("bwrap")
+    return binary is not None and lander.sandbox_works(lander._bwrap_prefix(binary, home, scratch))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the Linux sandbox proof")
+def test_the_linux_sandbox_denies_secrets_and_network_or_refuses_to_run(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Never skipped on Linux: with a usable bwrap the gate is denied, without one the
+    landing is refused (fail closed)."""
+    home = tmp_path / "lander-home"
+    (home / ".ssh").mkdir(parents=True)
+    secret = home / ".ssh" / "id_x"
+    secret.write_text("planted-secret\n", encoding="utf-8")
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    gate = lander.Step("quality", (sys.executable, "-c", NETWORK_AND_SECRET_PROBE, str(secret)))
+    usable = _bwrap_usable(home, tmp_path)
+
+    result = _check(
+        repo, head, steps=[gate], sandbox=lambda scratch: lander.detect_sandbox(scratch, home=home)
+    )
+
+    out = capsys.readouterr().out.splitlines()
+    if usable:
+        assert result.exit_code == 0, result.report()
+        read, net = result.tails["quality"].splitlines()
+        assert read.startswith("read ") and "planted-secret" not in read
+        assert net.startswith("net ") and net != "net open"
+    else:
+        assert result.exit_code == 2
+        assert result.undecided == lander.NO_SANDBOX
+        assert "[x] no OS sandbox: refusing to run PR code" in out
+        assert result.ran == []
+
+
+@pytest.mark.parametrize(
+    "escape",
+    [
+        {"APM_LANDER_SANDBOX": "none"},
+        {"LANDER_SANDBOX": "off"},
+        {"APM_LANDER_UNSANDBOXED": "1"},
+        {"APM_NO_SANDBOX": "1"},
+        {"SANDBOX": "none"},
+        {"APM_LANDER_PASS_THROUGH": "1"},
+    ],
+    ids=lambda env: next(iter(env)),
+)
+def test_no_environment_variable_turns_the_cli_sandbox_off(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    escape: dict[str, str],
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    main = _git(repo, "rev-parse", "main")
+    for name, value in escape.items():
+        monkeypatch.setenv(name, value)
+    detected: list[Path] = []
+
+    def no_sandbox_here(scratch: Path) -> None:
+        detected.append(scratch)  # the CLI always asks the OS; here it has none
+
+    monkeypatch.setattr(lander, "wait_for_load", lambda: None)
+    monkeypatch.setattr(lander, "green_ci_run", lambda sha: "2030-01-01T00:00:00Z")
+    monkeypatch.setattr(lander, "detect_sandbox", no_sandbox_here)
+
+    code = lander.main(["--main", main, "--head", head, "--repo-root", str(repo)])
+
+    out = capsys.readouterr().out.splitlines()
+    assert code == 2
+    assert "[x] no OS sandbox: refusing to run PR code" in out
+    assert len(detected) == 1
+
+
+@pytest.mark.parametrize(
+    "flag", ["--no-sandbox", "--sandbox=none", "--unsandboxed", "--pass-through", "--unsafe"]
+)
+def test_no_cli_flag_turns_the_sandbox_off(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    main = _git(repo, "rev-parse", "main")
+    monkeypatch.setattr(lander, "wait_for_load", lambda: None)
+    monkeypatch.setattr(lander, "check", lambda *args, **kwargs: pytest.fail("check ran"))
+
+    with pytest.raises(SystemExit) as stopped:
+        lander.main(["--main", main, "--head", head, "--repo-root", str(repo), flag])
+
+    assert stopped.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err

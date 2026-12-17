@@ -6,6 +6,7 @@ The real-git landings are in tests/integration/test_lander_compose_check.py.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -176,23 +177,29 @@ def test_the_trimmed_plan_keeps_only_the_registry_joins() -> None:
 
 
 @pytest.mark.parametrize(
-    ("platform", "found", "sandbox"),
+    ("platform", "found", "works", "sandbox"),
     [
-        ("win32", {"sandbox-exec", "bwrap"}, None),
-        ("darwin", set(), None),
-        ("linux", set(), None),
-        ("darwin", {"sandbox-exec"}, "sandbox-exec"),
-        ("linux", {"bwrap"}, "bwrap"),
+        ("win32", {"sandbox-exec", "bwrap"}, True, None),
+        ("darwin", set(), True, None),
+        ("linux", set(), True, None),
+        ("darwin", {"sandbox-exec"}, True, "sandbox-exec"),
+        ("linux", {"bwrap"}, True, "bwrap"),
+        ("darwin", {"sandbox-exec"}, False, None),  # present but cannot start a command
+        ("linux", {"bwrap"}, False, None),
     ],
 )
 def test_a_gate_sandbox_is_the_os_one_or_none(
-    tmp_path: Path, platform: str, found: set[str], sandbox: str | None
+    tmp_path: Path, platform: str, found: set[str], works: bool, sandbox: str | None
 ) -> None:
     def which(name: str) -> str | None:
         return f"/usr/bin/{name}" if name in found else None
 
     chosen = lander.detect_sandbox(
-        tmp_path, home=Path("/home/lander"), platform=platform, which=which
+        tmp_path,
+        home=Path("/home/lander"),
+        platform=platform,
+        which=which,
+        probe=lambda prefix: works,
     )
 
     assert (chosen.name if chosen else None) == sandbox
@@ -212,3 +219,15 @@ def test_the_macos_profile_denies_network_home_writes_and_secret_reads(tmp_path:
         assert f'(literal "/Users/lander/{secret}")' in profile
     # The secret-read deny comes last, so no later allow can reopen it.
     assert profile.splitlines()[-1].startswith("(deny file-read*")
+
+
+ROOT_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "lander_compose_check.py"
+
+
+def test_no_environment_variable_selects_a_gate_sandbox() -> None:
+    source = ROOT_SCRIPT.read_text(encoding="utf-8")
+
+    env_reads = set(re.findall(r"environ\.get\(\s*\"([^\"]+)\"", source))
+    env_reads |= set(re.findall(r"environ\[\s*\"([^\"]+)\"\s*\]", source))
+    assert env_reads == {"TMPDIR"}
+    assert "getenv(" not in source
