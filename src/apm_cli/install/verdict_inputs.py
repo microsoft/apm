@@ -276,8 +276,10 @@ def _head_commit(git_dir) -> str:
             return "unsafe ref"  # no read outside the git dir: a missed replay, never a hit
         try:
             head = _git_text(common / ref, common).strip()
-        except (OSError, UnicodeDecodeError):
-            break
+        except FileNotFoundError:
+            break  # no loose ref: git packed it, so packed-refs names the commit
+        # Any other failure (a link, a FIFO, a path leaving the git dir) propagates: the
+        # replay declines rather than key a stale packed-refs commit (#6616).
         if not head.startswith("ref: "):
             return head
     else:
