@@ -66,10 +66,13 @@ def reference(roots, releases, *, carried_check: bool = True):
         selected: dict[str, str] = {}
         by_literal: set[str] = set()
         order: list[tuple[str, str]] = []
+        # A selection failure refuses only if no earlier edge excludes a selection:
+        # an excluding edge before it restarts the pass first (Copilot differential:83).
+        failed: list[tuple[int, str]] = []
         while queue:
             target, spec = queue.popleft()
             order.append((target, spec))
-            if target in selected:
+            if target in selected or any(t == target for _, t in failed):
                 continue
             if target in forced:
                 tag = forced[target]
@@ -80,13 +83,20 @@ def reference(roots, releases, *, carried_check: bool = True):
                 now = [*considered.get(target, []), *(s for t, s in order if t == target)]
                 admitted = [t for t in releases[target] if all(_admits(s, t) for s in now)]
                 if not admitted:
-                    return ("clause2", target)
+                    failed.append((len(order) - 1, target))
+                    continue
                 tag = max(admitted, key=_version)
             if tag not in releases[target]:
-                return ("clause2", target)
+                failed.append((len(order) - 1, target))
+                continue
             selected[target] = tag
             queue.extend(releases[target][tag])
-        excluding = next((i for i, (t, s) in enumerate(order) if not _admits(s, selected[t])), None)
+        excluding = next(
+            (i for i, (t, s) in enumerate(order) if t in selected and not _admits(s, selected[t])),
+            None,
+        )
+        if failed and (excluding is None or failed[0][0] < excluding):
+            return ("clause2", failed[0][1])
         seen = order if excluding is None else order[: excluding + 1]
         for target, spec in seen:
             considered.setdefault(target, []).append(spec)
@@ -209,6 +219,16 @@ _LITERAL_FIRST = (
         "org/c": {t: [] for t in _TAGS},
     },
 )
+# Copilot differential:83: P's ``<2`` on X excludes X@2 before X@2's edge to C, which
+# no release satisfies, is weighed: the restart to X@1 installs (no clause 2).
+_EXCLUDED_BEFORE_FAILURE = (
+    [("org/p", ">=1.0.0"), ("org/x", ">=1.0.0")],
+    {
+        "org/p": {"v1.0.0": [("org/x", "<2.0.0")]},
+        "org/x": {"v1.0.0": [], "v2.0.0": [("org/c", ">=2.0.0")]},
+        "org/c": {"v1.0.0": []},
+    },
+)
 _DISCARDED = (
     [("org/b", "<2.0.0"), ("org/a", "^1.0.0")],
     {
@@ -230,6 +250,7 @@ _DISCARDED = (
 @example(world=_CARRIED_RANGE)
 @example(world=_CHAIN)
 @example(world=_DISCARDED)
+@example(world=_EXCLUDED_BEFORE_FAILURE)
 @example(world=_LITERAL_FIRST)
 @example(world=(_LITERAL_FIRST[0][::-1], _LITERAL_FIRST[1]))
 @given(world=worlds())
