@@ -322,11 +322,17 @@ def test_an_unresolved_programdata_folder_refuses_the_machine_layer(monkeypatch,
     assert "C:\\ProgramData" not in refusal, refusal
 
 
+@pytest.mark.parametrize(
+    "json_args",
+    [["--json"], ["-o", "json"], ["--output", "json"], ["--output=json"], ["-ojson"]],
+    ids=["--json", "-o json", "--output json", "--output=json", "-ojson"],
+)
 def test_policy_status_json_stays_parseable_while_an_admin_folder_is_ignored(
-    monkeypatch, tmp_path
+    json_args, monkeypatch, tmp_path
 ) -> None:
-    """#6835 Copilot (data), guard: under --json the CLI routes console output to stderr
-    (set_console_stderr), so the ignored-folder notice never breaks the JSON document."""
+    """#6835 Copilot (data), guard: under every JSON argv shape the CLI routes console
+    output to stderr (core/output_mode), so the ignored-folder notice never breaks the
+    JSON document (QL: the attached short form too, after #6649's -oD lesson)."""
     import json
 
     from click.testing import CliRunner
@@ -339,7 +345,7 @@ def test_policy_status_json_stays_parseable_while_an_admin_folder_is_ignored(
     monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
     monkeypatch.chdir(tmp_path)
 
-    result = CliRunner().invoke(cli, ["policy", "status", "--json"])
+    result = CliRunner().invoke(cli, ["policy", "status", *json_args])
 
     json.loads(result.stdout)
     assert "is not admin-controlled" in result.stderr, result.stderr
