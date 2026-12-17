@@ -1754,8 +1754,56 @@ def stage_user_executables(allow: dict, deny: dict) -> bool:
     memo = invocation_memo(_STAGED_CONSENT)
     if memo is None:
         return False
+    # What the saved consent was before this command's first "yes": the commit merges
+    # only this command's changes onto the consent saved by then (#6940 review).
+    memo.setdefault("baseline", _saved_user_executables()[0])
     memo["consent"] = (allow, deny)
     return True
+
+
+def staged_consent_baseline() -> dict | None:
+    """The saved personal allow map this command's first staged "yes" started from."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    return None if memo is None else memo.get("baseline")
+
+
+def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, list[str]]:
+    """``(allow, deny, refused)`` to save: the saved consent read now, plus each entry
+    this command changed against *baseline* (#6940 review).
+
+    A deny saved meanwhile wins, and an entry whose saved value changed since the
+    question (a revoke or another approval) is never overwritten: both are *refused*.
+    """
+    saved_allow, saved_deny = _saved_user_executables()
+    merged = dict(saved_allow)
+    refused = []
+    for key, entry in allow.items():
+        if baseline.get(key) == entry:
+            continue
+        if key in saved_deny or saved_allow.get(key) != baseline.get(key):
+            refused.append(key)
+            continue
+        merged[key] = entry
+    return merged, saved_deny, refused
+
+
+def _saved_user_executables(*, presence: bool = False) -> tuple:
+    """``(allow, deny)`` as ``~/.apm/config.json`` holds them now, nothing staged; with
+    *presence*, also whether the config has an ``executables`` section at all."""
+    import json
+
+    cfg_path = _user_config_file()
+    cfg: dict[str, Any] = {}
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError):
+            cfg = {}
+    section = cfg.get("executables") if isinstance(cfg.get("executables"), dict) else {}
+    saved = dict(section.get("allow") or {}), dict(section.get("deny") or {})
+    return (*saved, "executables" in cfg) if presence else saved
 
 
 def staged_user_executables() -> tuple[dict, dict] | None:
@@ -1777,26 +1825,16 @@ def load_user_executables(
     migrated state is persisted back to the config so the fold happens once.
     Consent staged by this command (not yet committed) is served instead.
     """
-    import json
 
     staged = staged_user_executables()
     if staged is not None:
         return dict(staged[0]), dict(staged[1])
-    cfg_path = _user_config_file()
-    cfg: dict[str, Any] = {}
-    if cfg_path.is_file():
-        try:
-            cfg = json.loads(cfg_path.read_text(encoding="utf-8")) or {}
-        except (OSError, ValueError):
-            cfg = {}
-    section = cfg.get("executables") if isinstance(cfg.get("executables"), dict) else {}
-    allow = dict(section.get("allow") or {})
-    deny = dict(section.get("deny") or {})
+    allow, deny, in_config = _saved_user_executables(presence=True)
 
     migrate_legacy = migrate_legacy and not _SPECULATIVE_CONSENT
     original_allow = {key: dict(value) for key, value in allow.items()}
     migrated = _migrate_legacy_approvals(allow, persist=migrate_legacy)
-    if migrate_legacy and (migrated != original_allow or (allow and "executables" not in cfg)):
+    if migrate_legacy and (migrated != original_allow or (allow and not in_config)):
         allow = migrated
         save_user_executables(allow, deny)
     else:

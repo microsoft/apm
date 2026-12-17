@@ -78,12 +78,16 @@ def record_user_trust(allow: dict, deny: dict, *, ctx: Any = None) -> bool:
     the commit saves the one final map and never an older staged one (#6825 review).
     The install transaction on *ctx* holds it too, past a post-install memo reset.
     """
-    from apm_cli.security.executables import save_user_executables, stage_user_executables
+    from apm_cli.security.executables import (
+        save_user_executables,
+        stage_user_executables,
+        staged_consent_baseline,
+    )
 
     if stage_user_executables(allow, deny):
         transaction = getattr(ctx, "transaction", None)
         if transaction is not None:
-            transaction.stage_consent(allow, deny)
+            transaction.stage_consent(allow, deny, staged_consent_baseline())
         return True
     save_user_executables(allow, deny)
     return False
@@ -156,21 +160,38 @@ def ask_trust_before_deploying(
     return effective_allow_map(ctx)
 
 
-def persist_staged_trust(staged: tuple[dict, dict] | None = None) -> None:
+def persist_staged_trust(staged: tuple | None = None) -> None:
     """Save the personal consent a "yes" staged this command (*staged*, else the one this
-    command's memo holds); the install commit runs it once its lockfile write lands."""
-    from apm_cli.security.executables import save_user_executables, staged_user_executables
+    command's memo holds); the install commit runs it once its lockfile write lands.
 
-    staged = staged or staged_user_executables()
+    Only this command's changes are saved, onto the consent read at the commit: a deny
+    or revoke saved since the question survives (#6940 review).
+    """
+    from apm_cli.security.executables import (
+        merge_staged_consent,
+        save_user_executables,
+        staged_consent_baseline,
+        staged_user_executables,
+    )
+
+    if staged is None and staged_user_executables() is not None:
+        staged = (*staged_user_executables(), staged_consent_baseline())
     if staged is not None:
         from apm_cli import config
-        from apm_cli.utils.console import _rich_info
+        from apm_cli.utils.console import _rich_info, _rich_warning
 
+        allow, deny, refused = staged[0], staged[1], []
+        if len(staged) > 2 and staged[2] is not None:
+            allow, deny, refused = merge_staged_consent(staged[0], staged[2])
+        for key in refused:
+            _rich_warning(
+                f"Your approval of {key} was not saved: its saved consent changed since the "
+                "question (a deny or revoke wins). The next interactive install asks again.",
+                symbol="warning",
+            )
         try:
-            save_user_executables(*staged)
+            save_user_executables(allow, deny)
         except OSError as exc:  # the install stands; the approval is not saved (#6825)
-            from apm_cli.utils.console import _rich_warning
-
             _rich_warning(
                 f"Your approval was not saved to {config.CONFIG_FILE} ({exc}); "
                 "the install succeeded. The next interactive install asks again.",

@@ -340,7 +340,7 @@ class InstallTransaction:
             self._ref_pins = open_ref_pin_stage(accept_changes=accept_ref_changes)
             # Commit reachability verdicts of this attempt; written on commit only.
             self._verdicts = open_verdict_stage()
-            self._staged_consent: tuple[dict, dict] | None = None  # a trust "yes" (#6825)
+            self._staged_consent: tuple | None = None  # a trust "yes" and its baseline (#6825)
             if journal_packages:
                 self._journal_manifest(list(journal_packages), journal_options)
         except BaseException:
@@ -861,9 +861,9 @@ class InstallTransaction:
         for path, reason in issues:
             self._logger.warning(f"Deploy restore path {path}: {reason}")
 
-    def stage_consent(self, allow: dict, deny: dict) -> None:
+    def stage_consent(self, allow: dict, deny: dict, baseline: dict | None = None) -> None:
         """Hold a trust "yes" until this install's lockfile write lands (#6825 review)."""
-        self._staged_consent = (allow, deny)
+        self._staged_consent = (allow, deny, baseline)
 
     def rollback(self) -> None:
         """Restore the manifest, journaled deploy paths and resolution paths."""

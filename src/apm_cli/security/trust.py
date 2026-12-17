@@ -751,6 +751,8 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
     for name, exec_type in markers.items():
         if (root / name).exists():
             found[exec_type] = None
+    if _publisher_skill_bins(root):
+        found["bin"] = None
     for name in _PLUGIN_MANIFESTS:
         manifest = root / name
         if not manifest.is_file():
@@ -764,6 +766,27 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
                 if data.get(key):
                     found[exec_type] = None
     return tuple(found)
+
+
+def _publisher_skill_bins(root: Path) -> bool:
+    """Whether a plugin ships a skill-level ``skills/<skill>/bin/`` file (#6940 review).
+
+    The package scan reads skill binaries under APM's ``.apm/skills/*/bin/``,
+    which a native plugin's sealed view excludes; the plugin's own layout is the
+    one its harness loads, so it is classified here from the same root.
+
+    cost: one directory listing of ``skills/`` and one per skill ``bin/``.
+    """
+    skills = root / "skills"
+    if not skills.is_dir() or skills.is_symlink():
+        return False
+    for skill in skills.iterdir():
+        folder = skill / "bin"
+        if skill.is_symlink() or not folder.is_dir() or folder.is_symlink():
+            continue
+        if any(f.is_file() and not f.name.startswith(".") for f in folder.iterdir()):
+            return True
+    return False
 
 
 # Executable surfaces of a native plugin whose text may reference other files.
@@ -1353,8 +1376,12 @@ def package_exec_decision(
     *,
     native: bool = False,
     withheld: tuple[str, ...] = (),
+    transitive: bool = False,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return the worst-case ``exec_status`` and the declared types still allowed.
+
+    *transitive* is the package's place in the graph (below a direct dependency), so a
+    replay judges a locked transitive package as install did (#6940 review).
 
     A *withheld* type is one the write leaves out (#6825 review): an allowed one
     counts as pending approval and is never listed allowed; a deny stays a deny.
@@ -1369,7 +1396,9 @@ def package_exec_decision(
         return None, ()
     status: str | None = None
     allowed: set[str] = set()
-    verdicts = package_type_verdicts(ctx, package_keys, install_path, exec_types, native=native)
+    verdicts = package_type_verdicts(
+        ctx, package_keys, install_path, exec_types, native=native, transitive=transitive
+    )
     for exec_type, verdict in verdicts.items():
         held = verdict.allowed and exec_type in withheld
         state = TRUST_GATED if held else "deployed" if verdict.allowed else verdict.state

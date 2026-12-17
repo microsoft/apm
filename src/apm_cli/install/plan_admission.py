@@ -175,7 +175,9 @@ def locked_exec_decision(
 
     key = dep.get_unique_key()
     whole = replays_whole(dep, package_info, targets, key)
-    decision = current_exec_decision(trust_ctx, package_info, key, whole=whole)
+    decision = current_exec_decision(
+        trust_ctx, package_info, key, whole=whole, transitive=dep.depth > 1
+    )
     if (
         whole
         and decision[0] == TRUST_DEPLOYED

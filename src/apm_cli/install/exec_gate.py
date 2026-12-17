@@ -239,18 +239,18 @@ def current_exec_decision(
     *,
     whole: bool = False,
     withheld: tuple[str, ...] = (),
+    transitive: bool = False,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return ``(exec_status, allowed_types)`` the install gate would decide now.
 
-    Scans the materialized package and resolves its declared executable
-    types through the trust owner (:func:`package_type_verdicts`), as
-    :func:`check_executable_approval` does during install; a native
-    install gates on the native union of types. ``exec_status`` is
-    ``None`` when the package declares no executables or the gate is
-    disabled. ``allowed_types`` names the types still allowed when others
-    are not, as the lock records them (``exec_allowed_types``, #3991).
-    *trust_ctx_provider* is called only for a package that declares some.
-    *whole* is the routing owner's answer (``loads_whole``); *withheld*: see the owner.
+    Scans the materialized package and resolves its declared executable types through the trust
+    owner (:func:`package_type_verdicts`), as :func:`check_executable_approval` does during
+    install; a native install gates on the native union of types. ``exec_status`` is ``None``
+    when the package declares no executables or the gate is disabled. ``allowed_types`` names
+    the types still allowed when others are not, as the lock records them
+    (``exec_allowed_types``, #3991). *trust_ctx_provider* is called only for a package that
+    declares some. *whole* is the routing owner's answer (``loads_whole``); *withheld* and
+    *transitive* (the lock row's place in the graph, #6940 review): see the owner.
     """
     from apm_cli.security.trust import package_exec_decision
 
@@ -258,7 +258,9 @@ def current_exec_decision(
     if not types:
         return None, ()
     trust, keys = trust_ctx_provider(), tuple(_candidate_keys(key))
-    return package_exec_decision(trust, keys, install, types, native=native, withheld=withheld)
+    return package_exec_decision(
+        trust, keys, install, types, native=native, withheld=withheld, transitive=transitive
+    )
 
 
 _ORG_DENY_LAYERS = frozenset({"org-deny-all", "org-deny"})
@@ -288,15 +290,13 @@ def withheld_executables(
 ) -> builtins.dict[str, WithheldExecutables]:
     """Say why the gate now withholds each locked package's executables (#4043).
 
-    Keys are dependency keys; each value names the deciding source (``org
-    policy denies <pkg>``, ``<pkg> is denied locally`` or ``<pkg> is no
-    longer approved locally``) and the withheld types with their verdicts
-    (#4454). Only the types the lock records as deployed are judged, so a
-    partially admitted package counts when an approved type is revoked.
-    Packages the gate still allows are absent, as are packages whose decision
-    cannot be read now (an unreadable package, or *policy_provider* raising
-    :class:`ExecPolicyUnavailable`). ``install --frozen`` names retired files
-    with it and ``--dry-run`` previews them.
+    Keys are dependency keys; each value names the deciding source (``org policy denies <pkg>``,
+    ``<pkg> is denied locally`` or ``<pkg> is no longer approved locally``) and the withheld
+    types with their verdicts (#4454). Only the types the lock records as deployed are judged,
+    so a partially admitted package counts when an approved type is revoked. Packages the gate
+    still allows are absent, as are packages whose decision cannot be read now (an unreadable
+    package, or *policy_provider* raising :class:`ExecPolicyUnavailable`). ``install --frozen``
+    names retired files with it and ``--dry-run`` previews them.
     """
     from apm_cli.copilot_plugins.capability import native_registration_scope
     from apm_cli.install.drift import _build_package_info
