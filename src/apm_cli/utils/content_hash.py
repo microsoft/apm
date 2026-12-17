@@ -498,39 +498,49 @@ def canonical_digest_of_chunks(chunks: Iterable[bytes]) -> str:
     per-file integrity hash deliberately does not -- those remain
     hash-visible here.)
 
-    Streaming, in bounded memory: the raw and the CRLF-normalized digests are
-    kept side by side (a ``\\r`` ending one chunk waits for the next), and the
-    text verdict (no NUL, valid UTF-8 to the end) picks one. CR and LF never
-    occur inside a UTF-8 sequence, so normalizing the bytes equals normalizing
-    the decoded text.
+    Streaming, in bounded memory, with one hasher: until the first CRLF the raw and
+    the canonical images are the same bytes. Only there does the raw image fork
+    (a copy of the state), kept in case the content later proves binary. A ``\\r``
+    ending one chunk waits for the next. CR and LF never occur inside a UTF-8
+    sequence, so folding the bytes equals folding the decoded text.
+    cost: one hash pass for LF text and binary content; a CRLF file hashes the
+    bytes after its first CRLF twice (CPU only, no extra read).
     """
-    raw, text = hashlib.sha256(), hashlib.sha256()
+    text = hashlib.sha256()  # the canonical image; the raw bytes too until a CRLF folds
+    raw = None  # the raw image, forked from text at the first CRLF
     decoder = codecs.getincrementaldecoder("utf-8")()
     is_text, carry = True, b""
     for chunk in chunks:
-        raw.update(chunk)
+        if raw is not None:
+            raw.update(chunk)
         if not is_text:
+            if raw is None:
+                text.update(chunk)
             continue
         try:
             decoder.decode(chunk)
+            binary = b"\x00" in chunk
         except UnicodeDecodeError:
+            binary = True
+        data, carry = carry + chunk, b""
+        if binary:
             is_text = False
+            if raw is None:
+                text.update(data)
             continue
-        if b"\x00" in chunk:
-            is_text = False
-            continue
-        data = carry + chunk
-        carry = b"\r" if data.endswith(b"\r") else b""
-        text.update((data[:-1] if carry else data).replace(b"\r\n", b"\n"))
+        if raw is None and b"\r\n" in data:
+            raw = text.copy()
+            raw.update(data)
+        if data.endswith(b"\r"):
+            data, carry = data[:-1], b"\r"
+        text.update(data.replace(b"\r\n", b"\n"))
     if is_text:
         try:
             decoder.decode(b"", final=True)
         except UnicodeDecodeError:
             is_text = False
-    if not is_text:
-        return raw.hexdigest()
     text.update(carry)
-    return text.hexdigest()
+    return text.hexdigest() if is_text or raw is None else raw.hexdigest()
 
 
 def content_hash_of_bytes(raw: bytes) -> str:
