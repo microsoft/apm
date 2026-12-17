@@ -1192,6 +1192,9 @@ def install(  # noqa: PLR0913
     transaction: InstallTransaction | None = None
     from ..install.service import InstallService, resolve_frozen
 
+    # One CLI selection whatever its spelling (--runtime is the single-value --target):
+    # every preflight and the team/personal split judge it; only --target bootstraps apm.yml.
+    selection = target or runtime
     frozen = resolve_frozen(frozen, update or refresh or packages or mcp_name, global_, root)
     ctx.with_resource(InstallService.frozen_writes(frozen))
     ctx.with_resource(
@@ -1278,7 +1281,7 @@ def install(  # noqa: PLR0913
             no_policy=no_policy,
             dry_run=dry_run,
             logger=logger,
-            cli_target=None if mcp_name else target,  # --mcp keeps its own errors
+            cli_target=None if mcp_name else selection,  # --mcp keeps its own errors
         )
         # Every entry, before it writes: replay what a killed install left (#4863).
         replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
@@ -1591,7 +1594,7 @@ def install(  # noqa: PLR0913
                 dev=dev,
                 runtime=runtime,
                 exclude=exclude,
-                target=target,
+                target=selection,
                 parallel_downloads=parallel_downloads,
                 allow_insecure=allow_insecure,
                 allow_insecure_hosts=allow_insecure_hosts,

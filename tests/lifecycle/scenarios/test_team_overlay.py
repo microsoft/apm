@@ -2733,14 +2733,33 @@ def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -
     assert "copilot" in result.stdout + result.stderr, args
 
 
-@pytest.mark.parametrize("policy_present", [True, False], ids=["policy", "no-policy"])
+_ORG_TARGET_POLICIES = {
+    "block": 'name: claude-only\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n",
+    "warn": 'name: copilot-only\nversion: "1.0"\nenforcement: warn\n'
+    "compilation:\n  target:\n    allow:\n      - copilot\n",
+    "unrestricted": 'name: open\nversion: "1.0"\nenforcement: block\n'
+    "dependencies:\n  deny:\n    - evil/*\n",
+    "allow-all": 'name: any-target\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - all\n",
+}
+
+
+@pytest.mark.parametrize(
+    "policy_kind",
+    ["block", None, "warn", "unrestricted", "allow-all"],
+    ids=["policy", "no-policy", "warn-only", "unrestricted", "allow-all"],
+)
 def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
-    tmp_path: Path, policy_present: bool
+    tmp_path: Path, policy_kind: str | None
 ) -> None:
     # #6608 QL FPpH4 (fail closed): a server only a dependency's manifest declares is
     # unknown to the policy check on a first install, so the service stage writes it
     # to no target policy did not judge: one [!] names it, the rest of the run proceeds.
     # Control (QL): with no org target policy the server is written as before.
+    # QL (#6608 :121): only a blocking target rule withholds it; a warn-only policy
+    # (still printing its warning) or one without a target rule writes it as before.
+    # `allow: [all]` is unrestricted (the policy target owner reads it as no limit).
     from tests.lifecycle.world.packages import INERT_COMMAND
 
     world = TeamWorld(tmp_path)
@@ -2765,13 +2784,9 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
     lsp = bob.project / ".github" / "lsp.json"
     lsp.unlink(missing_ok=True)  # the service write would create it for this run
     (bob.project / "apm.lock.yaml").unlink(missing_ok=True)  # a first install
-    policy = tmp_path / "claude-only.yml"
-    policy.write_text(
-        'name: claude-only\nversion: "1.0"\nenforcement: block\n'
-        "compilation:\n  target:\n    allow:\n      - claude\n",
-        encoding="utf-8",
-    )
-    if policy_present:
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_ORG_TARGET_POLICIES[policy_kind or "block"], encoding="utf-8")
+    if policy_kind:
         bob.env["APM_POLICY_SOURCE"] = str(policy)
 
     result = bob.apm("install", "--target", "claude")
@@ -2780,12 +2795,14 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
     assert result.returncode == 0, args
     warned = [line for line in result.stdout.splitlines() if "[!]" in line and "dep-lsp" in line]
     assert (bob.project / ".claude" / "skills" / "review").is_dir(), args
-    if policy_present:
+    if policy_kind == "block":
         assert not lsp.exists(), args
         assert len(warned) == 1, args
     else:
         assert lsp.is_file() and "dep-lsp" in lsp.read_text(encoding="utf-8"), args
         assert warned == [], args
+    if policy_kind == "warn":
+        assert "[compilation-target]" in result.stdout, args
 
 
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
@@ -3033,6 +3050,53 @@ def _receipted(dev: Dev, harness: str) -> list[Path]:
     state = json.loads((dev.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
     files = state["receipt"]["files"]
     return [dev.project / p for p, e in files.items() if harness in e.get("consumers", [harness])]
+
+
+def test_a_dangling_home_harness_link_resolved_later_deploys_the_personal_harness(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    # #6608 (Copilot on verdict_record.py:451, QL ruling): Bob's ~/.cursor is a dangling
+    # link, so cursor is not detected and his installs replay the team-only record. Once
+    # the link's target exists detection finds cursor; the record keyed only "a link"
+    # and the replay skipped the new personal harness. The key follows the link.
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    source = tmp_path / "review-source"
+    source.mkdir()
+    (source / "apm.yml").write_text("name: review\nversion: 1.0.0\n", encoding="utf-8")
+    (source / "SKILL.md").write_text(_SKILL, encoding="utf-8")
+    world.base.services.publish("org/review", source, tag=None)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - org/review\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a git package")
+    bob = world.dev("bob", harness="claude")
+    bob.env.pop("SSL_CERT_DIR", None)  # a CA directory turns the record off
+    bob.env["APM_INSTALL_FAST_PATH"] = "verdict"
+    app = bob.home / "cursor-app"
+    try:
+        (bob.home / ".cursor").symlink_to(app, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot create a directory symlink")
+    for _ in range(2):  # deploy the team, then record the converged run
+        team = bob.apm("install")
+        assert team.returncode == 0 and "yours" not in team.stdout, _args(bob, team)
+    noop = bob.apm("install")
+    assert "[i] verdict record: hit" in noop.stderr, _args(bob, noop)  # control
+    app.mkdir()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "[i] verdict record: hit" not in result.stderr, args
+    assert "cursor yours" in result.stdout, args
+    files = _receipted(bob, "cursor")
+    assert files and all(p.is_file() for p in files), args
 
 
 def test_a_detected_harness_named_by_target_is_kept_by_a_plain_install(tmp_path: Path) -> None:
