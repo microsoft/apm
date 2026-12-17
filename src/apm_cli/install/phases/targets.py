@@ -358,6 +358,7 @@ def _resolve_targets_by_scope(
     """
     import click as _click
 
+    from apm_cli.core.errors import NoHarnessError
     from apm_cli.core.target_detection import resolve_targets as _resolve_targets_v2
 
     if is_user:
@@ -432,6 +433,14 @@ def _resolve_targets_by_scope(
         if ctx.logger:
             ctx.logger.error(str(exc), symbol="error")
         raise SystemExit(2) from exc
+    except NoHarnessError:
+        # An inferred team needs no marker in the checkout (#6616): it deploys its
+        # team, and this developer's harnesses, instead of refusing.
+        from apm_cli.install.team_split import inferred_resolution
+
+        _resolved = inferred_resolution(ctx)
+        if _resolved is None:
+            raise
 
     from apm_cli.install.harness_overlay import personal_profiles as selection_personal_profiles
     from apm_cli.install.harness_overlay import selection_line

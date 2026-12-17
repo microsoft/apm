@@ -129,6 +129,23 @@ def team_decision(ctx, decision: EffectiveTargetDecision) -> EffectiveTargetDeci
     return EffectiveTargetDecision(list(split.team), split.source)
 
 
+def inferred_resolution(ctx):
+    """The targets of an inferred run whose checkout holds no harness marker, else ``None``.
+
+    The inferred team (possibly empty, e.g. no lock and no tracked folder) is what
+    the team deploys; this developer's harnesses deploy next to it. With neither,
+    there is nothing to deploy and the caller's "No harness detected" stands.
+    """
+    from apm_cli.core.target_detection import ResolvedTargets
+
+    split = team_split(ctx)
+    if split is None or split.mode != "inferred":
+        return None
+    if not split.team and not getattr(ctx, "personal_targets", ()):
+        return None
+    return ResolvedTargets(targets=sorted(split.team), source=split.source, auto_create=True)
+
+
 def announce_inferred_team(ctx) -> None:
     """Print the one ``[i]`` line about the inferred team, once per clone.
 
