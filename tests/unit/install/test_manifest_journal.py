@@ -1581,17 +1581,30 @@ def test_an_in_place_same_size_save_with_mtime_set_back_survives_rollback(
 def test_an_in_place_save_of_the_installs_own_bytes_loses_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#6664 (QL): a save of the very bytes the install wrote, in its change-time tick,
-    is indistinguishable from the install's write and loses nothing either way: the
-    rollback undoes the install, and apm.yml holds the bytes it had before the run."""
+    """#6664 (QL): a save of the very bytes the install wrote loses nothing either way.
+    Inside the publish's change-time tick it is indistinguishable from the install's
+    write, so the rollback restores the prior bytes and names nothing; past that tick
+    (a test can set mtime back but never ctime, so a fine ctime clock lands here) it is
+    the user's save, kept and named exactly once. Never a third content."""
     from apm_cli.install.manifest_journal import rollback_manifest
 
     text = b"name: project\nversion: 1.0.0\ndependencies:\n  apm:\n  - ./x\n"
     manifest, prior, journal, _ = _published_then_saved_in_place(tmp_path, monkeypatch, text)
+    logger = MagicMock()
 
-    rollback_manifest(manifest, prior, MagicMock(), True, journal=journal)
+    rollback_manifest(manifest, prior, logger, True, journal=journal)
 
-    assert manifest.read_bytes() == prior
+    held = manifest.read_bytes()
+    named = [
+        str(call.args[0])
+        for call in logger.warning.call_args_list
+        if call.args and "apm.yml" in str(call.args[0]) and "changed" in str(call.args[0])
+    ]
+    assert held in (prior, text), f"rollback left a third content: {held!r}"
+    if held == prior:
+        assert named == [], f"a restored install named a kept save: {named}"
+    else:
+        assert len(named) == 1 and "kept" in named[0], f"the kept save is not named once: {named}"
 
 
 def test_a_kept_save_retires_only_its_record_and_the_deploy_journal_still_replays(
