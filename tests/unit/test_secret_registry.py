@@ -559,3 +559,67 @@ def test_a_well_known_basic_user_beside_a_password_is_never_masked(monkeypatch):
     register_userinfo("x-access-token", _random_secret())
 
     assert _redact("user x-access-token") == "user x-access-token"
+
+
+def test_click_echo_over_an_ascii_stream_never_writes_a_secret(monkeypatch):
+    """Copilot credential_rendering:1330: Click rebuilds an ASCII stdout over its buffer."""
+    import io
+
+    import click
+
+    from apm_cli.utils.credential_rendering import mask_process_output
+
+    raw = io.BytesIO()
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding="ascii", write_through=True))
+    monkeypatch.setattr("sys.stderr", io.StringIO())
+    mask_process_output()
+    secret = _random_secret()
+    _env_precedence(monkeypatch, secret)
+
+    click.echo(_sentence(secret))
+    click.echo(_sentence(secret).encode())
+
+    written = raw.getvalue()
+    assert secret.encode() not in written, written
+    assert written == (_sentence("[REDACTED]") + "\n").encode() * 2
+
+
+def test_click_never_hands_a_masked_stream_to_its_windows_console_writer(monkeypatch):
+    """Copilot credential_rendering:1330: Click's Windows console writer bypasses sys.stdout."""
+    import io
+
+    import click
+    from click import _compat
+
+    from apm_cli.utils.credential_rendering import mask_process_output
+
+    console = io.StringIO()  # what WriteConsoleW would put on the screen
+    monkeypatch.setattr(_compat, "_get_windows_console_stream", lambda f, enc, err: console)
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdout", out)
+    monkeypatch.setattr("sys.stderr", io.StringIO())
+    mask_process_output()
+    secret = _random_secret()
+    _env_precedence(monkeypatch, secret)
+
+    click.echo(_sentence(secret))
+
+    assert secret not in console.getvalue() + out.getvalue()
+    assert out.getvalue() == _sentence("[REDACTED]") + "\n"
+
+
+def test_the_masked_buffer_writes_every_byte_it_does_not_mask(monkeypatch):
+    import io
+
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    raw = io.BytesIO()
+    stream = _MaskingStream(io.TextIOWrapper(raw, encoding="utf-8", write_through=True))
+    _env_precedence(monkeypatch, _random_secret())
+    payload = b"\xff\xfe bytes \xe2\x82"
+
+    stream.buffer.write(payload)
+    stream.buffer.write(b"\xac end\n")
+    stream.drain()
+
+    assert raw.getvalue() == payload + b"\xac end\n"

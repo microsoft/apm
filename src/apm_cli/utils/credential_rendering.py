@@ -1259,6 +1259,19 @@ class _MaskingStream:
         self._known = known
         self._pending = ""
         self._lock = threading.Lock()
+        self._buffer: _MaskingBuffer | None = None
+
+    @property
+    def buffer(self) -> Any:
+        """The underlying binary stream, masked too: Click rebuilds a text stream
+        over it when the stream encoding is ASCII, and callers write bytes to it."""
+        with self._lock:
+            if self._buffer is None:
+                raw = getattr(self._stream, "buffer", None)
+                if raw is None:
+                    raise AttributeError("buffer")
+                self._buffer = _MaskingBuffer(self, raw)
+            return self._buffer
 
     def _forms(self) -> tuple[str, ...]:
         registry = sys.modules.get("apm_cli.utils.secret_registry")
@@ -1297,6 +1310,8 @@ class _MaskingStream:
             if pending:
                 self._stream.write(self._mask(pending))
                 self._stream.flush()
+        if self._buffer is not None:
+            self._buffer.drain()
 
     def close(self) -> None:
         self.drain()
@@ -1306,15 +1321,91 @@ class _MaskingStream:
         return getattr(self._stream, name)
 
 
+class _EncodedSink:
+    """Text written to a binary stream, re-encoded byte for byte."""
+
+    def __init__(self, buffer: Any) -> None:
+        self._buffer = buffer
+
+    def write(self, text: str) -> int:
+        return self._buffer.write(text.encode("utf-8", "surrogateescape"))
+
+    def flush(self) -> None:
+        self._buffer.flush()
+
+
+class _MaskingBuffer:
+    """The binary layer under a :class:`_MaskingStream` (#6768).
+
+    Bytes are decoded as UTF-8 (undecodable bytes round-trip unchanged), masked
+    with the same holdback as the text layer, and re-encoded. Cost: one
+    incremental decode and encode per write.
+    """
+
+    def __init__(self, owner: _MaskingStream, buffer: Any) -> None:
+        import codecs
+        import threading
+
+        self._owner = owner
+        self._buffer = buffer
+        self._decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
+        self._text = _MaskingStream(_EncodedSink(buffer), owner._known)
+        self._lock = threading.Lock()
+
+    def write(self, data: Any) -> int:
+        data = bytes(data)
+        with self._lock:
+            # Text written before these bytes goes out first.
+            self._owner._stream.flush()
+            self._text.write(self._decoder.decode(data))
+        return len(data)
+
+    def writelines(self, lines: Iterable[Any]) -> None:
+        for line in lines:
+            self.write(line)
+
+    def drain(self) -> None:
+        with self._lock:
+            self._text.write(self._decoder.decode(b"", final=True))
+            self._text.drain()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._buffer, name)
+
+
+def _route_click_through_the_masker() -> None:
+    """Never let Click hand a masking stream to its Windows console writer.
+
+    That writer calls WriteConsoleW on the console handle, past ``sys.stdout``.
+    Click then writes through the masking stream itself; Python's own console
+    I/O keeps Unicode output working.
+    """
+    try:
+        from click import _compat
+    except ImportError:
+        return
+    console_stream = getattr(_compat, "_get_windows_console_stream", None)
+    if console_stream is None or getattr(console_stream, "_apm_masked", False):
+        return
+
+    def _masked_console_stream(f: Any, encoding: str | None, errors: str | None) -> Any:
+        if isinstance(f, _MaskingStream):
+            return None
+        return console_stream(f, encoding, errors)
+
+    _masked_console_stream._apm_masked = True  # type: ignore[attr-defined]
+    _compat._get_windows_console_stream = _masked_console_stream
+
+
 def mask_process_output() -> None:
     """Route ``sys.stdout`` and ``sys.stderr`` through the declared-value masker.
 
     It also masks the values of APM's own credential env vars (8+ characters).
 
-    A backstop behind ``redact_source_echo`` at each echo site. It cannot see
-    a value split across writes (for example by line wrapping), the output of
-    a child process such as git, or a stream a library rebuilds around the
-    underlying buffer (an ASCII stream encoding, the Windows console). Costs
+    A backstop behind ``redact_source_echo`` at each echo site. Bytes written
+    to the streams' ``buffer`` (a text stream Click rebuilds over an ASCII
+    stdout) are masked too, and Click never takes its Windows console writer
+    for them. It cannot see the output of a child process such as git. Costs
     one check per write while nothing is recorded.
     """
     import atexit
@@ -1328,6 +1419,7 @@ def mask_process_output() -> None:
             masking = _MaskingStream(stream, known)
             setattr(sys, name, masking)
             atexit.register(masking.drain)
+    _route_click_through_the_masker()
 
 
 def is_credential_key(key: str) -> bool:
