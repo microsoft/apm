@@ -590,3 +590,32 @@ def test_a_deny_of_another_type_keeps_a_hooks_approval_saved(
     saved = json.loads(config.read_text(encoding="utf-8"))["executables"]
     assert saved["allow"] == grant
     assert saved["deny"] == deny
+
+
+def test_a_bin_deny_saved_during_the_question_refuses_a_whole_plugin_pin(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6802 (#6940 review, executables:1808): a native plugin's approval is one
+    whole-plugin pin, which grants its bin/ too. A bin deny saved while the question is
+    open therefore conflicts with it: the commit keeps the deny and does not save the
+    pin (the next install asks again rather than reporting an approval it refuses)."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.trust_question import persist_staged_trust, record_user_trust
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    config.write_text(json.dumps({"executables": {"allow": {}, "deny": {}}}), encoding="utf-8")
+    pin = {"acme/clawd": {"plugin": "sha256:" + "4" * 64}}
+    deny = {"acme/clawd": {"bin": True}}
+    with invocation_scope():
+        assert record_user_trust(pin, {}) is True
+        config.write_text(
+            json.dumps({"executables": {"allow": {}, "deny": deny}}), encoding="utf-8"
+        )
+        persist_staged_trust()
+
+    saved = json.loads(config.read_text(encoding="utf-8"))["executables"]
+    assert saved["deny"] == deny
+    assert "acme/clawd" not in saved["allow"]
