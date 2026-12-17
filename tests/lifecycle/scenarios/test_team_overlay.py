@@ -2814,6 +2814,37 @@ def test_a_home_harness_stays_team_when_target_narrows_a_singular_target_all(
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
 
 
+def test_a_home_claude_stays_team_on_a_plain_install_under_a_singular_target_all(
+    tmp_path: Path,
+) -> None:
+    # #6608 (#6761 T2, QL): `target: all` expands through the target owner before the
+    # personal subtraction, so a home Claude is team, never personal, and no team-root
+    # lookup sees the 'all' sentinel (KeyError) on a plain install with a skill.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="cursor")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntarget: all\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+    assert "KeyError" not in result.stdout + result.stderr, args
+    selection = [line for line in result.stdout.splitlines() if "Targets:" in line]
+    assert selection and all("yours" not in line for line in selection), (selection, args)
+    assert "personal file" not in result.stdout, args
+    assert _receipt_digests(bob) == {}, args
+    oracles.harness_receives(bob, "claude", ["review"], args=args)
+
+
 def test_a_personal_harness_mcp_entry_never_refuses_a_team_only_mcp_write(
     tmp_path: Path,
 ) -> None:
