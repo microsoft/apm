@@ -170,3 +170,24 @@ def judged_service_writes(dependencies, decision, logger, kind: str):
                 f"target ({', '.join(landing)}); declare it in apm.yml so the policy judges it"
             )
     return kept
+
+
+def team_service_runtime(runtime: str | None, before, after, logger=None) -> str | None:
+    """The ``--runtime`` filter for the team's services (#6865 install.py:1200).
+
+    A runtime naming a personal harness the team projection removed (``--target claude
+    --runtime claude`` with team copilot) filters nothing: the services land on the
+    team's harnesses exactly as with ``--target claude`` alone, and *logger* says so.
+    """
+    if runtime is None or before is None or after is None or after is before:
+        return runtime
+    removed = set(before.canonical_targets or ()) - set(after.canonical_targets or ())
+    if runtime not in removed:
+        return runtime
+    if logger is not None:
+        team = ", ".join(after.canonical_targets or ())
+        logger.progress(
+            f"--runtime {runtime} is your personal harness; team services follow the "
+            f"team targets ({team})"
+        )
+    return None

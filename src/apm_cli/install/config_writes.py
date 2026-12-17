@@ -202,7 +202,7 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
         prepare_lsp_integration,
     )
     from apm_cli.install.mcp.collision_preflight import _Silent
-    from apm_cli.install.overlay_services import service_preflight_decision
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
     from apm_cli.install.template import effective_allow_map
 
     filters = getattr(ctx, "lsp_preflight", None)
@@ -221,7 +221,7 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
         logger=_Silent(),
         existing_lock=getattr(ctx, "existing_lockfile", None),
         user_scope=user_scope,
-        runtime=filters.runtime,
+        runtime=team_service_runtime(filters.runtime, ctx.target_decision, decision),
         exclude=filters.exclude,
         target_context=(lsp_target_config(ctx.apm_package), decision.value, ctx.scope),
         target_decision=decision,

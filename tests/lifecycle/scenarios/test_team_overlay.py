@@ -3080,6 +3080,48 @@ def test_a_personal_target_without_lsp_support_never_fails_the_team_lsp_write(
     assert (bob.project / ".claude" / "skills" / "apm-lsp").is_dir(), args
 
 
+_PERSONAL_RUNTIME = "--runtime claude is your personal harness; team services follow"
+
+
+@pytest.mark.parametrize(
+    ("flags", "written"),
+    [
+        pytest.param(("--target", "claude"), True, id="target"),
+        pytest.param(("--target", "claude", "--runtime", "claude"), True, id="target-and-runtime"),
+        pytest.param(("--runtime", "copilot"), True, id="team-runtime"),
+        pytest.param(("--target", "claude", "--runtime", "cursor"), False, id="other-runtime"),
+    ],
+)
+def test_a_personal_target_and_runtime_install_the_team_lsp_like_the_target_alone(
+    tmp_path: Path, flags: tuple[str, ...], written: bool
+) -> None:
+    # #6865 review (commands/install.py:1200, QL legit): with team copilot and a root
+    # LSP server, `--target claude --runtime claude` resolves like `--target claude`
+    # alone: the team's LSP write lands on copilot (.github/lsp.json) and one [i] line
+    # names why the personal runtime filter is set aside, never a false "no effective
+    # target supports LSP" refusal. Controls, unchanged: --runtime copilot (a team
+    # harness) filters as before; a --runtime that is neither the team's nor this run's
+    # personal harness (cursor beside --target claude) still refuses.
+    world = TeamWorld(tmp_path)
+    _lsp_team(world, "copilot")
+    bob = world.dev("bob", harness="claude")
+    lsp = bob.project / ".github" / "lsp.json"
+    lsp.unlink(missing_ok=True)  # the service write must create it for this run
+
+    result = bob.apm("install", *flags)
+
+    args = _args(bob, result)
+    output = result.stdout + result.stderr
+    refused = "no effective target supports LSP" in output
+    assert (result.returncode, refused) == ((0, False) if written else (1, True)), args
+    if written:
+        assert "root-lsp" in json.loads(lsp.read_text("utf-8")).get("lspServers", {}), args
+    else:
+        assert not lsp.exists(), args
+    named = [line for line in output.splitlines() if _PERSONAL_RUNTIME in line]
+    assert len(named) == (1 if "--runtime" in flags and flags[-1] == "claude" else 0), args
+
+
 def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -> None:
     # #6608 QL FPpH4 (security): with team copilot, --target claude is personal and the
     # LSP write falls back to copilot (.github/lsp.json); a claude-only policy judges
