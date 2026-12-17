@@ -268,3 +268,35 @@ def test_no_environment_variable_selects_a_gate_sandbox() -> None:
     env_reads |= set(re.findall(r"environ\[\s*\"([^\"]+)\"\s*\]", source))
     assert env_reads == {"TMPDIR"}
     assert "getenv(" not in source
+
+
+def test_a_log_dir_a_gate_can_write_is_refused(tmp_path: Path) -> None:
+    assert lander.unsafe_log_dir(tmp_path / "logs").startswith(f"--log-dir {tmp_path / 'logs'}")
+    assert lander.unsafe_log_dir(Path("/srv/lander/logs")) == ""
+    assert lander.unsafe_log_dir(Path("/srv/lander/logs"), Path("/srv/lander")) == (
+        "--log-dir /srv/lander/logs is gate-writable (under /srv/lander)"
+    )
+
+
+@pytest.mark.parametrize("planted", ["file", "dir"])
+def test_a_log_write_never_follows_a_planted_symlink(tmp_path: Path, planted: str) -> None:
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "quality.log").write_text("original\n", encoding="utf-8")
+    logs = tmp_path / "logs"
+    if planted == "dir":
+        logs.symlink_to(host)
+    else:
+        logs.mkdir()
+        (logs / "quality.log").symlink_to(host / "quality.log")
+
+    with pytest.raises(OSError):
+        lander.write_log(logs, "quality", "PR-CONTROLLED OUTPUT")
+    assert (host / "quality.log").read_text(encoding="utf-8") == "original\n"
+
+
+def test_a_log_is_written_in_a_lander_owned_dir(tmp_path: Path) -> None:
+    lander.write_log(tmp_path / "logs", "quality", "boom-marker\n")
+    lander.write_log(tmp_path / "logs", "quality", "second run\n")  # truncates
+
+    assert (tmp_path / "logs" / "quality.log").read_text(encoding="utf-8") == "second run\n"

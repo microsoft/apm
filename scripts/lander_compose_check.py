@@ -105,6 +105,8 @@ RATCHET_SCRIPTS = {
     "baseline": "scripts/check_ledger_modelling_baseline.py",
     "ratchet": "scripts/check_complexity_ratchet.py",
 }
+# Host paths the macOS gate profile lets PR code write (plus the scratch dir).
+GATE_WRITABLE = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders", "/dev")  # noqa: S108
 NO_SANDBOX = "no OS sandbox: refusing to run PR code"
 WHITESPACE = "scratch dir contains whitespace"
 # Lander secrets a sandboxed gate may not read, relative to the lander's HOME.
@@ -763,13 +765,44 @@ def _real_steps(
     return default_steps(python, workers, quality, touched_py, duplication, main, str(ruff), trim)
 
 
+def unsafe_log_dir(log_dir: Path, scratch_dir: Path | None = None) -> str:
+    """Why *log_dir* is not lander-owned (a gate could write there), else ''.
+
+    Logs are written outside the sandbox, so a log dir a gate can write to (the
+    temp, device and scratch dirs) would let PR code plant a symlink into a host file.
+    """
+    roots = [*GATE_WRITABLE, tempfile.gettempdir(), os.environ.get("TMPDIR", "")]
+    real = os.path.realpath(log_dir)
+    for root in (os.path.realpath(r) for r in [*roots, scratch_dir or ""] if str(r)):
+        if os.path.commonpath([real, root]) == root:
+            return f"--log-dir {log_dir} is gate-writable (under {root})"
+    return ""
+
+
+def write_log(log_dir: Path, name: str, output: str) -> None:
+    """Write ``<log_dir>/<name>.log`` without following a symlink at the dir or the file."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = os.open(log_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow)
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
+        handle = os.open(f"{name}.log", flags, 0o644, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        stream.write(output)
+
+
 def _record(result: Result, name: str, output: str, log_dir: Path | None) -> None:
     lines = output.splitlines()
     result.tails[name] = "\n".join(lines[-TAIL_LINES:])
     result.errors[name] = [line for line in lines if line.startswith("E ")][:ERROR_LINES]
-    if log_dir is not None:
-        log_dir.mkdir(parents=True, exist_ok=True)
-        (log_dir / f"{name}.log").write_text(output, encoding="utf-8")
+    if log_dir is None:
+        return
+    try:
+        write_log(log_dir, name, output)
+    except OSError as exc:
+        result.undecided = result.undecided or f"log: refused to write {name}.log ({exc})"
 
 
 def _run_one(step: Step, worktree: Path, env: Mapping[str, str], runner: Runner) -> tuple[int, str]:
@@ -875,6 +908,9 @@ def check(
     if _unsafe_scratch(scratch_dir):
         print(f"[x] {WHITESPACE}")
         return Result(main=main, head=head, blocked=WHITESPACE)
+    if log_dir is not None and (reason := unsafe_log_dir(log_dir, scratch_dir)):
+        print(f"[x] {reason}")
+        return Result(main=main, head=head, undecided=reason)
     result = Result(
         main=git(repo, "rev-parse", f"{main}^{{commit}}"),
         head=git(repo, "rev-parse", f"{head}^{{commit}}"),
@@ -941,7 +977,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--scratch-dir", type=Path, default=None, help="parent of the temporary worktree"
     )
-    parser.add_argument("--log-dir", type=Path, default=None, help="write each step's output here")
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=None,
+        help="write each step's output here (lander-owned; never a temp or scratch dir)",
+    )
     return parser.parse_args(argv)
 
 

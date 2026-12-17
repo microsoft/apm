@@ -507,17 +507,37 @@ def test_a_gate_that_times_out_or_cannot_start_is_undecided(
     assert _worktrees(repo) == 1
 
 
-def test_a_failing_gate_shows_its_output_tail_and_log(repo: Path, tmp_path: Path) -> None:
+def test_a_failing_gate_shows_its_output_tail(repo: Path) -> None:
     head = _pr(repo, "pr", {"docs/x.md": "x\n"})
     loud = (sys.executable, "-c", "print('boom-marker'); raise SystemExit(3)")
-    logs = tmp_path / "logs"
 
-    result = _check(repo, head, steps=[lander.Step("quality", loud)], log_dir=logs)
+    result = _check(repo, head, steps=[lander.Step("quality", loud)])
 
     assert result.exit_code == 1
     assert result.rcs == {"quality": 3}
     assert "boom-marker" in result.report()
-    assert (logs / "quality.log").read_text(encoding="utf-8").strip() == "boom-marker"
+
+
+def test_a_planted_log_symlink_cannot_overwrite_a_host_file(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Red at 4853e99e: a symlink planted at the log path (in a gate-writable temp
+    dir) made the unsandboxed lander write PR output into the host file."""
+    host = tmp_path / "host-file.txt"
+    host.write_text("original host content\n", encoding="utf-8")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "quality.log").symlink_to(host)
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    loud = (sys.executable, "-c", "print('PR-CONTROLLED OUTPUT')")
+
+    result = _check(repo, head, steps=[lander.Step("quality", loud)], log_dir=logs)
+
+    assert host.read_text(encoding="utf-8") == "original host content\n"
+    assert result.exit_code == 2
+    assert result.undecided.startswith(f"--log-dir {logs} is gate-writable")
+    assert f"[x] {result.undecided}" in capsys.readouterr().out.splitlines()
+    assert result.ran == []
 
 
 FAKE_RUFF = """#!/bin/sh
