@@ -76,6 +76,18 @@ _APPROVED_APPLY = {
         "audit",
     ],
     **{law: list(_OPS) for law in ("I5", "I6", "I7", "I8", "I9")},
+    # No removal through a link (#6453): every op that can remove a deployed path.
+    "I10": [
+        "install",
+        "update",
+        "uninstall",
+        "prune",
+        "compile",
+        "lock",
+        "bundle-install",
+        "mcp-install",
+        "approve-deny",
+    ],
 }
 # 107 less the 12 user-scope org-deny cells (user scope is not governed by org
 # policy, #4087) plus the user-scope undeclare|plugin|deny cell.
@@ -112,7 +124,7 @@ def test_universe_is_the_approved_apply_table_plus_the_gate_cells() -> None:
         law: sorted(ops) for law, ops in _APPROVED_APPLY.items()
     }
     pairs = [key for key in catalog.obligations if key.startswith(PROMISE_PREFIX)]
-    assert len(pairs) == 97
+    assert len(pairs) == 106
     assert len(catalog.obligations) - len(pairs) == _APPROVED_GATE_CELLS
     required, baseline = set(catalog.required), set(catalog.baseline)
     assert not required & baseline, sorted(required & baseline)

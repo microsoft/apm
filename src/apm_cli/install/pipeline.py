@@ -479,7 +479,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
     from .errors import reject_manifest_before_write
 
-    reject_manifest_before_write(apm_package, logger)
+    reject_manifest_before_write(apm_package, logger, preview=dry_run)
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()
@@ -489,12 +489,11 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     source_root = get_source_root(scope)  # source reads (apm.yml, .apm/)
     apm_dir = get_apm_dir(scope)
 
-    # Check whether the source root has local .apm/ primitives (#714).
-    # Sources resolve from $PWD even when --root redirects writes, so the
-    # check uses source_root rather than project_root.
-    from apm_cli.install.phases.local_content import scope_root_has_primitives
+    from apm_cli.install import root_primitives  # the source root's .apm/ (#714, #6448)
 
-    _root_has_local_primitives = scope_root_has_primitives(source_root, scope, logger)
+    _root_has_local_primitives = root_primitives.source_root_has_primitives(
+        source_root, scope, logger
+    )
 
     # Read old local deployed files from the existing lockfile so the
     # post-deps-local phase can run stale cleanup even when no current
@@ -662,6 +661,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         refused = True  # --dry-run only: the preview reports ctx.preview_errors
     finally:
         ctx.tui.__exit__()
+    root_primitives.recheck_after_held_pre_install(ctx, source_root, scope, logger)
 
     if dry_run:
         return _preview_install(ctx, run_gates=not refused)
