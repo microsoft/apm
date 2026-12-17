@@ -30,6 +30,7 @@ def _state(
     writes=(),
     names=(),
     record=None,
+    ledger=(),
 ):
     return law_a.Ownership(
         files=dict(files),
@@ -44,6 +45,7 @@ def _state(
         mcp_writes=frozenset((_CONFIG, k) for k in writes),
         mcp_names=frozenset(names),
         record=record,
+        ledger=frozenset(ledger),
     )
 
 
@@ -192,6 +194,20 @@ def _block(*lines: str) -> bytes:
             (),
             "A8 dropped the exclude line of personal",
         ),
+        # t5a: a personal forget step retires the team's deployment record of a path
+        # the lock still claims; the file stays.
+        (
+            _state({_SKILL: _TEAM}, team={_SKILL: None}, applied={_SKILL: _sha(_TEAM)}),
+            _state({_SKILL: _TEAM}, team={_SKILL: None}),
+            (),
+            "A9 retired the deployment receipt record of team",
+        ),
+        (
+            _state({_SKILL: _TEAM}, team={_SKILL: None}, ledger=[_SKILL]),
+            _state({_SKILL: _TEAM}, team={_SKILL: None}),
+            (),
+            "A9 retired the lock ledger record of team",
+        ),
     ],
     ids=[
         "hand-authored-root",
@@ -210,6 +226,8 @@ def _block(*lines: str) -> bytes:
         "record-row-no-hash",
         "record-no-roots",
         "exclude-cleared-record-unreadable",
+        "team-receipt-record-retired",
+        "team-ledger-record-retired",
     ],
 )
 def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) -> None:
@@ -269,6 +287,12 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
             _state({}, record=_record({**_ROW, "sha256": "b" * 64})),
             (),
         ),
+        # Uninstall: the lock drops its claim, so the records go with it.
+        (
+            _state({_SKILL: _TEAM}, team={_SKILL: None}, applied={_SKILL: _sha(_TEAM)}),
+            _state({_SKILL: _TEAM}),
+            (),
+        ),
         # A personal retire drops the file, its record row and its exclude line.
         (
             _state(
@@ -303,6 +327,7 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "gitignore-append",
         "personal-unclaimed-excluded",
         "record-well-formed",
+        "uninstall-drops-claim-and-record",
         "personal-retired-with-its-line",
         "mcp-write-recorded",
         "mcp-one-claimed-key",
