@@ -735,6 +735,15 @@ def personal_retirement_pending(project_root: Path) -> bool:
         return True
 
 
+def _personal_work(project_root: Path, manifest) -> str | None:
+    """Why a replay owes personal work a full run does, or ``None``."""
+    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
+        return "personal harness set changed"
+    if not manifest.get_all_apm_dependencies() and personal_retirement_pending(project_root):
+        return "personal retirement pending"
+    return None
+
+
 def _readable_replay_refusal(
     project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
 ) -> str | None:
@@ -756,10 +765,8 @@ def _readable_replay_refusal(
         from apm_cli.models.apm_package import APMPackage
 
         manifest = APMPackage.from_apm_yml(manifest_file(project_root))
-    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
-        return "personal harness set changed"
-    if not manifest.get_all_apm_dependencies() and personal_retirement_pending(project_root):
-        return "personal retirement pending"
+    if why := _personal_work(project_root, manifest):
+        return why
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import package_target_selection
 

@@ -378,7 +378,7 @@ def _retire_personal_after_commit(lockfile, lockfile_path, logger: CommandLogger
     except Exception as exc:
         logger.warning(
             f"The uninstall is saved, but removing your personal harness files failed: {exc}. "
-            "Run 'apm install' to retry."
+            "Run the install again to retry."
         )
         return False
     return True
