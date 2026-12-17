@@ -535,6 +535,38 @@ class TestBundleMcpWiring:
         )
         assert {d.name for d in deps} == {"good"}
 
+    def test_every_dropped_bundle_mcp_server_is_named(self, tmp_path: Path) -> None:
+        """#6826 FZzyI: a server the bundle declares but APM cannot read is dropped and
+        named with its reason, never silently (a url without a type, a bad url)."""
+        from apm_cli.install.local_bundle_handler import _parse_legacy_bundle_mcp_servers
+
+        bundle = tmp_path / "bundle"
+        bundle.mkdir()
+        servers = {
+            "good": {"type": "stdio", "command": "echo"},
+            "url-only": {
+                "url": "https://example.com/mcp",
+                "headers": {"X-Root": "${CLAUDE_PLUGIN_ROOT}"},
+            },
+            "frag": {"type": "sse", "url": "http://example.com/#frag"},
+            "no-url": {"type": "http"},
+        }
+        (bundle / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), "utf-8")
+        named: list[tuple[str, str]] = []
+
+        deps = _parse_legacy_bundle_mcp_servers(
+            bundle,
+            bundle_format=BundleFormat.CLAUDE_PLUGIN.value,
+            dropped=lambda name, why: named.append((name, why)),
+        )
+
+        assert {d.name for d in deps} == {"good"}
+        assert dict(named) == {
+            "url-only": 'it declares a url without a type; add "type": "http" to it',
+            "frag": "its url carries credentials or a fragment",
+            "no-url": "its http url is missing or not an http(s) URL",
+        }, named
+
     def test_parse_legacy_bundle_mcp_servers_missing_or_malformed_returns_empty(
         self, tmp_path: Path
     ) -> None:

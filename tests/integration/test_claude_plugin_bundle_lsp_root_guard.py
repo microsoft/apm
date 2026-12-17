@@ -4,7 +4,8 @@ PROMISE: #6823 approved scope (record 7790285915) -- a direct bundle install nev
 writes an unresolved ``${CLAUDE_PLUGIN_ROOT}``. The MCP twin lives in
 ``test_claude_plugin_bundle_install_lifecycle.py``; this is the LSP cell: even an
 approved bundle LSP server run from the plugin root is skipped and named, never
-written with the variable unresolved.
+written with the variable unresolved. A bundle MCP server the route cannot read
+(a url without a type) is likewise named, never dropped silently (#6826 FZzyI).
 """
 
 from __future__ import annotations
@@ -78,3 +79,33 @@ def test_an_approved_plugin_root_lsp_server_is_skipped_and_named(
     assert f"it runs from {_VARIABLE}, which only a registered Claude plugin sets" in said
     assert _unresolved(project) == [], (_unresolved(project), _evidence(result))
     assert (project / ".claude" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
+
+
+def test_a_bundle_mcp_server_the_route_cannot_read_is_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path / "world", apm_binary_path)
+    source = world.work / "url-source"
+    (source / ".apm" / "skills" / "s").mkdir(parents=True)
+    (source / ".apm" / "skills" / "s" / "SKILL.md").write_text(
+        "---\nname: s\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+    )
+    (source / "apm.yml").write_text(
+        "name: rh-url\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
+        "dependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    entry = {"url": "https://example.com/mcp"}
+    (source / ".mcp.json").write_text(json.dumps({"mcpServers": {"url-only": entry}}), "utf-8")
+    for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
+        assert world.apm(source, *args).returncode == 0
+    (bundle,) = sorted((source / "dist").glob("rh-url-*"))
+    assert "url-only" in (bundle / ".mcp.json").read_text(encoding="utf-8")
+    project = world.project("consumer")
+
+    result = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
+
+    assert result.returncode == 0, _evidence(result)
+    named = [ln for ln in result.stdout.splitlines() if "Skipped MCP server 'url-only'" in ln]
+    assert len(named) == 1, _evidence(result)
+    assert 'declares a url without a type; add "type": "http"' in named[0], named
