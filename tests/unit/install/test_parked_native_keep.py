@@ -312,3 +312,65 @@ def test_a_parked_whole_plugin_records_the_native_refusal_not_the_split_status(
     else:
         assert ctx.package_exec_status == {"acme/clawd": "gated_pending_approval"}
         assert ctx.package_exec_allowed_types == {}
+
+
+def test_a_whole_decision_without_a_split_row_still_reaches_the_lock(tmp_path: Path) -> None:
+    """#6825 review FhrVr (QL): the split gate made no status row (its scan sees no
+    type the native route loads); the whole decision creates the row."""
+    from unittest.mock import patch
+
+    from apm_cli.claude_plugins.admission import queue_native_claude
+
+    ctx = SimpleNamespace(
+        claude_native_keys=set(),
+        native_rejected_names=set(),
+        native_carried_keys=set(),
+        blocked_executables=[],
+        claude_native_plugins={},
+        exec_trust_ctx=object(),
+        package_exec_status={},
+        package_exec_allowed_types={},
+    )
+    plugin = ClaudeNativePlugin(
+        "acme/clawd", "clawd", tmp_path, "fp", parked="Parked native plugin"
+    )
+    with patch(
+        "apm_cli.install.exec_gate.current_exec_decision",
+        return_value=("gated_pending_approval", ()),
+    ):
+        queue_native_claude(ctx, "acme/clawd", plugin, None, whole_package=SimpleNamespace())
+
+    assert ctx.package_exec_status == {"acme/clawd": "gated_pending_approval"}
+
+
+@pytest.mark.parametrize("claude_plugin", [True, False], ids=["parked-whole", "loose-control"])
+def test_a_parked_whole_plugin_replays_on_the_whole_route(
+    tmp_path: Path, claude_plugin: bool
+) -> None:
+    """#6825 review FhrYM (QL): a parked whole plugin has no ``native_plugin`` record,
+    yet replay (``--frozen``, ``audit --ci``) routes it as install did: whole, so the
+    lock's whole-plugin refusal is not re-judged by the split gate. A package that is
+    not a Claude plugin still replays split."""
+    import json
+
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.models.apm_package import APMPackage, PackageInfo, PackageType
+    from apm_cli.native_plugins.scopes import replays_whole
+
+    root = tmp_path / "clawd"
+    root.mkdir()
+    if claude_plugin:
+        (root / ".claude-plugin").mkdir()
+        (root / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": "clawd"}), encoding="utf-8"
+        )
+    info = PackageInfo(
+        package=APMPackage(name="clawd", version="1.0.0"),
+        install_path=root,
+        package_type=PackageType.MARKETPLACE_PLUGIN if claude_plugin else PackageType.APM_PACKAGE,
+    )
+    dep = LockedDependency(repo_url="acme/clawd")
+
+    whole = replays_whole(dep, info, [KNOWN_TARGETS["claude"]], dep.get_unique_key())
+
+    assert whole is claude_plugin
