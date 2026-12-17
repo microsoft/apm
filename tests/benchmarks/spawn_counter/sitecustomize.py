@@ -24,6 +24,10 @@ of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own o
 (``render_retired``, #6382) and ``Path.home()`` lookups (the ``calls`` table, #5838). They are
 engine invariants, not budget rows.
 
+Always (with the log): each in-process ref listing or fetch that falls back to
+git is recorded by reason in ``fallbacks`` (not a budget row), so an over-budget
+git counter names its cause.
+
 ``APM_PERF_PIN_CLOCK=1`` makes ``time.time()`` whole seconds (rule (e)). A verdict
 record hashes ``repr()`` of its timestamps, whose width follows the clock's last
 digits, so hashed_bytes moves by two bytes per character. With the pin every
@@ -59,6 +63,7 @@ if _LOG:
     _git_verbs = {}
     _fs = {}
     _calls = {}
+    _fallbacks = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
@@ -150,11 +155,44 @@ if _LOG:
             record["fs"] = _fs
         if _calls:
             record["calls"] = _calls
+        if _fallbacks:
+            record["fallbacks"] = _fallbacks
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
     sys.addaudithook(_hook)
     atexit.register(_flush)
+
+    import logging as _logging
+
+    class _FallbackRecorder(_logging.Handler):
+        """Each in-process ref listing that ran ``git ls-remote`` instead, by reason.
+
+        Not a budget row: it names why a run took the git path (one more
+        ``git.ls-remote`` and ``http.connects``), so an over-budget line says it.
+        """
+
+        def emit(self, record):
+            message = record.getMessage()
+            head, sep, reason = message.partition(" falls back to git: ")
+            if sep:
+                _bump(_fallbacks, f"{head}: {reason}"[:120])
+            elif message.startswith("in-process fetch ") and ": " in message:
+                outcome = message.split(": ", 1)[1]  # never the URL
+                if "fallback" in outcome:
+                    _bump(_fallbacks, f"in-process fetch: {outcome}"[:120])
+                elif outcome.startswith("rate limited"):
+                    _bump(_fallbacks, "in-process fetch: skipped, rate limited")
+            # The command's own output is unchanged: a record the root would
+            # show still reaches it; the debug lines this level adds do not.
+            if record.levelno >= _logging.getLogger("apm_cli").getEffectiveLevel():
+                _logging.getLogger().handle(record)
+
+    for _name in ("apm_cli.deps.anonymous_ref_listing", "apm_cli.cache.inprocess_fetch"):
+        _recorded = _logging.getLogger(_name)
+        _recorded.setLevel(_logging.DEBUG)
+        _recorded.propagate = False
+        _recorded.addHandler(_FallbackRecorder(_logging.DEBUG))
 
     if os.environ.get("APM_PERF_COUNT_CALLS") == "1":
         import importlib.abc

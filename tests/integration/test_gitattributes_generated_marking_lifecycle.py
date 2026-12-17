@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.integration._install_audit_replay_kit import (
@@ -285,6 +286,74 @@ def test_fast_paths_keep_a_deleted_block_deleted_until_opted_in(
         # The hint replaces the opt-in line; adding 'off' beside it would refuse.
         hint = restored.stdout + restored.stderr
         assert "replace '# apm: generated-marking on' with" in hint, _evidence(restored)
+
+
+@pytest.mark.parametrize("before", ["pins-only", "installed-row", "mcp-only"])
+def test_the_first_install_after_an_init_pin_creates_the_block(
+    tmp_path: Path, apm_binary_path: Path, before: str
+) -> None:
+    """#6550 (QL ruling A): a lock holding only init pins has had no install, so the
+    first install creates the block. A lock with an installed row, or installed MCP
+    state and no rows, is an existing locked project: never given one unasked (#3207)."""
+    world = _World(tmp_path, apm_binary_path)
+    if before == "installed-row":
+        world.depend(world.alpha)
+        world.ok("install")
+        world.attributes.unlink()
+    elif before == "mcp-only":
+        manifest = world.root / "apm.yml"
+        data = yaml.safe_load(manifest.read_text("utf-8"))
+        server = {"name": "managed-stdio", "registry": False, "transport": "stdio"}
+        server.update(command="echo", args=["hello"])
+        data.setdefault("dependencies", {})["mcp"] = [server]
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), "utf-8")
+        world.ok("install")
+        assert "managed-stdio" in (world.root / "apm.lock.yaml").read_text("utf-8")
+        assert not world.attributes.exists()
+    skill = world.root / ".claude" / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\nR\n", "ascii")
+    world.ok("init", "--discover", "--apply", "--yes")
+    assert "./.claude/skills/review" in (world.root / "apm.lock.yaml").read_text("utf-8")
+    assert not world.attributes.exists()
+    world.depend(world.beta)
+
+    installed = world.ok("install")
+
+    if before != "pins-only":
+        assert not world.attributes.exists(), _evidence(installed)
+    else:
+        text = world.attributes.read_text("utf-8")
+        assert text.startswith("# BEGIN apm generated files: /\n"), _evidence(installed)
+        assert f"{_BETA_LINES[0]}\n" in text, text
+
+
+def test_a_trusted_post_install_command_keeps_the_pins_only_first_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6658 review (QL; red at 6e30c3a8): a trusted post-install command clears the
+    invocation memos (core/lifecycle_scripts.py), which held the lock the command
+    started with, so the first install after a pins-only apply wrote no block and no
+    later install could add one. The decision is taken once, before the run."""
+    world = _World(tmp_path, apm_binary_path)
+    skill = world.root / ".claude" / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\nR\n", "ascii")
+    world.ok("init", "--discover", "--apply", "--yes")
+    manifest = world.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text("utf-8"))
+    data["lifecycle"] = {"post-install": [{"type": "command", "run": "true"}]}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), "utf-8")
+    world.ok("lifecycle", "trust")
+    world.depend(world.beta)
+
+    installed = world.ok("install")
+    first = world.attributes.read_text("utf-8") if world.attributes.exists() else ""
+    again = world.ok("install")
+
+    assert first.startswith("# BEGIN apm generated files: /\n"), _evidence(installed)
+    assert f"{_BETA_LINES[0]}\n" in first, first
+    assert world.attributes.read_text("utf-8") == first, _evidence(again)
 
 
 def _git(cwd: Path, *args: str) -> str:

@@ -520,11 +520,19 @@ def run(ctx: InstallContext) -> None:
 
         _explicit = list(expand_all("install"))
     from apm_cli.install.harness_overlay import select_personal_targets
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
 
-    select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    personal = select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
     from apm_cli.install.target_hints import gate_personal_targets
 
     gate_personal_targets(ctx, target_decision.value if target_decision.from_flag else None)
+    if ctx.scope is not InstallScope.USER and (
+        personal or personal_state_present(ctx.project_root)
+    ):
+        # Before any write: a pull can destroy an edit (#5955), also one a local remove
+        # kept after its harness stopped being selected (#6840). With no personal
+        # harness and no overlay state file, nothing is read (one stat).
+        warn_personal_at_risk(ctx)
 
     # ------------------------------------------------------------------
     # Deprecation warning for legacy '--target agents' alias (cli-review §1)
