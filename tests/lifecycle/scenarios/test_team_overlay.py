@@ -3784,6 +3784,32 @@ def test_a_removed_exclude_block_is_never_replayed_as_converged(tmp_path: Path) 
     assert exclude.read_bytes() == blocked, _args(bob, again)
 
 
+@pytest.mark.parametrize("spelling", ["flag", "config-default"])
+def test_a_disabled_experimental_harness_is_never_deployed_personally(
+    tmp_path: Path, spelling: str
+) -> None:
+    # #6612 review (targets.py:455), #6608 security (QL): grok-cloud is experimental and
+    # off. Asked for personally (a --target outside the team, or a saved config default)
+    # it passes the same enabled gate as a team target: nothing is written to .grok/,
+    # and the run prints the existing enable hint.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    if spelling == "flag":
+        result = bob.apm("install", "--target", "claude,grok-cloud")
+    else:
+        assert bob.apm("config", "set", "target", "grok-cloud").returncode == 0
+        result = bob.apm("install")
+
+    args = _args(bob, result)
+    grok = bob.project / ".grok"
+    written = sorted(p for p in grok.rglob("*") if p.is_file()) if grok.exists() else []
+    assert result.returncode == 0, args
+    assert written == [], (written, args)
+    hints = (result.stdout + result.stderr).count("apm experimental enable grok-cloud")
+    assert hints == 1, args
+
+
 def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_past(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
