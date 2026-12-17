@@ -374,3 +374,35 @@ def test_a_parked_whole_plugin_replays_on_the_whole_route(
     whole = replays_whole(dep, info, [KNOWN_TARGETS["claude"]], dep.get_unique_key())
 
     assert whole is claude_plugin
+
+
+@pytest.mark.parametrize(("scope", "whole"), [("user", False), ("project", True)])
+def test_a_parked_plugin_replays_with_its_own_scope_harnesses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str, whole: bool
+) -> None:
+    """#6825 residual (QL): a record-less parked Claude plugin replays with the harnesses
+    of the scope that installed it. Under ``-g`` only Claude loads it, so with a Copilot
+    target too it replays split; in a project both load it and it replays whole."""
+    import json
+
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.models.apm_package import APMPackage, PackageInfo, PackageType
+    from apm_cli.native_plugins.scopes import replays_whole
+
+    home = tmp_path / "apm-home"
+    monkeypatch.setenv("APM_HOME", str(home))
+    modules = home / "apm_modules" if scope == "user" else tmp_path / "project" / "apm_modules"
+    root = modules / "acme" / "clawd"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "clawd"}), encoding="utf-8"
+    )
+    info = PackageInfo(
+        package=APMPackage(name="clawd", version="1.0.0"),
+        install_path=root,
+        package_type=PackageType.MARKETPLACE_PLUGIN,
+    )
+    dep = LockedDependency(repo_url="acme/clawd")
+    targets = [KNOWN_TARGETS["claude"], KNOWN_TARGETS["copilot"]]
+
+    assert replays_whole(dep, info, targets, dep.get_unique_key()) is whole
