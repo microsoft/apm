@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 PERSONAL_OVERWRITE_RISK = (
@@ -317,3 +318,31 @@ def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:
         with contextlib.suppress(LockUnreadableError):  # unreadable: keep (fail closed)
             claimed -= lock_claimed(project_root, claimed, strict=True)
     return tracked_or_all(project_root, claimed) if claimed else frozenset()
+
+
+def withheld_personal(
+    project_root: Path, paths: list[str], withheld: Iterable[str]
+) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims for a *withheld* harness (its
+    writer or a shared reader); none when nothing is withheld (no receipt read). When the
+    record is unreadable (even once this command named it: unreadable_state reads past
+    the memo), every shared-root path. Moved verbatim from receipt_orphans (#6915 R',
+    L1c): the caller KEEPS what this returns, so an unreadable record claiming every
+    shared-root path can only keep more, never delete a personal file (fail-safe)."""
+    from apm_cli.core.receipt_orphans import _shared_root_paths
+
+    harnesses = frozenset(withheld)
+    if not harnesses:
+        return frozenset()
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+
+    if unreadable_state(project_root) is not None:
+        return _shared_root_paths(paths)
+    try:
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable:  # nothing proves a shared-root path is not personal
+        return _shared_root_paths(paths)
+    return frozenset(
+        path for path in paths if path in receipt and receipt[path].consumers & harnesses
+    )
