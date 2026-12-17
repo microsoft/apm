@@ -73,3 +73,57 @@ def test_without_an_actor_a_changed_manifest_is_still_a_violation(tmp_path: Path
 
     assert found == ["failed install changed the manifest"]
     assert (tmp_path / "project" / "apm.yml").read_bytes() == _SAVE
+
+
+# Designed partial progress (tests/lifecycle/partial_progress.py): a failed step may
+# leave state moved only when it owns the moved paths, names a remedy, and that remedy,
+# run by the step, converges. I7 calls the shared predicate; it never decides alone.
+_REMEDY_OUTPUT = "Error: the lockfile write failed\nRun 'apm install' to finish.\n"
+
+
+def _i7_progress(tmp_path: Path, remedy, own_writes: tuple[str, ...]) -> list[str]:
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest = project / "apm.yml"
+    manifest.write_bytes(_SAVE)
+    before = _observe(project)
+    manifest.write_bytes(_PRIOR)  # the failed step's own manifest edit stays
+    after = _observe(project)
+    result = CommandResult(("apm", "uninstall"), 1, "", _REMEDY_OUTPUT, project)
+    op = oracles.Operation(
+        name="uninstall", command="uninstall", own_writes=own_writes, remedy=remedy
+    )
+    found = oracles._CHECKS["I7"](before, after, result, None, op) or []
+    return [violation.message for violation in found]
+
+
+def test_a_converging_named_remedy_makes_moved_state_designed_progress(tmp_path: Path) -> None:
+    remedy = oracles.RemedyRun(("install",), 0, 0, ())
+
+    found = _i7_progress(tmp_path, remedy, ("project:apm.yml",))
+
+    assert found == []
+    assert (tmp_path / "project" / "apm.yml").read_bytes() == _PRIOR
+
+
+def test_a_remedy_that_does_not_converge_keeps_the_i7_violation(tmp_path: Path) -> None:
+    """The planted violation: the second remedy run still changes the lockfile."""
+    remedy = oracles.RemedyRun(("install",), 0, 0, ("project:apm.lock.yaml",))
+
+    found = _i7_progress(tmp_path, remedy, ("project:apm.yml",))
+
+    assert found[0] == "failed uninstall changed the manifest"
+    assert "(iii)" in found[1] and "did not converge" in found[1]
+    assert len(found) == 2
+
+
+def test_moved_state_the_step_does_not_own_is_never_designed_progress(tmp_path: Path) -> None:
+    remedy = oracles.RemedyRun(("install",), 0, 0, ())
+
+    found = _i7_progress(tmp_path, remedy, ())
+
+    assert found == [
+        "failed uninstall changed the manifest",
+        "failed uninstall is not designed partial progress: "
+        "(i) changed project:apm.yml, not a write it owns",
+    ]

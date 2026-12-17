@@ -34,6 +34,7 @@ from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import law_c, list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
+from tests.lifecycle.partial_progress import RemedyRun, designed_partial_progress
 from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
@@ -228,6 +229,11 @@ class Operation:
     # Law B: deploy-root relative path -> sha256 of the bytes an actor (the user) saved
     # there while this step ran. I7's reference is the state before plus these writes.
     actor_writes: Mapping[str, str] = field(default_factory=dict)
+    # Designed partial progress (tests/lifecycle/partial_progress.py): the paths
+    # ("<root id>:<path>", files or folders) a failed step may leave moved, and its
+    # named remedy run twice. Only with a remedy may I7 accept moved state.
+    own_writes: tuple[str, ...] = ()
+    remedy: RemedyRun | None = None
 
     @property
     def family(self) -> str:
@@ -1170,19 +1176,23 @@ def _i7_failure_preserves_state(
     actor = {rel for rel, sha in op.actor_writes.items() if _holds_bytes(after, rel, sha)}
     for rel in sorted(set(op.actor_writes) - actor):
         found.append(Violation("I7", f"failed {op.name} overwrote the user's save of {rel}"))
+    moved: list[Violation] = []  # state moves designed partial progress may excuse
+    moved_paths: set[str] = set()
     manifest_changed = after.state.manifest_bytes != before.state.manifest_bytes
     if manifest_changed and "apm.yml" not in op.actor_writes:  # a save is judged above
-        found.append(Violation("I7", f"failed {op.name} changed the manifest"))
+        moved.append(Violation("I7", f"failed {op.name} changed the manifest"))
+        moved_paths.add("project:apm.yml")
     if after.state.lockfile_bytes != before.state.lockfile_bytes:
         message = f"failed {op.name} changed the lockfile"
         # I7-X2: an install that kept a user edit records what it wrote.
         if kept_writes is None:
-            found.append(Violation("I7", message))
+            moved.append(Violation("I7", message))
+            moved_paths.add("project:apm.lock.yaml")
     retirement = _i7_x1_retirement(before, after, model)
     if retirement is None and kept_writes:
         retirement = _i7_x2_retirement(before, after, model, kept_writes)
     if retirement is None:
-        found.append(Violation("I7", f"failed {op.name} changed deployed surfaces"))
+        moved.append(Violation("I7", f"failed {op.name} changed deployed surfaces"))
         retirement = frozenset()
     report = _requested_report(result.command)
     changed = [
@@ -1198,12 +1208,54 @@ def _i7_failure_preserves_state(
         and not (path.startswith("project:") and path.split(":", 1)[1] in actor)
     ]
     if changed:
-        found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
+        moved.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
+        moved_paths.update(changed)
+    found += _i7_designed_partial_progress(before, after, result, op, moved, moved_paths)
     if not _announced(op, result):
         found.append(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
     return found
+
+
+def _flat_artifacts(artifacts: ArtifactSnapshotSet, paths: set[str]) -> dict[str, str]:
+    return {
+        f"{root_id}:{entry.relative_path}": f"{entry.kind}:{entry.fingerprint}"
+        for root_id, snapshot in artifacts.snapshots
+        for entry in snapshot.entries
+        if f"{root_id}:{entry.relative_path}" in paths
+    }
+
+
+def _i7_designed_partial_progress(
+    before: Observation,
+    after: Observation,
+    result: CommandResult,
+    op: Operation,
+    moved: list[Violation],
+    moved_paths: set[str],
+) -> list[Violation]:
+    """I7's state moves, unless they are designed partial progress (QL ruling, #6966).
+
+    The predicate sees only the paths I7 found moved (its bookkeeping exemptions
+    stand) and holds only with the remedy the step ran: then the moves are excused.
+    """
+    if not moved or op.remedy is None:
+        return moved
+    problems = designed_partial_progress(
+        _flat_artifacts(before.artifacts, moved_paths),
+        _flat_artifacts(after.artifacts, moved_paths),
+        own_writes=op.own_writes,
+        edited=[f"project:{rel}" for rel in op.actor_writes],
+        failure_output=result.stdout + result.stderr,
+        remedy=op.remedy,
+    )
+    if not problems:
+        return []
+    return moved + [
+        Violation("I7", f"failed {op.name} is not designed partial progress: {problem}")
+        for problem in problems
+    ]
 
 
 _KEPT_LINE = re.compile(r"\bKept \S.*?: ")
