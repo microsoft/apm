@@ -1,0 +1,19 @@
+{
+  "issue": 6939,
+  "pr": 6939,
+  "fixed_in": "Unreleased",
+  "summary": "apm config set, get and list printed the user-scope policy-source value through the generic config renderer, which strips userinfo and labelled secrets but keeps a URL's query and fragment, so a signed (SAS-style) policy URL printed its fragment token in clear and its query as masked pairs. The three surfaces now render a URL through the one policy-ref redactor apm policy status uses (query, fragment and userinfo dropped) and declare its credential components to the process-output masker.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/security/test_user_scope_policy_source.py::test_a_signed_policy_source_url_is_never_printed[set]",
+    "tests/lifecycle/security/test_user_scope_policy_source.py::test_a_signed_policy_source_url_is_never_printed[get]",
+    "tests/lifecycle/security/test_user_scope_policy_source.py::test_a_signed_policy_source_url_is_never_printed[list]"
+  ],
+  "why_missed": "#3703's user-policy-source cells set only a local file or a plain https URL, so no oracle printed a URL that carried a query or fragment, and the config surfaces reused the generic renderer instead of the policy-ref redactor apm policy status already applies (red-first at 8fd188a2: the fragment token printed on all three surfaces)",
+  "negative_control": "tests/lifecycle/security/test_user_scope_policy_source.py::test_a_plain_policy_source_url_prints_as_before (a URL without query or fragment still prints whole on set, get and list)"
+}
