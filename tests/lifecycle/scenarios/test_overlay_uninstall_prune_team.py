@@ -186,7 +186,7 @@ def test_a_teammates_uninstall_retires_my_personal_copies_on_pull(
     assert result.returncode == 0, args
     left = [p for p in notes if (carol.project / p).exists()]
     assert not left, f"PERSONAL-ORPHAN a dropped package's personal copy stayed: {left} {args}"
-    assert not [p for p in notes if p.lstrip("/") in _exclude_block(carol)], (
+    assert not [p for p in notes if f"/{p}" in _exclude_block(carol)], (
         _exclude_block(carol),
         args,
     )
@@ -237,7 +237,7 @@ def test_uninstall_keeps_my_edited_personal_file_names_it_once_and_shrinks_the_e
     # The uninstall is the team's change: committing everything never shares the kept file.
     carol.commit_push("drop review")
     assert not carol.git("ls-files", edited).stdout.strip(), args
-    ci = world.ci()
+    ci = _governed(world.ci(), tmp_path)
     for argv in (("install",), ("audit", "--ci")):
         gate = ci.apm(*argv)
         assert gate.returncode == 0, _args(ci, gate)
@@ -256,9 +256,9 @@ def test_uninstall_retires_only_the_named_packages_personal_files(tmp_path: Path
 
     args = _args(carol, result)
     assert result.returncode == 0, args
-    output = result.stdout + result.stderr
-    swept = [p for p in notes if not (carol.project / p).exists() and p not in output]
-    assert not swept, f"UNINSTALL-SWEEP removed another package's files unnamed: {swept} {args}"
+    # Only the named package's entries retire, announced or not (QL #6972 expectation).
+    swept = [p for p in notes if not (carol.project / p).exists()]
+    assert not swept, f"UNINSTALL-SWEEP removed another package's personal files: {swept} {args}"
 
 
 def test_a_shared_root_uninstall_never_touches_a_team_file_my_personal_harness_reads(
@@ -324,6 +324,7 @@ def test_prune_after_a_pull_retires_my_personal_outputs_and_install_converges(
     assert notes, _receipt(carol)
     if edited:
         _edit(carol, notes[0])
+    edited_bytes = (carol.project / notes[0]).read_bytes() if edited else None
     _bob_drops_notes(world, tmp_path, by_hand=True)
     carol.pull()
     tracked = _tracked_bytes(carol)
@@ -333,6 +334,11 @@ def test_prune_after_a_pull_retires_my_personal_outputs_and_install_converges(
 
     args = (_args(carol, preview), _args(carol, result))
     assert preview.returncode == 0 and result.returncode == 0, args
+    if edited:
+        kept = carol.project / notes[0]
+        assert kept.is_file() and kept.read_bytes() == edited_bytes, (
+            f"DATA-LOSS prune deleted or changed the edited personal file {notes[0]}: {args}"
+        )
     assert _tracked_bytes(carol) == tracked, ("Law A: prune changed a tracked file", args)
     unnamed = [p for p in notes if p not in preview.stdout]
     assert not unnamed, f"PRUNE-PERSONAL the preview does not name {unnamed}: {args}"
@@ -340,9 +346,9 @@ def test_prune_after_a_pull_retires_my_personal_outputs_and_install_converges(
     left = [p for p in retire if (carol.project / p).exists()]
     assert not left, f"PRUNE-PERSONAL prune left personal outputs {left}: {args}"
     if edited:
-        kept = [line for line in result.stdout.splitlines() if notes[0] in line]
-        assert len(kept) == 1, (
-            f"PRUNE-PERSONAL the edited output is named {len(kept)} times: {args}"
+        named = [line for line in result.stdout.splitlines() if notes[0] in line]
+        assert len(named) == 1 and "Kept" in named[0], (
+            f"PRUNE-PERSONAL the edited output is not named once as kept: {named} {args}"
         )
     before = carol.snapshot()
     converged = carol.apm("install")
