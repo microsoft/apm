@@ -603,6 +603,35 @@ def test_a_failed_personal_edit_never_restores_through_a_git_folder_swapped_for_
     assert not (other / "apm").exists()
 
 
+def test_a_failed_personal_edit_never_restores_through_a_git_folder_linked_before_it(
+    tmp_path: Path,
+) -> None:
+    """#6865 (QL, from #6862 overlay_state SEC): a .git that is ALREADY a link when the
+    snapshot is taken is refused too: no snapshot, so the rollback writes nothing into
+    the folder it points at (bytes and permissions untouched)."""
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    real = tmp_path.parent / f"{tmp_path.name}-real-git"
+    _hand_checkout(real)
+    (real / ".git" / "info").mkdir()
+    exclude = real / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"# foreign\n")
+    project = tmp_path / "project"
+    project.mkdir()
+    try:
+        (project / ".git").symlink_to(real / ".git", target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a link")
+
+    with pytest.raises(RuntimeError, match="edit failed"):
+        with personal_state_restored(project):
+            exclude.write_bytes(b"# edited elsewhere\n")
+            raise RuntimeError("edit failed")
+
+    assert exclude.read_bytes() == b"# edited elsewhere\n"
+    assert sorted(p.name for p in (real / ".git" / "info").iterdir()) == ["exclude"]
+
+
 def test_a_folder_is_tracked_only_when_git_lists_a_file_under_it() -> None:
     """#6836 FWc7j: the tracked set is judged by folder membership built once; a folder
     holding a listed file is tracked, a look-alike sibling prefix never is."""
