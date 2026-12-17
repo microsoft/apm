@@ -74,8 +74,11 @@
       ],
       "notes": "bugs/6613.json",
       "status": "pending-law:B",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "cells": [
+        "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.deps.lockfile_write_authority:_commit:before:targets-remove:faults]"
+      ],
+      "oracle_ref": "c189071589d62db784f54536b4ffe1a4f12a815b",
+      "expected_red": "the user's save to project/apm.yml was overwritten or lost"
     },
     {
       "id": "06-success-before-failed-commit",
@@ -140,8 +143,11 @@
       ],
       "notes": "#6664 (bugs/6664.json via #6467); pre-fix = red-cells commit 54cb47f1; later fix e9875178",
       "status": "pending-law:B",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "cells": [
+        "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.install.deploy_snapshot:DeployJournal.record:after:install:faults]"
+      ],
+      "oracle_ref": "c189071589d62db784f54536b4ffe1a4f12a815b",
+      "expected_red": "the user's save to project/apm.yml was overwritten or lost"
     },
     {
       "id": "10-refused-install-writes-state",
@@ -286,6 +292,22 @@
       "status": "pending-law:oracle",
       "cells": [],
       "oracle_ref": "TBD"
+    },
+    {
+      "id": "18-plain-install-deploy-journal-save",
+      "summary": "a failed plain install's DeployJournal rollback overwrites the user's concurrent apm.yml save",
+      "seed_class": "data-loss",
+      "law": "B",
+      "pre_fix": "db36bd5bca160f7d0388196443e85bbf66dd4548",
+      "fix": "e908749ec0d78a3cccd1d886feb0df0d1bce124a",
+      "reference_cells": [],
+      "notes": "#6664; found by the Law B edit seam alone; shipped in v0.42.0 f91af172; fix lands via 799f7259; bugs/6664.json",
+      "status": "pending-law:B",
+      "cells": [
+        "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.install.deploy_snapshot:DeployJournal.record:after:install:faults]"
+      ],
+      "oracle_ref": "c189071589d62db784f54536b4ffe1a4f12a815b",
+      "expected_red": "the user's save to project/apm.yml was overwritten or lost"
     },
     {
       "id": "dry-17-legacy",
