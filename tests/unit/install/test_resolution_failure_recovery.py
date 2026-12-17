@@ -580,3 +580,16 @@ def test_a_leftover_backup_a_lock_row_or_a_pending_replay_may_need_stays(
     ]
     assert (root / "backups").is_dir()
     assert root.with_suffix(".lock").is_file()
+
+
+def test_a_committed_rerun_reclaims_a_dead_runs_empty_backups_folder(tmp_path: Path) -> None:
+    """#6403: a run killed between creating ``backups/`` and its first move leaves an empty
+    folder with its lock; it holds nothing to lose, so the committed rerun reclaims it."""
+    modules = tmp_path / "apm_modules"
+    dead = ResolutionStagingSession(modules)
+    (dead._staging_root / "backups").mkdir(parents=True)
+    dead._staging_lock_path.write_bytes(b"")
+
+    assert ResolutionStagingSession(modules).remove_abandoned_roots(reclaim_redeployed=True) == []
+    assert not dead._staging_root.exists()
+    assert not dead._staging_lock_path.exists()

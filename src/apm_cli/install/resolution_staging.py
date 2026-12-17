@@ -544,11 +544,13 @@ class ResolutionStagingSession:
             slots = {entry.name for entry in backups.iterdir()}
         except OSError:
             return False
+        if not slots:
+            return True  # killed between the folder and the first move: nothing to lose
         if not live:
             live.append(self._live_slots())
         leftover = slots - live[0]
-        if not slots or not leftover:
-            return bool(slots)
+        if not leftover:
+            return True
         if self._replay_pending:
             return False
         if not locked:
