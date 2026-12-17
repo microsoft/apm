@@ -44,6 +44,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import site
 import subprocess
 import sys
@@ -83,6 +84,14 @@ DUPLICATION_SCOPE = ("src/apm_cli/", "scripts/architecture_linter/")
 STEP_TIMEOUT = 3600.0
 RUFF_PIN = "ruff 0.15."
 TAIL_LINES = 20
+# The one console script the gate venv registers, and the dist-info it lives in (a
+# constant: never derived from the composed tree's metadata).
+LAUNCHER = ("apm", "apm_cli.entrypoint:main")
+COMPOSED_DIST = "apm_cli-0.0.0+composed.dist-info"
+_PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)*([A-Za-z0-9.+-]{0,40})")
+# Gates whose exit 2 means "could not perform the check" (undecided, never red).
+EXIT_2_UNDECIDED = frozenset({"baseline", "ratchet"})
+KILL_GRACE = 5.0
 PYTEST_FLAGS = ("-q", "-p", "no:cacheprovider", "-p", "no:xdist")
 # A main move touching any of these since the PR's CI run started needs fresh CI.
 FRESH_CI_INPUTS = (
@@ -114,6 +123,10 @@ class Undecidable(Exception):
         self.output = output
 
 
+class Refused(Exception):
+    """The composed tree may not land as it is (a red verdict, exit 1)."""
+
+
 @dataclass(frozen=True)
 class Step:
     """One gate command, run with the composed tree as its working directory."""
@@ -132,6 +145,7 @@ class Result:
     conflict: bool = False
     stale: str = ""
     undecided: str = ""
+    refused: str = ""
     rcs: dict[str, int] = field(default_factory=dict)
     tails: dict[str, str] = field(default_factory=dict)
     ran: list[str] = field(default_factory=list)
@@ -144,7 +158,7 @@ class Result:
             return 4
         if self.undecided:
             return 2
-        if self.conflict or any(self.rcs.values()):
+        if self.refused or self.conflict or any(self.rcs.values()):
             return 1
         return 0
 
@@ -158,6 +172,8 @@ class Result:
             return f"{label} {refs} conflict wall={self.wall:.1f}s"
         if self.undecided:
             return f"{label} {refs} tree={self.tree[:8]} undecided: {self.undecided}"
+        if self.refused:
+            return f"{label} {refs} tree={self.tree[:8]} refused: {self.refused}"
         steps = " ".join(f"{name}={rc}" for name, rc in self.rcs.items())
         return f"{label} {refs} tree={self.tree[:8]} {steps} wall={self.wall:.1f}s"
 
@@ -285,7 +301,7 @@ def default_steps(
     """The real gates, in order; quality, ruff and pylint only when the PR feeds them."""
     steps = [
         Step("registry", (python, "-m", "pytest", *PYTEST_FLAGS, *REGISTRY_GATES)),
-        Step("taxonomy", (python, "-m", "tests.quality.taxonomy", "--changed")),
+        Step("taxonomy", (python, "-m", "tests.quality.taxonomy", "--changed", "--base-ref", main)),
         Step(
             "baseline", (python, "scripts/check_ledger_modelling_baseline.py", "--base-ref", main)
         ),
@@ -336,13 +352,39 @@ def _text(output: object) -> str:
     return output if isinstance(output, str) else ""
 
 
+def _group_alive(proc: subprocess.Popen) -> bool:
+    proc.poll()  # reap the leader, so a zombie does not count as alive
+    try:
+        os.killpg(proc.pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """SIGTERM, then SIGKILL, the gate's whole process group (its children too)."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + KILL_GRACE
+        while time.monotonic() < deadline and _group_alive(proc):
+            time.sleep(0.1)
+        if not _group_alive(proc):
+            return
+
+
 def run_step(
     argv: Sequence[str], cwd: Path, env: Mapping[str, str], timeout: float = STEP_TIMEOUT
 ) -> tuple[int, str]:
-    """Run one gate command; (exit code, output). A timeout, a missing tool or a kill
-    by signal is undecided, never red."""
+    """Run one gate command in its own process group; (exit code, output).
+
+    A timeout, a missing tool or a kill by signal is undecided, never red. On a
+    timeout the whole group is killed, so no child of the gate outlives it.
+    """
     try:
-        gate = subprocess.run(  # noqa: S603 - list argv, no shell
+        proc = subprocess.Popen(  # noqa: S603 - list argv, no shell
             list(argv),
             cwd=cwd,
             env=dict(env),
@@ -350,16 +392,20 @@ def run_step(
             stderr=subprocess.STDOUT,
             text=True,
             errors="replace",
-            timeout=timeout,
-            check=False,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise Undecidable(f"timed out after {timeout:.0f}s", _text(exc.output)) from exc
     except OSError as exc:
         raise Undecidable(f"could not run {argv[0]} ({exc})") from exc
-    if gate.returncode < 0:
-        raise Undecidable(f"killed by signal {-gate.returncode}", gate.stdout)
-    return gate.returncode, gate.stdout
+    try:
+        output, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        output, _ = proc.communicate()
+        raise Undecidable(f"timed out after {timeout:.0f}s", _text(output)) from None
+    _kill_group(proc)  # a background child left behind by a finished gate
+    if proc.returncode < 0:
+        raise Undecidable(f"killed by signal {-proc.returncode}", output)
+    return proc.returncode, output
 
 
 def _run(
@@ -451,56 +497,79 @@ def stale_ci(
     return ""
 
 
+def launcher_version(tree: Path) -> str:
+    """The composed tree's version, if its pyproject declares exactly the shipped launcher.
+
+    Refused (red) when ``apm`` is missing or points anywhere but ``LAUNCHER``, or the
+    version is not a plain version string. Every other entry point is ignored.
+    """
+    try:
+        project = tomllib.loads((tree / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        scripts = project.get("scripts", {})
+        apm = scripts.get(LAUNCHER[0]) if isinstance(scripts, dict) else None
+        version = project.get("version", "")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, KeyError, AttributeError) as exc:
+        raise Refused(f"pyproject.toml declares no readable [project] ({exc})") from exc
+    if apm != LAUNCHER[1]:
+        raise Refused(f"pyproject apm script is {apm!r}, not {LAUNCHER[1]!r}")
+    if not isinstance(version, str) or not _PLAIN_VERSION.fullmatch(version):
+        raise Refused(f"pyproject version {version!r} is not a plain version")
+    return version
+
+
+def _contain(root: Path, path: Path) -> None:
+    parent = os.path.realpath(path.parent)
+    if os.path.commonpath([parent, str(root)]) != str(root):
+        raise Undecidable(f"refusing to write {path} outside the gate venv")
+
+
+def _write_new(root: Path, path: Path, text: str, mode: int = 0o644) -> None:
+    """Create *path* under *root* only: no existing file, no symlink, no escape."""
+    _contain(root, path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags, mode), "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
 def tree_python(scratch: Path, tree: Path) -> str:
     """A scratch venv's python that imports *tree*'s code before the lander's packages.
 
     Gate tests spawn ``python`` without PYTHONPATH; in this venv they still import the
-    composed tree's ``apm_cli`` (a ``.pth`` line), never the lander checkout's.
+    composed tree's ``apm_cli`` (a ``.pth`` line), never the lander checkout's, and
+    find the ``apm`` launcher a ``uv sync`` would install. Metadata only: no pip, no
+    network, no dependency resolution.
     """
+    version = launcher_version(tree)
     venv = scratch / "venv"
+    if os.path.lexists(venv):
+        raise Undecidable(f"the gate venv {venv} already exists")
     made = _run([sys.executable, "-m", "venv", "--without-pip", str(venv)], scratch)
     if made.returncode != 0:
         raise Undecidable("could not create the gate venv")
+    root = Path(os.path.realpath(venv))
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     out = _run(
         [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], scratch
     )
-    if out.returncode != 0:
-        raise Undecidable("could not locate the gate venv's site-packages")
     purelib = Path(out.stdout.strip())
+    if out.returncode != 0 or purelib.is_symlink() or not purelib.is_dir():
+        raise Undecidable("could not locate the gate venv's site-packages")
     lines = [str(tree / "src"), str(tree), *site.getsitepackages()]
-    (purelib / "lander_tree.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    _install_tree_entry(tree, purelib, python)
-    return str(python)
-
-
-def _install_tree_entry(tree: Path, purelib: Path, python: Path) -> None:
-    """Register the tree as the installed project, as ``uv sync`` does in CI.
-
-    Gates that start the shipped ``apm`` (or collect modules that do) look for its
-    console script and entry point in the interpreter's environment.
-    """
-    manifest = tree / "pyproject.toml"
-    if not manifest.is_file():
-        return
-    project = tomllib.loads(manifest.read_text(encoding="utf-8"))["project"]
-    entries = project.get("scripts", {})
-    dist = purelib / f"{project['name'].replace('-', '_')}-{project['version']}.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: {project['name']}\nVersion: {project['version']}\n",
-        encoding="utf-8",
+    _write_new(root, purelib / "lander_tree.pth", "\n".join(lines) + "\n")
+    dist = purelib / COMPOSED_DIST
+    _contain(root, dist)
+    os.mkdir(dist, 0o755)  # fails if it exists, link or not
+    _write_new(
+        root, dist / "METADATA", f"Metadata-Version: 2.1\nName: apm-cli\nVersion: {version}\n"
     )
-    lines = "".join(f"{name} = {target}\n" for name, target in entries.items())
-    (dist / "entry_points.txt").write_text(f"[console_scripts]\n{lines}", encoding="utf-8")
-    for name, target in entries.items():
-        module, _, function = target.partition(":")
-        script = python.parent / name
-        script.write_text(
-            f"#!{python}\nimport sys\nfrom {module} import {function}\nsys.exit({function}())\n",
-            encoding="utf-8",
-        )
-        script.chmod(0o755)
+    _write_new(
+        root, dist / "entry_points.txt", f"[console_scripts]\n{LAUNCHER[0]} = {LAUNCHER[1]}\n"
+    )
+    _write_new(root, dist / "RECORD", "")
+    module, _, function = LAUNCHER[1].partition(":")
+    launcher = f"#!{python}\nimport sys\nfrom {module} import {function}\nsys.exit({function}())\n"
+    _write_new(root, python.parent / LAUNCHER[0], launcher, 0o755)
+    return str(python)
 
 
 def _composed_worktree(repo: Path, tree: str, main: str, head: str, scratch: Path) -> Path:
@@ -551,7 +620,11 @@ def _run_gates(
         result.undecided = f"ruff: {exc}"
         return names
     if steps is None:
-        steps = _real_steps(worktree, scratch, paths, result.main, ruff)
+        try:
+            steps = _real_steps(worktree, scratch, paths, result.main, ruff)
+        except Refused as exc:
+            result.refused = str(exc)
+            return names
     home = Path(tempfile.mkdtemp(prefix="home-", dir=scratch))
     try:
         env = gate_env(worktree, home, tools=[str(ruff.parent)])
@@ -559,6 +632,8 @@ def _run_gates(
             result.ran.append(step.name)
             try:
                 result.rcs[step.name], output = _run_one(step, worktree, env, runner)
+                if step.name in EXIT_2_UNDECIDED and result.rcs[step.name] == 2:
+                    raise Undecidable("could not perform the check (exit 2)", output)
             except Undecidable as exc:
                 result.undecided = f"{step.name}: {exc}"
                 _record(result, step.name, exc.output, log_dir)

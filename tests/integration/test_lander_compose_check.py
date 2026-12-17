@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -52,6 +54,16 @@ def _now() -> str:
     return (_EPOCH + timedelta(minutes=_NOW[0])).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+PYPROJECT = """\
+[project]
+name = "apm-cli"
+version = "{version}"
+
+[project.scripts]
+apm = "{apm}"
+{extra}"""
+
+
 def _git(repo: Path, *args: str) -> str:
     env = None
     if args[0] in ("commit", "merge"):
@@ -83,6 +95,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "baseline.txt": "r1.txt\n",
             "checks/test_ok.py": "def test_ok():\n    pass\n",
             "README.md": "base\n",
+            "pyproject.toml": PYPROJECT.format(version="0.42.0", apm=lander.LAUNCHER[1], extra=""),
         },
     )
     return root
@@ -286,6 +299,8 @@ def test_the_gate_python_imports_the_composed_tree_without_pythonpath(tmp_path: 
     package = tmp_path / "tree" / "src" / "apm_cli"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("WHERE = 'composed tree'\n", encoding="utf-8")
+    manifest = PYPROJECT.format(version="0.42.0", apm=lander.LAUNCHER[1], extra="")
+    (tmp_path / "tree" / "pyproject.toml").write_text(manifest, encoding="utf-8")
     python = lander.tree_python(tmp_path, tmp_path / "tree")
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
 
@@ -369,7 +384,7 @@ def test_the_real_plan_runs_the_registry_gates_and_only_the_quality_modules_touc
     assert result.rcs == {name: 0 for name in lander.STEP_NAMES}
     assert calls[:8] == [
         ("-m", "pytest", *lander.PYTEST_FLAGS, *lander.REGISTRY_GATES),
-        ("-m", "tests.quality.taxonomy", "--changed"),
+        ("-m", "tests.quality.taxonomy", "--changed", "--base-ref", main),
         ("scripts/check_ledger_modelling_baseline.py", "--base-ref", main),
         ("scripts/check_complexity_ratchet.py", "--base-ref", main),
         ("-m", "pytest", *lander.PYTEST_FLAGS, "tests/quality/test_uses_helper.py"),
@@ -532,3 +547,125 @@ def test_the_ci_topology_gate_is_green_under_the_scrubbed_gate_env(tmp_path: Pat
     )
 
     assert gate.returncode == 0, gate.stdout[-4000:] + gate.stderr[-4000:]
+
+
+def _tree(tmp_path: Path, **fields: str) -> Path:
+    tree = tmp_path / "tree"
+    (tree / "src" / "apm_cli").mkdir(parents=True)
+    (tree / "src" / "apm_cli" / "entrypoint.py").write_text("def main():\n    return 0\n")
+    values = {"version": "0.42.0", "apm": lander.LAUNCHER[1], "extra": "", **fields}
+    (tree / "pyproject.toml").write_text(PYPROJECT.format(**values), encoding="utf-8")
+    return tree
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"apm": "evil.payload:main"},
+        {"version": "../../../escaped"},
+        {"version": "1.0/../../x"},
+    ],
+    ids=["apm-elsewhere", "dotdot-version", "slash-version"],
+)
+def test_a_tree_whose_launcher_metadata_is_not_the_shipped_one_is_refused(
+    tmp_path: Path, fields: dict[str, str]
+) -> None:
+    tree = _tree(tmp_path, **fields)
+
+    with pytest.raises(lander.Refused):
+        lander.tree_python(tmp_path, tree)
+    assert not (tmp_path / "venv").exists()  # refused before any write
+    assert not (tmp_path / "escaped").exists()
+
+
+def test_a_good_tree_registers_only_the_apm_launcher(tmp_path: Path) -> None:
+    extra = 'python = "evil.payload:main"\n"../../owned" = "evil.payload:main"\n'
+    tree = _tree(tmp_path, extra=extra)
+
+    python = Path(lander.tree_python(tmp_path, tree))
+
+    venv = tmp_path / "venv"
+    probe = (
+        "import sys; from importlib.metadata import entry_points;"
+        "print(sys.prefix); print([e.value for e in entry_points(group='console_scripts')"
+        " if e.name in ('apm', 'python')])"
+    )
+    shown = subprocess.run([str(python), "-c", probe], capture_output=True, text=True, check=False)
+    assert shown.returncode == 0, shown.stderr
+    prefix, entries = shown.stdout.splitlines()
+    assert Path(prefix).resolve() == venv.resolve()  # bin/python is still the venv interpreter
+    assert entries == f"[{lander.LAUNCHER[1]!r}]"
+    assert sorted(p.name for p in venv.rglob("*.dist-info")) == [lander.COMPOSED_DIST]
+    assert (venv / "bin" / "apm").exists()
+    assert not (tmp_path / "owned").exists()
+
+
+def test_a_landing_whose_pyproject_moves_the_launcher_is_refused(repo: Path) -> None:
+    evil = PYPROJECT.format(version="0.42.0", apm="evil.payload:main", extra="")
+    head = _pr(repo, "pr", {"pyproject.toml": evil})
+    recorder = _Recorder()
+
+    result = _check(repo, head, steps=None, runner=recorder)
+
+    assert result.exit_code == 1
+    assert result.refused.startswith("pyproject apm script is 'evil.payload:main'")
+    assert "refused: pyproject apm script" in result.summary(3)
+    assert recorder.calls == []
+
+
+ORPHAN = """\
+import subprocess, sys
+child = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(30)"],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+open(sys.argv[1], "w").write(str(child.pid))
+print("spawned", flush=True)
+import time; time.sleep(30)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_timed_out_gate_takes_its_background_children_with_it(repo: Path, tmp_path: Path) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    pid_file = tmp_path / "child.pid"
+    gate = lander.Step("quality", (sys.executable, "-c", ORPHAN, str(pid_file)))
+
+    result = _check(repo, head, steps=[gate], step_timeout=2)
+
+    child = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        deadline = time.monotonic() + 5
+        while _alive(child) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert result.exit_code == 2
+        assert result.undecided == "quality: timed out after 2s"
+        assert not _alive(child)
+    finally:
+        if _alive(child):
+            os.kill(child, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(("name", "exit_code"), [("baseline", 2), ("ratchet", 2), ("quality", 1)])
+def test_a_baseline_or_ratchet_that_cannot_check_is_undecided_not_red(
+    repo: Path, name: str, exit_code: int
+) -> None:
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    cannot = lander.Step(
+        name, (sys.executable, "-c", "print('unreadable base'); raise SystemExit(2)")
+    )
+
+    result = _check(repo, head, steps=[cannot])
+
+    assert result.exit_code == exit_code
+    assert result.undecided == (
+        "" if name == "quality" else f"{name}: could not perform the check (exit 2)"
+    )
+    assert "unreadable base" in result.report()
