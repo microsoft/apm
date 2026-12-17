@@ -4543,6 +4543,37 @@ journeys:
     - O3
     - O6
     - O9
+  - n: 9
+    cmd: 'apm targets remove claude (killed before its deploy journal records a write)'
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 10
+    cmd: 'apm targets remove claude (the rerun converges)'
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J33
   persona: consumer
   title: JSON update preview after a refused --check

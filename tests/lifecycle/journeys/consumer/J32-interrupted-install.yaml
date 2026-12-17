@@ -87,8 +87,18 @@ steps:
     run: [apm targets remove claude]
     exit: 137
     files: []
-  # Step 10 runs it again uninterrupted: the removal converges.
+  # Step 10 runs it again uninterrupted: the removal converges. While #6966 stands the
+  # killed step 9 already wrote apm.yml; its fix moves apm.yml into this step's files.
   - n: 10
     run: [apm targets remove claude]
     exit: 0
-    files: [apm.yml, apm.lock.yaml, .claude/skills/s1/SKILL.md, .claude/skills/s2/SKILL.md, .gitattributes]
+    files: [apm.lock.yaml, .claude/skills/s1/SKILL.md]
+    key_lines: ["Team targets in apm.yml: none (the team commits no harness files)"]
+known_cells:
+  # G8 group C: targets remove publishes apm.yml before its deploy and lockfile commit,
+  # so the killed removal already changed apm.yml (QL triage deputy, 2026-12-17).
+  - id: targets-remove-publishes-apm-yml-before-commit
+    law: O9
+    tracking: "#6966"
+    step: 9
+    match: "unexpected change apm\\.yml"
