@@ -961,13 +961,15 @@ def _render_bundle_result(
                     "the extracted folder that holds plugin.json under dependencies.apm "
                     f"in the consumer's apm.yml; then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
                 )
-            elif fmt == BundleFormat.CLAUDE_PLUGIN and not _declarable(share.resolve()):
-                # A path the dependency parser rejects (a newline or tab in it) would
-                # print a recipe that fails: name the move instead (#6826).
+            elif fmt == BundleFormat.CLAUDE_PLUGIN and (
+                reason := _undeclarable_reason(share.resolve())
+            ):
+                # A path the dependency parser rejects would print a recipe that fails:
+                # name the parser's reason and the move instead (#6826).
                 logger.info(
-                    "Share with: move or repack the bundle to a folder whose path has no "
-                    "control characters (such as a newline or tab), then declare that folder "
-                    "under dependencies.apm in the consumer's apm.yml; then "
+                    f"Share with: the bundle path can't be declared in apm.yml ({reason}); "
+                    "move or repack the bundle to a folder apm.yml can declare, then declare "
+                    "that folder under dependencies.apm in the consumer's apm.yml; then "
                     f"{CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
                 )
             elif fmt == BundleFormat.CLAUDE_PLUGIN:
@@ -992,15 +994,16 @@ def _render_bundle_result(
                 )
 
 
-def _declarable(path: Path) -> bool:
-    """Whether *path* can be declared under dependencies.apm as a local entry."""
+def _undeclarable_reason(path: Path) -> str | None:
+    """Why *path* cannot be declared under dependencies.apm, or None when it can."""
     from ..models.dependency.reference import DependencyReference
+    from ..utils.diagnostics import printable_ascii_text
 
     try:
         DependencyReference.parse(str(path))
-    except ValueError:
-        return False
-    return True
+    except ValueError as exc:
+        return printable_ascii_text(str(exc))
+    return None
 
 
 def _render_marketplace_result(logger, report, dry_run, extra_warnings=None, outputs=None):

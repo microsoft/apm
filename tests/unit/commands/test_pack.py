@@ -544,7 +544,7 @@ class TestRenderBundleResult:
     def test_a_bundle_path_apm_yml_cannot_declare_names_the_move(self, control: str) -> None:
         """#6826 Fgix5, Fhjrm: the dependency parser rejects a control character, so a
         bundle path holding one never gets a declare recipe that fails; the line names
-        the move, and a path the parser accepts still gets the recipe."""
+        the parser's own reason and the move."""
         from apm_cli.models.dependency.reference import DependencyReference
 
         logger = _RecordingLogger()
@@ -555,10 +555,12 @@ class TestRenderBundleResult:
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
 
-        assert share.startswith("Share with: move or repack the bundle"), share
-        assert "dependencies:" not in share, share
-        with pytest.raises(ValueError, match="control characters"):
+        with pytest.raises(ValueError) as rejected:
             DependencyReference.parse(str(Path(f"build/two{control}parts/my-bundle").resolve()))
+        assert share.startswith("Share with: the bundle path can't be declared in apm.yml"), share
+        assert f"({rejected.value})" in share, share  # the parser's reason, passed through
+        assert "move or repack the bundle" in share, share
+        assert "dependencies:\n" not in share, share
 
     def test_a_directory_named_like_an_archive_is_declared_not_extracted(self) -> None:
         """#6826 FZzvp: a version such as 1.2.3-rc.zip names a directory without --archive;
