@@ -108,9 +108,9 @@ class DiagnosticCollector:
 
     def skip(self, path: str, package: str = "") -> None:
         """Record a collision skip (file exists, not managed by APM)."""
-        if self._covers(path):
-            return
         with self._lock:
+            if self._covers(path):
+                return
             self._diagnostics.append(
                 Diagnostic(
                     message=path,
