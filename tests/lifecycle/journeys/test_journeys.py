@@ -1145,7 +1145,9 @@ class JourneyRun:
                 ("stderr", self._normalize(command.result.stderr)),
             )
             for name, text in streams:
-                lines = [] if helps else text.splitlines()
+                # A whole-stdout JSON document is machine output, not human lines (#6734).
+                machine = name == "stdout" and norm.is_json_document(command.result.stdout)
+                lines = [] if helps or machine else text.splitlines()
                 found += [
                     f"{command.line!r} {name} repeats {d!r}"
                     for d in norm.duplicate_lines(lines, allow)
