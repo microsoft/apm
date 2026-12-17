@@ -84,7 +84,8 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         ("routing.authorized_targets_only",),
     ),
     "I5": OracleLaw(
-        "each command writes only its declared write set",
+        "each command writes only its declared write set "
+        "(I5-X1: no ownership diagnostic calls a path the lock records unmanaged)",
         ("filesystem.open_world_observation", "ownership.preserve_unowned"),
     ),
     "I6": OracleLaw(
@@ -1657,12 +1658,57 @@ def _i10_no_removal_through_a_link(
     return [Violation("I10", f"{op.name} {message}") for message in found]
 
 
+_UNMANAGED_CLAIM = "not managed by APM"
+
+
+def _lock_recorded_paths(observation: Observation | None) -> frozenset[str]:
+    """Every deploy-root-relative path a lock dependency records as deployed."""
+    lock = observation.lock if observation is not None else None
+    if lock is None:
+        return frozenset()
+    return frozenset(
+        path for dependency in lock.dependencies.values() for path in dependency.deployed_files
+    )
+
+
+def _i5_ownership_claims(before, after, result: CommandResult | None) -> list[Violation]:
+    """I5-X1: a line saying "not managed by APM" never names a path the lock records."""
+    if result is None:
+        return []
+    recorded = _lock_recorded_paths(before) | _lock_recorded_paths(after)
+    # A path holding bytes the scenario declared as a user write is the user's
+    # content now; calling it unmanaged is the truthful claim (I1-X2).
+    for observation in (before, after):
+        recorded -= set(getattr(observation, "user_bytes", None) or ())
+    found = []
+    for text in (result.stdout, result.stderr):
+        for line in text.splitlines():
+            if _UNMANAGED_CLAIM not in line:
+                continue
+            named = sorted(path for path in recorded if path in line)
+            if named:
+                found.append(
+                    Violation("I5", f"calls lock-recorded {named} unmanaged: {line.strip()!r}")
+                )
+    return found
+
+
+def _i5_write_set_and_claims(
+    before: Observation, after: Observation, result, model, op: Operation
+) -> list[Violation] | None:
+    found = _i5_write_set(before, after, result, model, op)
+    claims = _i5_ownership_claims(before, after, result)
+    if found is None:
+        return claims or None
+    return [*found, *claims]
+
+
 _CHECKS: dict[str, _Check] = {
     "I1": _i1_lock_deployed,
     "I2": _i2_idempotence,
     "I3": _i3_frozen_audit,
     "I4": _i4_gate_monotonicity,
-    "I5": _i5_write_set,
+    "I5": _i5_write_set_and_claims,
     "I6": _i6_ascii,
     "I7": _i7_failure_preserves_state,
     "I8": _i8_exit_code,
