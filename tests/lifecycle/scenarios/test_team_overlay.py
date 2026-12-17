@@ -3726,3 +3726,80 @@ def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_pa
     (bob.home / ".cursor").mkdir()
 
     assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
+
+
+def _saved_choice(dev: Dev):
+    state = dev.project / ".git" / "apm" / "harness-overlay.json"
+    return json.loads(state.read_text("utf-8")).get("choice") if state.is_file() else None
+
+
+def _receipt_harnesses(dev: Dev) -> dict[str, set[str]]:
+    state = dev.project / ".git" / "apm" / "harness-overlay.json"
+    files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
+    return {p: {e.get("harness"), *(e.get("shared") or ())} for p, e in files.items()}
+
+
+def test_an_apm_config_target_switch_retargets_the_next_install(tmp_path: Path) -> None:
+    # #6616 (QL, (a)): a choice sourced from `apm config` is never saved for the clone,
+    # so `apm config set target X` re-targets the next install as on main: the old
+    # personal files are retired and X deploys. Red at f340e0c2: the first install
+    # saved cursor for the clone, and the saved choice outranked the config switch.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness=())
+    assert bob.apm("config", "set", "target", "cursor").returncode == 0
+
+    first = bob.apm("install")
+
+    args = _args(bob, first)
+    assert first.returncode == 0, args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    selection = [line for line in first.stdout.splitlines() if "Targets:" in line]
+    assert len(selection) == 1 and "your APM config default" in selection[0], (selection, args)
+    assert _saved_choice(bob) is None, args
+    cursor_files = [p for p, used in _receipt_harnesses(bob).items() if used == {"cursor"}]
+    assert cursor_files, args
+
+    assert bob.apm("config", "set", "target", "opencode").returncode == 0
+    second = bob.apm("install")
+
+    args = _args(bob, second)
+    assert second.returncode == 0, args
+    oracles.harness_receives(bob, "opencode", ["review"], args=args)
+    assert not [p for p, used in _receipt_harnesses(bob).items() if "cursor" in used], args
+    assert not [p for p in cursor_files if (bob.project / p).exists()], args
+    selection = [line for line in second.stdout.splitlines() if "Targets:" in line]
+    assert len(selection) == 1 and "opencode yours" in selection[0], (selection, args)
+    assert "your APM config default" in selection[0], (selection, args)
+
+
+def test_an_explicitly_saved_choice_still_outranks_a_later_config_switch(tmp_path: Path) -> None:
+    # #6616 (QL negative control): `apm targets add --local` saves the clone's choice,
+    # and that explicit choice keeps outranking a later `apm config set target`.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness=())
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    assert bob.apm("config", "set", "target", "opencode").returncode == 0
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert _saved_choice(bob) == ["cursor"], args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    assert not [p for p, used in _receipt_harnesses(bob).items() if "opencode" in used], args
+
+
+def test_a_detected_choice_is_still_saved_for_the_clone(tmp_path: Path) -> None:
+    # #6616 (QL negative control): only a config-sourced choice stays unsaved; a
+    # choice detected from the developer's home folder is saved by the committing run.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert _saved_choice(bob) == ["cursor"], args
