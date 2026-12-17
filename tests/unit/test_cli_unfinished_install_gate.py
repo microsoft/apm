@@ -625,7 +625,15 @@ def test_the_gate_pre_check_probes_apm_home_only_for_a_command_that_reads_it(
     user.mkdir(parents=True)
     (user / UNFINISHED_MARKER).write_text("", encoding="utf-8")
 
-    for verb, args in (("list", []), ("audit", ["--ci"]), ("deps", ["list"])):
+    for verb, args in (
+        ("list", []),
+        ("audit", ["--ci"]),
+        ("deps", ["list"]),
+        # #6342 review (scope.py:499): a "-g" after "--" is an argument, never the flag,
+        # so it authorizes no user-scope probe in CI.
+        ("list", ["--", "-g"]),
+        ("deps", ["list", "--", "-g"]),
+    ):
         assert not _may_read_marked(verb, args, str(project)), (verb, args)
     for verb, args in (
         ("compile", []),  # its pre-compile scripts read the user apm.yml (#6649 review)
