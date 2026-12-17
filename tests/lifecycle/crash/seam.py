@@ -155,10 +155,26 @@ def _apm_test_actor_write():
     # appends its bytes, so the oracle can tell the actor's save from APM's write.
     import json
 
-    for path, text in json.loads(os.environ["APM_TEST_EDIT_WRITES"]):
+    for path, change in json.loads(os.environ["APM_TEST_EDIT_WRITES"]):
         target = os.path.expanduser(path)
-        with open(target, "a", encoding="utf-8", newline="") as handle:
-            handle.write(text)
+        if isinstance(change, str):  # append the save, so it is findable byte for byte
+            if not os.path.isfile(target):
+                continue  # a user saves only a file that is still there
+            with open(target, "a", encoding="utf-8", newline="") as handle:
+                handle.write(change)
+            _apm_test_log("wrote " + path)
+            continue
+        # A structured save (an MCP config entry): merge one top-level section.
+        document = {}
+        if os.path.isfile(target):
+            with open(target, encoding="utf-8") as handle:
+                document = json.load(handle)
+        for section, entries in change.items():
+            document.setdefault(section, {}).update(entries)
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        with open(target, "w", encoding="utf-8") as handle:
+            json.dump(document, handle, indent=2)
+        _apm_test_log("wrote " + path)
 
 
 _apm_test_arm()
@@ -232,6 +248,8 @@ def is_record(key: str) -> bool:
 # reaches disk, whichever journal marker order the engine uses: the rollback has
 # real files to undo that no lock covers.
 _FAILURE = "apm_cli.deps.lockfile_write_authority:_commit"
+# A package hook: an executable a consent (apm approve) must cover.
+_SESSION_HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}]}}
 # Variables a real runner may set that would send user-scope writes outside the world.
 _PROFILE_SUFFIXES = ("_HOME", "_CONFIG_DIR", "_AGENT_DIR")
 
@@ -346,6 +364,16 @@ def build(root: Path, scenario: str) -> World:
         return World(sel, project, ("update", "--yes"), setup=(("install",),))
     if scenario == "install-fails-after-deploy":
         return World(sel, project, ("install",), faults={"APM_TEST_FAIL_PHASE": _FAILURE})
+    if scenario == "uninstall":
+        return World(sel, project, ("uninstall", published.slug), setup=(("install",),))
+    if scenario == "targets-remove":  # empties the team: the migration and its commit
+        return World(
+            sel, project, ("targets", "remove", "claude", "copilot"), setup=(("install",),)
+        )
+    if scenario == "approve":
+        hooked = sel.publish("hooked", skills=["delta"], hooks={"session": _SESSION_HOOK})
+        project = sel.project("app2", dependencies=[hooked.slug], targets=("claude", "copilot"))
+        return World(sel, project, ("approve", "--all"), setup=(("install",),))
     raise ValueError(f"unknown kill-point scenario {scenario!r}")
 
 
