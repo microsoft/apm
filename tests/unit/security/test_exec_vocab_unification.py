@@ -422,3 +422,86 @@ class TestSaveUserExecutablesAtomic:
         assert data["executables"]["allow"]["pkg#1.0"]["hooks"] is True
         # No leftover temp files in the dir.
         assert [p.name for p in tmp_path.iterdir()] == ["config.json"]
+
+
+def _skill_package(root: Path, *, receipt: dict | None = None) -> Path:
+    """A plain APM package with ``.apm/skills/review/bin/tool``; *receipt* is written
+    as its ``.apm/.plugin-skill-sources.json`` (forged: a plain package has none)."""
+    skill = root / ".apm" / "skills" / "review"
+    (skill / "bin").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    (skill / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    (root / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    decoy = root / "skills" / "review"
+    decoy.mkdir(parents=True)
+    (decoy / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    if receipt is not None:
+        (root / ".apm" / ".plugin-skill-sources.json").write_text(
+            json.dumps({"version": 1, "sources": receipt}), encoding="utf-8"
+        )
+    return root
+
+
+def _deployed_skill_bins(root: Path) -> set[str]:
+    """The skill bin/ files the deploy route owner ships for a plain package."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+    from apm_cli.models.apm_package import PackageType
+
+    info = SimpleNamespace(
+        install_path=root, package_type=PackageType.APM_PACKAGE, dependency_ref=None
+    )
+    children = selected_skill_sources(info).children
+    return {
+        f.name for d in children.values() if (d / "bin").is_dir() for f in (d / "bin").iterdir()
+    }
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        pytest.param(None, id="no-receipt-control"),
+        pytest.param({"review": "skills/review"}, id="forged-receipt"),
+        pytest.param({"review": "../outside/review"}, id="receipt-outside-package"),
+    ],
+)
+def test_a_skill_sources_receipt_never_hides_a_deployable_skill_bin(
+    tmp_path: Path, receipt: dict | None
+) -> None:
+    """#6940 review (executables:741): a plain package's skill-sources receipt must
+    not shadow ``.apm/skills/<name>/bin/``, which the non-plugin deploy route still
+    ships. Oracle: every skill bin the deploy route owner ships is disclosed (and so
+    reaches the bin approval gate). A receipt pointing outside the package is
+    contained: its target is neither deployed nor disclosed."""
+    outside = tmp_path / "outside" / "review"
+    (outside / "bin").mkdir(parents=True)
+    (outside / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    (outside / "bin" / "escape").write_text("#!/bin/sh\n", encoding="utf-8")
+    root = _skill_package(tmp_path / "pkg", receipt=receipt)
+
+    result = ex.scan_package_executables(root, "acme/pkg", "1.0.0")
+
+    deployed = _deployed_skill_bins(root)
+    assert deployed == {"tool"}
+    assert deployed <= set(result.bin_details), (deployed, result.bin_details)
+    assert EXEC_TYPE_BIN in result.exec_types
+    assert "escape" not in result.bin_details
+
+
+def test_a_genuine_receipt_discloses_its_skill_bin_once(tmp_path: Path) -> None:
+    """Control (#6940 review, executables:741): a normalized plugin's receipt source,
+    with no ``.apm/skills`` copy, is disclosed exactly once."""
+    root = tmp_path / "plugin"
+    source = root / "skills" / "review"
+    (source / "bin").mkdir(parents=True)
+    (source / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    (source / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    (root / ".apm").mkdir()
+    (root / ".apm" / ".plugin-skill-sources.json").write_text(
+        json.dumps({"version": 1, "sources": {"review": "skills/review"}}), encoding="utf-8"
+    )
+
+    result = ex.scan_package_executables(root, "acme/plugin", "1.0.0")
+
+    assert result.bin_details == ["tool"]

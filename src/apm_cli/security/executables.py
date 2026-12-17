@@ -18,6 +18,7 @@ See also: ``apm approve`` / ``apm deny`` CLI commands.
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, replace
@@ -690,6 +691,25 @@ def local_bundle_approval_key(
 # -------------------------------------------------------------------
 
 
+def _skill_dirs_any_route(install_path: Path, deployable_skill_dirs: Any) -> list[Path]:
+    """The ``.apm/skills`` children and the receipt's skill sources, deduped by
+    realpath: the union of the directories either skill deploy route reads.
+
+    cost: one more ``is_dir`` of ``.apm/skills`` per scan, plus one listing and one
+    ``is_dir`` and ``realpath`` per child when it exists (``deployable_skill_dirs``
+    lists it too); a package without ``.apm/skills`` pays one stat.
+    """
+    found: dict[str, Path] = {}
+    apm_skills = install_path / ".apm" / "skills"
+    if apm_skills.is_dir() and not apm_skills.is_symlink():
+        for child in sorted(apm_skills.iterdir()):
+            if child.is_dir():
+                found.setdefault(os.path.realpath(child), child)
+    for source in deployable_skill_dirs(install_path).values():
+        found.setdefault(os.path.realpath(source), source)
+    return list(found.values())
+
+
 def scan_package_executables(
     install_path: Path,
     package_name: str,
@@ -734,10 +754,12 @@ def scan_package_executables(
             bin_files.extend(
                 f for f in bin_dir.iterdir() if f.is_file() and not f.name.startswith(".")
             )
-    # Also scan skill-level bin/ directories
+    # Also scan skill-level bin/ directories: every directory any deploy route can
+    # ship, so a skill-sources receipt never shadows a .apm/skills/<name>/bin/ that
+    # a non-plugin package still deploys (fails closed; #6940 review).
     from ..deps.plugin_parser import deployable_skill_dirs
 
-    for skill_dir in deployable_skill_dirs(install_path).values():
+    for skill_dir in _skill_dirs_any_route(install_path, deployable_skill_dirs):
         skill_bin = skill_dir / "bin"
         if skill_bin.is_dir():
             bin_files.extend(
