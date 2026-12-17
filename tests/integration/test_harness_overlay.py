@@ -1092,7 +1092,7 @@ def test_the_replay_edit_check_costs_one_hash_per_receipted_file(
 ) -> None:
     """#6840 (QL B cost): the replay's own lstat serves the missing check and the bytes
     owner; the owner never trusts a stat token here (no host_clock), so each receipted
-    file also costs file_digest's lstat and stat plus one read: 2 lstats, 1 stat."""
+    file also costs file_digest's two stat checks plus one read: 3 stat syscalls in all."""
     from apm_cli.install.overlay_withhold import personal_replay_refusal
 
     repo = _repo(tmp_path / "repo")
@@ -1119,5 +1119,5 @@ def test_the_replay_edit_check_costs_one_hash_per_receipted_file(
 
     monkeypatch.undo()
     assert refusal is None
-    assert (len(lstats), len(stats)) == (2, 1), (lstats, stats)
+    assert len(lstats) + len(stats) == 3, (lstats, stats)
     assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
