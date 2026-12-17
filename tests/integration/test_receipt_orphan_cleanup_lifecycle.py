@@ -487,6 +487,36 @@ def test_an_edited_leftover_after_the_last_dependency_is_named_on_each_install(
     assert world.tree() == tree and world.destinations() == claims
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a POSIX permission APM cannot read through",
+)
+def test_an_unreadable_leftover_is_kept_and_summarised_as_unverified(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6923: when the only leftover is one APM cannot read, it is kept and
+    warned about, and the summary names it unverified, never edited or 'up to date'."""
+    world = _installed(tmp_path, apm_binary_path)
+    _write(world.root / "apm.yml", _manifest_for("claude"))
+    lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    lock["dependencies"] = []
+    lock["deployments"] = []
+    _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+    leftover = world.root / _BETA
+    leftover.chmod(0)
+    try:
+        world.run("install")  # retires the other leftover; this one is the last
+        result = world.run("install")
+    finally:
+        leftover.chmod(0o644)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, _evidence(result)
+    assert leftover.is_file(), _evidence(result)
+    assert "1 unverified file left in place; nothing else changed" in output, output
+    assert "No changes" not in output and "edited file" not in output, output
+
+
 def test_a_skipped_update_of_the_survivor_still_cleans_up(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
