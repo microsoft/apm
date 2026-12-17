@@ -19,11 +19,12 @@ from pathlib import Path
 from apm_cli.install.overlay_exclude import BLOCK_END as BLOCK_END  # re-exported
 from apm_cli.install.overlay_exclude import BLOCK_START as BLOCK_START  # re-exported
 from apm_cli.install.overlay_exclude import (
+    _rendered_exclude,
     block_patterns,
     exclude_pattern,
     name_unmatched_blocks,
-    render_exclude,
 )
+from apm_cli.install.overlay_exclude import render_exclude as render_exclude  # re-exported
 from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
 from apm_cli.install.overlay_lock_claims import lock_claims as lock_claims  # re-exported
 from apm_cli.install.overlay_lock_claims import lock_locators as lock_locators  # re-exported
@@ -272,19 +273,24 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
 
 
 def sync_exclude(
-    project_root: Path, files: Iterable[str], located=None, rows: Mapping | None = None
+    project_root: Path,
+    files: Iterable[str],
+    located=None,
+    rows: Mapping | None = None,
+    keep: Iterable[str] = (),
 ) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
     the worktree root. The file is rewritten only when its bytes change. Other
     projects' lines come from *rows*, the receipt about to be saved, if given.
+    *keep* are block patterns a pre-write cover holds until its receipt publishes.
     """
     located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
         return None
     exclude, worktree = located
-    existing, updated, previous = _rendered_exclude(project_root, files, located, rows)
+    existing, updated, previous = _rendered_exclude(project_root, files, located, rows, keep)
     name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
     if updated != existing:
         from apm_cli.utils.atomic_io import atomic_write_text
@@ -306,35 +312,6 @@ def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
     except (OSError, ValueError):
         return False
     return updated == existing
-
-
-def _rendered_exclude(
-    project_root: Path, files: Iterable[str], located, rows: Mapping | None = None
-) -> tuple[str, str, list]:
-    """The exclude file's text now, its text with this worktree's block set to *files*,
-    and the worktree roots this checkout was saved under before a move."""
-    exclude, worktree = located
-    offset = project_root.resolve().relative_to(worktree).as_posix()
-    # Every project in this worktree keeps its own lines in the one block, by
-    # identity: another identity at this same folder (a reused inode) keeps its own.
-    identity = _root_identity(project_root)
-    others = [
-        path
-        for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
-        if not _owned_by(entry, identity, offset)
-    ]
-    if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
-        from apm_cli.install.overlay_rehome import orphan_paths
-
-        others += orphan_paths(project_root, identity, offset)
-    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
-    try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
-        data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
-        existing = data.decode("utf-8", errors="surrogateescape")
-    except FileNotFoundError:
-        existing = ""
-    previous = _moved_worktrees(project_root, identity, worktree)
-    return existing, render_exclude(existing, worktree, rooted, previous), previous
 
 
 # --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --

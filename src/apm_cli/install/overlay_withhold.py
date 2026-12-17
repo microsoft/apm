@@ -402,12 +402,18 @@ _COVER = "personal-exclude-cover"
 
 def _remember_cover(root: Path, located, text: str) -> None:
     """The block :func:`cover_personal` grows: the receipt and the lines it holds now
-    (a killed run's over-exclusion stays until the publish settles it)."""
+    (a killed run's over-exclusion stays until the publish settles it). Every line the
+    block holds stays while the cover grows, another project's too: after a folder swap
+    the receipt still names its old folder until the publish re-homes it (#6841 review),
+    so the rows that publish will re-home are covered at their new folder too (#6858).
+    After a checkout move the block the receipt was saved under is replaced by this
+    one, so its lines (an interrupted run's covered file too) are kept as well (#6858)."""
     import re
 
     from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.install.overlay_exclude import block_patterns
-    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_exclude import block_patterns, exclude_pattern
+    from apm_cli.install.overlay_rehome import rehomed_paths
+    from apm_cli.install.overlay_state import _moved_worktrees, _root_identity, load_receipt
 
     memo = invocation_memo(_COVER)
     if memo is None:
@@ -419,7 +425,17 @@ def _remember_cover(root: Path, located, text: str) -> None:
     prefix = "" if offset == "." else offset + "/"
     lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in block_patterns(text, located[1]))
     paths = {*load_receipt(root), *(p[len(prefix) :] for p in lines if p.startswith(prefix))}
-    state = {"located": located, "paths": paths}
+    moved = _moved_worktrees(root, _root_identity(root), located[1])
+    kept = {
+        *block_patterns(text, located[1]),
+        *(pattern for old in moved for pattern in block_patterns(text, old)),
+        *map(exclude_pattern, rehomed_paths(root)),
+    }
+    # Lines the block lacks yet (a re-home, a moved block, or this project's own files at
+    # the folder it now sits in after a swap): the first cover writes them.
+    own = {exclude_pattern(prefix + path) for path in paths}
+    pending = not kept | own <= block_patterns(text, located[1])
+    state = {"located": located, "paths": paths, "kept": sorted(kept), "pending": pending}
     memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
 
 
@@ -429,19 +445,23 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     only over-exclusion, which that publish settles to the receipted lines. Never a
     folder line: it would outrank a ``.gitignore`` negation (C3d). Returns why the block
     cannot take them, else ``None``. cost: one exclude read and write per batch (a
-    skill folder, or one other file) holding a path the block lacks; none otherwise."""
+    skill folder, or one other file) holding a path the block lacks, or once while lines
+    the cover keeps are not yet in the block (#6858 review); none otherwise."""
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.install.overlay_state import sync_exclude
 
     memo = invocation_memo(_COVER) or {}
     state = memo.get(os.fspath(root)) or memo.get(os.fspath(root.resolve()))
-    if state is None or not (new := set(keys) - state["paths"]):
+    if state is None:
+        return None
+    if not (new := set(keys) - state["paths"]) and not state.get("pending"):
         return None
     state["paths"] |= new
     try:
-        sync_exclude(root, state["paths"], state["located"])
+        sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
     except (OSError, ValueError) as error:
         return exclude_failure(error)
+    state["pending"] = False
     return None
 
 
