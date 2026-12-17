@@ -30,7 +30,6 @@ from apm_cli.install.overlay_state_file import (
     OverlayStateUnreadable,
     _read_state,
     _write_state,
-    held_or_named,
     name_unreadable,
 )
 from apm_cli.install.overlay_withhold import exclude_bytes
@@ -436,7 +435,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         if name not in locked
         and exclude_pattern(name if offset == "." else f"{offset}/{name}") in listed
         and contained_file(project_root, name)
-        and held_or_named(lambda n=name, e=entry: _bytes_held(project_root / n, e), name)
+        and _bytes_held(project_root / name, entry)
     )
     return _effectively_ignored(project_root, candidates)
 

@@ -184,22 +184,3 @@ def _write_state(project_root: Path, key: str, value: object) -> Path | None:
     state_path(project_root, create=True)
     atomic_write_text(path, text)
     return path
-
-
-def held_or_named(held, name: str) -> bool:
-    """*held()* for personal file *name*; a file APM cannot read is unverifiable: named
-    once per command, it earns no personal exemption and never aborts (#6628)."""
-    try:
-        return held()
-    except OSError as error:
-        from apm_cli.core.invocation_memo import invocation_memo
-
-        named = invocation_memo("unreadable-personal-file-named")
-        if named is None or name not in named:
-            if named is not None:
-                named[name] = True
-            _warning(
-                f"Could not read your personal file {name} ({error.strerror or error}): it is "
-                "not counted as personal, so the team checks judge it like any other file."
-            )
-        return False
