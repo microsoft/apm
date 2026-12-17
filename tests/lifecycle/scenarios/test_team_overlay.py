@@ -2598,13 +2598,6 @@ def test_a_pulled_promotion_lists_the_skill_once_as_the_teams_before_install(
     assert state.read_bytes() == state_before
 
 
-# The team's own locked skill (.claude/) re-owned by the package move fails first.
-_PACKAGE_MOVE = KnownFailure(
-    "#5955",
-    "a package moved to another path re-owns the team's locked skill, and a teammate's"
-    " next install refuses that unchanged file as having no trustworthy baseline",
-    r"Installation failed with \d+ error",
-)
 _REPLACED_ON_PULL = KnownFailure(
     "#5955",
     "an edited personal copy a pull replaced is not named until #6840 lands",
@@ -2616,9 +2609,9 @@ _REPLACED_ON_PULL = KnownFailure(
     "claim",
     [
         "other-bytes",
-        pytest.param("other-owner", marks=_PACKAGE_MOVE.mark()),
+        "other-owner",
         "edited-other-bytes",
-        pytest.param("edited-other-owner", marks=_PACKAGE_MOVE.mark()),
+        pytest.param("edited-other-owner", marks=_REPLACED_ON_PULL.mark()),
         pytest.param("edited-tracked-other-bytes", marks=_REPLACED_ON_PULL.mark()),
     ],
 )
@@ -2688,6 +2681,66 @@ def test_a_pulled_lock_claim_for_other_bytes_or_another_owner_wins(
         warned,
         args,
     )
+
+
+def _ledger_owners(dev: Dev, prefix: str) -> set[str]:
+    """Active owners *dev*'s deployment receipts record for paths under *prefix*."""
+    owners: set[str] = set()
+    for path in (dev.project.parent).rglob("*.json"):
+        if dev.project in path.parents:
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        rows = data.get("records") if isinstance(data, dict) else None
+        for row in rows if isinstance(rows, list) else ():
+            if isinstance(row, dict) and str(row.get("value", "")).startswith(prefix):
+                owners.add(str(row.get("active_owner")))
+    return owners
+
+
+@pytest.mark.parametrize("skill", ["unchanged", "edited"])
+def test_a_package_move_rebinds_the_teams_unchanged_skill_to_the_new_owner(
+    tmp_path: Path, skill: str
+) -> None:
+    # #5955 / #6846 (QL): a teammate moves the package to another path; the lock now
+    # claims the team's skill for the new owner with the same recorded hash. Bob's
+    # receipt still names the old owner. While his file holds exactly those bytes
+    # (receipt == lock == disk) the receipt follows the new owner: rc 0, and the next
+    # install's receipt names it. An edited skill keeps the refusal (rc 1, bytes kept).
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    rel = ".claude/skills/review/SKILL.md"
+    assert (bob.project / rel).is_file(), _args(bob, first)
+    assert _ledger_owners(bob, ".claude/skills/review") == {"./packages/review"}
+    ana.write("packages/team/review/SKILL.md", _SKILL)
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("./packages/review", "./packages/team/review"))
+    (ana.project / "packages" / "review" / "SKILL.md").unlink()
+    moved = ana.apm("install")
+    assert moved.returncode == 0, _args(ana, moved)
+    ana.commit_push("move the review package")
+    if skill == "edited":
+        (bob.project / rel).write_bytes((bob.project / rel).read_bytes() + b"my edit\n")
+    bob.pull()
+    before = (bob.project / rel).read_bytes()
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    if skill == "edited":
+        assert result.returncode == 1 and "[x]" in result.stdout + result.stderr, args
+        assert (bob.project / rel).read_bytes() == before, args
+        return
+    assert result.returncode == 0, args
+    assert (bob.project / rel).read_bytes() == before, args
+    assert _ledger_owners(bob, ".claude/skills/review") == {"./packages/team/review"}, args
+    again = bob.apm("install")
+    assert again.returncode == 0, (args, _args(bob, again))
 
 
 @pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
