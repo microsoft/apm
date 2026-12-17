@@ -1719,6 +1719,59 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     assert scenario.path("claude").read_bytes() == claude_before
 
 
+def test_the_stray_row_remedy_keeps_its_scope_when_the_audit_replay_fails(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 review fold: when audit --ci's prepared replay fails (claims is None),
+    the stray MCP row's remedy still names the user scope. The locked package's
+    source and apm_modules are gone, so the replay cannot materialize it; the
+    printed command, run verbatim where the audit ran (APM_HOME), never treats
+    APM_HOME as a project or deploys project MCP config there."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if not scenario.user_scope:
+        pytest.skip("the project remedy is 'apm install' either way")
+    _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    owner = LocalPackageFactory(scenario.isolated.work_root / "packages").create("owner")
+    _success(scenario.install(str(owner.root), targets="claude,codex"))
+    assert scenario.lock().dependencies
+    shutil.rmtree(owner.root)
+    shutil.rmtree(scenario.root / "apm_modules", ignore_errors=True)
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    lock_path = scenario.root / "apm.lock.yaml"
+    document = load_yaml(lock_path)
+    for row in document["deployments"]:
+        if row.get("runtime") == "claude":
+            row.pop("content_hash", None)
+    dump_yaml(document, lock_path)
+    claude_before = scenario.path("claude").read_bytes()
+
+    rc, report = _audit_json(scenario)
+
+    assert rc == 1, report
+    consistency = _failed(report)["config-consistency"]
+    # The replay failed, so config-consistency judged without claims.
+    assert consistency["message"].startswith("not verified: the install replay failed"), report
+    assert "no claim and no pending retirement covers" in " ".join(consistency["details"]), report
+    printed = [item["command"] for item in consistency["remediations"]]
+    assert printed == ["apm install -g"], consistency
+    environment = scenario.isolated.subprocess_env(
+        overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(scenario.isolated.home / ".codex")}
+    )
+    remedy = scenario.runner.run(
+        tuple(shlex.split(printed[0])[1:]),
+        cwd=scenario.root,
+        env=environment,
+        scenario_id="native-mcp-collision-lifecycle",
+    )
+    output = " ".join((remedy.stdout + remedy.stderr).split())
+    assert "Installing to user scope" in output, output
+    assert not (scenario.root / ".mcp.json").exists(), output
+    assert not (scenario.root / ".codex").exists(), output
+    assert scenario.path("claude").read_bytes() == claude_before, output
+
+
 def test_a_pending_retirement_survives_removing_the_last_mcp_declaration(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
