@@ -447,7 +447,12 @@ consumer deploys personal targets it MUST:
   live outside version control, per working copy, bound to its root
   identity;
 - (e) never change a team verdict (policy, audit, drift) because of a
-  personal output;
+  personal output whose bytes match what the consumer recorded writing.
+  This does not relax organization policy: a policy that governs files
+  the lockfile does not record (for example an `unmanaged_files` deny)
+  applies to a personal output the user has edited, and to one withheld
+  under (a), as to any other such file, and MAY fail the install; the
+  team output is never changed;
 - (f) when a personal target is removed or its dependency uninstalled,
   delete only files whose bytes match what the consumer recorded writing,
   and keep and name edited ones, under the [req-lk-024](/apm/specs/openapm-v01/#req-lk-024)
