@@ -608,8 +608,8 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
         # folders each keep their own (#6608).
         identity = _root_identity(project_root)
         recorded = _recorded_offset(project_root, data["roots"], identity)
-        if recorded is None:
-            return {}
+        from apm_cli.install.overlay_rehome import owned_rows
+
         return {
             _entry_name(path, entry): ReceiptEntry(
                 str(entry["harness"]),
@@ -619,8 +619,7 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
                 tuple(int(part) for part in entry.get("stamp", ())),
                 int(entry.get("verified_at", 0)),
             )
-            for path, entry in data["files"].items()
-            if _owned_by(entry, identity, recorded)
+            for path, entry in owned_rows(data, identity, recorded).items()
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -838,6 +837,9 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     deleted: list[str] = []
     edited: list[str] = []
     moved: list[str] = []
+    from apm_cli.install.overlay_rehome import keep_orphaned
+
+    wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
     for name, entry in sorted(receipt.items()):
         if name in tracked:
             continue

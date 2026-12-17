@@ -141,3 +141,42 @@ def receipt_payload(
     }
     # Orphans keep their exclude lines: the rows the exclude block is written from.
     return {**{o["path"]: o for o in orphans}, **merged}, payload
+
+
+def owned_rows(data: Mapping, identity: list, recorded: str | None) -> dict[str, dict]:
+    """This identity's receipt rows by worktree path: its own files, or, when it has no
+    root yet (it is back after its folder moved), its orphans (QL on #6841, FVv27)."""
+    from apm_cli.install.overlay_state import _owned_by
+
+    if recorded is not None:
+        return {p: e for p, e in data["files"].items() if _owned_by(e, identity, recorded)}
+    return {
+        o["path"]: o
+        for o in data.get("orphans") or ()
+        if isinstance(o, dict) and o.get("root") == identity and isinstance(o.get("path"), str)
+    }
+
+
+def keep_orphaned(project_root: Path, unwanted: set[str]) -> set[str]:
+    """The *unwanted* names a retire keeps because they are this project's orphans: their
+    files stay (still excluded, now re-recorded here) and are named once (FVv27)."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.install.overlay_state import _read_state, _recorded_offset, _root_identity
+    from apm_cli.utils.console import _rich_info
+
+    data = _read_state(project_root).get("receipt")
+    if not unwanted or not isinstance(data, dict) or not data.get("orphans"):
+        return set()
+    identity = _root_identity(project_root)
+    if _recorded_offset(project_root, data.get("roots", {}), identity) is not None:
+        return set()
+    kept = sorted(unwanted)
+    _rich_info(
+        kept_note(
+            ", ".join(kept),
+            "they were recorded before this project moved, so they are not removed",
+            "Delete them yourself if you no longer need them.",
+        ),
+        symbol="info",
+    )
+    return set(kept)
