@@ -11,13 +11,27 @@ there is no state.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import subprocess
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from apm_cli.install.overlay_exclude import BLOCK_END as BLOCK_END  # re-exported
+from apm_cli.install.overlay_exclude import BLOCK_START as BLOCK_START  # re-exported
+from apm_cli.install.overlay_exclude import (
+    block_patterns,
+    exclude_pattern,
+    name_unmatched_blocks,
+    render_exclude,
+)
+from apm_cli.install.overlay_state_file import (
+    OverlayStateUnreadable,
+    _read_state,
+    _write_state,
+    name_unreadable,
+)
 from apm_cli.install.overlay_withhold import exclude_bytes
 from apm_cli.utils.pinned_delete import prune_empty_parents, retire_file
 
@@ -156,6 +170,14 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
     return None if checkout is None else checkout_state_file(checkout, _STATE_NAME, create=create)
 
 
+def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
+    """The saved personal harnesses, ``()`` for a saved "none", or ``None`` when unset."""
+    harnesses = _read_state(project_root).get("choice")
+    if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
+        return None
+    return tuple(dict.fromkeys(harnesses))
+
+
 def _checkout(project_root: Path):
     """This project's checkout, read without running git; ``None`` outside git or on a link.
 
@@ -175,63 +197,13 @@ def in_git_checkout(project_root: Path) -> bool:
     return _checkout(project_root) is not None
 
 
-def _read_state(project_root: Path) -> dict:
-    path = state_path(project_root)
-    if path is None:
-        return {}
-    from apm_cli.utils.path_security import read_regular_file
-
-    try:
-        # Only a regular file: a FIFO or device there never blocks audit or install.
-        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _write_state(project_root: Path, key: str, value: object) -> Path | None:
-    """Set one section of the state file, keeping the others; ``None`` outside git.
-
-    Written only when its bytes change, and never created just to hold nothing
-    (an empty receipt or hint list), so a converged install writes no state (I2).
-    """
-    from apm_cli.utils.atomic_io import atomic_write_text
-
-    path = state_path(project_root)
-    if path is None:
-        return None
-    state = _read_state(project_root)
-    empty = not (value.get("files") if isinstance(value, dict) else value)
-    if key not in state and empty and key != "choice":
-        return path if path.exists() else None
-    state["version"] = 1
-    state[key] = value
-    text = json.dumps(state, indent=2, sort_keys=True) + "\n"
-    from apm_cli.utils.path_security import read_regular_file
-
-    try:
-        # Only a regular file is compared (a FIFO there never blocks the save, 9Zjb);
-        # only absence proceeds to publication, any other error refuses it.
-        raw = read_regular_file(path)  # sealed-source-exempt: APM's overlay state file
-        if raw.decode("utf-8", errors="replace") == text:
-            return path
-    except FileNotFoundError:
-        pass
-    state_path(project_root, create=True)
-    atomic_write_text(path, text)
-    return path
-
-
 # --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
+# The block text lives in install/overlay_exclude.
 
 # How the exclude file is named to the developer (the transcript renders it).
 EXCLUDE_DISPLAY = ".git/info/exclude"
 # Overlay state section of compilation/personal_instructions.py, the only writer.
 PERSONAL_INSTRUCTIONS_KEY = "instructions"
-BLOCK_START = "# >>> APM-managed personal harness files: "
-BLOCK_END = "# <<< APM-managed personal harness files: "
-_PATTERN_SPECIALS = frozenset("*?[\\")
 
 
 def _rev_parse(project_root: Path, *flags: str) -> Path | None:
@@ -253,59 +225,6 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
     if common is None or top is None:
         return None
     return common / "info" / "exclude", top
-
-
-def exclude_pattern(relative: str) -> str:
-    """An exact, anchored gitignore pattern for one repository-relative file.
-
-    A name holding CR or LF has no single-line pattern: it is refused, never split
-    (#6608 FK1qS), so publication fails closed and no receipt is written.
-    """
-    if "\n" in relative or "\r" in relative:
-        raise ValueError(f"cannot exclude a file whose name holds a line break: {relative!r}")
-    escaped = "".join(f"\\{char}" if char in _PATTERN_SPECIALS else char for char in relative)
-    if escaped.endswith(" "):
-        escaped = escaped[:-1] + "\\ "
-    return "/" + escaped
-
-
-def _block_key(worktree: Path) -> str:
-    """*worktree* as printable ASCII, collision-free: other characters and ``\\`` escape.
-
-    An ASCII path keeps its key, so an existing block is still found.
-    """
-    return "".join(
-        char
-        if " " <= char <= "~" and char != "\\"
-        else (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
-        for char in worktree.as_posix()
-    )
-
-
-def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
-    """*existing* with this worktree's block set to *files*; every other byte kept.
-
-    An empty *files* removes the block. Sibling worktrees' blocks and lines
-    APM did not write are never rewritten.
-    """
-    key = _block_key(worktree)
-    start, end = BLOCK_START + key, BLOCK_END + key
-    lines = existing.splitlines(keepends=True)
-    stripped = [line.rstrip("\r\n") for line in lines]
-    first = next((i for i, line in enumerate(stripped) if line == start), None)
-    last = (
-        next((i for i in range(first, len(stripped)) if stripped[i] == end), None)
-        if first is not None
-        else None
-    )
-    patterns = sorted({exclude_pattern(path) for path in files})
-    block = [f"{start}\n", *(f"{p}\n" for p in patterns), f"{end}\n"] if patterns else []
-    if first is not None and last is not None:
-        return "".join(lines[:first] + block + lines[last + 1 :])
-    if not block:
-        return existing
-    prefix = existing if not existing or existing.endswith("\n") else existing + "\n"
-    return prefix + "".join(block)
 
 
 def sync_exclude(
@@ -332,8 +251,8 @@ def sync_exclude(
     ]
     # The personal instruction files compile writes (#6672), kept by worktree path.
     section = _read_state(project_root).get(PERSONAL_INSTRUCTIONS_KEY)
-    rows = section.get("files") if isinstance(section, dict) else None
-    instructions = set(rows) if isinstance(rows, dict) else set()
+    recorded = section.get("files") if isinstance(section, dict) else None
+    instructions = set(recorded) if isinstance(recorded, dict) else set()
     rooted = sorted(
         {*others, *instructions, *(path if offset == "." else f"{offset}/{path}" for path in files)}
     )
@@ -342,7 +261,9 @@ def sync_exclude(
         existing = data.decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = ""
-    updated = render_exclude(existing, worktree, rooted)
+    previous = _moved_worktrees(project_root, identity, worktree)
+    updated = render_exclude(existing, worktree, rooted, previous)
+    name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
     if updated != existing:
         from apm_cli.utils.atomic_io import atomic_write_text
 
@@ -471,14 +392,18 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
     receipt never makes a file count as locked. A file whose exclude line was removed
     (committable), whose bytes changed, or that the lock records does not qualify.
     """
-    receipt = load_receipt(project_root)
+    try:
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable as error:  # named once; no file is proven personal
+        name_unreadable(error)
+        return frozenset()
     located = exclude_target(project_root) if receipt else None
     if located is None:
         return frozenset()
     exclude, worktree = located
     try:
         data = exclude_bytes(exclude)
-        listed = _block_patterns(data.decode("utf-8", "surrogateescape"), worktree)
+        listed = block_patterns(data.decode("utf-8", "surrogateescape"), worktree)
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
@@ -529,18 +454,6 @@ def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
     if memo is not None:
         memo[key] = found
     return found
-
-
-def _block_patterns(existing: str, worktree: Path) -> frozenset[str]:
-    """The patterns of this worktree's managed block; none for an unterminated one."""
-    key = _block_key(worktree)
-    lines = [line.rstrip("\r\n") for line in existing.splitlines()]
-    if BLOCK_START + key not in lines:
-        return frozenset()
-    rest = lines[lines.index(BLOCK_START + key) + 1 :]
-    if BLOCK_END + key not in rest:
-        return frozenset()
-    return frozenset(rest[: rest.index(BLOCK_END + key)])
 
 
 def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
@@ -748,6 +661,52 @@ def _worktree_root(project_root: Path) -> Path:
 
     project = project_root.resolve()
     return nearest_git_entry(project) or project  # unexaminable is not absent
+
+
+@contextmanager
+def personal_state_restored(project_root: Path) -> Iterator[None]:
+    """This checkout's personal state (its overlay state file and exclude file) restored
+    byte-for-byte when the work inside fails, so a half-applied promotion never lands
+    alone (#6608 FSN2O). A linked file is never written through: it was refused."""
+    located = exclude_target(project_root)
+    files = [p for p in (state_path(project_root), located and located[0]) if p]
+    before: dict[Path, bytes | None] = {}
+    for path in (p for p in files if not p.is_symlink()):
+        if path.exists() and not path.is_file():
+            continue  # a FIFO or folder there is never ours to restore or remove
+        data = path.read_bytes() if path.is_file() else None  # sealed-source-exempt: own state
+        before[path] = data
+    try:
+        yield
+    except BaseException:
+        for path, data in before.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+                continue
+            scratch = path.with_name(f".{path.name}.restore")
+            scratch.write_bytes(data)
+            os.replace(scratch, path)
+        raise
+
+
+def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list[Path]:
+    """The worktree roots this checkout's own receipt was saved under before a move:
+    a recorded root whose identity is this checkout's live one (FQ6YE). A copy or a
+    second clone has another identity, so the original's block is never taken."""
+    data = _read_state(project_root).get("receipt")
+    roots = data.get("roots") if isinstance(data, dict) else None
+    if not isinstance(roots, dict) or not identity:
+        return []
+    parts = Path(_offset(project_root)).parts if _offset(project_root) != "." else ()
+    moved = []
+    for root, ident in roots.items():
+        old = Path(root)
+        if ident != identity or (parts and old.parts[-len(parts) :] != parts):
+            continue
+        old = Path(*old.parts[: len(old.parts) - len(parts)])
+        if old != worktree:
+            moved.append(old)
+    return moved
 
 
 def _offset(project_root: Path) -> str:

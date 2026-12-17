@@ -322,6 +322,29 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     return tuple(harnesses)
 
 
+def withhold_unreadable_state(ctx) -> bool:
+    """Whether this clone's overlay record cannot be read (#6608): then it is named once
+    and kept byte for byte, and every personal write is withheld as an exclude block
+    APM cannot establish withholds them (FN7M0), so the team targets run as usual."""
+    from apm_cli.core.deployment_personal import protect_tracked_personal
+    from apm_cli.install.overlay_state_file import (
+        name_unreadable,
+        unreadable_line,
+        unreadable_state,
+    )
+
+    if (error := unreadable_state(ctx.project_root)) is None:
+        return False
+    if (logger := getattr(ctx, "logger", None)) is not None:
+        name_unreadable(error, logger.warning)
+    else:
+        name_unreadable(error)
+    ctx.personal_exclude_refused = unreadable_line(error)
+    protect_tracked_personal((), (), refused=ctx.personal_exclude_refused)
+    ctx.personal_missing = frozenset()
+    return True
+
+
 def establish_exclude(ctx) -> str | None:
     """Rewrite this clone's exclude block in place before any personal write (#6608
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
@@ -368,7 +391,8 @@ def _remember_cover(root: Path, located, text: str) -> None:
     import re
 
     from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.install.overlay_state import _block_patterns, load_receipt
+    from apm_cli.install.overlay_exclude import block_patterns
+    from apm_cli.install.overlay_state import load_receipt
 
     memo = invocation_memo(_COVER)
     if memo is None:
@@ -378,7 +402,7 @@ def _remember_cover(root: Path, located, text: str) -> None:
     except ValueError:
         return
     prefix = "" if offset == "." else offset + "/"
-    lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in _block_patterns(text, located[1]))
+    lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in block_patterns(text, located[1]))
     paths = {*load_receipt(root), *(p[len(prefix) :] for p in lines if p.startswith(prefix))}
     state = {"located": located, "paths": paths}
     memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
@@ -626,10 +650,23 @@ def personal_replay_refusal(
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: the cached ``.git`` walk; one receipt read; one stat per personal receipt row; with
-    no saved choice, the config read, one stat per known harness home and, when a harness
-    folder no lock or receipt records is present, one batched git ls-files; nothing more.
+    cost: the cached ``.git`` walk; three state-file reads; one stat per personal receipt
+    row; with no saved choice, the config read, one stat per known harness home and, when a
+    harness folder no lock or receipt records is present, one batched git ls-files; nothing
+    more.
     """
+    from apm_cli.install.overlay_state_file import unreadable_state
+
+    if unreadable_state(project_root) is not None:
+        return "personal harness record unreadable"  # the full run names it once
+    return _readable_replay_refusal(
+        project_root, manifest, policy_constrains=policy_constrains, probe_home=probe_home
+    )
+
+
+def _readable_replay_refusal(
+    project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
+) -> str | None:
     from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
 
