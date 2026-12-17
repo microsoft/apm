@@ -414,3 +414,21 @@ def test_a_block_list_emptied_then_refilled_stays_block(
     drop_sequence_items(data, "targets", lambda item: False, append)
 
     assert yaml_roundtrip_for(path, data) == "name: p\n" + expected
+
+
+def test_a_failed_removal_restores_a_save_made_before_the_edit_read(tmp_path: Path) -> None:
+    """S1 (QL 22:24; residual of t5a step D): the command snapshots apm.yml, the user
+    saves it, then the edit reads and rewrites it and the command fails. The restore
+    puts back the bytes the edit read, so the user's save is kept, not the snapshot."""
+    from apm_cli.core.team_targets import restore_team_manifest, team_manifest_bytes
+
+    root = _project(tmp_path, "name: p\ntargets:\n  - claude\n")
+    original = team_manifest_bytes(root)
+    saved = "name: p\ntargets:\n  - claude\n# the user's save\n"
+    (root / "apm.yml").write_text(saved, encoding="utf-8", newline="\n")
+    remove_team_target(root, ["claude"])
+
+    restored = restore_team_manifest(root, original)
+
+    assert restored is True
+    assert (root / "apm.yml").read_text(encoding="utf-8") == saved
