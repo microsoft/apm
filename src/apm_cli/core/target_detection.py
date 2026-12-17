@@ -26,7 +26,7 @@ import warnings
 from collections.abc import Callable, Iterable, Iterator
 from functools import cached_property
 from pathlib import Path
-from typing import Literal, Union
+from typing import Any, Literal, Union
 
 import click
 
@@ -1140,6 +1140,31 @@ def resolve_audit_target_decision(
     return resolve_deployment_target_decision(
         manifest_target=manifest_target, recorded_targets=recorded_targets
     )
+
+
+def audit_target_decision(
+    project_root: Path, lock: Any, *, user_scope: bool = False, include_recorded: bool = False
+) -> EffectiveTargetDecision:
+    """The decision audit judges against: apm.yml's intent reconciled with the targets
+    the lockfile recorded, as ``resolve_audit_targets`` builds it.
+
+    Its ``runtime_targets_for_scope`` is the MCP runtime selection, the same
+    projection install applies to its own decision (#6655).
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    recorded = (
+        DeploymentLedgerCodec.recorded_target_names(
+            lock, scope="user" if user_scope else "project", supported_targets=KNOWN_TARGETS
+        )
+        if lock is not None
+        else ()
+    )
+    manifest_target = read_manifest_target(project_root)
+    if include_recorded and manifest_target and recorded:
+        manifest_target = sorted({*manifest_target, *recorded})
+    return resolve_audit_target_decision(manifest_target=manifest_target, recorded_targets=recorded)
 
 
 def read_manifest_target(project_root: Path) -> list[str] | None:

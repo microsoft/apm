@@ -2045,30 +2045,13 @@ def resolve_audit_targets(
     *recorded_layout* recovers the skill layout from every lock claim; a
     caller that resolves the layout per dependency passes ``False``.
     """
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.scope import get_workspace_deploy_root
-    from apm_cli.core.target_detection import (
-        read_manifest_target,
-        resolve_audit_target_decision,
-    )
+    from apm_cli.core.target_detection import audit_target_decision
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 
     lock = lockfile if lockfile is not None else LockFile.read(get_lockfile_path(project_root))
-    recorded = (
-        DeploymentLedgerCodec.recorded_target_names(
-            lock,
-            scope="user" if user_scope else "project",
-            supported_targets=KNOWN_TARGETS,
-        )
-        if lock is not None
-        else ()
-    )
-    manifest_target = read_manifest_target(project_root)
-    if include_recorded and manifest_target and recorded:
-        manifest_target = sorted({*manifest_target, *recorded})
-    decision = resolve_audit_target_decision(
-        manifest_target=manifest_target,
-        recorded_targets=recorded,
+    decision = audit_target_decision(
+        project_root, lock, user_scope=user_scope, include_recorded=include_recorded
     )
     for name in decision.canonical_targets or ():
         profile = KNOWN_TARGETS.get(name)

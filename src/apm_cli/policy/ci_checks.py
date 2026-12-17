@@ -1923,6 +1923,8 @@ def run_baseline_checks(
     ):
         return result
 
+    from ..core.target_detection import audit_target_decision as _audit_target_decision
+
     # Check 7: Config consistency (MCP); 7b: a differing same-name native MCP
     # entry --frozen refuses (#4477). Kept claims get one check id (#4864 I3.1).
     claims = (
@@ -1935,7 +1937,10 @@ def run_baseline_checks(
             user_scope=user_scope,
             prepared_replay=prepared_replay,
             no_policy=no_policy,
-            selected_runtimes=[target.name for target in resolved_targets],
+            # Runtime names through install's own projection, never profile names.
+            selected_runtimes=_audit_target_decision(
+                project_root, lock, user_scope=user_scope
+            ).runtime_targets_for_scope(user_scope=user_scope),
         )
     )
     if (
