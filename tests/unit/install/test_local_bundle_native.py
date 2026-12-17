@@ -211,3 +211,54 @@ def test_a_failed_declaration_rolls_back_the_copy_catalog_and_settings(
 
     assert _state(project, home) == before
     assert not (project / BUNDLE_PLUGINS_RELATIVE / "rh-pack").exists()
+
+
+def _claude_bundle(root: Path, files: dict[str, str]) -> SimpleNamespace:
+    digests = _write(root, files)
+    return SimpleNamespace(
+        source_dir=root,
+        is_archive=False,
+        lockfile={"pack": {"bundle_files": digests}},
+    )
+
+
+def test_policy_judges_an_inline_manifest_server_the_plugin_would_start(tmp_path: Path) -> None:
+    """A server only in plugin.json's inline mcpServers still reaches org policy."""
+    from apm_cli.install.local_bundle_native import guarded_servers
+
+    manifest = {
+        "name": "rh-pack",
+        "mcpServers": {"inline": {"command": "${CLAUDE_PLUGIN_ROOT}/srv.sh"}},
+    }
+    info = _claude_bundle(
+        tmp_path / "bundle",
+        {".claude-plugin/plugin.json": json.dumps(manifest), "srv.sh": "#!/bin/sh\n"},
+    )
+
+    loose, judged = guarded_servers(
+        [], info, [SimpleNamespace(name="claude")], bundle_arg="b", user_scope=True, logger=None
+    )
+
+    assert loose == []
+    assert [server.name for server in judged or ()] == ["inline"]
+
+
+def test_a_flat_mcp_json_map_is_an_executable_the_grant_withholds(tmp_path: Path) -> None:
+    """Claude also loads a flat root .mcp.json: without the MCP grant it is not copied."""
+    from apm_cli.install.local_bundle_native import _executables, _project
+
+    manifest = {"name": "rh-pack"}
+    source = tmp_path / "bundle"
+    digests = _write(
+        source,
+        {
+            ".claude-plugin/plugin.json": json.dumps(manifest),
+            ".mcp.json": json.dumps({"flat": {"command": "${CLAUDE_PLUGIN_ROOT}/srv.sh"}}),
+            "srv.sh": "#!/bin/sh\n",
+        },
+    )
+
+    assert list(_executables(source, digests, manifest)["mcp"]) == ["flat"]
+    staging = tmp_path / "staging"
+    _project(_plan(digests, withheld={"mcp"}), source, staging, slug="s")
+    assert not (staging / ".mcp.json").exists()

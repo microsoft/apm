@@ -101,6 +101,16 @@ def plan_bundle_native(
     if not is_safe_plugin_name(name):
         return None
     present = _executables(source, files, manifest)
+    unmodeled = _native_servers(source, manifest)[1]
+    if unmodeled:
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+        logger.error(
+            f"Local bundle '{slug}' declares MCP {unmodeled[0]}, which APM cannot read, so it "
+            "cannot be checked or withheld; nothing was registered. Repack the bundle with "
+            "servers in .mcp.json or plugin.json."
+        )
+        raise InstallFailureAlreadyRendered(f"unmodeled MCP entry in local bundle '{slug}'")
     loose = [target for target in targets if getattr(target, "name", None) != _CLAUDE]
     if _declared_natively(name, user_scope=user_scope):
         logger.warning(
@@ -224,8 +234,12 @@ def guarded_servers(
         archive=bundle_info.is_archive,
         logger=guard_logger(bundle_info, targets, logger, user_scope=user_scope),
     )
-    eligible = native_eligible(bundle_info, targets, user_scope=user_scope)
-    return loose, (list(servers) if eligible else None)
+    if not native_eligible(bundle_info, targets, user_scope=user_scope):
+        return loose, None
+    # Every server the plugin would start, inline manifest forms included, is judged.
+    named = {server.name for server in servers}
+    native = [s for s in native_policy_subjects(bundle_info) if s.name not in named]
+    return loose, [*servers, *native]
 
 
 def guard_logger(bundle_info: Any, targets: list[Any], logger: Any, *, user_scope: bool) -> Any:
@@ -289,13 +303,9 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
         ) or _json(source / hooks_file)
     if _HOOKS not in present and _markdown_hooks(source, files):
         present[_HOOKS] = {}
-    servers = dict(manifest.get("mcpServers") or {}) if isinstance(manifest, dict) else {}
-    if ".mcp.json" in files:
-        document = _json(source / ".mcp.json")
-        if isinstance(document, dict) and isinstance(document.get("mcpServers"), dict):
-            servers.update(document["mcpServers"])
-    if servers:
-        present[_MCP] = servers
+    servers, unmodeled = _native_servers(source, manifest)
+    if servers or unmodeled:
+        present[_MCP] = {name: server["spec"] for name, server in servers.items()}
     lsp = dict(manifest.get("lspServers") or {}) if isinstance(manifest, dict) else {}
     if ".lsp.json" in files:
         document = _json(source / ".lsp.json")
@@ -304,6 +314,37 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
     if lsp:
         present[_LSP] = lsp
     return present
+
+
+def _native_servers(source: Path, manifest: dict) -> tuple[dict[str, dict], list[str]]:
+    """Every MCP server Claude would start from this plugin, and what APM cannot model.
+
+    The declared route's inventory (``claude_native_mcp_servers``): the root
+    ``.mcp.json`` (wrapped or flat) and every manifest ``mcpServers`` form.
+    """
+    from apm_cli.deps.plugin_parser import claude_native_mcp_servers
+
+    servers, unmodeled = claude_native_mcp_servers(source, manifest)
+    return {server["name"]: server for server in servers}, unmodeled
+
+
+def native_policy_subjects(bundle_info: Any) -> list[Any]:
+    """The MCP servers the native plugin would start, as org policy subjects."""
+    from apm_cli.models.dependency.mcp import MCPDependency
+
+    source = bundle_info.source_dir
+    manifest = _json(source / ".claude-plugin" / "plugin.json")
+    servers, _unmodeled = _native_servers(source, manifest if isinstance(manifest, dict) else {})
+    return [
+        MCPDependency(
+            name=server["name"],
+            transport=server["transport"],
+            registry=False,
+            url=server["url"],
+            command=server["command"],
+        )
+        for server in servers.values()
+    ]
 
 
 def _markdown_hooks(source: Path, files: dict[str, str]) -> frozenset[str]:

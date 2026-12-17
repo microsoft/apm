@@ -41,7 +41,9 @@
     "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_a_native_install_in_a_fresh_directory_bootstraps_apm_yml",
     "tests/unit/install/test_local_bundle_native.py::test_withheld_lsp_and_markdown_hooks_are_absent_but_a_shared_script_stays",
     "tests/unit/install/test_local_bundle_native.py::test_project_and_user_scope_never_share_a_receipt",
-    "tests/unit/install/test_local_bundle_native.py::test_a_failed_declaration_rolls_back_the_copy_catalog_and_settings"
+    "tests/unit/install/test_local_bundle_native.py::test_a_failed_declaration_rolls_back_the_copy_catalog_and_settings",
+    "tests/unit/install/test_local_bundle_native.py::test_policy_judges_an_inline_manifest_server_the_plugin_would_start",
+    "tests/unit/install/test_local_bundle_native.py::test_a_flat_mcp_json_map_is_an_executable_the_grant_withholds"
   ],
   "negative_control": "main ae70dd5a src (git checkout <main> -- src): test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively fails at both scopes (no skip line; .mcp.json carries ${CLAUDE_PLUGIN_ROOT} and the 'not currently set' warning fires); test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named fails (the unrewritable hook command is written with the variable unresolved); #6826 A1 56a5dd6d src: all 8 native-registration cells of test_claude_plugin_bundle_native_lifecycle.py fail (no enabledPlugins entry, nothing under .agents/bundle-plugins); with admission given only the guarded server list, test_org_policy_judges_the_native_server_before_anything_is_written fails (the denied plugin-root server is published)"
 }
