@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tarfile
 import zipfile
 from pathlib import Path
@@ -333,3 +334,60 @@ def test_a_pack_never_ships_a_personal_overlay_file(tmp_path: Path, lifecycle_wo
     assert names, args
     shipped = [name for name in names if any(name.endswith(path) for path in personal)]
     assert not shipped, (shipped, personal, args)
+
+
+@pytest.mark.parametrize("linked", [".git/apm", ".git/apm/harness-overlay.json"])
+def test_a_linked_overlay_state_never_aborts_a_team_audit(tmp_path: Path, linked: str) -> None:
+    """QL (#6628 FWKPb): a link on the personal state path is named once and grants no
+    personal exemption; ``apm audit --ci`` still judges the team surface and passes a
+    clean team-only checkout (C3i's OverlayStateUnreadable owner), never a traceback."""
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob")
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _args(bob, installed)
+    policy = _deny_policy(bob, [".claude"])
+    real = tmp_path / "elsewhere"
+    if linked == ".git/apm":
+        (bob.project / ".git" / "apm").mkdir(exist_ok=True)
+        (bob.project / ".git" / "apm").rename(real)
+        (bob.project / ".git" / "apm").symlink_to(real, target_is_directory=True)
+    else:
+        (bob.project / ".git" / "apm").mkdir(exist_ok=True)
+        real.write_text("{}\n", encoding="utf-8")
+        (bob.project / linked).symlink_to(real)
+
+    audit = bob.apm("audit", "--ci", "--policy", str(policy))
+
+    args = _args(bob, audit)
+    assert "Traceback" not in audit.stdout + audit.stderr, args
+    assert audit.returncode == 0, args
+    assert "a link, which APM never follows" in audit.stdout + audit.stderr, args
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file"
+)
+def test_an_unreadable_personal_file_is_named_and_judged_never_aborts(tmp_path: Path) -> None:
+    """QL (#6628 FWKOu): a receipt-recorded personal file APM cannot read is unverifiable:
+    it is named, earns no personal exemption (so ``unmanaged_files: deny`` judges it like
+    any file), and the other personal files keep theirs; never a traceback."""
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = _with_overlay(world)
+    unreadable, *still_personal = sorted(load_receipt(bob.project))
+    roots = sorted({path.split("/", 1)[0] for path in [unreadable, *still_personal]})
+    policy = _deny_policy(bob, roots)
+    (bob.project / unreadable).chmod(0)
+    try:
+        audit = bob.apm("audit", "--ci", "-f", "json", "--policy", str(policy))
+    finally:
+        (bob.project / unreadable).chmod(0o644)
+
+    args = _args(bob, audit)
+    output = audit.stdout + audit.stderr
+    assert "Traceback" not in output and "Error:" not in output, args
+    assert audit.returncode == 1, args
+    assert _failed_checks(audit) == ["unmanaged-files"], args  # judged, never aborted
+    assert unreadable in output, args
+    assert not [path for path in still_personal if path in audit.stdout], args
