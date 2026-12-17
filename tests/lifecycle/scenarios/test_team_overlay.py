@@ -538,21 +538,57 @@ def test_audit_suppresses_a_personal_file_only_when_git_ignores_it(
 def _failing_check_ignore(dev: Dev, tmp_path: Path) -> None:
     """Put a git on *dev*'s PATH whose ``check-ignore --stdin`` probe fails, as a broken
     or timed-out git would; every other git command runs the real git."""
+    _failing_git_subcommand(dev, tmp_path, "check-ignore")
+
+
+def _failing_git_subcommand(dev: Dev, tmp_path: Path, subcommand: str) -> None:
+    """Put a git on *dev*'s PATH whose *subcommand* fails (exit 128); every other git
+    command runs the real git."""
     import shutil
     import stat
 
     real = shutil.which("git")
-    shim = tmp_path / "failing-git"
+    shim = tmp_path / f"failing-git-{subcommand}"
     shim.mkdir()
     git = shim / "git"
     git.write_text(
         "#!/bin/sh\n"
-        'for arg in "$@"; do [ "$arg" = check-ignore ] && exit 128; done\n'
+        f'for arg in "$@"; do [ "$arg" = {subcommand} ] && exit 128; done\n'
         f'exec "{real}" "$@"\n',
         encoding="utf-8",
     )
     git.chmod(git.stat().st_mode | stat.S_IEXEC)
     dev.env["PATH"] = f"{shim}{os.pathsep}{dev.env['PATH']}"
+
+
+def test_unknown_tracking_never_lets_a_receipted_personal_file_be_overwritten(
+    tmp_path: Path,
+) -> None:
+    # #6608 (#6761 FT9Y9, QL, data): a receipt-proven personal file later force-added to
+    # git, then a run where git ls-files cannot answer: "managed" never outranks "cannot
+    # prove it is untracked". The changed source is not written over it; one [!] names it.
+    if os.name == "nt":
+        pytest.skip("the failing git is a POSIX shell script")
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    rel = ".agents/skills/review/SKILL.md"
+    personal = bob.project / rel
+    assert rel.lstrip("/") in {p.lstrip("/") for p in _receipt_digests(bob)}
+    bob.git("add", "-f", rel)
+    before = personal.read_bytes()
+    bob.write("packages/review/SKILL.md", _SKILL + "A newer line.\n")
+    _failing_git_subcommand(bob, tmp_path, "ls-files")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_bytes() == before, args
+    lines = (result.stdout + result.stderr).splitlines()
+    said = [ln for ln in lines if "[!]" in ln and rel in ln]
+    assert len(said) == 1 and "could not" in said[0], (said, args)
 
 
 @pytest.mark.parametrize("mode", ["negated", "unknown", "control"])
