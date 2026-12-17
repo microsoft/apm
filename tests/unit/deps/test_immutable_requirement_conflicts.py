@@ -666,10 +666,10 @@ def test_a_reselection_never_moves_off_a_literal_tag(tmp_path: Path, literal: st
     diagnostic = "\n".join(graph.resolution_errors)
     assert "conflicting version ranges" in diagnostic, diagnostic
     assert "consumer -> org/parent@HEAD -> org/shared@<1.5" in diagnostic, diagnostic
-    if literal == "v1.9.0":  # the download's tag is the literal's node: it is the selection
-        assert "Selected v1.9.0, which does not satisfy <1.5" in diagnostic, diagnostic
-    else:  # a commit keeps its own node: it is named as a requirement, never as discarded
-        assert f"consumer -> org/other@HEAD -> org/shared@{literal}\n" in diagnostic, diagnostic
+    # The fetched release is the range's download, never the unfetched literal's node
+    # (#6891): a tag and a commit are both named as requirements no release satisfies.
+    assert f"consumer -> org/other@HEAD -> org/shared@{literal}\n" in diagnostic, diagnostic
+    assert f"No release satisfies every range (^1.2.0, <1.5, {literal})" in diagnostic, diagnostic
     assert not (tmp_path / "apm.lock.yaml").exists(), "a refused resolution writes no lock"
 
 
@@ -1391,17 +1391,17 @@ def test_an_unverifiable_literal_queued_after_the_excluding_edge_is_discarded_un
 
 def test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install(tmp_path) -> None:
     """Named residual (#6797, QL ruling i; #6809 Cycles paragraph): the root declares
-    org/a ``>=1.0.0`` and ``v1.0.0``; a@3, fetched for the range edge whose node loses
-    to the literal, requires a itself. Cycle detection runs on the final pass's
-    traversal tree, so that losing subtree's cycle refuses the install although the
-    final selection (a@1, no edges) is acyclic. main applies the same rule."""
+    org/a ``>=1.0.0`` and ``v3.0.0``; a@3, fetched for the range edge whose node loses
+    the re-sort to the unfetched literal, requires a itself. Cycle detection runs on
+    the final pass's traversal tree, so that losing duplicate's subtree refuses the
+    install. main applies the same rule. (With ``v1.0.0`` as the literal, #6891 now
+    re-selects org/a to v1 before the final pass, so that pass never reaches a@3.)"""
     deps = {
         ("org/a", "v1.0.0"): [],
-        ("org/a", "v2.0.0"): [],
         ("org/a", "v3.0.0"): ["org/a#>=1.0.0"],
     }
 
-    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v1.0.0"], deps)
+    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/a#v3.0.0"], deps)
 
     assert not graph.is_valid()
     assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/a"]]
