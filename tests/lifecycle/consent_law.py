@@ -298,7 +298,16 @@ def _surface_problems(roots: ConsentRoots, gates: Any) -> list[str]:
     problems = []
     surfaces = gate.deployed_surfaces(project)
     declared = disclosures(project) if surfaces else {}
+    bundles = _bundle_surfaces(project)
     for surface in surfaces:
+        bundle = bundles.get((surface.kind, surface.where))
+        if bundle is not None:
+            if gates.trust.gate_enabled and not _bundle_approved(roots, bundle, surface.kind):
+                problems.append(
+                    f"{surface.kind} {surface.where} deployed from local bundle "
+                    f"{bundle or '<unnamed>'}, but not approved"
+                )
+            continue
         if gate.PROJECT in surface.owners:
             continue
         if gate.UNOWNED in surface.owners:
@@ -329,6 +338,70 @@ def _declared(declared: Mapping[str, Any], gates: Any, project: Path, owner: str
     row = _lock_row(gates, project, project / owner)
     found = declared.get(row[0]) if row is not None else None
     return found if found is not None else ExecutableDeclaration(owner, owner)
+
+
+def _bundle_surfaces(project: Path) -> dict[tuple[str, str], str]:
+    """(kind, where) -> bundle name ("" when unnamed) of each surface a local bundle wrote.
+
+    The local bundle side door (``apm install <bundle>``) has no lock row: its
+    MCP server carries ``bundle:<name>`` provenance and its files a
+    ``local-bundle`` active owner. It discloses by printing the exact
+    content-bound approve command, so I11 judges its approval only.
+    """
+    import yaml
+
+    lockfile = project / "apm.lock.yaml"
+    try:
+        data = yaml.safe_load(lockfile.read_text(encoding="utf-8")) if lockfile.is_file() else {}
+    except (OSError, yaml.YAMLError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    found: dict[tuple[str, str], str] = {}
+    for record in data.get("deployments") or ():
+        if isinstance(record, dict) and record.get("active_owner") == "local-bundle":
+            found[("hooks", str(record.get("value")))] = ""
+    provenance = data.get("mcp_config_provenance") or {}
+    for server, token in provenance.items() if isinstance(provenance, dict) else ():
+        tokens = [token] if isinstance(token, str) else list(token or ())
+        for item in tokens:
+            if str(item).startswith("bundle:"):
+                for name in _mcp_entry_names(project, str(server)):
+                    found[("mcp", name)] = str(item).split(":", 1)[1]
+    return found
+
+
+def _mcp_entry_names(project: Path, server: str) -> list[str]:
+    """The surface ids ``<config>:<server>`` an MCP server may hold in the project."""
+    from tests.lifecycle.journeys import gate
+
+    return [
+        surface.where
+        for surface in gate.deployed_surfaces(project)
+        if surface.kind == "mcp" and surface.where.rsplit(":", 1)[-1] == server
+    ]
+
+
+def _bundle_approved(roots: ConsentRoots, bundle: str, exec_type: str) -> bool:
+    """A content-bound grant of *exec_type* for the bundle named *bundle* (any one
+    when unnamed), with no deny of that key."""
+    from apm_cli.security.executables import _is_content_bound_key
+
+    for path, manifest in (
+        (roots.project / "apm.yml", True),
+        (roots.apm_home / "config.json", False),
+    ):
+        allow, deny = _raw_store(path, manifest=manifest)
+        for key, entry in allow.items():
+            key = str(key)
+            named = not bundle or key.split("#", 1)[0] == bundle
+            if (
+                _is_content_bound_key(key)
+                and named
+                and exec_type in _stored_types(entry)
+                and exec_type not in _stored_types(deny.get(key))
+            ):
+                return True
+    return False
 
 
 def _discloses(declared: Mapping[str, Any], owner: str, surface: Any) -> bool:
