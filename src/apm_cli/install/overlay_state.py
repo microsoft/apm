@@ -529,16 +529,16 @@ def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
     return found
 
 
-def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
-    """Whether *path* still holds *entry*'s bytes: an aged, unchanged stat token, else a hash."""
-    from apm_cli.utils.stat_token import stamp_of, trusted
+def _bytes_held(path: Path, entry: ReceiptEntry, status=None) -> bool:
+    """Whether *path* holds *entry*'s bytes: an aged, unchanged token (of *status*), else a hash."""
+    from apm_cli.utils.stat_token import token_proves
 
     try:
-        status = os.lstat(path)
+        status = os.lstat(path) if status is None else status
     except OSError:
         return False
-    if trusted(entry.stamp, entry.verified_at) and stamp_of(status) == tuple(entry.stamp):
-        return True
+    if token_proves(path, status, entry.stamp, entry.verified_at):
+        return True  # no hash
     try:
         return file_digest(path) == entry.sha256
     except OSError as error:  # not proven personal: named once, never aborting the run
@@ -628,13 +628,14 @@ def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -
     }
 
 
-def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
-    """The personal files APM wrote in this project, by project-relative path.
+def load_receipt(project_root: Path, *, state: dict | None = None) -> dict[str, ReceiptEntry]:
+    """The personal files APM wrote in this project, by project-relative path (from
+    *state*, the sections already read, when given).
 
     A receipt recorded for another directory (a new project at a moved
     clone's old path) is ignored, so it can never delete that project's files.
     """
-    data = _read_state(project_root).get("receipt")
+    data = (_read_state(project_root) if state is None else state).get("receipt")
     if not isinstance(data, dict):
         return {}  # no receipt: no identity to prove, so no second checkout walk
     try:
@@ -767,7 +768,7 @@ def _settled_token(entry: ReceiptEntry, recorded: object, *, refresh: bool) -> R
     is written anyway) a racy recorded time gives way to this run's aged one."""
     from dataclasses import replace
 
-    from apm_cli.utils.stat_token import trusted
+    from apm_cli.utils.stat_token import token_upgrades
 
     if not entry.stamp or not isinstance(recorded, dict):
         return entry
@@ -782,7 +783,7 @@ def _settled_token(entry: ReceiptEntry, recorded: object, *, refresh: bool) -> R
         # Same bytes, moved metadata: the recorded token stands (it no longer matches,
         # so the next adoption hashes) unless the receipt is written anyway.
         return entry if refresh else replace(entry, stamp=stamp, verified_at=earlier)
-    upgrade = refresh and not trusted(stamp, earlier) and trusted(stamp, entry.verified_at)
+    upgrade = refresh and token_upgrades(stamp, earlier, entry.verified_at)
     return entry if upgrade else replace(entry, verified_at=earlier)
 
 
