@@ -2346,6 +2346,63 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 16
+    cmd: git init ../carol; chdir ../carol
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O9
+  - n: 17
+    cmd: apm init --discover --apply --yes (pins Carol's hand-copied skill)
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 18
+    cmd: apm audit --ci under CI (fails, names --no-frozen)
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 19
+    cmd: apm install --no-frozen (step 18's printed remedy) under CI; apm audit --ci
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: P01
   persona: producer
   title: Create and release a package

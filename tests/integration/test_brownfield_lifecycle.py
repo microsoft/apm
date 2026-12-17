@@ -721,12 +721,8 @@ _LEGACY_REMEDY = (
 )
 
 
-def test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """#6550, QL (1'): a pin is written only into a format-4 lock, so apply over a
-    legacy-stream lock refuses before any write and names the command that upgrades it;
-    running exactly that, then apply again, writes the pin."""
+def _legacy_hashed_onboarding(tmp_path: Path, apm_binary_path: Path) -> _Onboarding:
+    """A project with one local package and a legacy-stream lock that hashes it."""
     onboarding = _onboarding(tmp_path, apm_binary_path)
     lib = onboarding.root / "pkgs" / "lib"
     (lib / ".apm" / "skills" / "lib").mkdir(parents=True)
@@ -740,8 +736,20 @@ def test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
         encoding="ascii",
     )
     lock = "lockfile_version: '1'\napm_version: 0.31.0\ndependencies:\n"
+    (onboarding.root / "apm.lock.yaml").write_text(
+        lock + _legacy_row(onboarding.root, "./pkgs/lib"), "ascii"
+    )
+    return onboarding
+
+
+def test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550, QL (1'): a pin is written only into a format-4 lock, so apply over a
+    legacy-stream lock refuses before any write and names the command that upgrades it;
+    running exactly that, then apply again, writes the pin."""
+    onboarding = _legacy_hashed_onboarding(tmp_path, apm_binary_path)
     lock_path = onboarding.root / "apm.lock.yaml"
-    lock_path.write_text(lock + _legacy_row(onboarding.root, "./pkgs/lib"), "ascii")
     before = onboarding.artifacts()
     apply = ("init", "--discover", "--apply", "--yes")
     env = onboarding.isolated.subprocess_env()
@@ -761,6 +769,38 @@ def test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
     # The remedy, exactly as printed, then apply again: the pin is written.
     onboarding.run(("install", "--no-policy"), "remedy")
     assert load_yaml(lock_path)["lockfile_version"] == "4", lock_path.read_text("utf-8")
+    onboarding.run(apply, "apply-again")
+    row = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert row.content_hash and not row.package_type and not row.deployed_files, row
+
+
+def test_apply_under_ci_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6917 review (remediation.py:928), QL: under CI a plain `apm install` is frozen
+    and keeps a legacy stream, so the format remedy could never converge there. CI's
+    freeze is named first; following it (apply outside CI, then that run's remedy)
+    writes the pin."""
+    onboarding = _legacy_hashed_onboarding(tmp_path, apm_binary_path)
+    lock_path = onboarding.root / "apm.lock.yaml"
+    before = lock_path.read_bytes()
+    apply = ("init", "--discover", "--apply", "--yes")
+    ci_env = {**onboarding.isolated.subprocess_env(), "CI": "true"}
+
+    refused = onboarding.runner.run(apply, cwd=onboarding.root, env=ci_env)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, said
+    assert said.count("Apply discovery outside CI") == 1, said  # named once, as main renders it
+    assert "predates the format a pin needs" not in said, said
+    assert "apm install" not in said, said  # no command CI's freeze would refuse
+    assert lock_path.read_bytes() == before, said
+    # The remedy as printed: apply outside CI, then the remedy that run names.
+    outside = onboarding.runner.run(
+        apply, cwd=onboarding.root, env=onboarding.isolated.subprocess_env()
+    )
+    assert _LEGACY_REMEDY in " ".join((outside.stdout + outside.stderr).split()), outside
+    onboarding.run(("install",), "remedy")  # exactly the printed 'apm install'
     onboarding.run(apply, "apply-again")
     row = LockFile.read(lock_path).dependencies[_REFERENCE]
     assert row.content_hash and not row.package_type and not row.deployed_files, row
@@ -908,7 +948,8 @@ def test_a_pin_is_declared_not_installed_until_a_plain_install(
     declared targets. A pin is not an install: --frozen and audit --ci refuse it plainly,
     naming apm install. After one plain install both pass and the lock stays still."""
     onboarding = _onboarding(tmp_path, apm_binary_path)
-    env = onboarding.isolated.subprocess_env()
+    # Outside CI (a runner sets CI): the plain install is the remedy that works there.
+    env = {k: v for k, v in onboarding.isolated.subprocess_env().items() if k != "CI"}
     onboarding.run(_APPLY, "pin")
     lock_path = onboarding.root / "apm.lock.yaml"
     assert LockFile.read(lock_path).manifest_targets == declared_target_names(onboarding.root)
@@ -918,6 +959,9 @@ def test_a_pin_is_declared_not_installed_until_a_plain_install(
         output = refused.stdout + refused.stderr
         assert refused.returncode != 0, output
         assert "apm install" in output and "Traceback" not in output, output
+        if args[0] == "audit":  # J15 step 18 is the CI side (--no-frozen)
+            sentence = "Run 'apm install' to install the dependencies apm.yml declares."
+            assert sentence in " ".join(output.split()), output
         # The pin's fingerprint is never read as an install or integrity verdict (#6550).
         assert "is a pin init --discover --apply wrote, not installed" in " ".join(
             output.split()

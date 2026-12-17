@@ -3500,6 +3500,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/install/audit_replay.py::prepare_ci_audit_replay | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "dependencies-not-installed-frozen"
+      ],
+      "step": "J15:19",
+      "outcome": "under CI the printed install --no-frozen installs the discovery pin: apm.lock.yaml records its deployed_files and apm audit --ci passes"
+    },
+    {
       "id": "src/apm_cli/install/audit_replay.py::resolve_ci_audit_materialization | apm install --global",
       "command": "apm install --global",
       "placeholders": [],
