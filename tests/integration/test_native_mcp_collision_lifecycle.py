@@ -1585,6 +1585,84 @@ def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
 
 
 @pytest.mark.parametrize("shape", ["proven", "edited"])
+def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_unchanged(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    shape: str,
+) -> None:
+    """#6655 refusal branch (QL): claude's pending ``notes`` row in a project whose
+    apm.yml lists no targets, with two harnesses on disk (claude and codex) and no
+    ``--target``: nothing selects the runtimes. audit --ci makes no "the next install
+    removes it" promise, install refuses (naming the ambiguity), and claude's and
+    codex's config bytes are unchanged, the pending entry included."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("auto-detect ambiguity is a project-scope refusal")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    if shape == "proven":
+        scenario.edit("claude", "notes", original)
+    scenario.declare([_http()])
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest.pop("targets", None)
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    _pin_path(scenario)
+    (scenario.project / ".claude").mkdir(exist_ok=True)
+    before = {target: scenario.path(target).read_bytes() for target in ("claude", "codex")}
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    assert _REMOVES not in reported, reported
+    assert install.returncode != 0, output
+    assert "Multiple harnesses detected" in output, output
+    assert {t: scenario.path(t).read_bytes() for t in before} == before, output
+    assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}, output
+
+
+@pytest.mark.parametrize("write_set", ["scripts-filtered", "undetected", "written"])
+def test_a_target_less_entry_is_held_only_where_install_writes_mcp_config(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    write_set: str,
+) -> None:
+    """#6655 class cell, write-set axis (QL r6): at user scope, with no targets anywhere
+    and no ``--target``, a target-less declaration rendering claude's proven pending
+    entry holds it only when install writes MCP config to claude. Scripts naming only
+    kiro (claude installed but filtered out) or no claude on this machine: install
+    removes the entry and audit --ci promises exactly that. Claude installed and
+    unfiltered (the negative control): the entry is held, never promised away."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if not scenario.user_scope:
+        pytest.skip("the discovered write set is the user scope's default")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    scenario.edit("claude", "notes", original)
+    scenario.declare([_http()])  # notes again, target-less
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest.pop("targets", None)
+    if write_set == "scripts-filtered":
+        manifest["scripts"] = {"chat": "kiro chat"}  # kiro is always present at user scope
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    _pin_path(scenario)  # no claude binary: only the home folder says claude is here
+    claude_home = scenario.isolated.home / ".claude"
+    if write_set == "undetected":
+        shutil.rmtree(claude_home, ignore_errors=True)
+    else:
+        claude_home.mkdir(exist_ok=True)
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    assert install.returncode == 0, output
+    removed = "notes" not in scenario.servers("claude")
+    assert (_REMOVES in reported) is removed, (reported, output)
+    assert removed is (write_set != "written"), output
+
+
+@pytest.mark.parametrize("shape", ["proven", "edited"])
 def test_a_user_ledger_without_codex_never_retires_a_codex_entry_held_by_a_target_less_server(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
