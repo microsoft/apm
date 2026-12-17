@@ -249,7 +249,7 @@ def _pipeline_mcp_config_files(ctx: Any) -> tuple[str, ...]:
     """MCP config files the install pipeline's MCP stage would write for *ctx*."""
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
-    from apm_cli.install.overlay_services import service_preflight_decision
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
 
     if not ctx.preview_mcp_dependencies:
         return ()
@@ -257,10 +257,12 @@ def _pipeline_mcp_config_files(ctx: Any) -> tuple[str, ...]:
     if decision is None:
         return ()
     filters = ctx.lsp_preflight
+    raw = filters.runtime if filters else getattr(ctx, "runtime", None)
     return projected_mcp_config_files(
         project_root=ctx.project_root,
         user_scope=is_user_scope(ctx.scope),
-        runtime=filters.runtime if filters else getattr(ctx, "runtime", None),
+        # The MCP write's own runtime filter (Copilot config_writes:224).
+        runtime=team_service_runtime(raw, ctx.target_decision, decision),
         exclude=filters.exclude if filters else getattr(ctx, "exclude", None),
         apm_config=lsp_target_config(ctx.apm_package),
         explicit_target=decision.value,

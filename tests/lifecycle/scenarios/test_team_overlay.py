@@ -3384,6 +3384,56 @@ def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
 
 @pytest.mark.parametrize(
     "flags",
+    [("--target", "claude"), ("--target", "claude", "--runtime", "claude")],
+    ids=["target", "target-and-runtime"],
+)
+def test_a_pipeline_personal_runtime_meets_the_unmanaged_files_policy(
+    tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    # #6907 Copilot config_writes:224 and service_integration:104 (QL standing rule,
+    # FOLD): with package work present the pipeline judges the MCP write, not the
+    # services-only check. Team kiro, a local package and a root MCP server, and a
+    # hand-written file in kiro's MCP directory: `--target claude --runtime claude` lands
+    # the MCP write on kiro like `--target claude`, so `unmanaged_files: deny` judges it
+    # the same way: the install refuses and no kiro MCP config is created.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [kiro]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a package and an MCP server")
+    bob = world.dev("bob", harness="claude")
+    mcp = bob.project / ".kiro" / "settings" / "mcp.json"
+    mcp.unlink(missing_ok=True)  # absent: the MCP write would create it
+    stray = mcp.parent / "notes.md"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_text("mine\n", encoding="utf-8")
+    policy = tmp_path / "deny.yml"
+    policy.write_text(
+        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n'
+        "  directories: [.kiro]\n",
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install", *flags)
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert "unmanaged_files" in result.stdout + result.stderr, args
+    assert not mcp.exists(), args
+
+
+@pytest.mark.parametrize(
+    "flags",
     [("--target", "intellij"), ("--target", "intellij", "--runtime", "intellij")],
     ids=["target", "target-and-runtime"],
 )
