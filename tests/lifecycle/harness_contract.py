@@ -183,6 +183,19 @@ def any_command_primitive(profile: Any, scope: str) -> Result:
     return _na("primitives lacks commands and prompts")
 
 
+_COMMAND_INPUT_FORMS = frozenset({"named", "positional", ""})
+
+
+@predicate(*_PRIMITIVE_FIELDS, "capability.command_inputs")
+def native_command_format(profile: Any, scope: str) -> Result:
+    """Commands deploy natively, ``${input:name}`` in the placeholder form the
+    target expands, or kept with one warning (#6935)."""
+    form = profile.capability.command_inputs
+    if form not in _COMMAND_INPUT_FORMS:
+        return (Verdict.UNKNOWN, f"capability.command_inputs {form!r} is no placeholder form")
+    return any_command_primitive(profile, scope)
+
+
 @predicate("detect_by_dir", "auto_create", "capability.detection")
 def detected_by_root(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
@@ -471,7 +484,7 @@ PROMISES: tuple[Promise, ...] = (
         "HC-DEPLOY-01.commands",
         "install",
         "Each command or prompt deploys in the target's native format and path.",
-        any_command_primitive,
+        native_command_format,
         f"{_CLI}/install.md",
         "file path and frontmatter; lock row",
     ),

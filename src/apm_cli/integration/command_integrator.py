@@ -96,22 +96,24 @@ _CLAUDE_NATIVE_COMMAND_KEYS = frozenset(
 _CLAUDE_WITHHELD_COMMAND_KEYS = frozenset({"hooks"})
 
 
-# How each command target expands a prompt's ``${input:name}`` (#6935): Claude Code
-# reads named ``$name`` with an ``arguments:`` list; OpenCode reads only positional
-# ``$1..$n`` (and ``$ARGUMENTS``) and has no ``arguments:`` key. Any other target has
-# neither, so the text is kept as written and one warning names it.
-_INPUT_PLACEHOLDERS = {"claude": "named", "opencode": "positional"}
 _INPUT_REFERENCE = re.compile(r"\$\{\{?\s*input\s*:\s*([\w-]+)\s*\}?\}")
 # Native positional placeholders a body may already use: mapping an input onto them
 # would change what the author wrote, so the text is kept.
-_NATIVE_POSITIONAL = re.compile(r"\$(?:[1-9]|ARGUMENTS\b|@|\{@\})")  # OpenCode counts from $1
+# OpenCode counts from $1 and expands ``$ARGUMENTS`` with no word boundary (#6937).
+_NATIVE_POSITIONAL = re.compile(r"\$(?:[1-9]|ARGUMENTS|@|\{@\})")
 # A reference followed by a digit would render as another argument (``$1`` + ``0``).
 _REFERENCE_THEN_DIGIT = re.compile(_INPUT_REFERENCE.pattern + r"(?=\d)")
 
 
 def _input_style(target_name: str | None) -> str:
-    """The placeholder style for *target_name*; a caller with no target keeps today's."""
-    return "named" if target_name is None else _INPUT_PLACEHOLDERS.get(target_name, "")
+    """The placeholder style the target catalog declares for *target_name* (#6935): the
+    one place a target's command inputs are decided; a caller with no target keeps today's."""
+    if target_name is None:
+        return "named"
+    from apm_cli.core.target_catalog import TARGET_CAPABILITIES
+
+    capability = TARGET_CAPABILITIES.get(target_name)
+    return capability.command_inputs if capability is not None else ""
 
 
 def _is_valid_input_name(name: str) -> bool:
