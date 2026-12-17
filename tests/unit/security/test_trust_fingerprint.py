@@ -127,8 +127,8 @@ def test_sealing_reads_module_metadata_only_inside_the_package(tmp_path) -> None
 
     The pin is the same before and after the seal: the metadata stays contained.
     """
+    from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.security.trust_fingerprint import hook_file_fingerprint, seal_hook_bundle
-    from apm_cli.utils import sealed_files
 
     package = tmp_path / "pkg"
     package.mkdir()
@@ -137,17 +137,15 @@ def test_sealing_reads_module_metadata_only_inside_the_package(tmp_path) -> None
     hook = _hook_package(package)
     (package / "package.json").symlink_to(outside)
     before = hook_file_fingerprint(package, hook)
-    sealed_files.reset()
-    try:
+    with invocation_scope():
         seal_hook_bundle(package, hook)
         after = hook_file_fingerprint(package, hook)
-    finally:
-        sealed_files.reset()
     assert after == before
 
 
 def test_binding_never_replaces_an_image_seal_digest(tmp_path) -> None:
     """#6802: an approved-bytes binding keeps a sealed image member's verified digest."""
+    from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.utils import sealed_files
 
     image = tmp_path / "image"
@@ -155,15 +153,12 @@ def test_binding_never_replaces_an_image_seal_digest(tmp_path) -> None:
     member = image / "hooks.json"
     member.write_bytes(b"approved\n")
     digest = hashlib.sha256(b"approved\n").hexdigest()
-    sealed_files.reset()
-    try:
+    with invocation_scope():
         sealed_files.seal_image(image, {}, {"hooks.json": digest}, owner="probe")
         member.write_bytes(b"changed\n")
         sealed_files.bind_files({str(member): b"changed\n"})
         with pytest.raises(sealed_files.SealedImageChangedError):
             sealed_files.read_sealed(member)
-    finally:
-        sealed_files.reset()
 
 
 def test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers(tmp_path) -> None:

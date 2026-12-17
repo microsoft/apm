@@ -188,6 +188,8 @@ def bind_files(files: dict[str, bytes]) -> None:
     """
     import hashlib
 
+    if _trust() is None:
+        return  # outside a command's invocation scope nothing is bound (no leak)
     with _LOCK:
         for path, data in files.items():
             key = _key(path)
