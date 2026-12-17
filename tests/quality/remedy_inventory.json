@@ -3243,7 +3243,7 @@
       "catalog": [
         "team-targets-declare"
       ],
-      "step": "J15:12",
+      "step": "J15:15",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -3255,7 +3255,7 @@
       "catalog": [
         "team-targets-declare"
       ],
-      "step": "J15:12",
+      "step": "J15:15",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -3264,7 +3264,7 @@
       "placeholders": [
         "{names[0]}"
       ],
-      "step": "J15:12",
+      "step": "J15:15",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
