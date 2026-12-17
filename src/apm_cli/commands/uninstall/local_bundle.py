@@ -365,6 +365,38 @@ def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
     )
 
 
+def _retire_native(
+    slugs: list[str],
+    deployed: dict,
+    resuming: Any,
+    bundle_scope: _BundleScope,
+    scope: Any,
+    logger: Any,
+    dry_run: bool,
+) -> list[str]:
+    """Retire each selected bundle's native registration and copy (#6823).
+
+    Returns the slugs that still have hooks for the hook trust owner to retire.
+    """
+    from ...core.scope import is_user_scope
+    from ...install.local_bundle_native import native_bundle_slugs, retire_bundle_native
+
+    native = native_bundle_slugs(bundle_scope.root) & set(slugs)
+    kept = []
+    for slug in sorted(native):
+        if dry_run:
+            logger.dry_run_notice(f"Would remove the native plugin of local bundle '{slug}'")
+        elif retire_bundle_native(
+            slug, deploy_root=bundle_scope.root, user_scope=is_user_scope(scope), logger=logger
+        ):
+            logger.success(f"Removed the native plugin of local bundle '{slug}'", symbol="check")
+        else:
+            kept.append(slug)
+    if kept:
+        sys.exit(1)
+    return [slug for slug in slugs if slug not in native or slug in deployed or slug in resuming]
+
+
 def uninstall_local_bundles(
     slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
 ) -> None:
@@ -380,6 +412,9 @@ def uninstall_local_bundles(
     deployed = _owned(bundle_scope)
     # An earlier uninstall removed these hooks but could not update the record (#4987).
     resuming = retiring_bundle_slugs(lock_dir, "hooks")
+    slugs = _retire_native(slugs, deployed, resuming, bundle_scope, scope, logger, dry_run)
+    if not slugs:
+        return
     missing = [slug for slug in slugs if slug not in deployed and slug not in resuming]
     for slug in missing:
         logger.error(

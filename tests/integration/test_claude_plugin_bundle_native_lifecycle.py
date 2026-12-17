@@ -7,7 +7,7 @@ local-bundle trust owner decides every executable artifact by the bundle's
 content-bound key (``name#version@sha256``). An approved plugin-root artifact is
 registered natively: the plugin is copied to the bundle plugins root and
 enabled through ``extraKnownMarketplaces`` and ``enabledPlugins``. An
-unapproved one is skipped with the approve hint and nothing is registered.
+unapproved one is absent from the copy and named with the approve hint.
 Revoking the grant, or uninstalling the bundle, retires both the registration
 and the copy.
 
@@ -199,7 +199,7 @@ def _plugin_servers(plugin: Path) -> dict:
 
 
 def _plugin_hook_commands(plugin: Path) -> list[str]:
-    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))["hooks"]
     return [hook["command"] for entry in hooks["SessionStart"] for hook in entry["hooks"]]
 
 
@@ -215,13 +215,15 @@ def _unresolved(root: Path) -> list[str]:
     return hits
 
 
-@pytest.fixture(params=["project", "user"])
-def scope(request: pytest.FixtureRequest, tmp_path: Path, apm_binary_path: Path) -> _Scope:
-    return _Scope(_World(tmp_path / "world", apm_binary_path), request.param)
+_SCOPES = pytest.mark.parametrize("scope_name", ["project", "user"])
 
 
-def test_an_approved_bundle_registers_its_plugin_root_artifacts_natively(scope: _Scope) -> None:
+@_SCOPES
+def test_an_approved_bundle_registers_its_plugin_root_artifacts_natively(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
     """The approved hook and MCP server load from a registered plugin root, unrendered."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle, key = scope.world.pack()
     scope.grant(key)
 
@@ -236,28 +238,45 @@ def test_an_approved_bundle_registers_its_plugin_root_artifacts_natively(scope: 
     assert (plugin / "scripts" / "start.sh").is_file()
     assert _unresolved(scope.root) == []
     assert "CLAUDE_PLUGIN_ROOT is not set" not in _text(result)
+    # One route per bundle: the skill loads from the plugin only, listed once.
+    assert not (scope.root / ".claude" / "skills" / "s").exists()
 
 
-def test_an_unapproved_bundle_registers_nothing_and_names_the_approval(scope: _Scope) -> None:
-    """Without a grant no plugin is registered or copied; the skip names ``apm approve``."""
+@_SCOPES
+def test_an_unapproved_bundle_registers_only_its_non_executables(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Without a grant the plugin ships its skill only; each withheld type names ``apm approve``."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle, key = scope.world.pack()
-    before = scope.settings.read_bytes() if scope.settings.exists() else None
+    scope.grant(None)  # the executables gate is on, and grants nothing
 
     result = scope.install(bundle)
 
     text = _text(result)
-    assert _registered(scope.settings) is None, text
-    assert _SERVER in text, text
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, text
+    assert (plugin / "skills" / "s" / "SKILL.md").is_file()
+    assert not (plugin / ".mcp.json").exists(), text
+    assert not (plugin / "hooks.json").exists()
+    assert not (plugin / "scripts" / "start.sh").exists()
+    manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert "hooks" not in manifest
     assert "apm approve" in text, text
     assert key in text, text
+    assert text.count("Skipped bundle HOOKS") == 1, text
+    assert text.count("Skipped bundle MCP") == 1, text
+    assert not (scope.root / ".claude" / "skills" / "s").exists()
     assert _unresolved(scope.root) == []
-    if before is not None:
-        settings = json.loads(scope.settings.read_text(encoding="utf-8"))
-        assert not any(k.startswith(f"{_PLUGIN}@") for k in settings.get("enabledPlugins") or {})
 
 
-def test_revoking_the_grant_retires_the_registration_and_the_copy(scope: _Scope) -> None:
+@_SCOPES
+def test_revoking_the_grant_retires_the_registration_and_the_copy(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
     """Approve, install, revoke, install: the plugin root and its settings entries are gone."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle, key = scope.world.pack()
     before = json.loads(scope.settings.read_text()) if scope.settings.exists() else {}
     scope.grant(key)
@@ -276,8 +295,12 @@ def test_revoking_the_grant_retires_the_registration_and_the_copy(scope: _Scope)
         assert after.get(section, {}) == before.get(section, {}), section
 
 
-def test_uninstalling_the_bundle_retires_the_registration_and_the_copy(scope: _Scope) -> None:
+@_SCOPES
+def test_uninstalling_the_bundle_retires_the_registration_and_the_copy(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
     """Approve, install, uninstall: Claude's settings are back to their pre-install state."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
     bundle, key = scope.world.pack()
     before = json.loads(scope.settings.read_text()) if scope.settings.exists() else {}
     scope.grant(key)

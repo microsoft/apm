@@ -41,6 +41,11 @@ def _rewritable(command: str, stage: Path) -> bool:
     return not unresolved_plugin_root_references(rest)
 
 
+def hook_command_rewritable(command: str, stage: Path) -> bool:
+    """Whether the loose route can rewrite *command*'s plugin-root references (#6823)."""
+    return _rewritable(command, stage)
+
+
 def _hook_configs(stage: Path) -> list[Path]:
     configs = [stage / "hooks.json", *sorted((stage / "hooks").glob("*.json"))]
     return [path for path in configs if path.is_file() and not path.is_symlink()]

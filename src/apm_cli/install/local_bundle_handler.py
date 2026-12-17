@@ -69,7 +69,6 @@ def install_local_bundle(  # noqa: PLR0913
     targets, deploys files, and persists ``local_deployed_files`` to the
     (project or user) lockfile.  Cleans up tarball extraction on exit.
     """
-    from ..bundle.local_bundle import check_target_mismatch
     from ..core.scope import InstallScope, get_manifest_path, get_source_root, manifest_root
     from ..core.target_detection import (
         EffectiveTargetDecision,
@@ -178,6 +177,7 @@ def install_local_bundle(  # noqa: PLR0913
         _refuse_corrupt_bundle_hashes(global_, logger)
 
         from ..bundle.local_bundle import bundle_declares_mcp
+        from .local_bundle_native import guard_logger, publish_or_refuse
 
         bundle_mcp_deps: list[MCPDependency] = refuse_plugin_root_servers(
             _parse_legacy_bundle_mcp_servers(
@@ -188,7 +188,7 @@ def install_local_bundle(  # noqa: PLR0913
             else [],
             bundle_arg=bundle_arg,
             archive=bundle_info.is_archive,
-            logger=logger,
+            logger=guard_logger(bundle_info, targets, logger),
         )
         bundle_lsp_deps = (
             _parse_bundle_lsp_servers(bundle_info.source_dir)
@@ -244,22 +244,16 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_policy, get_manifest_path(scope), dry_run=dry_run, logger=logger
         )
 
-        # Warn on bundle/install target mismatch.
-        warning = check_target_mismatch(
-            bundle_targets=bundle_info.pack_targets,
-            install_targets=[t.name for t in targets],
+        native, targets = _route_targets(
+            bundle_info,
+            targets,
+            slug=str(alias or bundle_info.package_id),
+            approval_key=bundle_approval_key,
+            allow_executables=allow_executables,
+            user_scope=global_,
+            lsp_deps=bundle_lsp_deps,
+            logger=logger,
         )
-        if warning:
-            logger.warning(warning)
-
-        if bundle_lsp_deps:
-            from apm_cli.install.lsp.integration import require_lsp_capable_target
-            from apm_cli.integration.lsp_integrator import LSPIntegrator
-
-            target_names = [resolved.name for resolved in targets]
-            require_lsp_capable_target(
-                LSPIntegrator.supported_target_runtimes(target_names), bundle=True
-            )
 
         deploy = functools.partial(
             integrate_local_bundle,
@@ -305,7 +299,7 @@ def install_local_bundle(  # noqa: PLR0913
         # MCPIntegrator.install; native Agent Plugins fail at the deployment boundary.
         # A Claude bundle always reconciles its owner, so a reinstall shipping no
         # approved MCP retires the servers it wired earlier (#3956).
-        bundle_mcp_present = (
+        bundle_mcp_present = bool(targets) and (
             bool(bundle_mcp_deps) or bundle_info.format == BundleFormat.CLAUDE_PLUGIN.value
         )
 
@@ -430,6 +424,9 @@ def install_local_bundle(  # noqa: PLR0913
 
         if bundle_record is not None:
             bundle_record.commit()
+        publish_or_refuse(
+            native, bundle_info, deploy_root=project_root, user_scope=global_, logger=logger
+        )
         msg = f"Installed {len(deployed) + len(staged_instructions)} file(s) from local bundle"
         if skipped:
             msg += f" ({skipped} skipped)"
@@ -464,6 +461,52 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
+
+
+def _route_targets(
+    bundle_info,
+    targets,
+    *,
+    slug: str,
+    approval_key: str | None,
+    allow_executables,
+    user_scope: bool,
+    lsp_deps: list,
+    logger,
+):
+    """After admission, judge the resolved targets; return ``(native plan, loose targets)``.
+
+    Warns on a bundle/install target mismatch and requires an LSP-capable
+    target for bundle LSP servers, then hands a native-eligible Claude bundle
+    to the trust owner's native side: Claude then gets no loose copy (#6823).
+    """
+    from ..bundle.local_bundle import check_target_mismatch
+    from .local_bundle_native import plan_bundle_native
+
+    warning = check_target_mismatch(
+        bundle_targets=bundle_info.pack_targets,
+        install_targets=[t.name for t in targets],
+    )
+    if warning:
+        logger.warning(warning)
+    if lsp_deps:
+        from apm_cli.install.lsp.integration import require_lsp_capable_target
+        from apm_cli.integration.lsp_integrator import LSPIntegrator
+
+        target_names = [resolved.name for resolved in targets]
+        require_lsp_capable_target(
+            LSPIntegrator.supported_target_runtimes(target_names), bundle=True
+        )
+    native = plan_bundle_native(
+        bundle_info,
+        targets,
+        slug=slug,
+        approval_key=approval_key,
+        allow_executables=allow_executables,
+        user_scope=user_scope,
+        logger=logger,
+    )
+    return native, (targets if native is None else native.loose_targets)
 
 
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
