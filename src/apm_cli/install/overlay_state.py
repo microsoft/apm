@@ -813,12 +813,15 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
         # reused inode) keeps its receipt, never overwritten by an empty save.
         roots[project_root.resolve().as_posix()] = identity
     live = {entry.get("project", ".") for entry in merged.values()}
+    owners = [entry.get("root") for entry in merged.values()]  # a moved sibling's too
     payload = {
         # A project whose receipt is empty leaves the map; the others keep theirs.
         "roots": {
-            root: identity
-            for root, identity in sorted(roots.items())
-            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
+            root: ident
+            for root, ident in sorted(roots.items())
+            if root == project_root.resolve().as_posix()
+            or _root_offset(project_root, root) in live
+            or ident in owners
         },
         "files": dict(sorted(merged.items())),
     }

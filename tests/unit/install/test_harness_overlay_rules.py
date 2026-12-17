@@ -435,6 +435,31 @@ def test_swapped_monorepo_projects_each_keep_their_own_receipt(tmp_path: Path) -
     assert load_receipt(alpha) == {".codex/rules/b.md": ReceiptEntry("codex", "b" * 64)}
 
 
+def test_a_moved_checkout_keeps_the_sibling_receipt_when_one_project_saves(
+    tmp_path: Path,
+) -> None:
+    """#6683 FWN0- (data): after the whole checkout moves, saving one project's receipt
+    keeps its sibling's root identity while the sibling's rows remain, so the sibling
+    still loads (and can retire) its own files."""
+    from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt
+
+    clone = tmp_path / "clone"
+    _hand_checkout(clone)
+    (clone / "alpha").mkdir()
+    (clone / "beta").mkdir()
+    a = {".cursor/rules/a.mdc": ReceiptEntry("cursor", "a" * 64)}
+    b = {".codex/rules/b.md": ReceiptEntry("codex", "b" * 64)}
+    save_receipt(clone / "alpha", a)
+    save_receipt(clone / "beta", b)
+    moved = tmp_path / "moved"
+    clone.rename(moved)
+
+    save_receipt(moved / "alpha", a)
+
+    assert load_receipt(moved / "beta") == b
+    assert load_receipt(moved / "alpha") == a
+
+
 def test_an_unmoved_project_reads_its_receipt_back(tmp_path: Path) -> None:
     """Control: a project that never moved reads exactly what it saved."""
     from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt

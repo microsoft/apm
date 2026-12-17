@@ -3789,3 +3789,48 @@ def test_a_promoted_harness_never_lists_a_pulled_team_copy_as_personal(tmp_path:
         if i["kind"] == "skill" and i["name"] == "review" and ".agents/skills" in json.dumps(i)
     ]
     assert len(cursor) == 1, (cursor, args)
+
+
+def test_a_moved_monorepo_clone_still_retires_the_sibling_projects_personal_files(
+    tmp_path: Path,
+) -> None:
+    # #6683 FWN0- (data): Bob's clone holds two projects, each with personal cursor
+    # files. He moves the whole clone, installs only in "web", and then removes cursor
+    # in "api". Saving web's receipt keeps api's root identity, so api's
+    # `targets remove --local` still retires api's own personal files.
+    import copy
+
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    for name in ("web", "api"):
+        ana.write(f"{name}/packages/{name}-kit/SKILL.md", _SKILL.replace("review", name))
+        ana.write(
+            f"{name}/apm.yml",
+            f"name: {name}\nversion: 1.0.0\ntargets: [claude]\n"
+            f"dependencies:\n  apm:\n    - path: ./packages/{name}-kit\n",
+        )
+        project = copy.copy(ana)
+        project.project = ana.project / name
+        assert project.apm("install").returncode == 0
+    ana.commit_push("two projects")
+    bob = world.dev("bob", harness="cursor")
+    projects = {}
+    for name in ("web", "api"):
+        projects[name] = copy.copy(bob)
+        projects[name].project = bob.project / name
+        assert projects[name].apm("install").returncode == 0, name
+    api_files = sorted(p for p in _receipt_digests(bob) if p.startswith("api/"))
+    assert api_files, _receipt_digests(bob)
+    moved = bob.project.with_name("moved")
+    bob.project.rename(moved)
+    for name, dev in projects.items():
+        dev.project = moved / name
+    assert projects["web"].apm("install").returncode == 0
+
+    removed = projects["api"].apm("targets", "remove", "cursor", "--local")
+
+    args = _args(projects["api"], removed)
+    assert removed.returncode == 0, args
+    left = [p for p in api_files if (moved / p).exists()]
+    assert left == [], (left, args)
