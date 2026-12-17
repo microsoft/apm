@@ -309,11 +309,6 @@
         "PLR0912"
       ]
     },
-    "src/apm_cli/deps/plugin_parser.py": {
-      "_map_plugin_artifacts": [
-        "C901"
-      ]
-    },
     "src/apm_cli/deps/registry/outdated.py": {
       "check_registry_locked_dep": [
         "PLR0911"
