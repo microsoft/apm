@@ -512,6 +512,7 @@ def test_a_trust_answer_for_a_native_plugin_with_hooks_is_its_whole_plugin_pin(
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
     monkeypatch.setattr("click.confirm", lambda text, **_: asked.append(text) or answer)
 
     granted = prompt_executable_approval([parked], allow_executables={})

@@ -32,6 +32,8 @@ def a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    # The question also needs stdout on a terminal (the one trust-prompt owner).
+    monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
 
 
 def _frozen_ctx() -> SimpleNamespace:
