@@ -424,3 +424,60 @@ def test_user_scope_bundle_dry_run_skips_a_script_a_user_file_occupies(
     )
     deployed = _count(r"Installed (\d+) file\(s\) from local bundle", " ".join(real.stdout.split()))
     assert planned == deployed == (1 if force else 0), (_evidence(preview), _evidence(real))
+
+
+@pytest.mark.parametrize(
+    ("target", "shape"),
+    [("claude", "identical-script"), ("copilot", "user-descriptor")],
+)
+def test_user_scope_bundle_dry_run_plans_what_the_install_writes_per_shape(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+    shape: str,
+) -> None:
+    """#6927 Fnd2W, Fnd3V: per shape, the -g preview plans exactly the files the install
+    writes. A byte-identical unclaimed script is adopted (counted); a user file on a
+    hook descriptor skips that descriptor and every script it references."""
+    world = lifecycle_world
+    bundle = _script_bundle(world, "p-scripthook")
+    _approve_parked(world, bundle, target, scope="user")
+    probe_home = world.root / "probe-home"
+    shutil.copytree(world.home, probe_home, symlinks=True)
+    env = {key: value.replace(str(world.home), str(probe_home)) for key, value in world.env.items()}
+    before = _tree(probe_home)
+    _ok(
+        replace(world, home=probe_home, env=env),
+        "install",
+        "--target",
+        target,
+        bundle,
+        scope="user",
+    )
+    written = sorted(rel for rel, digest in _tree(probe_home).items() if before.get(rel) != digest)
+    if shape == "identical-script":
+        [rel] = [rel for rel in written if rel.endswith("run.sh")]
+        (world.home / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(probe_home / rel, world.home / rel)
+    else:
+        [rel] = [rel for rel in written if "/hooks/" in rel and rel.endswith(".json")]
+        (world.home / rel).parent.mkdir(parents=True, exist_ok=True)
+        (world.home / rel).write_text('{"mine": true}\n', encoding="utf-8")
+    other_home = world.root / "other-home"
+    shutil.copytree(world.home, other_home, symlinks=True)
+
+    preview = _ok(world, "install", "--dry-run", "--target", target, bundle, scope="user")
+
+    env = {key: value.replace(str(world.home), str(other_home)) for key, value in world.env.items()}
+    real = _ok(
+        replace(world, home=other_home, env=env),
+        "install",
+        "--target",
+        target,
+        bundle,
+        scope="user",
+    )
+    planned = _count(
+        r"Would deploy (\d+) file\(s\) from local bundle", " ".join(preview.stdout.split())
+    )
+    deployed = _count(r"Installed (\d+) file\(s\) from local bundle", " ".join(real.stdout.split()))
+    assert planned == deployed, (written, _evidence(preview), _evidence(real))

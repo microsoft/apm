@@ -42,7 +42,7 @@ def test_the_plan_and_the_writers_share_one_root_rule(
 
 
 @pytest.mark.parametrize(
-    "root", ["C:/external/claude", "C:claude", "//server/share/claude", "/abs/claude", "../out"]
+    "root", ["C:/external/claude", "C:claude", "//server/share/claude", "/abs/claude", "../out", ""]
 )
 def test_a_user_preview_never_stands_a_scratch_in_for_a_root_outside_home(root: str) -> None:
     """#6927 Fkvv2: a root a scratch dir cannot contain (any absolute flavour, or '..')
