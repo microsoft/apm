@@ -639,7 +639,9 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
             _record_hint(ctx, hint)
     if not personal.harnesses:
         return ()
-    if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
+    # A config default stays live, so `apm config set target` re-targets (#6616 (a));
+    # only a detected choice is saved, and only if the install commits.
+    if saved is None and personal.source not in (SOURCE_FLAG, SOURCE_CONFIG):
         _after_commit(ctx, lambda h=personal.harnesses: save_choice(ctx.project_root, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
