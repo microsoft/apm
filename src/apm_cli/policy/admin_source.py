@@ -58,10 +58,14 @@ class AdminPolicyFile:
 def system_admin_policy_path() -> Path:
     """The system path an administrator writes, for this operating system."""
     if sys.platform == "win32":
-        from .admin_windows import program_data_dir
+        from .admin_windows import ProgramDataUnknown, program_data_dir
 
-        # The known folder, never the user-controlled PROGRAMDATA variable (#6724).
-        return program_data_dir() / "apm" / "policy.yml"
+        # The known folder, never the user-controlled PROGRAMDATA variable (#6724),
+        # and never a guess: an unresolved folder refuses the layer (#6835).
+        try:
+            return program_data_dir() / "apm" / "policy.yml"
+        except ProgramDataUnknown as exc:
+            raise AdminPolicyRefused(str(exc), label=ADMIN_FILE_LABEL) from exc
     if sys.platform == "darwin":
         return Path("/Library/Application Support/apm/policy.yml")
     return Path("/etc/apm/policy.yml")
@@ -523,7 +527,11 @@ def _layers_snapshot() -> tuple[_AdminRead, ...]:
     import yaml
 
     reads = []
-    for path, label, system in _candidates():
+    try:
+        candidates = _candidates()
+    except AdminPolicyRefused as exc:  # the machine path is unknown: refused, never guessed
+        return (_AdminRead(None, None, _labelled(exc, ADMIN_FILE_LABEL)),)
+    for path, label, system in candidates:
         try:
             raw = read_trusted(path, system=system)
             document = _parse(path, raw, yaml)
