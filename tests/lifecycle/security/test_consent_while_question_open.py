@@ -41,6 +41,7 @@ from tests.lifecycle.generator.axes import (
     consent_identity_cells,
 )
 from tests.lifecycle.world import World
+from tests.lifecycle.world.builder import WORLD_COLUMNS
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -103,7 +104,7 @@ def _on_terminal(world: World, args: tuple[str, ...], before_answer: Callable[[]
     env = driver.driver_env(world.env)
     for name in ("CI", "APM_NON_INTERACTIVE", "APM_PROGRESS", "GITHUB_ACTIONS"):
         env.pop(name, None)
-    env.update({"TERM": "xterm-256color", "COLUMNS": "200", "LINES": "40"})
+    env.update({"TERM": "xterm-256color", "COLUMNS": str(WORLD_COLUMNS), "LINES": "40"})
     controller, worker = pty.openpty()
     try:
         proc = subprocess.Popen(

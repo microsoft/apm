@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.lifecycle import consent_law
+from tests.lifecycle import consent_law, driver
 from tests.lifecycle.rows import Row, RowReplay
 from tests.lifecycle.world import World
 from tests.lifecycle.world.contract import PackageRef
@@ -218,3 +218,43 @@ def test_a_skill_bin_deploys_at_project_scope_under_trust_bin(
     deployed = world.project / ".agents" / "skills" / _NAME / "bin" / "tool"
     assert deployed.is_file() is trust_bin
     assert (f"{_NAME}/skill-bin/copilot" in replay.observe().deployed) is trust_bin
+
+
+def test_a_local_bundle_deploys_what_its_content_bound_grant_approves(
+    lifecycle_world: World,
+) -> None:
+    """The local bundle side door: its executables have no lock row (MCP provenance
+    ``bundle:<name>``, a ``local-bundle`` file owner) and are approved by a
+    content-bound key. I11 reads that grant (it once reported the approved MCP
+    server as unowned); without the grant it reports the deployed executables."""
+    import re
+    import shlex
+
+    from tests.lifecycle.security.test_consent_while_question_open import _judge
+
+    world = lifecycle_world
+    bundle = world.packages["p-exec:bundle"].spec
+    roots = consent_law.ConsentRoots(world.project, world.apm_home, world.root / "cache")
+
+    def step(*argv: str):
+        return _judge(world, roots, argv, lambda: driver.run(world, argv))
+
+    parked = step("install", bundle)
+    assert parked.returncode == 0, parked.stdout + parked.stderr
+    hint = re.search(r"^\s*(apm approve '[^']+')$", parked.stdout + parked.stderr, re.M)
+    assert hint is not None, parked.stdout + parked.stderr
+    approved = step(*shlex.split(hint.group(1))[1:])  # the printed hint, as printed
+    assert approved.returncode == 0, approved.stdout + approved.stderr
+    deployed = step("install", bundle)
+    assert deployed.returncode == 0, deployed.stdout + deployed.stderr
+    assert "p-exec-mcp" in (world.project / ".mcp.json").read_text(encoding="utf-8")
+
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["executables"] = {"allow": {}}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert consent_law.problems(roots) == [
+        "hooks .github/hooks/p-exec-hooks.json deployed from local bundle <unnamed>, "
+        "but not approved",
+        "mcp .mcp.json:p-exec-mcp deployed from local bundle p-exec, but not approved",
+    ]
