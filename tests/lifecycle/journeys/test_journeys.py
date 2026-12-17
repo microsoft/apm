@@ -1809,6 +1809,8 @@ class JourneyRun:
                 after=facts.after,
                 result=result,
                 evidence=evidence,
+                # A step of several commands: each had its own Law C window (_checked).
+                single_command=len(facts.commands) == 1,
             )
 
     def check_seen(self) -> None:

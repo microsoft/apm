@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import driver, law_c, oracles
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -123,6 +124,28 @@ def test_a_generated_step_that_refuses_and_writes_fails_its_obligation(tmp_path:
             result=result,
             evidence=oracles.Evidence(exit=1, ascii_output=True),
         )
+
+    assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def test_a_step_of_several_commands_is_judged_per_command_not_as_one(tmp_path: Path) -> None:
+    """A journey step (apm deny; apm install --frozen): the deny's apm.yml edit is not the
+    refused install's write; each command had its own Law C window."""
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install", "--frozen"), 1, "[x] out of sync", "", world.project)
+
+    oracles.check_obligation(
+        "T3|install|plain|skill",
+        strength="e2e",
+        before=before,
+        after=after,
+        result=result,
+        evidence=oracles.Evidence(exit=1, ascii_output=True),
+        single_command=False,
+    )
 
     assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
 
@@ -308,3 +331,78 @@ def test_a_killed_command_is_not_a_refusal(tmp_path: Path, returncode: int) -> N
     assert _law_c(_World(tmp_path), _overlay, returncode) is None
     found = _law_c(_World(tmp_path / "refused"), _overlay, 2, "[x] refused")
     assert found is not None and "project:.git/apm/harness-overlay.json" in found[0]
+
+
+def _actor_and_apm_write(roots) -> None:
+    image = roots["project"] / "apm_modules" / "_local" / "kit"
+    image.mkdir(parents=True)
+    (image / "package.json").write_text('{"type": "commonjs"}\n', encoding="utf-8")
+    (image / "apm.yml").write_text("name: kit\n", encoding="utf-8")
+
+
+def test_a_declared_test_actor_write_is_not_the_refusals(tmp_path: Path) -> None:
+    """QL D: an in-process test actor's declared writes are the test's; any other write in
+    the same run stays a write."""
+    roots = {"project": tmp_path / "project"}
+    roots["project"].mkdir()
+    before = law_c.capture(roots)
+    _actor_and_apm_write(roots)
+    after = law_c.capture(roots)
+
+    found = law_c.unexempt(before, after, actor=("project:apm_modules",))
+    narrow = law_c.unexempt(before, after, actor=("project:apm_modules/_local/kit/package.json",))
+
+    assert found == []
+    assert narrow == [
+        "project:apm_modules",
+        "project:apm_modules/_local",
+        "project:apm_modules/_local/kit",
+        "project:apm_modules/_local/kit/apm.yml",
+    ]
+
+
+def _staging_and_image(world: _World) -> None:
+    staging = world.project / "apm_modules" / ".apm-resolution-staging" / "run" / "replacements"
+    staging.mkdir(parents=True)
+    (staging / "apm.yml").write_text("name: p\n", encoding="utf-8")
+    (world.project / "apm_modules" / "_local").mkdir()
+    (world.project / "apm_modules" / "_local" / "image.json").write_text("{}", encoding="utf-8")
+
+
+def test_only_resolution_staging_the_next_run_reclaims_is_exempt(tmp_path: Path) -> None:
+    """QL F: apm_modules/.apm-resolution-staging/** (reclaimed by the next install, #7004);
+    nothing else under apm_modules."""
+    found = _law_c(_World(tmp_path), _staging_and_image, 1, "[x] activation failed")
+
+    assert found is not None and len(found) == 1, found
+    assert "project:apm_modules/_local/image.json" in found[0]
+    assert ".apm-resolution-staging" not in found[0]
+
+
+def _locks(world: _World, hashed: bool) -> None:
+    row = {"repo_url": "_local/kit", "name": "kit", "source": "local", "local_path": "./kit"}
+    row |= {"content_hash": "sha256:00"} if hashed else {}
+    lock = {"lockfile_version": "4", "dependencies": [row]}
+    (world.project / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
+    (world.project / "apm_modules" / "_local").mkdir(parents=True)  # an installed project
+
+
+def _refresh_image(world: _World) -> None:
+    image = world.project / "apm_modules" / "_local" / "kit" / ".apm" / "hooks"
+    image.mkdir(parents=True)
+    (image / "kit.json").write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize("hashed", [False, True], ids=["unlocked", "lock-recorded"])
+def test_a_local_image_is_judged_against_the_lock(tmp_path: Path, hashed: bool) -> None:
+    """QL D clause: an image whose dependency the lock records no digest for cannot desync;
+    a lock-recorded image stays judged, on the oracle and the driver path alike."""
+    world = _World(tmp_path)
+    _locks(world, hashed)
+    roots = {"project": world.project}
+    before = law_c.capture(roots)
+    oracle = _law_c(world, _refresh_image, 1, "[x] content_types refused")
+    driver_found = law_c.unexempt(before, law_c.capture(roots))
+
+    assert (oracle == []) is not hashed, oracle
+    assert (driver_found == []) is not hashed, driver_found
