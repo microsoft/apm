@@ -5004,6 +5004,32 @@ def test_an_edited_file_kept_by_a_local_remove_is_still_warned(tmp_path: Path) -
     assert len(warned) == 1 and rel in warned[0], (warned, args)
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_a_personal_file_apm_may_not_delete_is_kept_and_named_by_a_local_remove(
+    tmp_path: Path,
+) -> None:
+    """FU-6865a (#6902): with the personal skill's folder not writable, `targets remove
+    --local` raised PermissionError out of retirement and left a stale receipt. The
+    file is kept with its receipt row, named once with a manual next step, exit 0."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.parent.chmod(0o500)
+    try:
+        removed = bob.apm("targets", "remove", "cursor", "--local")
+    finally:
+        personal.parent.chmod(0o755)
+
+    args = _args(bob, removed)
+    text = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, args
+    assert personal.is_file(), args
+    assert text.count(f"Kept {rel}: the OS refused to delete it.") == 1, args
+    assert "Close any program that holds it open" in text, args
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert rel in state["receipt"]["files"], args
+
+
 def test_a_personal_copy_a_teammate_commit_replaced_on_pull_is_named_once(tmp_path: Path) -> None:
     """#5955 (INT 06:22): after the pull overwrote the receipted personal copy with a tracked
     file of other bytes, the next install says the personal copy was replaced, once, and

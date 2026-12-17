@@ -344,6 +344,40 @@ def test_a_personal_file_retirement_cannot_read_is_kept_never_dropped_as_missing
     assert target in (*result.kept_edited, *result.kept_moved)
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_a_personal_file_apm_may_not_delete_is_kept_and_the_rest_still_retires(
+    tmp_path: Path, home: Path
+) -> None:
+    """FU-6865a (#6865 review, pinned_delete:74): a hash-verified personal file in a
+    folder APM may not write raised PermissionError out of the retire loop, after
+    earlier deletes and before the receipt was saved. It is kept with its receipt row
+    and exclude line and named, and every other file still retires."""
+    project = _repo(tmp_path / "p")
+    earlier, denied, later = ".cursor/aa.mdc", ".cursor/rules/a.mdc", ".windsurf/rules/z.md"
+    overlay.save_receipt(
+        project, {name: _written(project, name) for name in (earlier, denied, later)}
+    )
+    folder = (project / denied).parent
+    folder.chmod(0o500)
+    try:
+        result = overlay.retire_personal(project, keep=[])
+    finally:
+        folder.chmod(0o755)
+
+    assert (project / denied).is_file()
+    assert not (project / earlier).exists()
+    assert not (project / later).exists()
+    assert result.deleted == (earlier, later)
+    assert result.kept_denied == (denied,)
+    # The receipt was saved: rows of files retired before the denial are gone.
+    assert set(overlay.load_receipt(project)) == {denied}
+    assert f"/{denied}" in _exclude(project).read_text(encoding="utf-8")
+    assert [line for line in result.unknown_lines() if denied in line] == [
+        f"Kept {denied}: the OS refused to delete it. Close any program that holds it open, "
+        "or make it and its folder writable, then run the install again."
+    ]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
 def test_a_fifo_at_a_receipted_path_never_blocks_retirement(tmp_path: Path, home: Path) -> None:
     """#6608 C3f (L1): the held-folder hash opened the file before checking its type, so

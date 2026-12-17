@@ -195,3 +195,26 @@ def test_a_bare_cr_at_a_read_chunk_boundary_stays_hash_visible(tmp_path: Path, b
 
     assert outcome == "edited"
     assert target.read_bytes() == head + b"\rtail\n"
+
+
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root deletes anyway")
+def test_a_file_the_os_refuses_to_delete_is_kept_as_denied(tmp_path: Path) -> None:
+    """FU-6865a (#6865 review, pinned_delete:142): a delete the OS refuses raised out of
+    the Windows retirement. On Windows another process holds the file open (a sharing
+    violation); elsewhere its folder is not writable. It is kept as denied."""
+    target = tmp_path / "rules" / "SKILL.md"
+    target.parent.mkdir()
+    target.write_bytes(b"receipted bytes\n")
+    expected = hashlib.sha256(b"receipted bytes\n").hexdigest()
+    if os.name == "nt":
+        with target.open("rb"):  # held without delete sharing, as an editor might
+            outcome = pinned_delete._retire_windows(target, expected)
+    else:
+        target.parent.chmod(0o500)
+        try:
+            outcome = pinned_delete._retire_windows(target, expected)
+        finally:
+            target.parent.chmod(0o755)
+
+    assert outcome == "denied"
+    assert target.read_bytes() == b"receipted bytes\n"

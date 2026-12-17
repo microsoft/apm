@@ -11,11 +11,14 @@ left between the two is a named residual.
 The file is opened non-blocking and read only when it is a regular file (#6397),
 and just before the delete the name must still be that file with the stat token
 the hash saw: a file swapped in after the hash is kept as moved, the same inode
-rewritten in place (size, mtime or ctime changed) is kept as edited.
+rewritten in place (size, mtime or ctime changed) is kept as edited. A delete the
+OS refuses (a folder APM may not write, a file another process holds on Windows) is
+kept as denied, so a retirement never stops partway (FU-6865a).
 
 Cost (POSIX): one open and one close per path component, one open, fstat and
 hashed read of the file, one fstatat and one unlinkat, per retired file. The
-read streams: memory stays bounded by one 1 MiB chunk, whatever the file size.
+read streams: memory stays bounded by one 1 MiB chunk, whatever the file size. A
+refused unlink costs nothing more.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ from pathlib import Path
 from apm_cli.utils.content_hash import canonical_digest_of_chunks
 from apm_cli.utils.stat_token import stamp_of
 
-_DELETED, _MISSING, _EDITED, _MOVED = "deleted", "missing", "edited", "moved"
+_DELETED, _MISSING, _EDITED, _MOVED, _DENIED = "deleted", "missing", "edited", "moved", "denied"
 _CHUNK = 1 << 20  # the digest streams: memory stays bounded by one chunk, not the file
 
 
@@ -50,8 +53,9 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
     ``content_hash.canonical_digest``: CRLF read as LF for text).
 
     Returns ``"deleted"``, ``"missing"`` (nothing at the name), ``"edited"``
-    (other bytes, not a regular file, or unreadable; kept) or ``"moved"`` (a folder on the way
-    is a link, or the name changed while it was checked; kept).
+    (other bytes, not a regular file, or unreadable; kept), ``"moved"`` (a folder on the way
+    is a link, or the name changed while it was checked; kept) or ``"denied"`` (the OS
+    refused the delete; kept).
     """
     if os.name == "nt":
         return _retire_windows(project_root / relative, expected)
@@ -74,8 +78,7 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
             return _MOVED  # another file took the name after the hash
         if stamp_of(named) != token:
             return _EDITED  # the hashed file was rewritten in place after the hash
-        os.unlink(name, dir_fd=parent)
-        return _DELETED
+        return _unlinked(lambda: os.unlink(name, dir_fd=parent))
     finally:
         os.close(parent)
 
@@ -136,8 +139,7 @@ def _retire_windows(path: Path, expected: str) -> str:
         return _MOVED
     if (changed := _changed_since(path, token)) is not None:
         return changed
-    path.unlink()
-    return _DELETED
+    return _unlinked(path.unlink)
 
 
 def _read_named(path: Path) -> tuple[str, tuple[int, ...]] | str:
@@ -186,6 +188,18 @@ def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
     if stamp_of(named)[:4] != token[:4]:
         return _EDITED
     return None
+
+
+def _unlinked(unlink) -> str:
+    """Run *unlink*: ``"deleted"``, ``"missing"`` (ENOENT), or ``"denied"`` for any other
+    OSError (EACCES, EPERM, EROFS, EBUSY): the file is kept and named, never an abort."""
+    try:
+        unlink()
+    except FileNotFoundError:
+        return _MISSING
+    except OSError:
+        return _DENIED
+    return _DELETED
 
 
 def prune_empty_parents(project_root: Path, folder: Path) -> None:
