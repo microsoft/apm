@@ -1405,6 +1405,104 @@ journeys:
     - O6
     - O8a
     - O9
+  - n: 12
+    cmd: 'edit the user lock mirror only; apm audit --ci from APM_HOME (fails, names --global)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 13
+    cmd: 'apm install --global (step 12''s printed rewrite); apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --global
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 14
+    cmd: 'edit the user lock mirror only under CI; apm audit --ci from APM_HOME (fails, names --global --no-frozen)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 15
+    cmd: 'apm install --global --no-frozen (step 14''s printed rewrite) under CI; apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --global
+      - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 16
+    cmd: APM_POLICY_SOURCE=./no-such-policy.yml apm install -g --dry-run --target codex
+    argv:
+    - - apm
+      - install
+      - -g
+      - --dry-run
+      - --target
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 17
+    cmd: apm config set policy-source <file-or-https-url> (step 16's printed hint, run as printed)
+    argv:
+    - - apm
+      - config
+      - set
+      - policy-source
+      - ~/org-policy.yml
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
 - id: J11
   persona: consumer
   title: Deploy a bundle
@@ -1612,6 +1710,71 @@ journeys:
     files: []
     oracles:
     - O3
+  - n: 9
+    cmd: 'edit the lock mirror only; apm audit --ci (fails, names the rewrite)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 10
+    cmd: 'apm install (step 9''s printed rewrite); apm audit --ci'
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 11
+    cmd: 'edit the lock mirror only under CI; apm audit --ci (fails, names --no-frozen)'
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 12
+    cmd: 'apm install --no-frozen (step 11''s printed rewrite) under CI; apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
 - id: J13
   persona: consumer
   title: Run scripts (experimental)
@@ -1820,6 +1983,7 @@ journeys:
   docs:
   - getting-started/coming-from.md
   - reference/cli/init.md
+  - reference/cli/targets.md
   fixtures: null
   steps:
   - n: 1
@@ -1864,6 +2028,7 @@ journeys:
     forbidden_lines: []
     files:
     - apm.yml with local path deps
+    - apm.lock.yaml with each consented skill pinned in place
     oracles:
     - O6
     - O9
@@ -1906,6 +2071,123 @@ journeys:
     files: []
     oracles:
     - I3
+  - n: 7
+    cmd: rewrite apm.lock.yaml as a v0.8.6-v0.31 lock (lockfile_version '1', legacy hash stream)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O9
+  - n: 8
+    cmd: new skill folder; apm init --discover --apply --yes over the legacy lock
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 1
+    key_lines:
+    - '[x] apm.lock.yaml predates the format a pin needs.'
+    forbidden_lines: []
+    files:
+    - none changed
+    oracles:
+    - O5
+    - O6
+    - O8a
+  - n: 9
+    cmd: apm init --discover --apply --yes (after the step-8 advice, apm install)
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml with the pinned skill
+    oracles:
+    - O6
+    - O9
+  - n: 10
+    cmd: git init ../bob; cd ../bob (a teammate's own clone)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 11
+    cmd: write a team project with a tracked .cursor/mcp.json; apm install
+    kind: edit
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 12
+    cmd: commit; apm targets add cursor --local
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 13
+    cmd: codex appears in the home folder; apm install
+    kind: edit
+    exit: 0
+    key_lines:
+    - found-harness hint and tracked-MCP share hint
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 14
+    cmd: apm targets add codex --local (step 13's hint, as printed)
+    argv:
+    - - apm
+      - targets
+      - add
+      - codex
+      - --local
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 15
+    cmd: apm targets add cursor (step 13's hint, as printed)
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: P01
   persona: producer
   title: Create and release a package

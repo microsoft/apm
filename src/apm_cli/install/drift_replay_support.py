@@ -414,3 +414,12 @@ def replay_skill_winners(
     winners = select_skill_winners(claims)
     # A replay reproduces what the lock records: it keeps each tied skill's recorded owner.
     return winners if recorded is None else honor_recorded_winners(winners, recorded)
+
+
+def without_personal(project_root: Path, files: dict) -> dict:
+    """*files* without this clone's personal ones (#5955 (c)): receipt-proven and kept out
+    of git by APM's exclude block, so personal, never unrecorded or a conflict."""
+    from apm_cli.install.overlay_state import excluded_personal_files
+
+    personal = excluded_personal_files(project_root) if files else frozenset()
+    return {rel: path for rel, path in files.items() if rel not in personal} if personal else files

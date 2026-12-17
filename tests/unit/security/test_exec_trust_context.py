@@ -316,7 +316,7 @@ def test_an_unresolved_map_resolves_policy_and_grants_from_the_scope_manifest(
     )
 
     trust_policy.assert_called_once_with(
-        home if user_scope else (tmp_path / "p"), no_policy=True, logger=logger
+        home if user_scope else (tmp_path / "p"), consult_policy=False, logger=logger
     )
     # The project has no apm.yml, so the package's grants stand in for it.
     assert set(result) == {"acme/org", "acme/home" if user_scope else "acme/x"}
@@ -471,4 +471,4 @@ def test_policy_applies_unless_disabled_by_default(
     trust_policy = Mock(return_value=None)
     monkeypatch.setattr(TRUST_POLICY, trust_policy)
     resolve_project_exec_allow_map(tmp_path, object(), user_scope=False)
-    assert trust_policy.call_args.kwargs == {"no_policy": False, "logger": None}
+    assert trust_policy.call_args.kwargs == {"consult_policy": True, "logger": None}

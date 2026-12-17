@@ -225,3 +225,12 @@ def skill_line_label(result: SkillIntegrationResult, skill_count: int) -> str:
         return "Skill integrated"
     phrase = f"{integrated} skill(s) integrated"
     return f"{phrase} ({adopted} adopted)" if adopted else phrase
+
+
+def skill_root_target_names(targets, skills_root) -> dict[Path, tuple[str, ...]]:
+    """Group skill-capable target names by the resolved skills root they share."""
+    grouped: dict[Path, list[str]] = {}
+    for target in targets:
+        if target.supports("skills"):
+            grouped.setdefault(skills_root(target).resolve(), []).append(target.name)
+    return {root: tuple(names) for root, names in grouped.items()}
