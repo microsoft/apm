@@ -721,6 +721,7 @@ install-deployment-lsp-target-contract
 install-deployment-manifest-inheritance-includes
 install-deployment-manifest-snapshot
 install-deployment-manifest-text-read
+install-deployment-journal-fs-safety
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
 install-deployment-sealed-source-reader

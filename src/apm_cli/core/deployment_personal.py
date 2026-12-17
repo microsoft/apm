@@ -230,6 +230,13 @@ def negated_personal_refusal(rel_path: str, target_path: Path) -> str | None:
     if rule is None:
         return None
     if rule == CANNOT_SAY:
+        from apm_cli.core.invocation_memo import invocation_memo
+
+        memo = invocation_memo(_TRACKED_PERSONAL)
+        if memo is not None and (memo.get("unknown") is not None or memo.get("refused")):
+            # Git itself cannot answer (absent, unreadable index): the tracking line
+            # names the file once and withholds it (tracked_personal_refusal, F-E).
+            return None
         return (
             f"Not writing {key} for you: git could not say whether an ignore rule "
             "re-includes it, so git might stage a personal copy. Run the install again "
@@ -336,7 +343,8 @@ def tracked_personal_refusal(
     # A tracked file deleted from the tree is still marked: its pending deletion is kept.
     present = target_path is None or target_path.exists()
     writers = memo.get("writers", set()) if memo is not None else set()
-    if memo is not None and memo.get("refused") and set(_WRITER.get() or {""}) <= writers:
+    refused = memo is not None and memo.get("refused") and set(_WRITER.get() or {""}) <= writers
+    if refused and (memo.get("unknown") is None or not present):
         return ""  # no exclude block: the run named it once (FN7M0, FPpIu)
     if managed and memo is None:
         return None  # APM's own record: only a path git now tracks is refused (8eXZ)

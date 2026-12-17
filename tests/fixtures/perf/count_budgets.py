@@ -58,6 +58,9 @@ CLAUDE_JOURNEYS = (
     "install-local-claude-dropped",
     "install-local-claude-dropped-full",
 )
+# The install journals' success path, counted write by write (#6383): a first install
+# of one local package (the deploy journal), then adding a second (the manifest record).
+JOURNAL_JOURNEYS = ("install-local-first-journaled", "install-local-add-journaled")
 # A converged project whose lock records one Claude-format git plugin that no
 # target loads natively (opencode): it deploys loose; a repeat is the attested
 # no-op users get, and after the user adds a note of their own it replays (#6332, #6578).
@@ -82,6 +85,7 @@ JOURNEYS = (
     + PLUGIN_JOURNEYS
     + LIST_JOURNEYS
     + CLAUDE_JOURNEYS
+    + JOURNAL_JOURNEYS
     + LOOSE_PLUGIN_JOURNEYS
     + NATIVE_JOURNEYS
     + ENTRYPOINT_JOURNEYS
