@@ -28,6 +28,31 @@ TEAM_SET_WRITE = "apm_cli.core.team_targets:_write"
 CONSENT_WRITE = "apm_cli.security.executables:write_project_executables"
 # Scenarios that commit no lockfile: no injected commit failure reaches them.
 NO_LOCKFILE_COMMIT = frozenset({"approve"})
+_PUBLISH = "apm_cli.install.manifest_journal:ManifestJournal.publish"
+
+# Every apm.yml or consent writer under src/apm_cli (a function that calls an apm.yml
+# write primitive) declares the edit seam whose cells exercise a user's save against
+# it. The architecture rule ``contracts-tests-edit-seam-writers`` fails on a writer
+# missing here and on an entry that names no writer: a new writer declares a seam.
+WRITER_SEAMS: dict[str, str] = {
+    "apm_cli.commands.approve:_save_store": CONSENT_WRITE,
+    "apm_cli.commands.uninstall.cli:uninstall": DEFERRED_COMMIT,
+    "apm_cli.core.team_targets:_write": TEAM_SET_WRITE,
+    "apm_cli.install.manifest_helpers:_merge_packages_into_yml": _PUBLISH,
+    "apm_cli.install.manifest_journal:publish_journaled_manifest": _PUBLISH,
+    "apm_cli.install.package_resolution:persist_dependency_list_if_changed": _PUBLISH,
+    "apm_cli.install.package_resolution:persist_skill_selector_folders": _PUBLISH,
+    "apm_cli.security.executables:write_project_executables": CONSENT_WRITE,
+}
+# Writers with no edit scenario yet, each with the reason. Shrinks; never a silent pass.
+WRITER_GAPS: dict[str, str] = {
+    "apm_cli.adopt.manifest_edit:write_manifest": "apm adopt has no edit scenario yet",
+    "apm_cli.adopt.materialize:_record": "apm adopt has no edit scenario yet",
+    "apm_cli.install.mcp.writer:add_mcp_to_apm_yml": "apm install --mcp has no edit scenario yet",
+    "apm_cli.security.executables_support:write_allow_executables": (
+        "no command calls it; only its unit tests do"
+    ),
+}
 
 
 @dataclass(frozen=True)

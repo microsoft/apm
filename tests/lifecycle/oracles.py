@@ -95,8 +95,13 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
         "files it names as written; I7-X3: a path holding exactly the bytes a scenario "
-        "declared as a user write is the user's, not the command's)",
-        ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
+        "declared as a user write is the user's, not the command's; Law B: the reference "
+        "is the state before plus the actor's writes during the step, each of which holds)",
+        (
+            "transaction.failed_command_preserves_state",
+            "transaction.committed_command_finishes",
+            "transaction.failed_command_keeps_concurrent_user_edit",
+        ),
     ),
     "I8": OracleLaw(
         "exit code is in the command's documented contract, and no command stops on an "
@@ -220,6 +225,9 @@ class Operation:
     # compile only: ``--validate`` (renders nothing) and the ``--root DIR`` output root.
     validate_only: bool = False
     output_root: str = ""
+    # Law B: deploy-root relative path -> sha256 of the bytes an actor (the user) saved
+    # there while this step ran. I7's reference is the state before plus these writes.
+    actor_writes: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def family(self) -> str:
@@ -986,7 +994,10 @@ def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> boo
 
 
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
-    declared = after.user_bytes.get(relative)
+    return _holds_bytes(after, relative, after.user_bytes.get(relative))
+
+
+def _holds_bytes(after: Observation, relative: str, declared: str | None) -> bool:
     path = after.deploy_root / relative
     # A link is never the user's bytes, even to equal content, nor is a file
     # reached through a linked folder (#6668 review).
@@ -1155,7 +1166,12 @@ def _i7_failure_preserves_state(
         return None
     found = []
     kept_writes = _i7_x2_kept_writes(op, result)
-    if after.state.manifest_bytes != before.state.manifest_bytes:
+    # Law B: the reference is the state before plus the actor's writes during the step.
+    actor = {rel for rel, sha in op.actor_writes.items() if _holds_bytes(after, rel, sha)}
+    for rel in sorted(set(op.actor_writes) - actor):
+        found.append(Violation("I7", f"failed {op.name} overwrote the user's save of {rel}"))
+    manifest_changed = after.state.manifest_bytes != before.state.manifest_bytes
+    if manifest_changed and "apm.yml" not in op.actor_writes:  # a save is judged above
         found.append(Violation("I7", f"failed {op.name} changed the manifest"))
     if after.state.lockfile_bytes != before.state.lockfile_bytes:
         message = f"failed {op.name} changed the lockfile"
@@ -1179,6 +1195,7 @@ def _i7_failure_preserves_state(
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
         and not _i7_x3_user_write(path, before, after)
+        and not (path.startswith("project:") and path.split(":", 1)[1] in actor)
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))

@@ -2621,6 +2621,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-edit-seam-writers",
+        rule_id="contracts-tests-edit-seam-writers",
+        path="tests/lifecycle/crash/edit_points.py",
+        old='    "apm_cli.core.team_targets:_write": TEAM_SET_WRITE,\n',
+        new="",
+        intent="An apm.yml writer loses its edit seam: no cell saves against it (Law B, R9).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-journal-kill-points",
         rule_id="contracts-tests-journal-kill-points",
         path="tests/lifecycle/crash/kill_points.py",
