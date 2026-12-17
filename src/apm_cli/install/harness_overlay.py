@@ -852,8 +852,8 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     _name_import_withholds(ctx)
     personal = set(getattr(ctx, "personal_targets", ()) or ())
     split = _run_split(ctx)
-    team_set = () if split is None else {*split.team, *(split.declared or ())}
-    gone = unstated_personal(ctx.project_root, personal, team_set) if split else set()
+    held = {*split.team, *(split.declared or ()), *ctx.policy_withheld} if split else ()
+    gone = unstated_personal(ctx.project_root, personal, held) if split else set()
     if not personal:
         if gone:  # a --target override no longer stated: its files go (#6608 :634)
             _after_commit(ctx, lambda: retire_unstated(ctx, gone))
