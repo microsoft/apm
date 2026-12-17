@@ -386,7 +386,7 @@ class TestSuspendDuringStart:
             _RecordingLive.log.append(("question", 0))
             landed.set()
 
-        asker = threading.Thread(target=ask, name="suspend")
+        asker = threading.Thread(target=ask, name="suspend", daemon=True)
         asker.start()
         return asker
 
@@ -401,14 +401,19 @@ class TestSuspendDuringStart:
             go.wait()
 
         _RecordingLive.mid_start = hold_start
-        starter = threading.Thread(target=tui._defer_start, name="start")
+        starter = threading.Thread(target=tui._defer_start, name="start", daemon=True)
         starter.start()
-        assert in_start.wait(10)
-        asker = self._ask(tui, landed)
-        assert landed.wait(10)
-        go.set()
-        starter.join(10)
-        asker.join(10)
+        asker = None
+        try:
+            assert in_start.wait(10)
+            asker = self._ask(tui, landed)
+            assert landed.wait(10)
+        finally:
+            # A failed synchronization step never leaves a worker blocked.
+            go.set()
+            starter.join(10)
+            if asker is not None:
+                asker.join(10)
 
         log = [event for event, _ in _RecordingLive.log]
         assert log[-1] == "question", log
@@ -430,14 +435,18 @@ class TestSuspendDuringStart:
 
         render_lock.after_release = hold_after_publish
         tui._lock = render_lock
-        starter = threading.Thread(target=tui._defer_start, name="start")
+        starter = threading.Thread(target=tui._defer_start, name="start", daemon=True)
         starter.start()
-        assert published.wait(10)
-        asker = self._ask(tui, landed)
-        assert landed.wait(10)
-        go.set()
-        starter.join(10)
-        asker.join(10)
+        asker = None
+        try:
+            assert published.wait(10)
+            asker = self._ask(tui, landed)
+            assert landed.wait(10)
+        finally:
+            go.set()
+            starter.join(10)
+            if asker is not None:
+                asker.join(10)
 
         assert tui._enabled, "a suspend during start disabled progress for the run"
         tui.resume()

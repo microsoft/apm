@@ -153,10 +153,8 @@ def finalize_native_plugin(
 
     # The copy is bound to the saved whole-plugin approval, judged on the bytes
     # as they are now: a change since the question parks it by name (#6802).
-    from apm_cli.security.trust import REASON_DEFINITION_CHANGED
-
     verdict = _saved_plugin_verdict(ctx, package_name, package_info)
-    if verdict is not None and verdict.reason == REASON_DEFINITION_CHANGED:
+    if verdict is not None and not verdict.allowed:
         from apm_cli.core.scope import is_user_scope
         from apm_cli.security.trust import parked_plugin_message
 
@@ -186,10 +184,11 @@ def finalize_native_plugin(
 def _saved_plugin_verdict(ctx: InstallContext | None, package_name: str, package_info: Any) -> Any:
     """The trust owner's whole-plugin verdict against the run's current approvals.
 
-    ``None`` when the run carries no trust context (the gate is off): there is
-    no approval to bind the copy to.
+    ``None`` when the run's gate is off: there is no approval to bind the copy
+    to, and the gate's verdict stands as before.
     """
-    if getattr(ctx, "exec_trust_ctx", None) is None:
+    trust = getattr(ctx, "exec_trust_ctx", None)
+    if trust is None or not getattr(trust, "gate_enabled", False):
         return None
     from pathlib import Path
 

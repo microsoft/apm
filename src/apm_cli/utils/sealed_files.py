@@ -191,6 +191,8 @@ def bind_files(files: dict[str, bytes]) -> None:
     with _LOCK:
         for path, data in files.items():
             key = _key(path)
+            if key in _MEMBERS or _sealed_root(os.path.dirname(key)) is not None:
+                continue  # an image seal already verifies it: never rebind its digest
             _FILES[key] = data
             _MEMBERS[key] = hashlib.sha256(data).hexdigest()
 

@@ -1321,3 +1321,6 @@ def test_sealing_a_linked_native_plugin_binds_nothing_and_leaves_the_refusal(
     finally:
         sealed_files.reset()
     assert hooks is None
+    # Nothing was bound or read through the link: the plugin and its target are untouched.
+    assert (plugin / "linked").read_text(encoding="utf-8") == "echo outside\n"
+    assert (plugin / "hooks" / "hooks.json").exists()

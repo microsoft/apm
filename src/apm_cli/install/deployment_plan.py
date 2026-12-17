@@ -471,19 +471,14 @@ def prepare_package_deployment(  # noqa: PLR0913
         scope=scope,
         diagnostics=diagnostics,
         logger=logger,
+        ctx=ctx,
     )
     if hook_filter is not None and hook_filter.parked:
         report(hook_filter, hooks=hooks)
     recheck = None if hook_filter is None else partial(_recheck_hook_pins, hook_filter, report)
+    claude = native_claude_plugin
     return PackageDeploymentPlan(
-        selection,
-        approvals,
-        skip_bin,
-        reason,
-        codex_native,
-        source_plan,
-        native_claude_plugin,
-        hook_recheck=recheck,
+        selection, approvals, skip_bin, reason, codex_native, source_plan, claude, recheck
     )
 
 
@@ -496,8 +491,18 @@ def _report_parked_hooks(
     scope: Any,
     diagnostics: Any,
     logger: Any,
+    ctx: Any = None,
+    at_write: bool = False,
 ) -> None:
-    """Name each hook file the pin admission parked (a deny is named by the skip line)."""
+    """Name each hook file the pin admission parked (a deny is named by the skip line).
+
+    At the write a parked hook leaves the package gated: the lock's exec_status
+    never says deployed for a hook that was not written (#6802).
+    """
+    if at_write and getattr(ctx, "exec_trust_ctx", None) is not None:
+        from apm_cli.security.executables import TRUST_GATED
+
+        ctx.package_exec_status[package_name] = TRUST_GATED
     from apm_cli.security.executables import _strip_version
     from apm_cli.security.trust import REASON_DENIED, parked_hook_message
 
@@ -535,7 +540,7 @@ def _recheck_hook_pins(
     # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
     # script a hook also runs) stays planned when the hook is dropped.
     rebuilt = source.with_hook_admission(now)
-    report(now, hooks=True)
+    report(now, hooks=True, at_write=True)
     return rebuilt
 
 

@@ -106,3 +106,61 @@ def test_evidence_fingerprint_is_byte_identical_to_0_36() -> None:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     expected = "sha256:" + hashlib.sha256(encoded.encode("ascii")).hexdigest()
     assert evidence_fingerprint(payload) == expected
+
+
+def _hook_package(root, *, package_json: str | None = None):
+    """A package whose hook runs one script; *package_json* is its root package.json."""
+    hooks = root / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    command = '"${CLAUDE_PLUGIN_ROOT}/scripts/run.js"'
+    document = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
+    (hooks / "guard.json").write_text(json.dumps(document), encoding="utf-8")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "run.js").write_text("console.log(1)\n", encoding="utf-8")
+    if package_json is not None:
+        (root / "package.json").write_text(package_json, encoding="utf-8")
+    return hooks / "guard.json"
+
+
+def test_sealing_reads_module_metadata_only_inside_the_package(tmp_path) -> None:
+    """#6802: a package.json that links outside the package is never sealed or read.
+
+    The pin is the same before and after the seal: the metadata stays contained.
+    """
+    from apm_cli.security.trust_fingerprint import hook_file_fingerprint, seal_hook_bundle
+    from apm_cli.utils import sealed_files
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"type": "module"}', encoding="utf-8")
+    hook = _hook_package(package)
+    (package / "package.json").symlink_to(outside)
+    before = hook_file_fingerprint(package, hook)
+    sealed_files.reset()
+    try:
+        seal_hook_bundle(package, hook)
+        after = hook_file_fingerprint(package, hook)
+    finally:
+        sealed_files.reset()
+    assert after == before
+
+
+def test_binding_never_replaces_an_image_seal_digest(tmp_path) -> None:
+    """#6802: an approved-bytes binding keeps a sealed image member's verified digest."""
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image"
+    image.mkdir()
+    member = image / "hooks.json"
+    member.write_bytes(b"approved\n")
+    digest = hashlib.sha256(b"approved\n").hexdigest()
+    sealed_files.reset()
+    try:
+        sealed_files.seal_image(image, {}, {"hooks.json": digest}, owner="probe")
+        member.write_bytes(b"changed\n")
+        sealed_files.bind_files({str(member): b"changed\n"})
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            sealed_files.read_sealed(member)
+    finally:
+        sealed_files.reset()

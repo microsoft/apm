@@ -259,14 +259,27 @@ def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:
     pin is checked on are the bytes deployed. Returns the bound members.
     """
     from apm_cli.integration.hook_source_selection import _parse_hook_json
+    from apm_cli.utils.path_security import (
+        PathTraversalError,
+        ensure_path_within,
+        read_regular_file,
+    )
     from apm_cli.utils.sealed_files import bind_files
 
     def bind(paths: list[Path]) -> None:
         files = {}
         for path in paths:
-            if path.is_file():
+            if path.name == "package.json":
+                # Module-type metadata is read contained, as _hook_module_type reads it.
+                try:
+                    data = read_regular_file(ensure_path_within(path, package_path))
+                except (OSError, PathTraversalError):
+                    continue
+            elif path.is_file():
                 data = path.read_bytes()
-                files.update({str(path): data, str(path.resolve()): data})
+            else:
+                continue
+            files.update({str(path): data, str(path.resolve()): data})
         bind_files(files)
 
     bind([hook_file])
