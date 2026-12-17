@@ -928,3 +928,63 @@ def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger, *, spli
         {k: v for k, v in hashes.items() if k not in new},
         replace(ledger, records=records),
     )
+
+
+class SharedRootVeto:
+    """Withhold a personal harness's outputs on a folder a team harness reads (#5955).
+
+    Record 7778116911 (shared roots): a personal output never lands where the
+    team's harness would load it. A package whose plan deploys to a personal
+    harness but not to the team harness reading the same folder (a dependency
+    restricted to ``[codex]`` while the team's copilot reads ``.agents/skills``)
+    would add new content there, so that harness is dropped from the package's
+    plan before any write and named once. A package the team also deploys keeps
+    it: the team write serves both (#6612 FYmfb).
+    """
+
+    def __init__(self, ctx) -> None:
+        self.personal = set(getattr(ctx, "personal_targets", ()) or ())
+        self.team = {t.name for t in getattr(ctx, "targets", ()) or ()} - self.personal
+        self.withheld: dict[str, dict[str, set[str]]] = {}
+
+    def narrow(self, key: str, plan):
+        """*plan* without the personal harnesses whose outputs would sit on a team root."""
+        if plan is None or not self.personal:
+            return plan
+        from dataclasses import replace
+
+        from apm_cli.install.harness_overlay import team_read_roots
+
+        names = {target.name for target in plan.projection_targets}
+        team_roots = team_read_roots(self.team - names)
+        drop = {}
+        for name in sorted(names & self.personal):
+            shared = team_read_roots([name]) & team_roots
+            if shared:
+                drop[name] = shared
+        if not drop:
+            return plan
+        for name, shared in drop.items():
+            self.withheld.setdefault(name, {}).setdefault(key, set()).update(shared)
+        selection = plan.target_selection
+        kept = tuple(t for t in selection.targets if t.name not in drop)
+        return replace(plan, target_selection=replace(selection, targets=kept))
+
+    def name(self, ctx) -> None:
+        """One warning per withheld personal harness and run (a re-plan never repeats it)."""
+        from apm_cli.install.harness_overlay import WITHHELD_SHARED_ROOT
+
+        logger = getattr(ctx, "logger", None)
+        said = ctx.shared_root_named
+        if not logger:
+            return
+        for name, packages in sorted(self.withheld.items()):
+            if name in said:
+                continue
+            said.add(name)
+            folders = sorted({root for roots in packages.values() for root in roots})
+            logger.warning(
+                f"Not deploying {', '.join(sorted(packages))} to your {name}: "
+                f"{WITHHELD_SHARED_ROOT} ({', '.join(folders)}) and the team does not "
+                f"deploy it there. {share_remedy(name)}"
+            )
