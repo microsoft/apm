@@ -499,9 +499,13 @@ def test_a_failed_lockfile_commit_never_reports_uninstall_complete_and_install_c
     tmp_path: Path,
 ) -> None:
     """#6966: an uninstall whose lockfile commit fails exits 1 without the false
-    "Uninstall complete" line (S2a), names the one command that converges what it
-    already changed (S2b), and that command, run once, converges."""
+    "Uninstall complete" line (S2a), leaves apm.yml and apm.lock.yaml byte for byte
+    as the user had them (its apm.yml edit rides the manifest journal), names the
+    one command that converges (S2b), and that command, run once, reinstalls what
+    the failed run deleted."""
     runner, env, root, deployed = _installed_skill_world(tmp_path)
+    manifest_before = (root / "apm.yml").read_bytes()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
 
     failed = runner.run(
         ("uninstall", "_local/held-package"),
@@ -514,6 +518,8 @@ def test_a_failed_lockfile_commit_never_reports_uninstall_complete_and_install_c
     assert failed.returncode == 1, output
     assert "Uninstall complete" not in output, output
     assert "Run 'apm install' to bring apm.lock.yaml in line with apm.yml." in output, output
+    assert (root / "apm.yml").read_bytes() == manifest_before, output
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before, output
     converged = runner.run(
         ("install", "--no-policy", "--parallel-downloads", "0"),
         scenario_id="lock-commit-fails-remedy",
@@ -523,8 +529,9 @@ def test_a_failed_lockfile_commit_never_reports_uninstall_complete_and_install_c
     assert converged.returncode == 0, converged.stdout + converged.stderr
     lock = (root / "apm.lock.yaml").read_text(encoding="utf-8")
     manifest = (root / "apm.yml").read_text(encoding="utf-8")
-    assert ("held-package" in lock) == ("held-package" in manifest), (lock, manifest)
-    assert deployed.exists() == ("held-package" in manifest), (deployed, manifest)
+    assert "held-package" in manifest, manifest
+    assert "held-package" in lock, lock
+    assert deployed.exists(), deployed
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing violations")
