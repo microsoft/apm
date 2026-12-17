@@ -149,7 +149,7 @@ def warn_personal_at_risk(ctx) -> None:
         def record() -> None:
             _write_state(root, _WARNED, {"files": named})
 
-        _after_commit(ctx, record)  # a refused install records nothing (I7)
+        _after_commit(ctx, _unfailing(ctx, root, record))  # a refused install records nothing (I7)
     if replaced:
 
         def forget() -> None:
@@ -159,7 +159,27 @@ def warn_personal_at_risk(ctx) -> None:
                 kept = {k: v for k, v in left.items() if k not in gone}
                 _write_state(root, _WARNED, {"files": kept})
 
-        _after_commit(ctx, forget)
+        _after_commit(ctx, _unfailing(ctx, root, forget))
+
+
+def _unfailing(ctx, root: Path, write):
+    """*write*, but a state folder APM cannot write never fails the team install (#6913):
+    the record is not saved, so the warning may repeat; it is named once with the repair."""
+
+    def run() -> None:
+        try:
+            write()
+        except OSError as exc:
+            folder = root / ".git" / "apm"
+            logger = getattr(ctx, "logger", None)
+            if logger is not None:
+                logger.warning(
+                    f"Could not save the edits APM warned about in {folder} "
+                    f"({exc.strerror or exc}); the warning may repeat. Make {folder} "
+                    "writable (for example `chmod u+rwx` on it), then rerun."
+                )
+
+    return run
 
 
 def warned_pending(project_root: Path, receipt, state: dict) -> bool:
