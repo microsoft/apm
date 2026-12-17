@@ -664,11 +664,11 @@ def _block_on_explicit_source(
     """Fail closed on a named ``--policy`` source that did not load (#1925)."""
     source = unavailable.source or "unknown"
     error = unavailable.error or unavailable.fetch_error or unavailable.outcome
-    from .admin_source import admin_failure_line, is_admin_source
+    from .admin_source import admin_failure_line, is_admin_source, refusal_remedy
 
     if is_admin_source(source):
         # One [x] naming the admin file (#3703 slice 2): the raise, or the log line.
-        line = admin_failure_line(source, error)
+        line = admin_failure_line(source, error, refusal_remedy(str(error)))
         if raise_blocking_errors:
             raise PolicyViolationError(f"Install blocked: {line}", policy_source=source)
         if logger is not None:
@@ -725,3 +725,10 @@ def effective_policy_fingerprint(fetch: Any | None, *, disabled: bool = False) -
 
 def _digest(body: str) -> str:
     return hashlib.sha256((_DOMAIN + body).encode("utf-8")).hexdigest()
+
+
+def layer_state(result: PolicyFetchResult) -> str:
+    """One policy layer's ``apm policy status`` state: ``found`` when it loaded, else its outcome."""
+    if result.policy is not None and result.outcome in ("found", "empty"):
+        return "found"
+    return result.outcome

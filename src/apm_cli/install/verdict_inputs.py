@@ -296,4 +296,7 @@ def _git_text(path, root=None) -> str:
     """A git metadata file under *root* (its git dir); a path leaving it is never read."""
     if root is not None and not path.resolve().is_relative_to(root.resolve()):
         raise OSError(f"outside the git dir: {path}")
-    return path.read_text(encoding="utf-8")  # sealed-source-exempt: git metadata, not a package
+    from apm_cli.utils.path_security import read_regular_file
+
+    # A regular file only, opened non-blocking: a FIFO there never hangs the replay key.
+    return read_regular_file(path).decode("utf-8")  # sealed-source-exempt: git metadata

@@ -816,3 +816,33 @@ def test_a_token_lookup_waiting_on_the_origin_reuses_the_anonymous_listing_store
     assert answers["anonymous"] == public_answer
     assert answers["token"] == public_answer
     assert seen == [None], seen  # one listing, no credential presented
+
+
+def test_concurrent_callers_of_one_key_compute_it_once() -> None:
+    """VerdictStage.remember is computed once per attempt even under parallel workers:
+    a caller that finds the key in flight waits for it (the update journey's git.config
+    count was 7 or 8 when four workers raced the includeIf probe, #6839)."""
+    from apm_cli.cache.commit_reachability import VerdictStage
+
+    stage = VerdictStage()
+    calls: list[int] = []
+    start = threading.Barrier(8)
+
+    def compute() -> str:
+        calls.append(1)
+        time.sleep(0.05)
+        return "value"
+
+    def worker(out: list[str]) -> None:
+        start.wait()
+        out.append(stage.remember("key", compute))
+
+    results: list[str] = []
+    threads = [threading.Thread(target=worker, args=(results,)) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert results == ["value"] * 8
+    assert len(calls) == 1, len(calls)

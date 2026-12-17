@@ -620,6 +620,37 @@ def test_the_verdict_git_key_follows_a_symbolic_branch_ref(tmp_path: Path) -> No
     assert after.split(b"|")[1] == moved.encode()
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
+def test_a_fifo_at_packed_refs_never_blocks_the_verdict_git_key(tmp_path: Path) -> None:
+    """#6616 (Copilot verdict_inputs:299): a FIFO where git keeps packed-refs is no
+    regular file. The replay key reads none of it (a missed replay, never a hit) and
+    never blocks the install on an open read."""
+    import threading
+
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    _git(project, "pack-refs", "--all", "--prune")
+    fifo = project / ".git" / "packed-refs"
+    fifo.unlink()
+    os.mkfifo(fifo)
+    results: list[bytes] = []
+    worker = threading.Thread(target=lambda: results.append(team_git_inputs(project)), daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    blocked = worker.is_alive()
+    if blocked:  # release the blocked reader so the run can end
+        with open(fifo, "w", encoding="utf-8"):
+            pass
+        worker.join(timeout=5)
+
+    assert not blocked, "the verdict git key blocked on a FIFO packed-refs"
+    assert len(results) == 1 and results[0].split(b"|")[1] == b""
+    assert fifo.exists() and not fifo.is_file()
+
+
 @pytest.mark.parametrize("head", ["dotdot", "absolute", "linked-ref"])
 def test_the_verdict_git_key_never_reads_outside_the_git_dir(tmp_path: Path, head: str) -> None:
     """#6616 (QL I hardening): HEAD naming a ref that leaves the git dir (``..``, an

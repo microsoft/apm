@@ -3342,6 +3342,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/deps/lockfile_pins.py::pin_local_skills | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "lockfile-pin-format-upgrade"
+      ],
+      "step": "J15:8",
+      "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
+    },
+    {
       "id": "src/apm_cli/deps/lockfile_version_remedy.py::_with_regenerate_remedy | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -3445,6 +3455,7 @@
       "command": "apm install",
       "placeholders": [],
       "catalog": [
+        "dependencies-not-installed",
         "lockfile-missing",
         "replacement-sources-unrecorded"
       ]
@@ -4187,7 +4198,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:11",
+      "step": "J15:14",
       "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) gains codex"
     },
     {
@@ -4196,7 +4207,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:12",
+      "step": "J15:15",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -6209,6 +6220,46 @@
       ]
     },
     {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror"
+      ],
+      "step": "J12:10",
+      "outcome": "the printed install rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install --global",
+      "command": "apm install --global",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror-global"
+      ],
+      "step": "J10:13",
+      "outcome": "the printed install --global, run from APM_HOME, rewrites the user lock mirror from the deployments ledger: $APM_HOME/apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install --global --no-frozen",
+      "command": "apm install --global --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror-frozen-global"
+      ],
+      "step": "J10:15",
+      "outcome": "under CI the printed install --global --no-frozen, run from APM_HOME, rewrites the user lock mirror: $APM_HOME/apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror-frozen"
+      ],
+      "step": "J12:12",
+      "outcome": "under CI the printed install --no-frozen rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
       "id": "src/apm_cli/policy/outcome_routing.py::_classify_one | apm policy status",
       "command": "apm policy status",
       "placeholders": [],
@@ -6286,6 +6337,18 @@
         "<url>",
         "{req_name}"
       ]
+    },
+    {
+      "id": "src/apm_cli/policy/selected_source.py::ignored_variable_notice | apm config set policy-source <file-or-https-url>",
+      "command": "apm config set policy-source <file-or-https-url>",
+      "placeholders": [
+        "<file-or-https-url>"
+      ],
+      "catalog": [
+        "user-policy-source-unset"
+      ],
+      "step": "J10:17",
+      "outcome": "apm config set policy-source run with a policy file records it as policy_source in $APM_HOME/config.json"
     },
     {
       "id": "src/apm_cli/policy/shared_mcp_audit.py::_remedy | apm install{frozen}{selected}",

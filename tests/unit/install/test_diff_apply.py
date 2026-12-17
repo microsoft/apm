@@ -1171,7 +1171,8 @@ def _overlay_replay(tmp_path: Path, team_bytes: bytes = b"team\n"):
     lock = _lock(**{"o/p": {_TEAM_FILE: _digest(team_bytes)}})
     from apm_cli.install.overlay_revisions import note_rendered
 
-    note_rendered(tmp_path, lock.dependencies)  # the full run's commit rendered them here
+    # the full run's commit rendered them here, for this clone's personal cursor
+    note_rendered(tmp_path, lock.dependencies, ["cursor"])
     return lock, targets, SimpleNamespace(package_record=package_record)
 
 
@@ -1220,6 +1221,28 @@ def test_personal_files_rendered_for_another_revision_never_replay(
     with pytest.raises(Decline, match="revision"):
         diff_apply._package_records(lock, targets, deploy, tmp_path)
     assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
+
+
+def test_personal_files_rendered_for_another_selection_never_replay(tmp_path: Path) -> None:
+    """#6616 (Copilot diff_apply_personal:73): the clone switched its personal harness
+    from cursor to codex, and a named install left this package's cursor-rendered note
+    untouched. A shared cache holding the package's team+codex record must not let the
+    note and cursor's receipted files prove a no-op that never deployed it to codex."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    lock, targets, _ = _overlay_replay(tmp_path)
+    save_choice(tmp_path, ["codex"])
+    record = _team_only_record()
+
+    def package_record(_url, _commit, _hash, keyed, *_rest):
+        names = sorted(str(getattr(t, "name", t)) for t in keyed)
+        return record if names == ["claude", "codex"] else None
+
+    with pytest.raises(Decline, match="selection"):
+        diff_apply._package_records(
+            lock, targets, SimpleNamespace(package_record=package_record), tmp_path
+        )
+    assert not (tmp_path / ".codex").exists()
 
 
 def _team_only_record():
@@ -1313,7 +1336,7 @@ def test_a_named_install_commit_never_advances_an_undeployed_packages_note(
 
     _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
     old = _write_real_lock(tmp_path, {"o/a": "1" * 40, "o/b": "2" * 40})
-    note_rendered(tmp_path, old.dependencies)
+    note_rendered(tmp_path, old.dependencies, ["cursor"])
     new = _write_real_lock(tmp_path, {"o/a": "4" * 40, "o/b": "5" * 40})
     key_a, key_b = sorted(new.dependencies)
     ctx = SimpleNamespace(
@@ -1326,8 +1349,12 @@ def test_a_named_install_commit_never_advances_an_undeployed_packages_note(
 
     publish_established(ctx)
 
-    assert rendered_revision(tmp_path, key_a) == package_revision(new.dependencies[key_a])
-    assert rendered_revision(tmp_path, key_b) == package_revision(old.dependencies[key_b])
+    assert rendered_revision(tmp_path, key_a) == package_revision(
+        new.dependencies[key_a], ["cursor"]
+    )
+    assert rendered_revision(tmp_path, key_b) == package_revision(
+        old.dependencies[key_b], ["cursor"]
+    )
     assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
 
 
