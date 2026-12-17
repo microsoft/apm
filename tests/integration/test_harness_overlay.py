@@ -976,3 +976,148 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     result = overlay.retire_personal(moved, keep=[])
 
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
+
+
+def _no_ci(monkeypatch) -> None:
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _warn_ctx(root: Path, lines: list[str]):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(project_root=root, logger=SimpleNamespace(warning=lines.append))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_linked_overlay_state_never_aborts_the_team_install_in_the_pull_risk_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot targets.py:528 (QL A, #6608 C3i): a linked .git/apm is already named
+    once and disables only the personal layer; the pull-risk path never raises on it."""
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (repo / ".git" / "apm").symlink_to(elsewhere, target_is_directory=True)
+    lines: list[str] = []
+
+    present = personal_state_present(repo)
+    warn_personal_at_risk(_warn_ctx(repo, lines))
+
+    assert present is False
+    assert lines == []
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_an_edited_personal_file_is_never_warned_under_ci(tmp_path: Path, monkeypatch) -> None:
+    """#6840 Copilot (QL D): the pull-risk scan runs outside CI only; under CI=true an
+    edited receipted file is not named and no warned edit is recorded."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    overlay.save_receipt(repo, {".cursor/rules/a.mdc": _written(repo, ".cursor/rules/a.mdc")})
+    (repo / ".cursor/rules/a.mdc").write_text("mine, edited\n", encoding="utf-8")
+    monkeypatch.setenv("CI", "true")
+    lines: list[str] = []
+
+    warn_personal_at_risk(_warn_ctx(repo, lines))
+
+    assert lines == []
+    state = (repo / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert "at_risk" not in json.loads(state)
+
+
+def test_a_sibling_projects_install_keeps_the_warned_edit_of_another(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot overlay_pull_risk.py:122 (QL C): projects in one worktree share the
+    state file, so a warned edit is keyed by its worktree path; installing project b
+    never drops project a's record of the same project-relative path."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    a, b = repo / "a", repo / "b"
+    a.mkdir()
+    b.mkdir()
+    overlay.save_receipt(a, {rel: _written(a, rel)})
+    overlay.save_receipt(b, {rel: _written(b, rel)})
+    (a / rel).write_text("mine, edited\n", encoding="utf-8")
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    warn_personal_at_risk(_warn_ctx(a, []))
+    recorded = json.loads(state.read_text(encoding="utf-8")).get("at_risk", {}).get("files", {})
+    assert list(recorded) == [f"a/{rel}"], recorded
+
+    warn_personal_at_risk(_warn_ctx(b, []))
+
+    after = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
+    assert after == recorded
+
+
+def _replayable(repo: Path, text: str = "mine\n") -> str:
+    (repo / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8")
+    rel = ".cursor/rules/a.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel, text)})
+    overlay.save_choice(repo, ["cursor"])
+    return rel
+
+
+def test_an_edited_personal_file_is_never_replayed(tmp_path: Path) -> None:
+    """#6840 Copilot targets.py:532 (QL B, data): a converged replay must not stand in
+    for the run that names an edited personal file's pull risk, so an edit declines it;
+    the unedited control still replays."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo)
+    unedited = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+
+    edited = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    assert unedited is None
+    assert edited == "personal file edited"
+    assert (repo / rel).read_text(encoding="utf-8") == "mine, edited\n"
+
+
+def test_the_replay_edit_check_costs_one_hash_per_receipted_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 (QL B cost): the replay's own lstat serves the missing check and the bytes
+    owner; the owner never trusts a stat token here (no host_clock), so each receipted
+    file also costs file_digest's lstat and stat plus one read: 2 lstats, 1 stat."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo)
+    target = os.fspath(repo / rel)
+    lstats: list[str] = []
+    stats: list[str] = []
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def counted_lstat(path, *args, **kwargs):
+        if os.fspath(path) == target:
+            lstats.append(target)
+        return real_lstat(path, *args, **kwargs)
+
+    def counted_stat(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == target:
+            stats.append(target)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", counted_lstat)
+    monkeypatch.setattr(os, "stat", counted_stat)
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    monkeypatch.undo()
+    assert refusal is None
+    assert (len(lstats), len(stats)) == (2, 1), (lstats, stats)
+    assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
