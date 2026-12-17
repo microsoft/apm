@@ -118,3 +118,21 @@ def test_a_root_reference_without_a_shipped_script_keeps_the_native_route(
     (line,) = logger.lines
     assert line.endswith("Declare the bundle folder natively.")
     assert "does not ship" not in line
+
+
+def test_a_handler_normalization_copied_is_dropped_everywhere_and_named_once(
+    tmp_path: Path,
+) -> None:
+    """The source hooks.json and its normalized copy under .apm/hooks/ hold the same
+    handler: both lose it, and the skip is named once."""
+    stage = tmp_path / "stage"
+    document = {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/bin/absent.sh"}]}}
+    source = _write(stage / "hooks.json", document)
+    copy = _write(stage / ".apm" / "hooks" / "hooks.json", document)
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "fix", logger)
+
+    assert len(logger.lines) == 1, logger.lines
+    for config in (source, copy):
+        assert "absent.sh" not in config.read_text(encoding="utf-8")

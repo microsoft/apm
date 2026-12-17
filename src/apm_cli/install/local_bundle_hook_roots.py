@@ -142,6 +142,9 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
     selects. *logger* ``False`` filters without naming (a preview the real
     install repeats).
     """
+    # Normalization copies a source hook file under .apm/hooks/: the same handler is
+    # dropped from both, but named once.
+    named: set[tuple[str, str]] = set()
     for config in _hook_configs(stage):
         try:
             data = json.loads(read_package_text(config))
@@ -149,6 +152,9 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
             continue  # the hook contract reports a malformed file itself
         doomed = _unrewritable_handlers(data, stage)
         for event, command in doomed.values():
+            if (event, command) in named:
+                continue
+            named.add((event, command))
             hook = (
                 f"Skipped hook command '{_shown(command)}' "
                 f"({_shown_name(event)} in {_shown_name(config.name)}) from {bundle_arg}: "
