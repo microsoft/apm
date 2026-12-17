@@ -826,7 +826,7 @@ def test_concurrent_callers_of_one_key_compute_it_once() -> None:
 
     stage = VerdictStage()
     calls: list[int] = []
-    start = threading.Barrier(8)
+    start = threading.Barrier(8, timeout=10)  # a missing worker breaks it, never hangs
 
     def compute() -> str:
         calls.append(1)
@@ -838,11 +838,13 @@ def test_concurrent_callers_of_one_key_compute_it_once() -> None:
         out.append(stage.remember("key", compute))
 
     results: list[str] = []
-    threads = [threading.Thread(target=worker, args=(results,)) for _ in range(8)]
+    threads = [threading.Thread(target=worker, args=(results,), daemon=True) for _ in range(8)]
     for thread in threads:
         thread.start()
+    deadline = time.monotonic() + 30  # one budget for all joins, never an unbounded wait
     for thread in threads:
-        thread.join()
+        thread.join(max(0.0, deadline - time.monotonic()))
 
+    assert not [t.name for t in threads if t.is_alive()], "a worker never returned"
     assert results == ["value"] * 8
     assert len(calls) == 1, len(calls)
