@@ -3049,6 +3049,53 @@ def _receipted(dev: Dev, harness: str) -> list[Path]:
     return [dev.project / p for p, e in files.items() if harness in e.get("consumers", [harness])]
 
 
+def test_a_dangling_home_harness_link_resolved_later_deploys_the_personal_harness(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    # #6608 (Copilot on verdict_record.py:451, QL ruling): Bob's ~/.cursor is a dangling
+    # link, so cursor is not detected and his installs replay the team-only record. Once
+    # the link's target exists detection finds cursor; the record keyed only "a link"
+    # and the replay skipped the new personal harness. The key follows the link.
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    source = tmp_path / "review-source"
+    source.mkdir()
+    (source / "apm.yml").write_text("name: review\nversion: 1.0.0\n", encoding="utf-8")
+    (source / "SKILL.md").write_text(_SKILL, encoding="utf-8")
+    world.base.services.publish("org/review", source, tag=None)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - org/review\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with a git package")
+    bob = world.dev("bob", harness="claude")
+    bob.env.pop("SSL_CERT_DIR", None)  # a CA directory turns the record off
+    bob.env["APM_INSTALL_FAST_PATH"] = "verdict"
+    app = bob.home / "cursor-app"
+    try:
+        (bob.home / ".cursor").symlink_to(app, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot create a directory symlink")
+    for _ in range(2):  # deploy the team, then record the converged run
+        team = bob.apm("install")
+        assert team.returncode == 0 and "yours" not in team.stdout, _args(bob, team)
+    noop = bob.apm("install")
+    assert "[i] verdict record: hit" in noop.stderr, _args(bob, noop)  # control
+    app.mkdir()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "[i] verdict record: hit" not in result.stderr, args
+    assert "cursor yours" in result.stdout, args
+    files = _receipted(bob, "cursor")
+    assert files and all(p.is_file() for p in files), args
+
+
 def test_a_detected_harness_named_by_target_is_kept_by_a_plain_install(tmp_path: Path) -> None:
     # #6608 :634 (QL ruling): a harness also detected at home is this run's personal
     # target, so a plain install after `--target` keeps its files: no retire, no rewrite.
