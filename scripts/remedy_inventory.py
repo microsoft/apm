@@ -111,10 +111,8 @@ NOT_COMMANDS: Mapping[tuple[str, str], str] = {
 }
 # Rows whose command is named in prose that never tells the user to run it,
 # keyed by the exact row id and read in the code; an unused entry is stale (#6617).
+# Pinned at one entry (test_remedy_inventory): any change needs a QL naming.
 NOT_ADVICE: Mapping[str, str] = {
-    "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update": (
-        "JSON output never forwards to 'apm self-update' (says what it does not do)"
-    ),
     "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update --check": (
         "--check forwards to 'apm self-update --check' in text mode only (says what it refuses)"
     ),
