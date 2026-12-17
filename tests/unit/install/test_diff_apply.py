@@ -1176,6 +1176,22 @@ def _overlay_replay(tmp_path: Path, team_bytes: bytes = b"team\n"):
     return lock, targets, SimpleNamespace(package_record=package_record)
 
 
+def test_a_native_plugin_with_a_personal_harness_selected_never_replays(tmp_path: Path) -> None:
+    """Copilot on #6616 (diff_apply:169): a native plugin row skips the package record, so
+    nothing proves its skills were projected to this clone's personal harness (switched
+    since, or never deployed there): the replay declines and the full run deploys them.
+    Without a personal harness the same row still replays (control)."""
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    lock.dependencies["o/p"].native_plugin = {"name": "kit"}
+
+    with pytest.raises(Decline, match="native plugin"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+    team_only = _lock(**{"o/p": {_TEAM_FILE: _digest(b"team\n")}})
+    team_only.dependencies["o/p"].native_plugin = {"name": "kit"}
+    assert diff_apply._package_records(team_only, ["claude"], deploy, None) == {}
+
+
 def test_a_converged_personal_overlay_replays_from_the_full_run_s_record(tmp_path: Path) -> None:
     """#6616 (B, QL): the full run keys its package record under the team's targets plus
     this clone's personal harnesses; the replay asks under the same key and proves the
