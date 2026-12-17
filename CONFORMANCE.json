@@ -3189,6 +3189,9 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder[bare-agents-beside-claude]",
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder[skills-beside-claude]",
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder[skills-only]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_explicit_only_targets_are_never_auto_detected_or_in_all",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[claude]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[codex]",
@@ -3206,9 +3209,12 @@
       "keyword": "MUST",
       "section": "8.4",
       "status": "active",
-      "test_count": 12,
+      "test_count": 15,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_target_detection_predicate_binding",
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder[bare-agents-beside-claude]",
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder[skills-beside-claude]",
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder[skills-only]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_explicit_only_targets_are_never_auto_detected_or_in_all",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[claude]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[codex]",
