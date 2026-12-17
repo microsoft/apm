@@ -352,6 +352,7 @@ def receipt_cleanup_pending(
     lockfile: LockFile | None,
     *,
     target: str | list[str] | None = None,
+    changes_only: bool = False,
 ) -> bool:
     """Whether a full install of *project_root* would remove a receipted leftover (#3188).
 
@@ -360,7 +361,8 @@ def receipt_cleanup_pending(
     the install's ``--target`` selection, which wins over apm.yml's. A receipt
     whose unclaimed file is already gone is work too: cleanup retires it (I1).
     Doubt (no lock, no receipt, unresolvable targets) answers ``False``: the
-    no-op keeps every file.
+    no-op keeps every file. *changes_only*: only what cleanup would change counts, not
+    an edited leftover it merely keeps and names (a dry run never advertises that).
     """
     from apm_cli.core.scope import InstallScope, manifest_file
     from apm_cli.integration.targets import resolve_targets
@@ -379,11 +381,13 @@ def receipt_cleanup_pending(
         return False
     missing: list[Path] = []
     orphans = _select(session, (lockfile,), (), targets, missing=missing)
-    if missing or any(orphan.held for orphan in orphans):
+    held = [orphan for orphan in orphans if orphan.held]
+    # A force-added personal output is the team's: cleanup vetoes it, so it is no work.
+    if missing or (held and _untracked(project_root, False, held)):
         return True
     # An edited leftover is work too: cleanup keeps it and names it (req-lk-024),
     # unless the personal layer claims it, which names its own edits.
-    if not orphans:
+    if changes_only or not orphans:
         return False
     personal = _personal_claims(project_root)
     edited = [orphan for orphan in orphans if orphan.path not in personal]

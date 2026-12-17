@@ -57,6 +57,7 @@ def local_rows_need_reconciling(
     target: str | list[str] | None,
     scope: object,
     target_decision: EffectiveTargetDecision | None = None,
+    changes_only: bool = False,
 ) -> bool:
     """Return whether *lockfile*'s retained project rows give an install work.
 
@@ -77,7 +78,9 @@ def local_rows_need_reconciling(
     if (
         not is_user_scope(scope)
         and _lists_no_dependency(lockfile)
-        and receipt_cleanup_pending(project_root, lockfile, target=target)
+        and receipt_cleanup_pending(
+            project_root, lockfile, target=target, changes_only=changes_only
+        )
     ):
         # A receipted file no lock entry claims after the last dependency left (#3188);
         # with any dependency row the pipeline runs anyway and cleans up last.

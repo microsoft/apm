@@ -469,6 +469,12 @@ def test_an_edited_leftover_after_the_last_dependency_is_named_on_each_install(
     first = world.run("install")
     assert f"Kept {_BETA}" in first.stdout + first.stderr, _evidence(first)
     tree, claims = world.tree(), world.destinations()
+    # Only the kept edit is left, and keeping it is no change: the preview never
+    # advertises one (Copilot on #6923; it did at 142253da).
+    preview = world.run("install", "--dry-run")
+    assert "Run without --dry-run to apply" not in preview.stdout + preview.stderr, _evidence(
+        preview
+    )
 
     again = world.run("install")
 
@@ -515,6 +521,8 @@ def test_an_unreadable_leftover_is_kept_and_summarised_as_unverified(
     assert leftover.is_file(), _evidence(result)
     assert "1 unverified file left in place; nothing else changed" in output, output
     assert "No changes" not in output and "edited file" not in output, output
+    assert _BETA in output, output  # the kept file is named, not only counted
+    assert _BETA in str(world.destinations()), output  # its receipt survives for a retry
 
 
 def test_a_skipped_update_of_the_survivor_still_cleans_up(

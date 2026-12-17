@@ -2394,7 +2394,7 @@ def test_an_edited_tracked_leftover_is_kept_and_named_once_per_install(
 
     args = (_args(bob, audited), _args(bob, installed), _args(bob, again))
     # An edited file is never a gate failure.
-    assert audited.returncode == 0 and skill not in audited.stdout, args
+    assert audited.returncode == 0, args  # req-lk-024: audit may name it; it never fails
     assert installed.returncode == 0 and again.returncode == 0, args
     assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
     for result in (installed, again):
