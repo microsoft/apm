@@ -2598,6 +2598,98 @@ def test_a_pulled_promotion_lists_the_skill_once_as_the_teams_before_install(
     assert state.read_bytes() == state_before
 
 
+# The team's own locked skill (.claude/) re-owned by the package move fails first.
+_PACKAGE_MOVE = KnownFailure(
+    "#5955",
+    "a package moved to another path re-owns the team's locked skill, and a teammate's"
+    " next install refuses that unchanged file as having no trustworthy baseline",
+    r"Installation failed with \d+ error",
+)
+_REPLACED_ON_PULL = KnownFailure(
+    "#5955",
+    "an edited personal copy a pull replaced is not named until #6840 lands",
+    r"replaced personal copy not named once",
+)
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "other-bytes",
+        pytest.param("other-owner", marks=_PACKAGE_MOVE.mark()),
+        "edited-other-bytes",
+        pytest.param("edited-other-owner", marks=_PACKAGE_MOVE.mark()),
+        pytest.param("edited-tracked-other-bytes", marks=_REPLACED_ON_PULL.mark()),
+    ],
+)
+def test_a_pulled_lock_claim_for_other_bytes_or_another_owner_wins(
+    tmp_path: Path, claim: str
+) -> None:
+    # #5955 (4) "a lock claim for another owner or other bytes wins": Bob's
+    # receipt-proven personal copy meets a pulled lock that claims its path with the
+    # package's newer render (other bytes) or from another package (another owner).
+    # The team's claim wins: Bob gets the team's bytes, rc 0, and the path leaves his
+    # receipt and exclude block. Unedited, nothing of his is lost, so no [!]. Edited
+    # (QL): the team commits the outputs, the pull replaces his excluded edit, and the
+    # install names that loss exactly once (#6840's clause), never silently. Negative
+    # control: an edit the pull leaves in place proves no baseline, so today's refusal
+    # or warning stands and the edit keeps its bytes.
+    edited = claim.startswith("edited-")
+    tracked = claim in ("edited-other-owner", "edited-tracked-other-bytes")
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    if not tracked:
+        ana.write(".gitignore", "apm_modules/\n.agents/\n.cursor/\n")
+        ana.commit_push("harness outputs stay out of git")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    receipt = json.loads(state.read_text("utf-8"))["receipt"]["files"]
+    rel = next(p for p in receipt if p.endswith("SKILL.md"))
+    if edited:
+        (bob.project / rel).write_bytes((bob.project / rel).read_bytes() + b"my edit\n")
+    mine = (bob.project / rel).read_bytes()
+    if claim.endswith("other-bytes"):
+        ana.write("packages/review/SKILL.md", _SKILL + "Also check the tests.\n")
+    else:
+        ana.write("packages/team/review/SKILL.md", _SKILL)  # same skill, another package
+        manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+        ana.write("apm.yml", manifest.replace("./packages/review", "./packages/team/review"))
+    widen = ana.apm("targets", "add", "cursor")
+    assert widen.returncode == 0 and ana.apm("install").returncode == 0, _args(ana, widen)
+    team = (ana.project / rel).read_bytes()
+    ana.commit_push("team adopts cursor")
+    bob.pull()
+    assert rel.encode() in (world.lock_bytes(bob) or b""), "the pulled lock claims the path"
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    output = result.stdout + result.stderr
+    if edited and not tracked:
+        assert (bob.project / rel).read_bytes() == mine, args
+        assert [ln for ln in output.splitlines() if rel in ln], args
+        assert result.returncode == 1 and "[x]" in output, args
+        return
+    assert result.returncode == 0, args
+    assert (bob.project / rel).read_bytes() == team, args
+    files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
+    assert rel not in files, (files, args)
+    assert not [line for line in (_exclude_block(bob) or []) if line[1:] == rel], args
+    assert "[x]" not in output, args
+    warned = [ln for ln in output.splitlines() if rel in ln and "[!]" in ln]
+    if not edited:
+        assert warned == [], (warned, args)
+        return
+    replaced = [ln for ln in warned if "was replaced by a file git now tracks" in ln]
+    assert len(warned) == len(replaced) == 1, (
+        "replaced personal copy not named once",
+        warned,
+        args,
+    )
+
+
 @pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
 def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     tmp_path: Path, promote: str
