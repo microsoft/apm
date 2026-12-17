@@ -517,6 +517,8 @@ def _report_parked_hooks(
         status, allowed = current_exec_decision(lambda: trust, package_info, package_name)
         if status is not None:
             ctx.package_exec_status[package_name] = status
+        else:  # no executable left to write: the lock claims no exec status (#6825)
+            ctx.package_exec_status.pop(package_name, None)
         if allowed:
             ctx.package_exec_allowed_types[package_name] = allowed
         else:
