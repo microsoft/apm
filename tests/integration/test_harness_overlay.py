@@ -1037,3 +1037,41 @@ def test_a_non_flag_service_decision_is_the_whole_inferred_team(
     assert result is not None and result.value == list(team)
     assert result.canonical_targets == team
     assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
+
+
+@pytest.mark.parametrize("signal", [True, False], ids=["untracked-cursor", "no-signal"])
+def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_set(
+    tmp_path: Path, signal: bool
+) -> None:
+    """#6616 Copilot team_split:213 (QL, team-lock integrity): an inferred run with an
+    empty team and no personal harness (CI, or a saved empty choice) resolves to an
+    authoritative empty set when the checkout holds harness folders, so an untracked
+    .cursor/ never deploys as the team's or enters the shared lock. With no folder at
+    all there is nothing to resolve and "No harness detected" stands (None)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.team_split import untracked_only_resolution
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    if signal:
+        (repo / ".cursor").mkdir()
+    ctx = SimpleNamespace(
+        apm_package=APMPackage.from_apm_yml(repo / "apm.yml"),
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit((), (), (), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(), INFERRED_FROM_LOCK),
+        personal_targets=(),
+    )
+
+    resolved = untracked_only_resolution(ctx)
+
+    if signal:
+        assert resolved is not None and resolved.targets == []
+    else:
+        assert resolved is None
+    assert (repo / ".cursor").is_dir() is signal
