@@ -1464,3 +1464,31 @@ def test_a_moved_tag_never_admits_a_pin_the_fetched_release_does_not_hold(tmp_pa
     assert not graph.is_valid()
     with open(tmp_path / "apm_modules" / "org" / "x" / "RELEASE", encoding="ascii") as fh:
         assert fh.read() == "v1.4.0"  # what was fetched (C), which the pin on D never holds
+
+
+def test_a_moved_tag_never_admits_a_pin_through_a_resorted_winner(tmp_path) -> None:
+    """#6797 class A (Copilot immutable_requirements:266): org/x v1.4.0 is fetched at C
+    and has a child, so a later level re-sorts org/x's nodes and the unresolved commit
+    pin on D can win. The fallback recovers the materialized node with its release, and
+    the pin is checked against that node's fetched commit (C), never the tag's current
+    remote commit (D): the install refuses."""
+    moved_to = "d" * 40
+    # Both edges at depth 2: the range wins first ('>' sorts before 'd'), downloads and
+    # becomes org/x#v1.4.0, which then sorts after the unresolved pin org/x#ddd...
+    deps = {
+        ("org/x", "v1.4.0"): ["org/y#v1.0.0"],
+        ("org/y", "v1.0.0"): [],
+        ("org/p1", "v1.0.0"): ["org/x#>=1.0.0"],
+        ("org/p2", "v1.0.0"): [f"org/x#{moved_to}"],
+    }
+
+    graph, _passes, _final = _release_graph(
+        tmp_path,
+        ["org/p1#v1.0.0", "org/p2#v1.0.0"],
+        deps,
+        moved={("org/x", "v1.4.0"): moved_to},
+    )
+
+    assert not graph.is_valid()
+    with open(tmp_path / "apm_modules" / "org" / "x" / "RELEASE", encoding="ascii") as fh:
+        assert fh.read() == "v1.4.0"  # what was fetched (C), which the pin on D never holds

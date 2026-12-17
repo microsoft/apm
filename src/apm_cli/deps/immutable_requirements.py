@@ -256,12 +256,7 @@ class ImmutableRequirements:
         nodes.update(self._admitted)
         selections = {}
         for key in self._ranges:
-            node = nodes.get(winner_ids.get(key, ""))
-            selected = None
-            if node is not None:
-                selected = self._selected_release(
-                    node.dependency_ref
-                ) or self._materialized_release(key)
+            node, selected = self._winning_release(nodes.get(winner_ids.get(key, "")), key)
             if selected is not None:
                 selections[key] = (node, selected)
         # The first edge in queue order, a range or a literal, that excludes its package's
@@ -298,10 +293,10 @@ class ImmutableRequirements:
             node = nodes.get(winner_ids.get(key, ""))
             if node is None or not carried:
                 continue
+            node, selected = self._winning_release(node, key)
             dep = node.dependency_ref
             current = self._first.get(key) or next(iter(self._ranges.get(key, [])), None)
             chain = current.chain if current is not None else key
-            selected = self._selected_release(dep) or self._materialized_release(key)
             commit = (
                 self._release_sha(key, selected[1], dep)
                 if selected is not None
@@ -656,22 +651,29 @@ class ImmutableRequirements:
             self._releases[key] = sorted(found, key=lambda item: (item[0], item[1]))
         return self._releases[key]
 
-    def _materialized_release(self, key: str) -> tuple[SemVer, str] | None:
-        """The release a download selected for *key*, if selection later moved off it.
+    def _winning_release(self, node, key: str) -> tuple[Any, tuple[SemVer, str] | None]:
+        """The winner and its release; else the materialized node WITH its release.
 
         Only the winner is downloaded, and its download rewrites the range to a
         tag, changing its id. When that winner has children, a later level
         reselects among the same nodes by live id, and a tag such as ``v1.0.0``
-        sorts after an unresolved ``^2.0.0``. The downloaded node is the one
-        whose live id is no longer its admission id.
+        sorts after an unresolved ``^2.0.0`` or commit pin. The downloaded node is
+        the one whose live id is no longer its admission id; it is returned with
+        its release, so a pin is checked against the commit it fetched, never a
+        fresh lookup of a tag that may have moved (Copilot :266).
         """
-        for admitted_id, node in self._admitted.items():
-            dep = node.dependency_ref
-            if dep.get_unique_key() == key and node.get_id() != admitted_id:
-                selected = self._selected_release(dep)
-                if selected is not None:
-                    return selected
-        return None
+        if node is None:
+            return None, None
+        selected = self._selected_release(node.dependency_ref)
+        if selected is not None:
+            return node, selected
+        for admitted_id, other in self._admitted.items():
+            dep = other.dependency_ref
+            if dep.get_unique_key() == key and other.get_id() != admitted_id:
+                recovered = self._selected_release(dep)
+                if recovered is not None:
+                    return other, recovered
+        return node, None
 
     def _selected_release(self, dep: DependencyReference) -> tuple[SemVer, str] | None:
         reference = dep.reference
