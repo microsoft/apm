@@ -31,7 +31,6 @@ import click
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
-from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
@@ -177,18 +176,20 @@ def install_local_bundle(  # noqa: PLR0913
         _refuse_corrupt_bundle_hashes(global_, logger)
 
         from ..bundle.local_bundle import bundle_declares_mcp
-        from .local_bundle_native import guard_logger, publish_or_refuse
+        from .local_bundle_native import guarded_servers, publish_or_refuse
 
-        bundle_mcp_deps: list[MCPDependency] = refuse_plugin_root_servers(
+        # Policy judges a native bundle's plugin-root servers too (#6823).
+        bundle_mcp_deps, policy_mcp_deps = guarded_servers(
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
                 bundle_format=bundle_info.format,
             )
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
             else [],
+            bundle_info,
+            targets,
             bundle_arg=bundle_arg,
-            archive=bundle_info.is_archive,
-            logger=guard_logger(bundle_info, targets, logger),
+            logger=logger,
         )
         bundle_lsp_deps = (
             _parse_bundle_lsp_servers(bundle_info.source_dir)
@@ -229,7 +230,7 @@ def install_local_bundle(  # noqa: PLR0913
         bundle_policy = admit_bundle(
             policy_root=manifest_root(source_root, user_scope=global_),
             apm_deps=(),
-            mcp_deps=bundle_mcp_deps,
+            mcp_deps=bundle_mcp_deps if policy_mcp_deps is None else policy_mcp_deps,
             target_decision=deployment_decision,
             integrity_check=integrity_check,
             no_policy=no_policy,

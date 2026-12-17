@@ -1,8 +1,11 @@
 {
   "issue": 6823,
-  "pr": 6826,
+  "pr": [
+    6826,
+    6847
+  ],
   "fixed_in": "Unreleased",
-  "summary": "apm install [-g] <bundle> for a bundle made by apm pack --format claude-plugin took the local-bundle route, which registers no plugin, and wrote the bundle's MCP server, and a hook command it could not rewrite, with ${CLAUDE_PLUGIN_ROOT} unresolved, so they never started (folder or archive, both scopes). Each such server or command is now skipped and named with the remedy that loads natively, declaring the bundle folder in apm.yml (extracting an archive first), and every path reported skipped is absent on disk. apm pack --format claude-plugin now shares the declared route (the apm.yml dependency entry plus apm install), the route the real-harness cell claude-packed-declared-user loads natively. Native registration on the apm install <bundle> route itself is deferred (record 7790285915); the real-harness cell claude-packed-user (scripts/real_harness/expected.json) is the e2e model and stays PARTIAL until it lands.",
+  "summary": "apm install [-g] <bundle> for a bundle made by apm pack --format claude-plugin took the local-bundle route, which registers no plugin, and wrote the bundle's MCP server, and a hook command it could not rewrite, with ${CLAUDE_PLUGIN_ROOT} unresolved, so they never started (folder or archive, both scopes). Each such server or command is now skipped and named with the remedy that loads natively, declaring the bundle folder in apm.yml (extracting an archive first), and every path reported skipped is absent on disk. apm pack --format claude-plugin now shares the declared route (the apm.yml dependency entry plus apm install), the route the real-harness cell claude-packed-declared-user loads natively. #6826 deferred native registration on the apm install <bundle> route itself (record 7790285915); the real-harness cell claude-packed-user (scripts/real_harness/expected.json) is its e2e model. With #6847 (option B) the apm install <bundle> route itself registers such a bundle for Claude as a native plugin through the local-bundle trust owner: only the executables its name#version@sha256 key approves are copied, from sealed bytes, under .agents/bundle-plugins with its own marketplace; revocation, uninstall, or a declared plugin of the same name retire the registration and the copy.",
   "failure_modes": [
     "routing",
     "outcome",
@@ -12,14 +15,24 @@
     "outcome.status_matches_state",
     "routing.authorized_targets_only"
   ],
-  "why_missed": "real-harness and lifecycle cells covered only the declared dependency route for claude-plugin bundles, not apm install <bundle>, and no cell checked a local-bundle install for an unresolved plugin-root reference",
+  "why_missed": "real-harness and lifecycle cells covered only the declared dependency route for claude-plugin bundles, not apm install <bundle>, and no cell checked a local-bundle install for an unresolved plugin-root reference; the promise missed is outcome.status_matches_state: install reported success while Claude could not start the server, because the local-bundle route had no native registration owner",
   "regression_tests": [
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively",
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_bundle_writes_nothing_broken_and_names_the_folder_route",
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named",
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_target_that_registers_no_plugin_refuses_the_plugin_root_server",
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_the_declared_route_writes_or_names_a_root_mcp_json_server",
-    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_the_pack_share_line_runs_verbatim_to_a_native_plugin"
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_the_pack_share_line_runs_verbatim_to_a_native_plugin",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_an_approved_bundle_registers_its_plugin_root_artifacts_natively",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_an_unapproved_bundle_registers_only_its_non_executables",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_revoking_the_grant_retires_the_registration_and_the_copy",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_uninstalling_the_bundle_retires_the_registration_and_the_copy",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_a_partial_grant_registers_only_the_approved_type",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_org_policy_judges_the_native_server_before_anything_is_written",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_a_declared_plugin_of_the_same_name_wins_and_the_bundle_copy_retires",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_a_tampered_receipt_removes_nothing_on_uninstall",
+    "tests/integration/test_claude_plugin_bundle_native_lifecycle.py::test_two_checkouts_never_share_a_receipt",
+    "tests/unit/install/test_local_bundle_native.py::test_a_file_changed_after_verification_publishes_nothing"
   ],
-  "negative_control": "main ae70dd5a src (git checkout <main> -- src): test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively fails at both scopes (no skip line; .mcp.json carries ${CLAUDE_PLUGIN_ROOT} and the 'not currently set' warning fires); test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named fails (the unrewritable hook command is written with the variable unresolved)"
+  "negative_control": "main ae70dd5a src (git checkout <main> -- src): test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively fails at both scopes (no skip line; .mcp.json carries ${CLAUDE_PLUGIN_ROOT} and the 'not currently set' warning fires); test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named fails (the unrewritable hook command is written with the variable unresolved); #6826 A1 56a5dd6d src: all 8 native-registration cells of test_claude_plugin_bundle_native_lifecycle.py fail (no enabledPlugins entry, nothing under .agents/bundle-plugins); with admission given only the guarded server list, test_org_policy_judges_the_native_server_before_anything_is_written fails (the denied plugin-root server is published)"
 }

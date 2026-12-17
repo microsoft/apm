@@ -381,7 +381,9 @@ def _retire_native(
     from ...core.scope import is_user_scope
     from ...install.local_bundle_native import native_bundle_slugs, retire_bundle_native
 
-    native = native_bundle_slugs(bundle_scope.root) & set(slugs)
+    known = native_bundle_slugs(bundle_scope.root)
+    # An unreadable receipt removes nothing: each selected bundle is kept and named.
+    native = set(slugs) if known is None else known & set(slugs)
     kept = []
     for slug in sorted(native):
         if dry_run:

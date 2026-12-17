@@ -16,6 +16,7 @@ Step 1 of option B (Refs #6823): these cells are red until the owner lands.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -107,8 +108,8 @@ class _World:
         )
         return bundle, key
 
-    def project(self) -> Path:
-        project = self.work / "consumer"
+    def project(self, name: str = "consumer") -> Path:
+        project = self.work / name
         (project / ".claude").mkdir(parents=True)
         subprocess.run(["git", "init", "-q"], cwd=project, env=self.env, check=True)
         (project / "apm.yml").write_text(
@@ -120,7 +121,7 @@ class _World:
 class _Scope:
     """Project scope (a consumer) or user scope (``-g``) of one world."""
 
-    def __init__(self, world: _World, scope: str) -> None:
+    def __init__(self, world: _World, scope: str, name: str = "consumer") -> None:
         self.world = world
         self.user = scope == "user"
         if self.user:
@@ -133,7 +134,7 @@ class _Scope:
             )
             (world.home / ".claude").mkdir(exist_ok=True)
         else:
-            self.root = self.cwd = world.project()
+            self.root = self.cwd = world.project(name)
             self.manifest = self.root / "apm.yml"
         self.flags = ("-g",) if self.user else ()
 
@@ -147,13 +148,15 @@ class _Scope:
     def install(self, bundle: Path) -> subprocess.CompletedProcess[str]:
         return self.apm("install", *self.flags, "--no-policy", "--target", "claude", str(bundle))
 
-    def grant(self, key: str | None) -> None:
-        """Approve *key*'s hooks and MCP servers in the scope manifest; None revokes."""
+    def grant(self, key: str | None, *, types: tuple[str, ...] = ("hooks", "mcp")) -> None:
+        """Approve *key*'s *types* in the scope manifest; None revokes (the gate stays on)."""
         manifest = load_yaml(self.manifest)
-        manifest["executables"] = {
-            "allow": {} if key is None else {key: {"hooks": True, "mcp": True}}
-        }
+        manifest["executables"] = {"allow": {} if key is None else {key: {t: True for t in types}}}
         dump_yaml(manifest, self.manifest)
+
+    def receipt(self) -> Path:
+        digest = hashlib.sha256(str(self.root.resolve()).encode("utf-8")).hexdigest()[:16]
+        return Path(self.world.env["APM_HOME"]) / "bundle-native" / f"{digest}.json"
 
 
 def _evidence(result: subprocess.CompletedProcess[str]) -> str:
@@ -316,3 +319,128 @@ def test_uninstalling_the_bundle_retires_the_registration_and_the_copy(
     after = json.loads(scope.settings.read_text(encoding="utf-8"))
     for section in ("enabledPlugins", "extraKnownMarketplaces"):
         assert after.get(section, {}) == before.get(section, {}), section
+
+
+@_SCOPES
+def test_a_partial_grant_registers_only_the_approved_type(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Hooks granted, MCP not: the hook loads natively, the server is absent and named once."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key, types=("hooks",))
+
+    result = scope.install(bundle)
+
+    text = _text(result)
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, text
+    assert _plugin_hook_commands(plugin) == [f"{_VARIABLE}/scripts/start.sh"]
+    assert not (plugin / ".mcp.json").exists(), text
+    assert text.count("Skipped bundle MCP") == 1, text
+    assert "Skipped bundle HOOKS" not in text, text
+
+
+def test_org_policy_judges_the_native_server_before_anything_is_written(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """admit_bundle runs first and judges the plugin-root server: a denied one writes nothing."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    scope = _Scope(world, "project")
+    bundle, key = world.pack()
+    scope.grant(key)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(
+        "name: org\nversion: '1.0'\nenforcement: block\nmcp:\n  deny: ['pack-*']\n",
+        encoding="utf-8",
+    )
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    before = scope.settings.read_bytes() if scope.settings.exists() else None
+
+    result = scope.apm("install", "--target", "claude", str(bundle))
+
+    assert result.returncode != 0, _evidence(result)
+    assert "pack-mcp" in _text(result), _evidence(result)
+    assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
+    assert (scope.settings.read_bytes() if scope.settings.exists() else None) == before
+    assert not scope.receipt().exists()
+
+
+@_SCOPES
+def test_a_declared_plugin_of_the_same_name_wins_and_the_bundle_copy_retires(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Declaring the bundle folder hands the plugin to the declared route; it is listed once."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    bundled = _registered(scope.settings)
+    assert bundled is not None
+    manifest = load_yaml(scope.manifest)
+    spec = str(bundle) if scope.user else os.path.relpath(bundle, scope.root)
+    manifest["dependencies"] = {"apm": [spec if spec.startswith(("/", ".")) else f"./{spec}"]}
+    manifest.pop("executables")  # the gate off: the declared plugin is admitted, not parked
+    dump_yaml(manifest, scope.manifest)
+
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    text = _text(result)
+    assert result.returncode == 0, _evidence(result)
+    assert "the declared install owns it" in text, text
+    assert not bundled.exists(), text
+    settings = json.loads(scope.settings.read_text(encoding="utf-8"))
+    enabled = [
+        k for k, v in settings.get("enabledPlugins", {}).items() if k.startswith(f"{_PLUGIN}@")
+    ]
+    assert len(enabled) == 1, settings
+    assert not scope.receipt().exists()
+
+
+def test_a_tampered_receipt_removes_nothing_on_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A receipt naming another plugin is refused: one [!], settings byte-equal, copy kept."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+    receipt = json.loads(scope.receipt().read_text(encoding="utf-8"))
+    marketplace = receipt["marketplace"]
+    receipt["plugins"][_PLUGIN]["name"] = "victim"
+    scope.receipt().write_text(json.dumps(receipt), encoding="utf-8")
+    settings = json.loads(scope.settings.read_text(encoding="utf-8"))
+    settings["enabledPlugins"][f"victim@{marketplace}"] = True
+    scope.settings.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    before = scope.settings.read_bytes()
+
+    result = scope.apm("uninstall", str(bundle))
+
+    text = _text(result)
+    assert result.returncode != 0, _evidence(result)
+    assert text.count("[!]") == 1 and "Kept the native plugin" in text, text
+    assert scope.settings.read_bytes() == before
+    assert plugin.is_dir()
+
+
+def test_two_checkouts_never_share_a_receipt(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Uninstalling the bundle in one project leaves the other project's registration whole."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle, key = world.pack()
+    first, second = _Scope(world, "project", "first"), _Scope(world, "project", "second")
+    for scope in (first, second):
+        scope.grant(key)
+        assert scope.install(bundle).returncode == 0, scope.root
+    kept = _registered(second.settings)
+    before = second.settings.read_bytes()
+    assert kept is not None and first.receipt() != second.receipt()
+
+    result = first.apm("uninstall", str(bundle))
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(first.settings) is None
+    assert second.settings.read_bytes() == before
+    assert _registered(second.settings) == kept and kept.is_dir()

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -163,6 +164,26 @@ class _Quiet:
         return None
 
 
+def guarded_servers(
+    servers: list[Any], bundle_info: Any, targets: list[Any], *, bundle_arg: str, logger: Any
+) -> tuple[list[Any], list[Any] | None]:
+    """``(loose servers, servers policy judges or None)`` for a bundle's parsed MCP servers.
+
+    The loose route never gets a plugin-root server (``refuse_plugin_root_servers``);
+    a native-eligible bundle ships them in its plugin, so org policy judges every
+    one of them before anything is written (#6823).
+    """
+    from apm_cli.install.bundle_route import refuse_plugin_root_servers
+
+    loose = refuse_plugin_root_servers(
+        servers,
+        bundle_arg=bundle_arg,
+        archive=bundle_info.is_archive,
+        logger=guard_logger(bundle_info, targets, logger),
+    )
+    return loose, (list(servers) if native_eligible(bundle_info, targets) else None)
+
+
 def guard_logger(bundle_info: Any, targets: list[Any], logger: Any) -> Any:
     """The logger the plugin-root guard names skips with (#6823).
 
@@ -257,26 +278,55 @@ class _Receipt:
 
     @classmethod
     def load(cls, deploy_root: Path) -> _Receipt:
-        from apm_cli.core.scope import get_apm_home
+        """The receipt bound to *deploy_root*'s real path; empty when there is none.
 
-        root = str(Path(deploy_root).absolute())
+        Read without following a link and only as a regular file. A receipt that
+        cannot be read, or that names another root, raises: nothing is removed.
+        """
+        from apm_cli.core.scope import get_apm_home
+        from apm_cli.utils.path_security import read_regular_file
+
+        root = str(Path(deploy_root).resolve())
         digest = hashlib.sha256(root.encode("utf-8")).hexdigest()[:16]
         path = get_apm_home() / "bundle-native" / f"{digest}.json"
         receipt = cls(path, root)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))  # sealed-source-exempt: receipt
-        except FileNotFoundError:
+        if not os.path.lexists(path):
             return receipt
+        try:
+            raw = read_regular_file(path)  # sealed-source-exempt: APM's own receipt
+            data = json.loads(raw.decode("utf-8"))
         except (OSError, ValueError) as exc:
             raise BundleNativeError(f"Cannot read {path}: {exc}") from exc
         if not isinstance(data, dict) or data.get("root") != root:
-            raise BundleNativeError(f"{path} does not record {root}; APM changed nothing.")
+            raise BundleNativeError(f"{path} does not record {root}")
         receipt.marketplace = str(data.get("marketplace") or "")
         receipt.marketplace_path = str(data.get("marketplace_path") or "")
         receipt.settings = str(data.get("settings") or "")
         plugins = data.get("plugins")
         receipt.plugins = dict(plugins) if isinstance(plugins, dict) else {}
         return receipt
+
+    def verify(self, deploy_root: Path, *, user_scope: bool) -> None:
+        """Refuse a receipt that names anything this route did not write here.
+
+        Its binding, settings file and every plugin name must be the ones this
+        route derives for *deploy_root* and lists in its own generated catalog.
+        """
+        from apm_cli.native_plugins.layout import catalog_plugins
+
+        if not self.plugins:
+            return
+        root = Path(deploy_root).absolute() / BUNDLE_PLUGINS_RELATIVE
+        expected_path = _binding(deploy_root, user_scope=user_scope)[1]
+        settings = _settings_file(deploy_root, user_scope=user_scope)
+        listed = catalog_plugins(root, self.marketplace)
+        if (
+            not self.marketplace.startswith(_PROJECT_PREFIX if not user_scope else _USER_PREFIX)
+            or self.marketplace_path != expected_path
+            or Path(self.settings) != settings
+            or not self.names() <= listed
+        ):
+            raise BundleNativeError(f"{self.path} names entries APM did not write here")
 
     def names(self, *, without: str | None = None) -> frozenset[str]:
         return frozenset(
@@ -287,8 +337,11 @@ class _Receipt:
         from apm_cli.integration.write_seam import atomic_write_text, mkdir
 
         if not self.plugins:
-            self.path.unlink(missing_ok=True)
+            if self.path.is_file() and not self.path.is_symlink():
+                self.path.unlink()
             return
+        if self.path.is_symlink():
+            raise BundleNativeError(f"{self.path} is a link; APM does not write through it")
         mkdir(self.path.parent, mode=0o700, parents=True, exist_ok=True)
         document = {
             "version": _RECEIPT_VERSION,
@@ -298,7 +351,8 @@ class _Receipt:
             "settings": self.settings,
             "plugins": self.plugins,
         }
-        atomic_write_text(self.path, json.dumps(document, indent=2, sort_keys=True) + "\n")
+        text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+        atomic_write_text(self.path, text, new_file_mode=0o600)
 
 
 def _binding(deploy_root: Path, *, user_scope: bool) -> tuple[str, str]:
@@ -340,6 +394,7 @@ def publish_bundle_native(
     from apm_cli.utils.content_hash import compute_native_plugin_hash
 
     receipt = _Receipt.load(deploy_root)
+    receipt.verify(deploy_root, user_scope=user_scope)
     if plan.declared:
         if plan.slug in receipt.plugins:
             retire_bundle_native(
@@ -541,12 +596,23 @@ def _sync_registry(receipt: _Receipt, root: Path, *, user_scope: bool, logger: A
 # -- retirement --------------------------------------------------------------
 
 
-def native_bundle_slugs(deploy_root: Path) -> frozenset[str]:
-    """The local bundles this route registered for *deploy_root*."""
+def _kept(subject: str, exc: Exception) -> str:
+    """One [!] line: an unusable receipt removes nothing (#6823)."""
+    from apm_cli.core.remediation import kept_note
+
+    return kept_note(
+        subject,
+        f"{exc}; APM removed nothing",
+        "Inspect that receipt and the Claude settings entries it names, then retry.",
+    )
+
+
+def native_bundle_slugs(deploy_root: Path) -> frozenset[str] | None:
+    """The local bundles this route registered for *deploy_root*; None when unreadable."""
     try:
         return frozenset(_Receipt.load(deploy_root).plugins)
     except BundleNativeError:
-        return frozenset()
+        return None
 
 
 def retire_bundle_native(
@@ -556,7 +622,12 @@ def retire_bundle_native(
     from apm_cli.native_plugins.layout import retire_plugin, write_catalog
     from apm_cli.utils.content_hash import compute_native_plugin_hash
 
-    receipt = _Receipt.load(deploy_root)
+    try:
+        receipt = _Receipt.load(deploy_root)
+        receipt.verify(deploy_root, user_scope=user_scope)
+    except BundleNativeError as exc:
+        logger.warning(_kept(f"the native plugin of local bundle '{slug}'", exc))
+        return False
     record = receipt.plugins.get(slug)
     if record is None:
         return True
@@ -594,9 +665,10 @@ def retire_unadmitted_bundle_natives(
     """Retire a registration whose key no longer grants what it ships, or that apm.yml declares."""
     try:
         receipt = _Receipt.load(deploy_root)
+        receipt.verify(deploy_root, user_scope=user_scope)
     except BundleNativeError as exc:
         if logger is not None:
-            logger.warning(str(exc))
+            logger.warning(_kept("local-bundle native plugins", exc))
         return
     if not receipt.plugins:
         return
@@ -631,7 +703,7 @@ def yield_to_declared(lockfile: Any, *, deploy_root: Path, user_scope: bool, log
     try:
         receipt = _Receipt.load(deploy_root)
     except BundleNativeError as exc:
-        logger.warning(str(exc))
+        logger.warning(_kept("local-bundle native plugins", exc))
         return
     for slug, record in sorted(receipt.plugins.items()):
         if str(record["name"]) in names:
