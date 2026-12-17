@@ -178,3 +178,39 @@ def test_an_absent_config_under_a_symlinked_client_root_is_unmanaged(
         assert not result.passed, (governed, projected, result.details)
         assert any("config.toml" in line for line in result.details), result.details
     assert not config.exists()
+
+
+def test_a_claimed_file_under_a_symlinked_client_root_stays_managed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6734 (Copilot unmanaged_scan:317): ``CODEX_HOME`` reached through a directory
+    link (``/alias/codex`` -> ``/real/codex``). A user install records the file it wrote
+    by its real path; a deny of the alias walks it under the alias. The claim must still
+    match, so a converged install is not refused for APM's own file. A hand-written file
+    beside it stays unmanaged (negative control)."""
+    for variable in USER_ROOT_VARIABLES.values():
+        monkeypatch.delenv(variable.env_var, raising=False)
+    scope_root = tmp_path / "home" / ".apm"
+    scope_root.mkdir(parents=True)
+    real = tmp_path / "real" / "codex"
+    (real / "agents").mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.mkdir()
+    try:
+        (alias / "codex").symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a link")
+    monkeypatch.setenv("CODEX_HOME", str(alias / "codex"))
+    mine, hand = real / "agents" / "helper.toml", real / "agents" / "hand.toml"
+    mine.write_text("x\n", encoding="utf-8")
+    policy = UnmanagedFilesPolicy(action="deny", directories=[(alias / "codex").as_posix()])
+
+    result = _check_unmanaged_files(scope_root, _lock(mine.as_posix()), policy)
+
+    assert result.passed, result.details
+    hand.write_text("x\n", encoding="utf-8")
+    result = _check_unmanaged_files(scope_root, _lock(mine.as_posix()), policy)
+    assert not result.passed
+    named = [line for line in result.details if "agents/" in line]
+    assert len(named) == 1 and "hand.toml" in named[0], result.details
+    assert "helper.toml" not in named[0], result.details
