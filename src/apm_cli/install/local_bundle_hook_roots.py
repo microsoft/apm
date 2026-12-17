@@ -11,6 +11,7 @@ the hooks whose rewrite succeeds are kept.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,23 @@ def _warn(logger: Any, message: str) -> None:
     logger.warning(message)
 
 
+def _shown(command: str) -> str:
+    """The skipped command as APM prints any hook command: values masked (#6868 FYebK)."""
+    from ..hook_contract import display_hook_command
+    from ..utils.credential_rendering import credential_env_values, mask_known_values
+
+    # The display owner masks every value; this run's credential env values are
+    # masked by value too, so a secret that survives shaping never prints.
+    return mask_known_values(display_hook_command(command), credential_env_values(os.environ))
+
+
+def _shown_name(name: object) -> str:
+    """An event or file name as printed: printable ASCII only."""
+    from ..utils.diagnostics import printable_ascii_text
+
+    return printable_ascii_text(str(name))
+
+
 def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any) -> None:
     """Drop each staged hook command the integrator could not rewrite, naming it.
 
@@ -71,7 +89,7 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
         if not isinstance(events, dict):
             continue
         changed = False
-        for entries in events.values():
+        for event, entries in events.items():
             for entry in entries if isinstance(entries, list) else ():
                 hooks = entry.get("hooks") if isinstance(entry, dict) else None
                 if not isinstance(hooks, list):
@@ -82,7 +100,9 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
                     if isinstance(command, str) and not _rewritable(command, stage):
                         _warn(
                             logger,
-                            f"Skipped hook command '{command}' from {bundle_arg}: it runs from "
+                            f"Skipped hook command '{_shown(command)}' "
+                            f"({_shown_name(event)} in {_shown_name(config.name)}) from "
+                            f"{bundle_arg}: it runs from "
                             "${CLAUDE_PLUGIN_ROOT}, which this install can neither set nor "
                             f"rewrite to a script it deploys. {fix}",
                         )

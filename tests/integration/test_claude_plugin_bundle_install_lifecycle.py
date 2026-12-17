@@ -338,12 +338,22 @@ def test_the_declared_route_writes_or_names_a_root_mcp_json_server(
         assert "has no .claude-plugin/plugin.json" in said, _evidence(result)
 
 
+_SKIPPED_SECRET = "s3cr3t-VALUE-0123456789"
+
+
+@pytest.mark.parametrize(
+    "skipped",
+    [f"{_VARIABLE}/bin/absent.sh", f"{_VARIABLE}/bin/absent.sh --token {_SKIPPED_SECRET}"],
+    ids=["plain", "credential"],
+)
 def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, skipped: str
 ) -> None:
     """A hook command whose plugin-root script the bundle does not ship would be written
     with ${CLAUDE_PLUGIN_ROOT} unresolved; it is skipped and named, and the hook whose
-    rewrite succeeds is kept. apm pack refuses such a hook, so the archive is edited."""
+    rewrite succeeds is kept. apm pack refuses such a hook, so the archive is edited.
+    The skip line shows the command through the hook display owner, so a credential in
+    it never reaches the terminal or a CI log (#6868 FYebK): asserted by value."""
     import hashlib
 
     world = _World(tmp_path / "world", apm_binary_path)
@@ -354,7 +364,8 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     (hooks_file,) = staged.rglob("hooks.json")
     hooks = json.loads(hooks_file.read_text(encoding="utf-8"))
     entry = next(iter(hooks["hooks"].values()))[0]
-    entry["hooks"].append({"type": "command", "command": f"{_VARIABLE}/bin/absent.sh"})
+    event = next(iter(hooks["hooks"]))
+    entry["hooks"].append({"type": "command", "command": skipped})
     hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
     bundle = hooks_file.parent
     lock = yaml.safe_load((bundle / "apm.lock.yaml").read_text(encoding="utf-8"))
@@ -372,7 +383,9 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
 
     assert result.returncode == 0, _evidence(result)
     said = result.stdout + result.stderr
-    assert f"Skipped hook command '{_VARIABLE}/bin/absent.sh'" in said, _evidence(result)
+    named = [line for line in said.splitlines() if "Skipped hook command" in line]
+    assert len(named) == 1 and f"({event} in hooks.json)" in named[0], _evidence(result)
+    assert _SKIPPED_SECRET not in said, _evidence(result)
     settings = (project / ".claude" / "settings.json").read_text(encoding="utf-8")
     assert _VARIABLE not in settings, settings
     assert "scripts/start.sh" in settings, settings
