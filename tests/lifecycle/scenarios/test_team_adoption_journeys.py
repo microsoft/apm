@@ -170,7 +170,17 @@ def test_t3_an_untracked_cursor_folder_is_personal_under_a_committed_lock(
     team, cursor deploys as personal, and the lock is byte-equal (never an ambiguity
     refusal, never a team write)."""
     world = TeamWorld(tmp_path)
-    ana = _team_project(world)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write(*_MARKERS["claude"])
+    ana.commit_push("the team's claude marker is tracked")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    _installed(ana, "install")
+    ana.commit_push("team setup")
     team = _recorded_targets(world.lock_bytes(ana))
     assert team == {"claude"}, team
     bob = world.dev("bob")
