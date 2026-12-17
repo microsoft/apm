@@ -1,0 +1,589 @@
+"""Gather the inferred team's inputs from git and say so once per clone (#5955).
+
+``gather_team_inputs`` reads the COMMITTED ``apm.lock.yaml`` (``HEAD``, never
+the working tree) and the git-tracked harness root markers, for
+``infer_team_set``. ``inferred_team_notice`` claims this clone's one ``[i]``
+line in the per-clone state dir the personal overlay owns.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from apm_cli.core.deployment_state import (
+    DeploymentLedger,
+    DeploymentLocator,
+    DeploymentRecord,
+    LocatorKind,
+)
+from apm_cli.core.target_detection import FLAG_TARGET_SOURCE, EffectiveTargetDecision
+from apm_cli.core.team_inference import (
+    INFERRED_FROM_LOCK,
+    INFERRED_FROM_LOCK_AND_MARKERS,
+    InferredTeam,
+    infer_team_set,
+)
+from apm_cli.core.team_inputs import gather_team_inputs, inferred_team_notice
+from apm_cli.deps.lockfile import LockFile
+
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-inferred-team-harness-set", "P-LAW-team.upgrade_is_silent"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _host_safe_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git discovery stops at tmp_path; no inherited GIT_* routing or host config."""
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("HOME", str(tmp_path / "host-home"))
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "host-home" / ".apm"))
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _repo(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    _git(root, "init", "--quiet")
+    return root
+
+
+def _write(root: Path, relative: str, text: str = "x\n") -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _lock_text(*targets: str) -> str:
+    lock = LockFile()
+    records = {}
+    for target in targets:
+        locator = DeploymentLocator(
+            kind=LocatorKind.PROJECT_RELATIVE,
+            target=target,
+            value=f".{target}/rules/a.md",
+            runtime=None,
+            scope="project",
+        )
+        records[locator.key] = DeploymentRecord(
+            locator=locator, owners=("pkg",), active_owner="pkg", content_hash=None
+        )
+    lock.deployment_ledger = DeploymentLedger(records=records)
+    return lock.to_yaml()
+
+
+def _commit(root: Path, *relatives: str) -> None:
+    _git(root, "add", "--", *relatives)
+    _git(root, "commit", "--quiet", "-m", "c")
+
+
+def _tree(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and ".git" not in path.relative_to(root).parts
+    }
+
+
+def _assert_tree_unchanged(root: Path, before: dict[str, str]) -> None:
+    assert _tree(root) == before
+
+
+def test_outside_git_keeps_todays_behaviour(tmp_path: Path) -> None:
+    project = tmp_path / "plain"
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _write(project, ".claude/settings.json")
+    before = _tree(project)
+
+    inputs = gather_team_inputs(project)
+
+    assert inputs == (None, None)
+    assert infer_team_set(*inputs) is None
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_uncommitted_lock_keeps_its_harnesses_on_the_team(tmp_path: Path) -> None:
+    """INT on #6616 (7778116911, T13): the lock APM wrote stands in for the committed
+    one until one is committed, so a gitignored lock's rows are never demoted."""
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _write(project, "README.md")
+    _commit(project, "README.md")
+    before = _tree(project)
+
+    inferred = infer_team_set(*gather_team_inputs(project))
+
+    assert inferred == InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK)
+    _assert_tree_unchanged(project, before)
+
+
+def test_a_tracked_marker_without_any_lock_is_the_team(tmp_path: Path) -> None:
+    """INT on #6616: with no lock anywhere the lock part is empty, so the team is the
+    harness folders git tracks."""
+    project = _repo(tmp_path / "repo")
+    _write(project, ".claude/settings.json")
+    _commit(project, ".claude/settings.json")
+    before = _tree(project)
+
+    lock_records, markers = gather_team_inputs(project)
+    inferred = infer_team_set(lock_records, markers)
+
+    assert lock_records == {}
+    assert inferred == InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK_AND_MARKERS)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_untracked_marker_without_any_lock_is_personal(tmp_path: Path) -> None:
+    """INT on #6616: no lock and an untracked .claude/: the team is empty and claude
+    comes in as personal through detection."""
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.install.harness_overlay import detected_choice, personal_targets
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "README.md")
+    _commit(project, "README.md")
+    _write(project, ".claude/settings.json")
+    before = _tree(project)
+
+    inferred = infer_team_set(*gather_team_inputs(project))
+    split = split_declared_targets(None, None, inferred)
+
+    assert inferred == InferredTeam(frozenset(), INFERRED_FROM_LOCK)
+    assert split.mode == "inferred"
+    assert personal_targets(
+        split, detected_choice(project, env={}, home=tmp_path / "host-home")
+    ).harnesses == ("claude",)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_unborn_head_with_a_staged_marker_is_the_team(tmp_path: Path) -> None:
+    """INT on #6616: before the first commit HEAD holds nothing, so the lock part is
+    empty and the harness folder git tracks (staged) is the team."""
+    project = _repo(tmp_path / "repo")
+    _write(project, ".claude/settings.json")
+    _git(project, "add", "--", ".claude/settings.json")
+    before = _tree(project)
+
+    inferred = infer_team_set(*gather_team_inputs(project))
+
+    assert inferred == InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK_AND_MARKERS)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_unreadable_committed_lock_never_falls_back_to_the_working_tree(
+    tmp_path: Path,
+) -> None:
+    """QL (1) on #6616: HEAD's lock always wins; an unreadable one makes the team
+    unknown even when the working-tree lock reads fine."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", "lockfile_version: [unclosed\n")
+    _commit(project, "apm.lock.yaml")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    before = _tree(project)
+
+    with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_unreadable_uncommitted_lock_makes_the_team_unknown(tmp_path: Path) -> None:
+    """QL (1) on #6616: with no lock in HEAD, an unreadable working-tree lock never
+    reads as "no lock": the team is unknown."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "README.md")
+    _commit(project, "README.md")
+    _write(project, "apm.lock.yaml", "lockfile_version: [unclosed\n")
+    before = _tree(project)
+
+    with pytest.raises(TeamInputsUnknown, match=r"apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
+    _assert_tree_unchanged(project, before)
+
+
+def test_only_the_committed_lock_names_the_team(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("copilot"))
+    _commit(project, "apm.lock.yaml")
+    # This developer's own uncommitted install added a personal harness row.
+    _write(project, "apm.lock.yaml", _lock_text("copilot", "cursor"))
+    before = _tree(project)
+
+    inferred = infer_team_set(*gather_team_inputs(project))
+
+    assert inferred == InferredTeam(frozenset({"copilot"}), INFERRED_FROM_LOCK)
+    _assert_tree_unchanged(project, before)
+
+
+def test_tracked_markers_join_and_untracked_or_home_folders_stay_personal(
+    tmp_path: Path,
+) -> None:
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text())
+    _write(project, ".claude/settings.json")
+    _write(project, "GEMINI.md")
+    _commit(project, "apm.lock.yaml", ".claude/settings.json", "GEMINI.md")
+    _write(project, ".cursor/rules/mine.mdc")
+    _write(tmp_path / "host-home", ".cursor/rules/global.mdc")
+    before = _tree(project)
+
+    lock_records, markers = gather_team_inputs(project)
+    inferred = infer_team_set(lock_records, markers)
+
+    assert lock_records == {}
+    assert inferred == InferredTeam(frozenset({"claude", "gemini"}), INFERRED_FROM_LOCK_AND_MARKERS)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_unreadable_committed_lock_makes_the_team_unknown(tmp_path: Path) -> None:
+    """QL condition (2) on #6616: a committed lock this APM cannot read never reads as
+    "no lock" (which would guess the team from markers alone): the team is unknown."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", "lockfile_version: [unclosed\n")
+    _commit(project, "apm.lock.yaml")
+    before = _tree(project)
+
+    with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
+    _assert_tree_unchanged(project, before)
+
+
+def test_git_that_cannot_run_in_a_checkout_makes_the_team_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL condition (2): a checkout (a .git is there) where git cannot run is not
+    "outside git": the team is unknown, never guessed."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+
+    def no_git() -> str:
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr("apm_cli.utils.git_env.get_git_executable", no_git)
+
+    with pytest.raises(TeamInputsUnknown, match="git could not run"):
+        gather_team_inputs(project)
+
+
+def test_an_unknown_team_withholds_personal_output_and_says_why_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """QL condition (2): with the team unknown the split is legacy (no personal
+    harness, so no personal file is written), and one [!] line names why."""
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import APMPackage
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", "lockfile_version: [unclosed\n")
+    _write(project, "apm.yml", "name: team\nversion: 1.0.0\n")
+    _commit(project, "apm.lock.yaml", "apm.yml")
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+    capsys.readouterr()
+
+    first = manifest_split(project, manifest, ["cursor"])
+    second = manifest_split(project, manifest, ["cursor"])
+
+    out = capsys.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if "[!]" in line]
+    assert first.mode == "legacy" and second.mode == "legacy"
+    assert len(said) == 1 and "team" in said[0] and "cannot be read" in said[0], said
+
+
+def test_the_notice_is_one_line_once_per_clone_outside_the_project(tmp_path: Path) -> None:
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    before = _tree(project)
+    inferred = infer_team_set(*gather_team_inputs(project))
+    assert inferred is not None
+
+    first = inferred_team_notice(project, inferred)
+    second = inferred_team_notice(project, inferred)
+
+    assert first is not None
+    assert "\n" not in first
+    assert first.isascii()
+    assert "claude" in first
+    assert "apm targets add" in first
+    assert second is None
+    assert (project / ".git" / "apm" / "notices.json").is_file()
+    _assert_tree_unchanged(project, before)
+
+
+def test_a_new_clone_gets_its_own_notice(tmp_path: Path) -> None:
+    origin = _repo(tmp_path / "origin")
+    _write(origin, "apm.lock.yaml", _lock_text("claude"))
+    _commit(origin, "apm.lock.yaml")
+    inferred = infer_team_set(*gather_team_inputs(origin))
+    assert inferred is not None
+    assert inferred_team_notice(origin, inferred) is not None
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "--quiet", str(origin), str(clone)], check=True)
+    before = _tree(clone)
+
+    notice = inferred_team_notice(clone, inferred)
+
+    assert notice is not None
+    assert inferred_team_notice(clone, inferred) is None
+    _assert_tree_unchanged(clone, before)
+
+
+def test_no_notice_without_an_inferred_team(tmp_path: Path) -> None:
+    project = tmp_path / "plain"
+    _write(project, "README.md")
+    before = _tree(project)
+
+    notice = inferred_team_notice(project, None)
+
+    assert notice is None
+    _assert_tree_unchanged(project, before)
+
+
+_SITES = (
+    "unserved_personal",
+    "personal_replay_refusal",
+    "unstated_receipt",
+    "refuse_out_of_team_target",
+    "kept_promoted_records",
+)
+
+
+@pytest.mark.parametrize("site", _SITES)
+def test_every_manifest_only_split_sees_installs_inferred_team(tmp_path: Path, site: str) -> None:
+    """QL condition (3) on #6616: with apm.yml targets: absent, each of the five call
+    sites #6608 added decides against install's inferred team (claude), never the
+    legacy no-team mode: the saved cursor is personal, the receipted codex is a
+    harness a full run retires, a promoted claude file is the team's. The probes
+    write nothing (the per-clone state is byte-identical)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install import overlay_withhold, team_lock
+    from apm_cli.install.harness_overlay import save_choice
+    from apm_cli.install.mcp.command import refuse_out_of_team_target
+    from apm_cli.install.overlay_state import (
+        ReceiptEntry,
+        file_digest,
+        save_receipt,
+        state_path,
+    )
+    from apm_cli.install.team_split import team_split
+    from apm_cli.models.apm_package import APMPackage
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.yml", "name: team\nversion: 1.0.0\n")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _write(project, ".claude/settings.json")
+    _commit(project, "apm.yml", "apm.lock.yaml", ".claude/settings.json")
+    save_choice(project, ["cursor"])
+    _write(project, ".codex/AGENTS.md", "mine\n")
+    _write(project, ".claude/rules/a.md", "edited\n")
+    save_receipt(
+        project,
+        {
+            path: ReceiptEntry(harness, file_digest(project / path))
+            for path, harness in ((".codex/AGENTS.md", "codex"), (".claude/rules/a.md", "claude"))
+        },
+    )
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=manifest,
+        target_override=None,
+        target_decision=None,
+        scope=InstallScope.PROJECT,
+        promoted_kept=(".claude/rules/a.md",),
+        promoted_claims={".claude/rules/a.md": ("pkg", "sha256:" + "0" * 64)},
+    )
+    install = SimpleNamespace(**vars(ctx))
+    assert team_split(install).mode == "inferred"
+    assert install.inferred_team.team == frozenset({"claude"})
+    # The clone already printed its team line (a full run did): the replay check is next.
+    assert inferred_team_notice(project, install.inferred_team) is not None
+    state = state_path(project)
+    assert state is not None
+    state_before = state.read_bytes()
+
+    if site == "unserved_personal":
+        assert overlay_withhold.unserved_personal(project, manifest) == ["cursor"]
+    elif site == "personal_replay_refusal":
+        refusal = overlay_withhold.personal_replay_refusal(
+            project, manifest, policy_constrains=False, probe_home=False
+        )
+        assert refusal == "personal harness set changed"
+    elif site == "unstated_receipt":
+        assert overlay_withhold.unstated_receipt(project, manifest) == {"codex"}
+    elif site == "refuse_out_of_team_target":
+        # Inferred mode refuses no --target (only a declared team does), as install.
+        assert (
+            refuse_out_of_team_target(project / "apm.yml", ["cursor"], InstallScope.PROJECT) is None
+        )
+    else:
+        added = team_lock._kept_promoted_records(ctx, {})
+        assert [record.locator.target for record in added.values()] == ["claude"], added
+
+    assert state.read_bytes() == state_before
+
+
+def test_the_service_stage_splits_against_the_lock_inferred_team(tmp_path: Path) -> None:
+    """#6616 (Copilot service_integration:100, T8): the MCP/LSP stage runs on the command
+    context, which carries no package or run split; a --target outside the lock-inferred
+    team stays outside, so its service config never enters the team lock."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.install.team_split import split_against_team
+    from apm_cli.models.apm_package import APMPackage
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.yml", "name: team\nversion: 1.0.0\n")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.yml", "apm.lock.yaml")
+    package = APMPackage.from_apm_yml(project / "apm.yml")
+    command_ctx = SimpleNamespace(project_root=project, scope=None)
+    before = _tree(project)
+
+    split = split_against_team(command_ctx, package, ["cursor"])
+    decision = team_service_decision(
+        command_ctx, EffectiveTargetDecision(["cursor"], FLAG_TARGET_SOURCE), package
+    )
+
+    assert (split.mode, split.outside) == ("inferred", ("cursor",))
+    assert "cursor" not in set(decision.canonical_targets or ())
+    _assert_tree_unchanged(project, before)
+
+
+def test_a_committed_lock_git_cannot_show_makes_the_team_unknown(tmp_path: Path) -> None:
+    """#6616 (Copilot team_inputs:72): HEAD names a lock whose object is gone; that is
+    not "no committed lock", so the working-tree lock never stands in: unknown."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    blob = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "HEAD:apm.lock.yaml"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (project / ".git" / "objects" / blob[:2] / blob[2:]).unlink()  # a corrupt object store
+    before = _tree(project)
+
+    with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
+    _assert_tree_unchanged(project, before)
+
+
+def test_the_verdict_key_follows_the_git_state_team_inference_reads(tmp_path: Path) -> None:
+    """#6616 Copilot verdict_record:742 (QL I): inference reads the index (tracked markers)
+    and the lock at HEAD, so the replay key carries both: staging a marker or committing
+    changes it, an untouched clone keeps it, and no git process runs to compute it."""
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    first = team_git_inputs(project)
+    again = team_git_inputs(project)
+    _write(project, ".cursor/rules/r.mdc")
+    _git(project, "add", "--", ".cursor/rules/r.mdc")
+    staged = team_git_inputs(project)
+    _git(project, "commit", "--quiet", "-m", "team adopts cursor")
+
+    committed = team_git_inputs(project)
+
+    assert first == again
+    assert staged != first
+    assert committed not in (first, staged)
+    assert (project / ".git" / "index").exists()
+
+
+def test_the_verdict_git_key_costs_one_index_stat_and_runs_no_git(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6616 (QL I cost): one stat of the index, HEAD plus one ref read, no subprocess."""
+    import subprocess as sp
+
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    index = os.fspath(project / ".git" / "index")
+    stats: list[str] = []
+    real_stat = os.stat
+
+    def counted_stat(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == index:
+            stats.append(index)
+        return real_stat(path, *args, **kwargs)
+
+    def no_git(*args, **kwargs):
+        raise AssertionError(f"git spawned: {args}")
+
+    monkeypatch.setattr(os, "stat", counted_stat)
+    monkeypatch.setattr(sp, "run", no_git)
+    monkeypatch.setattr(sp, "Popen", no_git)
+
+    key = team_git_inputs(project)
+
+    monkeypatch.undo()
+    assert stats == [index]
+    head = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert key.split(b"|")[1] == head.encode()
+    assert (project / ".git" / "index").exists()
+
+
+@pytest.mark.parametrize("head", ["packed-ref", "detached"])
+def test_the_verdict_git_key_reads_a_packed_or_detached_head_without_git(
+    tmp_path: Path, head: str
+) -> None:
+    """#6616 (QL I): HEAD resolves from .git alone whether its ref is packed (no loose
+    ref file) or HEAD is detached (a bare commit id), so the key still names the commit."""
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    commit = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    if head == "packed-ref":
+        _git(project, "pack-refs", "--all", "--prune")
+    else:
+        _git(project, "checkout", "--quiet", "--detach")
+
+    key = team_git_inputs(project)
+
+    assert key.split(b"|")[1] == commit.encode()
+    loose = [p for p in (project / ".git" / "refs" / "heads").rglob("*") if p.is_file()]
+    assert (
+        (loose == [])
+        if head == "packed-ref"
+        else (project / ".git" / "HEAD").read_text(encoding="utf-8").strip() == commit
+    )

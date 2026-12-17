@@ -455,6 +455,7 @@ def _inputs(
 
     for path in home_roots:  # a harness installed later is a personal target (#6608 C3d)
         digest.put(f"home-harness:{path}", verdict_inputs.home_root_kind(path))
+    digest.put("team-git", verdict_inputs.team_git_inputs(root))  # what inference reads
     from apm_cli.native_plugins import claude_managed_policy
 
     # Read-only system policy whose allowlist changes install output (#6411).

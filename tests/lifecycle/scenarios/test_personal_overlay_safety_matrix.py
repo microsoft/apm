@@ -17,8 +17,8 @@ Invariants checked after every row:
 
 A red row is a strict known failure naming its review thread, so it turns
 green only when the owner fold lands (the fixing PR removes the mark). The
-inferred rows flip at T-TEAM compose with #6616, which wires the inferred team;
-the ``targets: []`` mode crosses at compose with #6613, which admits it.
+inferred rows run on the inferred team #6616 wires; the ``targets: []`` mode
+crosses at compose with #6613, which admits it.
 POLICY rows run in a policy-capable world (``base=lifecycle_world``): a denied
 personal target is refused exactly like a denied team target (targets.py:455).
 """
@@ -51,17 +51,12 @@ PATHS = ("untracked", "tracked", "symlink-out", "hook-config", "apm-local")
 MODES = ("declared", "inferred")
 
 
-_INFERRED_OFF = KnownFailure(
-    "#5955",
-    "inferred team mode is wired by #6616; on #6608 alone the overlay stays off",
-    r"PRECONDITION the personal overlay did not deploy",
-    kind="deferred-design",
-)
+def _thread(line: str, why: str, match: str) -> KnownFailure:
+    return KnownFailure("#6608", f"review thread {line}: {why}", match, kind="deferred-design")
+
 
 # Observed at #6608 737d80f4: (op, path, mode) -> the thread each red row proves.
-_KNOWN: dict[tuple[str, str, str], KnownFailure] = {
-    **{(op, path, "inferred"): _INFERRED_OFF for op in OPS for path in PATHS if path != "tracked"},
-}
+_KNOWN: dict[tuple[str, str, str], KnownFailure] = {}
 
 
 def _team(world: TeamWorld, mode: str, path: str) -> Dev:
@@ -227,9 +222,7 @@ def test_a_personal_overlay_mutation_keeps_every_safety_invariant(
     _check(bob, world, tracked_before, outside_before, _args(bob, result))
 
 
-@pytest.mark.parametrize(
-    "mode", ["declared", pytest.param("inferred", marks=[_INFERRED_OFF.mark()])]
-)
+@pytest.mark.parametrize("mode", MODES)
 def test_a_failed_commit_rolls_personal_state_back(tmp_path: Path, mode: str) -> None:
     """SEAM: personal retirement and receipt writes roll back with a failed lock commit."""
     world = TeamWorld(tmp_path)
