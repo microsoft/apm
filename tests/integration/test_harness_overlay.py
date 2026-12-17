@@ -1140,6 +1140,198 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
 
 
+def test_a_saved_harness_a_committed_run_deployed_with_no_file_counts_as_served(
+    tmp_path: Path,
+) -> None:
+    """#6616 LS1 (QL): with an empty inferred team, a config-chosen harness is saved and
+    deployed as personal; when the package gives it no file, the replay must still read
+    it as served, or a converged install never no-ops. Negative control: a saved harness
+    no committed run deployed stays unserved, so a replay never stands in for its deploy."""
+    from apm_cli.install import overlay_withhold
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    manifest = APMPackage.from_apm_yml(repo / "apm.yml")
+    overlay.save_choice(repo, ["cursor"])
+    unserved = overlay_withhold.unserved_personal(repo, manifest)
+
+    overlay_withhold.note_served(repo, ["cursor"])
+
+    assert unserved == ["cursor"]
+    assert overlay_withhold.unserved_personal(repo, manifest) == []
+    state = (repo / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert json.loads(state)["served"] == ["cursor"]
+
+
+@pytest.mark.parametrize("team", [("claude",), ()], ids=["claude-team", "empty-team"])
+def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferred_team(
+    tmp_path: Path, team: tuple[str, ...]
+) -> None:
+    """#6616 Copilot overlay_services:49 and LS3b (QL): when every harness the run names
+    is personal, the MCP/LSP decision falls back to the team's whole inferred set
+    (Copilot overlay_services:51: --target narrows only the run), possibly empty, never to
+    config or detection again: an untracked .cursor/ is this developer's and must never
+    reach a shared MCP file or the team lock, nor make detection ambiguous."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".cursor").mkdir()
+    (repo / ".codex").mkdir()
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(team, (), ("cursor",), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(team), INFERRED_FROM_LOCK),
+        personal_targets=("cursor",),
+    )
+
+    result = team_service_decision(
+        ctx, EffectiveTargetDecision("cursor", FLAG_TARGET_SOURCE), package
+    )
+
+    assert result is not None and result.value == list(team)
+    assert result.canonical_targets == team
+    assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("team", "decided"),
+    [((), None), (("claude", "gemini"), "claude")],
+    ids=["empty-team-unrestricted", "config-names-part-of-the-team"],
+)
+def test_a_non_flag_service_decision_is_the_whole_inferred_team(
+    tmp_path: Path, team: tuple[str, ...], decided: str | None
+) -> None:
+    """#6616 Copilot overlay_services:44 and service_integration:100 (QL): an inferred run
+    whose services were decided by config, detection or a service-only re-resolution
+    serves the whole inferred team: an empty team is an explicit empty set (never an
+    unrestricted decision that rediscovers an untracked .cursor/ into the shared lock),
+    and a config naming one team harness never drops the other's MCP/LSP."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import EffectiveTargetDecision, TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".cursor").mkdir()
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(team, team, (), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(team), INFERRED_FROM_LOCK),
+        personal_targets=(),
+    )
+
+    result = team_service_decision(ctx, EffectiveTargetDecision(decided, "apm config"), package)
+
+    assert result is not None and result.value == list(team)
+    assert result.canonical_targets == team
+    # #6616 (Copilot overlay_services:43): a config decision never reads as a --target
+    # flag, so MCP reconciliation still retires servers on unselected runtimes.
+    assert not result.from_flag, result.source
+    assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("signal", "locked"),
+    [(True, True), (False, True), (True, False)],
+    ids=["untracked-cursor", "no-signal", "new-project"],
+)
+def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_set(
+    tmp_path: Path, signal: bool, locked: bool
+) -> None:
+    """#6616 Copilot team_split:213 (QL, team-lock integrity): an inferred run with an
+    empty team and no personal harness (CI, or a saved empty choice) resolves to an
+    authoritative empty set when the checkout holds harness folders, so an untracked
+    .cursor/ never deploys as the team's or enters the shared lock. With no folder at
+    all there is nothing to resolve and "No harness detected" stands (None); a new
+    project (no lock anywhere, no team on record) keeps today's auto-detection (None)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.team_split import untracked_only_resolution
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    if signal:
+        (repo / ".cursor").mkdir()
+    if locked:
+        (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    ctx = SimpleNamespace(
+        apm_package=APMPackage.from_apm_yml(repo / "apm.yml"),
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit((), (), (), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(), INFERRED_FROM_LOCK),
+        personal_targets=(),
+    )
+
+    resolved = untracked_only_resolution(ctx)
+
+    if signal and locked:
+        assert resolved is not None and resolved.targets == []
+    else:
+        assert resolved is None
+    assert (repo / ".cursor").is_dir() is signal
+
+
+def test_a_new_projects_explicit_target_keeps_its_service_decision(tmp_path: Path) -> None:
+    """#6616 (QL: a new project keeps today's behaviour): with no lock anywhere an explicit
+    --target selects the team (P01), so the MCP/LSP decision keeps the flag's harness
+    instead of an empty team set (test_install_commit_order_lifecycle red at 3eca3e41)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".github").mkdir()
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit((), (), ("copilot",), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(), INFERRED_FROM_LOCK),
+        personal_targets=("copilot",),
+    )
+    decision = EffectiveTargetDecision("copilot", FLAG_TARGET_SOURCE)
+
+    result = team_service_decision(ctx, decision, package)
+
+    assert result == decision
+    assert not (repo / "apm.lock.yaml").exists()
+
+
 def test_a_pre_write_exclude_sync_keeps_a_returning_projects_orphans_excluded(
     tmp_path: Path, home: Path
 ) -> None:

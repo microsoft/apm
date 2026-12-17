@@ -456,7 +456,9 @@
     "req-tg-015": "spec openapm-v0.1 8.5.1 (MUST, consumer)",
     "req-tg-016": "spec openapm-v0.1 8.5.9 (MUST, consumer)",
     "req-tg-017": "spec openapm-v0.1 8.5.9 (MUST, consumer)",
-    "req-tg-018": "spec openapm-v0.1 8.5.10 (MUST, consumer)"
+    "req-tg-018": "spec openapm-v0.1 8.5.10 (MUST, consumer)",
+    "P-LAW-team.upgrade_is_silent": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Upgrading APM on a shared project without apm.yml targets: is silent: the team set is the committed lock's harnesses plus git-tracked harness markers, so no team harness is demoted to personal and nothing is deleted.",
+    "P-OWN-inferred-team-harness-set": "architecture owner (install-deployment.json): Inferred team harness set without apm.yml targets: the committed lock's harness rows plus git-tracked harness markers; every other detected harness is personal"
   },
   "schema_version": 1
 }

@@ -158,16 +158,15 @@ def _orphans_settled() -> bool:
 
 
 def _targets_settled(announced: str) -> bool:
-    """The target line a fresh resolution announces now equals the run's (A1)."""
+    """The target line a replay announces now equals the run's (A1): the same owner
+    (fast_output.announced_line), so a run naming personal harnesses can settle (#6616)."""
     from apm_cli.core.scope import manifest_file
-    from apm_cli.core.target_detection import format_provenance, resolve_targets
-    from apm_cli.models.apm_package import APMPackage, package_target_declaration
+    from apm_cli.install.fast_output import announced_line
+    from apm_cli.models.apm_package import APMPackage
 
     root = Path.cwd()
     try:
-        manifest = APMPackage.from_apm_yml(manifest_file(root))
-        restriction = package_target_declaration(manifest).restriction()
-        return format_provenance(resolve_targets(root, yaml_targets=restriction)) == announced
+        return announced_line(root, APMPackage.from_apm_yml(manifest_file(root))) == announced
     except Exception:
         return False
 

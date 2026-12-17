@@ -76,6 +76,23 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 
+def _report_skipped_runtimes(message: str) -> None:
+    """Print one skipped-runtimes line once per command (I9).
+
+    The team pass, the personal pass and LSP install each gate the same
+    runtimes; a line already printed in this invocation is only logged.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    printed = invocation_memo("mcp-skipped-runtimes")
+    if printed is not None:
+        if message in printed:
+            _log.debug("%s (already reported)", message)
+            return
+        printed[message] = True
+    _rich_info(message, symbol="info")
+
+
 def _is_vscode_available(project_root: Path | str | None = None) -> bool:
     """Return True when VS Code can be targeted for MCP configuration.
 
@@ -1803,10 +1820,9 @@ class MCPIntegrator:
             if dropped:
                 active_csv = ", ".join(sorted(active)) or "<none>"
                 scope_label = ", scope: global" if user_scope else ""
-                _rich_info(
+                _report_skipped_runtimes(
                     f"Skipped MCP config for {', '.join(dropped)} "
-                    f"(active targets: {active_csv}{scope_label})",
-                    symbol="info",
+                    f"(active targets: {active_csv}{scope_label})"
                 )
             return out
 
@@ -1871,9 +1887,8 @@ class MCPIntegrator:
             dropped = sorted(set(target_runtimes) - set(out))
             if dropped:
                 active_csv = ", ".join(sorted(active)) or "<none>"
-                _rich_info(
-                    f"Skipped MCP config for {', '.join(dropped)} (active targets: {active_csv}, scope: global)",
-                    symbol="info",
+                _report_skipped_runtimes(
+                    f"Skipped MCP config for {', '.join(dropped)} (active targets: {active_csv}, scope: global)"
                 )
                 _log.debug(
                     "Active-targets gate dropped (user scope): %s (active=%s)",
@@ -1926,9 +1941,8 @@ class MCPIntegrator:
             # widens that contract we surface "<none>" rather than render
             # "(active targets: )" which reads as a renderer bug.
             active_csv = ", ".join(sorted(active)) or "<none>"
-            _rich_info(
-                f"Skipped MCP config for {', '.join(dropped)}  (active targets: {active_csv})",
-                symbol="info",
+            _report_skipped_runtimes(
+                f"Skipped MCP config for {', '.join(dropped)}  (active targets: {active_csv})"
             )
             _log.debug(
                 "Active-targets gate dropped: %s (active=%s)",

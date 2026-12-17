@@ -368,6 +368,7 @@ def _resolve_targets_by_scope(
     """
     import click as _click
 
+    from apm_cli.core.errors import NoHarnessError
     from apm_cli.core.target_detection import resolve_targets as _resolve_targets_v2
 
     if is_user:
@@ -431,17 +432,30 @@ def _resolve_targets_by_scope(
     if _skip_v2:
         return targets
 
+    from apm_cli.install.team_split import inferred_resolution, untracked_only_resolution
+
+    # An inferred team with nothing chosen resolves from the team set, never detection:
+    # an untracked folder is this developer's, not the team's (#6616 targets:437, :213).
+    _inferred = _v2_flag is None and _v2_yaml is None and ctx.target_override is None
+    _resolved = None
+    if _inferred:
+        _resolved = inferred_resolution(ctx) or untracked_only_resolution(ctx)
     try:
-        _resolved = _empty_team_targets(ctx) or _resolve_targets_v2(
-            ctx.project_root,
-            flag=_v2_flag,
-            yaml_targets=_v2_yaml,
-            flag_source=getattr(ctx, "target_override_source", None) or "--target flag",
-        )
+        if _resolved is None:
+            _resolved = _empty_team_targets(ctx) or _resolve_targets_v2(
+                ctx.project_root,
+                flag=_v2_flag,
+                yaml_targets=_v2_yaml,
+                flag_source=getattr(ctx, "target_override_source", None) or "--target flag",
+            )
     except _click.UsageError as exc:
-        if ctx.logger:
-            ctx.logger.error(str(exc), symbol="error")
-        raise SystemExit(2) from exc
+        # An inferred team needs no marker in the checkout (#6616): it deploys its
+        # team, and this developer's harnesses, instead of "No harness detected".
+        _resolved = inferred_resolution(ctx) if isinstance(exc, NoHarnessError) else None
+        if _resolved is None:
+            if ctx.logger:
+                ctx.logger.error(str(exc), symbol="error")
+            raise SystemExit(2) from exc
 
     from apm_cli.install.harness_overlay import personal_profiles as selection_personal_profiles
     from apm_cli.install.harness_overlay import selection_line
@@ -524,6 +538,16 @@ def run(ctx: InstallContext) -> None:
         ctx.target_override = target_decision.value
         ctx.target_override_source = target_decision.source
 
+    from apm_cli.install.team_split import announce_inferred_team, team_decision, team_split
+
+    if ctx.scope is not InstallScope.USER:
+        team_split(ctx)
+        teamed = team_decision(ctx, target_decision)
+        if teamed is not target_decision:
+            target_decision = ctx.target_decision = teamed
+            ctx.target_override = teamed.value
+            ctx.target_override_source = teamed.source
+        announce_inferred_team(ctx)
     _explicit = target_decision.value
     if _explicit == "all":
         from apm_cli.core.target_catalog import expand_all

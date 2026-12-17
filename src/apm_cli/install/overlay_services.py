@@ -27,28 +27,40 @@ def team_service_decision(ctx, decision, package):
     if decision is None or package is None or not in_git_checkout(root):
         return decision
     from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import EffectiveTargetDecision, split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.install.team_split import split_against_team
 
     value = decision.value
     names = [] if value is None else ([value] if isinstance(value, str) else list(value))
     if "all" in names:
         # Compare expanded harness names, not the sentinel (--target all).
         names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
-    split = split_declared_targets(
-        package_target_selection(package),
-        names or None,
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
+    # The run's team (declared, or inferred for this run) through its one owner (#6616).
+    split = split_against_team(ctx, package, names or None, from_flag=decision.from_flag)
+    if split.mode == "inferred" and not decision.from_flag and _team_recorded(root, split):
+        # Config, detection or a service-only re-resolution gives way to the whole
+        # inferred team, possibly an explicit empty set (#6616): never unrestricted. A
+        # new project (no lock anywhere, no team) keeps today's auto-detected services.
+        # The inference's own source: *names* would read as a --target flag (#6616).
+        source = split_against_team(ctx, package, None).source
+        return EffectiveTargetDecision(sorted(split.declared or ()), source)
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
     # A service-only target (intellij) is judged through its primitive profile (copilot,
     # #6608 8eVL): a personal profile never puts its service records in the team lock.
     personal = {name for name in names if name in outside or _profile(name) in outside}
     if split.mode == "legacy" or not personal:
         return decision
+    if split.mode == "inferred" and not _team_recorded(root, split):
+        return decision  # a new project: an explicit --target selects the team (P01)
     kept = [name for name in names if name not in personal]
     if kept:
         return EffectiveTargetDecision(kept, decision.source)
+    if split.mode == "inferred":
+        # The team's whole set (--target narrowed only the run), possibly empty, never
+        # config or detection again (#6616): no personal harness in a shared file or lock.
+        return EffectiveTargetDecision(
+            sorted(split.declared or ()), split.source or decision.source
+        )
     from apm_cli.core.target_detection import resolve_package_target_decision
 
     return resolve_package_target_decision(
@@ -194,6 +206,13 @@ def team_service_runtime(runtime: str | None, before, after, logger=None) -> str
             f"team targets ({team})"
         )
     return None
+
+
+def _team_recorded(root: Path, split) -> bool:
+    """Whether the inferred team is on record: it names a harness, or a lock exists."""
+    from apm_cli.core.team_inputs import no_lock_anywhere
+
+    return bool(split.declared) or not no_lock_anywhere(root)
 
 
 def judge_unjudged_service_targets(ctx, decision, *, writes: bool) -> None:
