@@ -103,6 +103,27 @@ def test_a_script_the_bundle_does_not_ship_names_a_repack_not_the_native_route(
     assert "Declare the bundle folder natively." not in line
 
 
+def test_the_missing_script_warning_never_prints_a_credential_in_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 FcJHX: the missing script path comes from the hook command, so it is
+    masked by the same owner as the command; a credential value never prints."""
+    secret = "s3cr3t-value-6826"
+    monkeypatch.setenv("GITHUB_TOKEN", secret)
+    stage = tmp_path / "stage"
+    _write(
+        stage / "hooks" / "hooks.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/bin/{secret}.sh"}]}},
+    )
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
+
+    (line,) = logger.lines
+    assert "from ${CLAUDE_PLUGIN_ROOT}, which the bundle does not ship" in line, line
+    assert secret not in line, line
+
+
 def test_a_root_reference_without_a_shipped_script_keeps_the_native_route(
     tmp_path: Path,
 ) -> None:

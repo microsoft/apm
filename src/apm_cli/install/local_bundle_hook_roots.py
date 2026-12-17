@@ -101,7 +101,8 @@ def _warn(logger: Any, message: str) -> None:
 
 
 def _shown(command: str) -> str:
-    """The skipped command as APM prints any hook command: values masked (#6868 FYebK)."""
+    """The skipped command, or a path read from it, as APM prints any hook command:
+    values masked (#6868 FYebK, #6826 FcJHX)."""
     from ..hook_contract import display_hook_command
     from ..utils.credential_rendering import credential_env_values, mask_known_values
 
@@ -164,7 +165,7 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
                 # Declaring the bundle natively would not ship the script either.
                 _warn(
                     logger,
-                    f"{hook}it runs {_shown_name(missing)} from ${{CLAUDE_PLUGIN_ROOT}}, "
+                    f"{hook}it runs {_shown(missing)} from ${{CLAUDE_PLUGIN_ROOT}}, "
                     "which the bundle does not ship. Get a bundle that includes it, or "
                     "ask its publisher to repack it.",
                 )

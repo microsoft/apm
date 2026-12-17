@@ -517,3 +517,49 @@ def test_a_rewrite_through_a_symlinked_apm_yml_drops_its_cached_parse(tmp_path: 
 
     assert manifest.is_symlink()
     assert APMPackage.from_apm_yml(manifest).version == "2.0.0"
+
+
+def _cached_v1(manifest: Path):
+    from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+
+    clear_apm_yml_cache()
+    manifest.write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    assert APMPackage.from_apm_yml(manifest).version == "1.0.0"
+    return APMPackage
+
+
+def test_a_write_through_a_differently_named_symlink_drops_the_cached_parse(
+    tmp_path: Path,
+) -> None:
+    """#6826 FcJIG: write_text_lf through a link whose name is not the manifest's
+    writes the cached file; the next read reparses, never the stale parse."""
+    manifest = tmp_path / "apm.yml"
+    package = _cached_v1(manifest)
+    alias = tmp_path / "alias.yml"
+    try:
+        alias.symlink_to(manifest)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+
+    write_text_lf(alias, "name: demo\nversion: 2.0.0\n")
+
+    assert manifest.read_text(encoding="utf-8") == "name: demo\nversion: 2.0.0\n"
+    assert package.from_apm_yml(manifest).version == "2.0.0"
+
+
+def test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse(
+    tmp_path: Path,
+) -> None:
+    """#6826 FcJIG: another name for the same file (on Windows, another casing; here a
+    hard link) is matched by the written file's identity, not its name."""
+    import os
+
+    manifest = tmp_path / "apm.yml"
+    package = _cached_v1(manifest)
+    other = tmp_path / "APM-same-file.yml"
+    os.link(manifest, other)
+
+    write_text_lf(other, "name: demo\nversion: 2.0.0\n")
+
+    assert manifest.read_text(encoding="utf-8") == "name: demo\nversion: 2.0.0\n"
+    assert package.from_apm_yml(manifest).version == "2.0.0"
