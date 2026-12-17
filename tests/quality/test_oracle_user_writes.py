@@ -334,3 +334,184 @@ def test_a_listed_write_never_covers_the_same_path_in_another_root(tmp_path: Pat
     assert [v.message for v in violations] == [
         f"failed install changed durable files: ['home:{_HOOK}']"
     ]
+
+
+def _i7_user_write(
+    root: Path,
+    declared: bytes,
+    user: dict[str, str] | None = None,
+    *,
+    also: str | None = None,
+    folder_existed: bool = False,
+) -> list[str]:
+    """I7 after a failed command while a new file appeared in a (new) folder.
+
+    *user* overrides the declared user bytes (default: *declared* at that path);
+    *also* is another file the command wrote into the same folder.
+    """
+    copy = ".claude/skills/my-other/SKILL.md"
+    root.mkdir(exist_ok=True)
+    if folder_existed:
+        (root / copy).parent.mkdir(parents=True)
+
+    def observe(user: dict[str, str]) -> object:
+        return oracles.Observation(
+            LifecycleStateSnapshot.capture(root),
+            ArtifactSnapshotSet.capture({"project": root}),
+            frozenset(),
+            root,
+            None,
+            user_bytes=user,
+        )
+
+    before = observe({})
+    (root / copy).parent.mkdir(parents=True, exist_ok=True)
+    (root / copy).write_bytes(b"My other.\n")
+    if also is not None:
+        (root / copy).with_name(also).write_bytes(b"command\n")
+    after = observe(user if user is not None else {copy: hashlib.sha256(declared).hexdigest()})
+    result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
+    op = oracles.operation_for(("install",))
+    return [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
+
+
+def test_a_declared_user_write_and_its_folder_are_not_the_failed_commands(tmp_path: Path) -> None:
+    """I7-X3 (#6617): a seam's racing write is the user's, so I7 does not charge it."""
+    assert _i7_user_write(tmp_path, b"My other.\n") == []
+
+
+def test_other_bytes_at_a_declared_user_path_still_fail_i7(tmp_path: Path) -> None:
+    """Negative control: I7-X3 holds only while disk has exactly the declared bytes."""
+    violations = _i7_user_write(tmp_path, b"something else\n")
+    assert len(violations) == 1
+    assert violations[0].startswith("failed install changed durable files: ")
+
+
+def test_only_a_declared_seam_write_is_the_users(tmp_path: Path) -> None:
+    """I7-X3 is keyed to the exact path the exact step declares (#6617 QL ruling)."""
+    from tests.lifecycle.journeys.test_journeys import _seam_user_bytes
+
+    log = tmp_path / "seam-writes.json"
+    log.write_text('{"a/SKILL.md": "d1", "b/SKILL.md": "d2"}', encoding="ascii")
+    step = {"seam": "s", "user_writes": ["a/SKILL.md"]}
+    assert _seam_user_bytes(step, log) == {"a/SKILL.md": "d1"}
+    assert _seam_user_bytes({"seam": "s"}, log) == {}
+
+
+def test_a_declared_path_the_command_wrote_still_fails_i7(tmp_path: Path) -> None:
+    """Negative control: the step declares the path, but no seam wrote it; the command did."""
+    from tests.lifecycle.journeys.test_journeys import _seam_user_bytes
+
+    step = {"seam": "s", "user_writes": [".claude/skills/my-other/SKILL.md"]}
+    user = _seam_user_bytes(step, tmp_path / "seam-writes.json")
+    assert user == {}
+    violations = _i7_user_write(tmp_path / "p", b"My other.\n", user=user)
+    assert len(violations) == 1
+    assert violations[0].startswith("failed install changed durable files: ")
+
+
+def test_another_file_the_command_wrote_into_the_new_folder_still_fails_i7(tmp_path: Path) -> None:
+    """Negative control: I7-X3 covers the declared file and its folders' creation only."""
+    violations = _i7_user_write(tmp_path, b"My other.\n", also="notes.md")
+    assert violations == [
+        "failed install changed durable files: ['project:.claude/skills/my-other/notes.md']"
+    ]
+
+
+def test_a_folder_that_existed_is_not_exempt_as_a_creation(tmp_path: Path) -> None:
+    """The declared file is exempt; an existing folder earns no creation exemption."""
+    assert _i7_user_write(tmp_path, b"My other.\n", folder_existed=True) == []
+
+
+@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="needs symlinks")
+def test_a_declared_user_file_swapped_for_a_link_to_equal_bytes_fails_i7(tmp_path: Path) -> None:
+    """Control (#6668 review): a link is never user bytes held, even to equal content."""
+    root, copy = tmp_path / "p", ".claude/skills/my-other/SKILL.md"
+    (root / copy).parent.mkdir(parents=True)
+    (root / copy).write_bytes(b"My other.\n")
+    user = {copy: hashlib.sha256(b"My other.\n").hexdigest()}
+
+    def observe() -> object:
+        return oracles.Observation(
+            LifecycleStateSnapshot.capture(root),
+            ArtifactSnapshotSet.capture({"project": root}),
+            frozenset(),
+            root,
+            None,
+            user_bytes=user,
+        )
+
+    before = observe()
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_bytes(b"My other.\n")
+    (root / copy).unlink()
+    try:
+        (root / copy).symlink_to(elsewhere)
+    except OSError:
+        pytest.skip("symlinks are not permitted here")
+    after = observe()
+    result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
+    op = oracles.operation_for(("install",))
+    violations = [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
+    assert violations == [f"failed install changed durable files: ['project:{copy}']"]
+
+
+def test_a_new_folder_link_holding_equal_bytes_fails_i7(tmp_path: Path) -> None:
+    """Control (#6668 review): a parent swapped for a folder link is never exempt."""
+    root, copy = tmp_path / "p", ".claude/skills/my-other/SKILL.md"
+    root.mkdir()
+    user = {copy: hashlib.sha256(b"My other.\n").hexdigest()}
+
+    def observe() -> object:
+        return oracles.Observation(
+            LifecycleStateSnapshot.capture(root),
+            ArtifactSnapshotSet.capture({"project": root}),
+            frozenset(),
+            root,
+            None,
+            user_bytes=user,
+        )
+
+    before = observe()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_bytes(b"My other.\n")
+    (root / copy).parent.parent.mkdir(parents=True)
+    try:
+        (root / copy).parent.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not permitted here")
+    after = observe()
+    result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
+    op = oracles.operation_for(("install",))
+    violations = [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
+    assert len(violations) == 1
+    assert "project:.claude/skills/my-other" in violations[0]
+
+
+def test_a_user_scope_declared_write_never_exempts_a_checkout_file(tmp_path: Path) -> None:
+    """#6668 review: user bytes are deploy-root relative; HOME never covers the checkout."""
+    project, home = tmp_path / "project", tmp_path / "home"
+    copy = ".claude/skills/my-other/SKILL.md"
+    for root in (project, home):
+        (root / copy).parent.mkdir(parents=True)
+    (home / copy).write_bytes(b"My other.\n")
+    user = {copy: hashlib.sha256(b"My other.\n").hexdigest()}
+
+    def observe() -> object:
+        return oracles.Observation(
+            LifecycleStateSnapshot.capture(project),
+            ArtifactSnapshotSet.capture({"project": project, "home": home}),
+            frozenset(),
+            home,
+            None,
+            user_bytes=user,
+        )
+
+    before = observe()
+    (project / copy).write_bytes(b"My other.\n")
+    after = observe()
+    result = SimpleNamespace(returncode=1, stdout="[x] Refused\n", stderr="", command=("install",))
+    op = oracles.operation_for(("install",))
+    violations = [v.message for v in oracles._CHECKS["I7"](before, after, result, None, op)]
+    assert violations == [f"failed install changed durable files: ['project:{copy}']"]

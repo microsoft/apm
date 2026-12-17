@@ -96,6 +96,14 @@ def _native_skill(root: Path, name: str) -> PrimitiveIndex:
         digest = _folder_digest(root, children / child)
         if digest:
             found[("skill", promoted_skill_name(child))] = digest
+    from apm_cli.deps.plugin_parser import receipt_skill_children
+
+    # A normalized plugin's receipt children deploy too, the receipt's source winning
+    # over a same-name mirror, as deployment selects them (#5838).
+    for child, source in receipt_skill_children(root).items():
+        digest = _folder_digest(root, source) if (source / "SKILL.md").is_file() else None
+        if digest:
+            found[("skill", promoted_skill_name(child))] = digest
     return found
 
 

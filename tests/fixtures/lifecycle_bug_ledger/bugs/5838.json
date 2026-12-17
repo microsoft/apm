@@ -1,0 +1,24 @@
+{
+  "issue": 5838,
+  "pr": 6828,
+  "fixed_in": "Unreleased",
+  "summary": "A local multi-plugin `apm install -g` normalized each plugin by copying its whole skills/ tree into a scratch .apm/skills mirror under apm_modules, then deployed from the receipt's sources: every skill file was written twice. Normalization now writes only the manifest and the skill receipt; the deploy copies each file once, and readers that disclose or count skills (skill bin/ executables, deps counts) follow the receipt through one owner.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "integrity.deployed_bytes_verified"
+  ],
+  "regression_tests": [
+    "tests/integration/test_local_plugin_install_one_copy.py::test_a_local_plugin_install_copies_each_skill_file_once",
+    "tests/unit/test_plugin_parser.py::TestNormalizedSkillReaders::test_skill_bin_is_disclosed_without_a_copy",
+    "tests/unit/test_plugin_parser.py::TestNormalizedSkillReaders::test_skill_is_counted_without_a_copy",
+    "tests/unit/install/test_local_plugin_image.py::test_normalize_writes_no_skill_view",
+    "tests/unit/test_plugin_parser.py::test_a_legacy_skill_copy_that_is_not_exactly_its_source_is_kept_and_named",
+    "tests/unit/test_plugin_parser.py::test_a_legacy_skill_copy_holding_a_link_is_refused_and_kept",
+    "tests/integration/test_local_plugin_install_cost.py::test_each_new_local_plugin_is_normalized_once",
+    "tests/integration/test_local_plugin_install_one_copy.py::test_a_root_declared_skill_link_written_against_the_mirror_resolves"
+  ],
+  "why_missed": "no cell counted the writes an install makes below apm_modules: the oracles checked deployed bytes and the receipt, both of which the scratch copy satisfied, so a second copy of every skill file was invisible (red-first at 0d556b92: 152 scratch .apm writes); and a mirror-relative link to a root-declared (`skills: [\"./\"]`) skill was never asserted: receipt_skill_children dropped the root from the mirror lookup (red-first at 27ca9778's cell, FaR1a)",
+  "negative_control": "tests/unit/install/test_local_plugin_image.py::test_an_image_that_is_not_the_sources_normalization_differs (a file planted in .apm/skills, a tampered raw skill or a hardlink still makes the image differ and re-normalize); tests/unit/test_plugin_parser.py::test_an_exact_legacy_skill_copy_is_removed_and_the_skill_maps_to_its_source (an exact lstat copy is still removed); tests/integration/test_local_plugin_install_one_copy.py::test_a_crafted_skill_scans_the_same_without_a_scratch_copy (scan outcome equal to main ae70dd5a for a critical, a warning and a plain non-ASCII skill)"
+}

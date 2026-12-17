@@ -43,6 +43,7 @@ WRITER_ENTRY_POINTS = (
     ("src/apm_cli/commands/compile/cli.py", "_run_compilation", "COMPILE"),
     ("src/apm_cli/commands/pack.py", "unpack_cmd", "UNPACK"),
     ("src/apm_cli/adopt/materialize.py", "apply_report", "INIT"),
+    ("src/apm_cli/commands/targets.py", "_retire_team_outputs", "TARGETS"),
 )
 
 # Every function that hands a lockfile to LockFile.write/save (innermost def).
@@ -50,7 +51,8 @@ COMMIT_SITES = frozenset(
     {
         ("src/apm_cli/install/bundle_admission.py", "record_unpacked_files"),
         ("src/apm_cli/commands/prune.py", "prune"),
-        ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),
+        # Uninstall and the req-mf-030 (d) empty-team migration share one site (#6613).
+        ("src/apm_cli/deps/lockfile_write_authority.py", "persist_retired_lockfile"),
         ("src/apm_cli/commands/uninstall/cli.py", "_abort_if_retained_target_cleanup_paths"),
         ("src/apm_cli/commands/update.py", "_annotate_lockfile_revision_tags"),
         # apm init --discover --apply pins consented skills in place (#6550).

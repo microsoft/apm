@@ -111,7 +111,8 @@ steps:
       - git -c user.name=ana -c user.email=ana@example.com commit -qm team
       - apm targets add cursor --local
     exit: 0
-    files: ["*"]
+    # Step 11's detection already saved cursor for this clone: the add is a no-op.
+    files: []
     key_lines: ["Your harnesses in this clone: cursor (not in apm.yml or apm.lock.yaml)"]
     forbidden_lines: ["[x]"]
   # Step 13: codex appears in the home folder after the choice was saved, and the
@@ -134,7 +135,9 @@ steps:
       outcome: {has: {.git/apm/harness-overlay.json: ["\"codex\""]}}
     run: [apm targets add codex --local]
     exit: 0
-    files: [.git/apm/harness-overlay.json]
+    # The saved choice lives under .git/ (outside O9's project view); the hint
+    # outcome above proves it gains codex.
+    files: []
     key_lines: ["Your harnesses in this clone: codex, cursor (not in apm.yml or apm.lock.yaml)"]
     forbidden_lines: ["[x]"]
   # Step 15 runs step 13's share hint as printed: apm.yml targets: gains cursor.

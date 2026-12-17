@@ -58,6 +58,11 @@ _PROFILE_PROOF = (
 )
 
 COMPONENT_ONLY: dict[str, str] = {
+    "update-json-project-required": (
+        "executed as printed inside a project by tests/lifecycle/journeys J33:2 "
+        "(remedy inventory); tests/unit/commands/test_update_command.py::"
+        "test_a_json_update_outside_a_project_prints_its_own_selection pins its argv (#6727)"
+    ),
     "bundle-hooks-unchecked": (
         "needs target resolution to fail mid-prune; tests/unit/test_prune_command.py "
         "drives that branch"

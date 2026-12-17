@@ -99,11 +99,24 @@ def golden_step(journey: Journey, step: Step) -> bool:
     return bool(journey.get("golden")) and command_step(journey, step)
 
 
+def _killed_step(step: Step) -> bool:
+    """A step whose commands a killing seam ends (exit 137): no output contract (#6668)."""
+    return step.get("exit") == 137
+
+
+def _apm_output_step(journey: Journey, step: Step) -> bool:
+    return apm_step(journey, step) and not _killed_step(step)
+
+
+def _command_output_step(journey: Journey, step: Step) -> bool:
+    return command_step(journey, step) and not _killed_step(step)
+
+
 # Oracles the runner checks on every step it applies to: derived and credited.
 DERIVED: dict[str, Predicate] = {
-    "O3": apm_step,
-    "O4": apm_step,
-    "O5": command_step,
+    "O3": _apm_output_step,
+    "O4": _apm_output_step,
+    "O5": _command_output_step,
     "O1": golden_step,
     "O6": mutating_step,
     "O9": mutating_step,
