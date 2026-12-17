@@ -70,7 +70,7 @@
     "tests/integration/test_personal_tracked_collision.py::test_in_a_scope_only_a_personal_writer_keeps_a_marked_file",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_force_install_keeps_existing_files_when_git_cannot_say",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_team_force_install_overwrites_when_git_cannot_say",
-    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_recorded_personal_rule_still_refreshes_when_git_cannot_say",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_recorded_personal_rule_is_kept_and_named_when_git_cannot_say",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_force_install_keeps_a_tracked_sub_skill",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_team_force_install_still_overwrites_a_tracked_sub_skill",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_personal_writes_are_named_in_the_tree_and_the_summary",
