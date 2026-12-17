@@ -197,3 +197,55 @@ def test_a_root_skill_plugin_still_deploys_its_nested_skill(apm_engine_command) 
         assert (skills / "child" / "SKILL.md").read_bytes() == child.read_bytes()
         modules = isolated.config_root / "apm_modules"
         assert sorted(str(p) for p in modules.rglob(".apm/skills")) == []
+
+
+def _root_skill_plugin(root: Path) -> Path:
+    plugin = root / "plug"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / "SKILL.md").write_text("---\nname: plug\ndescription: root\n---\n# root\n", "utf-8")
+    return plugin
+
+
+def _install_g(apm_engine_command, isolated, env, plugin: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [*apm_engine_command, "install", "-g", "--target", "opencode", str(plugin)],
+        cwd=isolated.home,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("layout", ["declared-under-apm", "edited-legacy-mirror"])
+def test_a_root_skill_plugin_deploys_each_child_from_its_receipt_source(
+    apm_engine_command, layout: str
+) -> None:
+    """Copilot :325 and skill_preflight:68: a declared child outside skills/ is in the
+    deploy plan, and an edited legacy .apm/skills mirror is never what deploys: the
+    deployed child is the receipt's source, the bytes the disclosure scan reads."""
+    work = Path(os.path.realpath(tempfile.mkdtemp(prefix="apm-5838-child-")))
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        plugin = _root_skill_plugin(isolated.package_root)
+        body = "---\nname: child\ndescription: child\n---\n# child\n"
+        if layout == "declared-under-apm":
+            child = plugin / ".apm" / "authored" / "child" / "SKILL.md"
+            manifest = '{"name": "plug", "skills": ["./.apm/authored/child"]}\n'
+        else:
+            child = plugin / "skills" / "child" / "SKILL.md"
+            manifest = '{"name": "plug"}\n'
+            mirror = plugin / ".apm" / "skills" / "child" / "SKILL.md"
+            mirror.parent.mkdir(parents=True)
+            mirror.write_text(body + "edited in the mirror\n", "utf-8")
+        (plugin / ".claude-plugin" / "plugin.json").write_text(manifest, "utf-8")
+        child.parent.mkdir(parents=True)
+        child.write_text(body, "utf-8")
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+
+        result = _install_g(apm_engine_command, isolated, env, plugin)
+
+        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+        deployed = isolated.home / ".agents" / "skills" / "child" / "SKILL.md"
+        assert deployed.read_bytes() == child.read_bytes()

@@ -64,8 +64,10 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
         }
         if package_info.package_type is not PackageType.MARKETPLACE_PLUGIN:
             return found  # only a normalized plugin has a receipt: no extra I/O
+        # The receipt's source wins over a same-name legacy mirror: deploy reads the
+        # bytes the executable disclosure scans, never an edited mirror.
         for name, source in deployable_skill_dirs(root).items():
-            if name not in found and (source / "SKILL.md").is_file():
+            if (source / "SKILL.md").is_file():
                 found[name] = source
         return found
 
