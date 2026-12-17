@@ -864,15 +864,12 @@ class LockedDependency:
         elif dep_ref.is_local:
             source = "local"
         else:
-            source = None
+            source = "oci" if dep_ref.source == "oci" else None
+        # An oci:// entry pins its digest in the existing registry pair (#6989).
+        oci_pin = (dep_ref.oci_lock_url(), dep_ref.reference) if source == "oci" else (None, None)
 
-        # Prefer the concrete resolved identifier for ``resolved_ref`` so that
-        # ``build_update_plan`` can detect real version changes by comparing
-        # old_ref (locked concrete) vs new_ref (freshly resolved concrete).
-        # Registry deps: store the resolved version (e.g. "1.0.3"), not the
-        # range ("^1.0.0").  Git-semver deps: store the resolved tag.  Both
-        # preserve the original selector in their dedicated fields
-        # (``version`` / ``constraint`` respectively).
+        # ``resolved_ref`` holds the concrete identifier (registry version,
+        # git-semver tag) so ``build_update_plan`` compares concrete to concrete.
         if git_semver_resolution is not None:
             resolved_ref_val: str | None = git_semver_resolution.resolved_tag
         elif registry_resolution is not None:
@@ -934,10 +931,10 @@ class LockedDependency:
                 else None
             ),
             resolved_url=(
-                registry_resolution.resolved_url if registry_resolution is not None else None
+                registry_resolution.resolved_url if registry_resolution is not None else oci_pin[0]
             ),
             resolved_hash=(
-                registry_resolution.resolved_hash if registry_resolution is not None else None
+                registry_resolution.resolved_hash if registry_resolution is not None else oci_pin[1]
             ),
             constraint=(
                 # A diamond's final chain (#6797) wins over the download-time range.

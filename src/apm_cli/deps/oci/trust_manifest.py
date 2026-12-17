@@ -95,7 +95,8 @@ class _Ctx:
 
 
 def _b64(s: str) -> bytes:
-    return base64.b64decode(s, validate=True)
+    # cosign wraps the signature annotation at 64 columns (NGC ships "...\n...").
+    return base64.b64decode("".join(s.split()), validate=True)
 
 
 def _b64url(s: str) -> bytes:
