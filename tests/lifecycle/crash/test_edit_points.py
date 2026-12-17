@@ -69,6 +69,7 @@ KNOWN_RED = {
     "apm_cli.deps.lockfile_write_authority:_commit:before:uninstall:faults": _S2,
 }
 
+
 def _cells() -> list:
     cells = []
     for key in sorted(EDIT_POINTS):
