@@ -112,7 +112,8 @@ def _swap_after_move(
     """``(the other identity, this project's old offset)`` when the whole checkout moved
     and this project then swapped folders with another (#6853 review, FXrBz), else None.
 
-    The roots still name the old checkout, so neither absolute path matches. Under each
+    The roots still name the old checkout (under the new one too, after a move up into
+    its parent folder, #6863 review), so neither absolute path matches. Under each
     ancestor of this project's old root, another identity recorded at this project's
     current offset is the candidate; only the folder at this project's old offset in
     the current checkout holding that identity proves the swap (one stat per ancestor).
@@ -123,8 +124,6 @@ def _swap_after_move(
     mine = [Path(root) for root, ident in roots.items() if ident == identity]
     others = [(Path(root), ident) for root, ident in roots.items() if ident != identity]
     for root in mine:
-        if root.is_relative_to(worktree):
-            continue  # recorded under the current checkout: no move to see through
         for base in root.parents:
             here = [ident for path, ident in others if _under(path, base) == offset]
             old = _under(root, base)
