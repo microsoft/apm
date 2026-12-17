@@ -1134,6 +1134,44 @@ def test_the_ab_graph_installs_a_consistent_pair_and_no_abandoned_rows(lifecycle
     assert CHECKED[0] >= before + 2, "Scenario.finish() must run the commit oracle (#6797)"
 
 
+def test_a_restart_stages_each_unchanged_remote_once(lifecycle_world, tmp_path: Path) -> None:
+    """#6901 Copilot local_content:626 (red at e69ae0ed): a restart pass re-staged every
+    remote it reached, even one whose selector and pick were unchanged. On the A/B graph
+    plus an unchanged root g-c, two restarts re-staged g-c's unchanged (reference,
+    range_pick) each time: 8 stagings at e69ae0ed's src, 6 with the reuse, counted in the
+    real CLI (measured on POSIX, non-root, F1b capture of 86422b2d)."""
+    from tests.fixtures.perf.counters import counted_env, read_spawn_log
+
+    _ab_graph(lifecycle_world)
+    scenario = _scenario(
+        lifecycle_world,
+        {
+            "g-a": "lifecycle/g-a#>=1.0.0",
+            "g-b": "lifecycle/g-b#>=1.0.0",
+            "g-c": "lifecycle/g-c#>=1.0.0",
+        },
+        kinds={"g-a": ("skill",), "g-b": ("skill",), "g-c": ("skill",)},
+    )
+    log = tmp_path / "staging.jsonl"
+    plain = dict(lifecycle_world.env)
+    lifecycle_world.env.update(counted_env(plain, log, fs=False, calls=True))
+    lifecycle_world.env["APM_PERF_COUNT_STAGING"] = "1"
+    try:
+        step = scenario.run("install g-a g-b g-c")
+    finally:
+        lifecycle_world.env.clear()
+        lifecycle_world.env.update(plain)
+
+    counters = read_spawn_log(log)
+    if not counters["modules"]:
+        pytest.skip("the call counters load only in a Python entry point, not the binary")
+    staged = counters["calls"].get("_activate_validated_candidate", 0)
+    assert step.result.returncode == 0, step.output
+    rows = {row.repo_url: row.resolved_ref for row in scenario.lock().get_package_dependencies()}
+    assert rows["lifecycle/g-a"] == rows["lifecycle/g-b"] == "v1.0.0", step.output
+    assert staged == 6, (staged, step.output)
+
+
 def _section_74(lifecycle_world) -> dict[str, str]:
     """OpenAPM 0.1.101 Section 7.4: g-bar@2 -> g-foo ``^1.5.0``, g-qux@1 -> g-foo
     ``~1.7.0``; g-foo is tagged v1.7.4 and v1.8.0."""
