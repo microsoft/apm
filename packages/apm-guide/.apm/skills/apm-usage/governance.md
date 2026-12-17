@@ -17,10 +17,10 @@
   layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
   is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
 
-Org policy governs project installs only: discovery starts from the project's
-git remote. `apm install -g` (user scope) has no git remote, so user-scope
-installs, updates and uninstalls are not governed by org policy today
-(including lifecycle `executables.deny_all`).
+Org policy discovery starts from the project's git remote. `apm install -g`
+(user scope) has no git remote, so user-scope installs, updates and uninstalls
+discover no org policy. The machine (admin) policy below still applies to them
+with no opt-in, including lifecycle `executables.deny_all`.
 
 - **Machine (admin) policy:** `/etc/apm/policy.yml` (Linux),
   `/Library/Application Support/apm/policy.yml` (macOS) or
