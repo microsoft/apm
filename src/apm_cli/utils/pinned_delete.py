@@ -19,11 +19,11 @@ hashed read of the file, one fstatat and one unlinkat, per retired file.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import stat
 from pathlib import Path
 
+from apm_cli.utils.content_hash import canonical_digest
 from apm_cli.utils.stat_token import stamp_of
 
 _DELETED, _MISSING, _EDITED, _MOVED = "deleted", "missing", "edited", "moved"
@@ -37,7 +37,8 @@ def folder_identity(folder: Path) -> object | None:
 
 
 def retire_file(project_root: Path, relative: str, expected: str) -> str:
-    """Delete *relative* when it still holds the *expected* sha256.
+    """Delete *relative* when it still holds the *expected* digest (the receipt's
+    ``content_hash.canonical_digest``: CRLF read as LF for text).
 
     Returns ``"deleted"``, ``"missing"`` (no such regular file), ``"edited"``
     (other bytes, or not a regular file; kept) or ``"moved"`` (a folder on the way
@@ -93,7 +94,7 @@ def _held_parent(project_root: Path, relative: str) -> int | str:
 
 
 def _held_file(parent: int, name: str) -> tuple[str, tuple[int, ...]] | str:
-    """``(sha256, stat token)`` of the regular file *name* in the held folder, opened
+    """``(canonical digest, stat token)`` of the regular file *name* in the held folder, opened
     non-blocking without following a link; ``"missing"``, or ``"edited"`` for anything a
     retirement must not read or delete (a FIFO, socket, device or link)."""
     try:
@@ -106,10 +107,10 @@ def _held_file(parent: int, name: str) -> tuple[str, tuple[int, ...]] | str:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             return _EDITED
-        digest = hashlib.sha256()
+        chunks = []
         while chunk := os.read(descriptor, 1 << 20):
-            digest.update(chunk)
-        return digest.hexdigest(), stamp_of(info)
+            chunks.append(chunk)
+        return canonical_digest(b"".join(chunks)), stamp_of(info)
     finally:
         os.close(descriptor)
 
@@ -124,7 +125,7 @@ def _retire_windows(path: Path, expected: str) -> str:
         data = path.read_bytes()
     except OSError:
         return _EDITED
-    if hashlib.sha256(data).hexdigest() != expected:
+    if canonical_digest(data) != expected:
         return _EDITED
     if folder_identity(path.parent) != pinned:
         return _MOVED
