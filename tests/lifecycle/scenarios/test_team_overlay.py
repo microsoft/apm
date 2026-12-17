@@ -3728,6 +3728,31 @@ def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_pa
     assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
 
 
+def test_a_personal_claude_skill_is_never_written_where_a_team_cursor_reads(
+    tmp_path: Path,
+) -> None:
+    # #6608 thread 9 (#6705), guard: the team's read surfaces come from one owner
+    # (harness_overlay.team_read_roots: each team harness's own root and skill root).
+    # A personal claude skill lands only under .claude/, which a team cursor never
+    # reads, so nothing personal appears under .cursor/ or .agents/.
+    from apm_cli.install.harness_overlay import team_read_roots
+
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("cursor",))
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
+    assert personal and all(p.startswith(".claude/") for p in personal), (personal, args)
+    reads = team_read_roots(["cursor"])
+    assert not [p for p in personal if any(p == r or p.startswith(r + "/") for r in reads)]
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+
+
 def test_a_package_update_refreshes_an_unedited_personal_copy(tmp_path: Path) -> None:
     # #6608 thread 11 (follow-up): an update reaches the personal harness's unedited copy.
     world = TeamWorld(tmp_path)
