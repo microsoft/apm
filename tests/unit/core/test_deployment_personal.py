@@ -306,3 +306,16 @@ def test_an_unrecorded_personal_file_is_adopted_only_while_unedited(
 
     assert (_RULE in adopted) is not edited
     assert (_RULE in session._claims) is not edited
+
+
+def test_an_unrecorded_receipt_row_outside_the_project_is_never_adopted(tmp_path: Path) -> None:
+    # Defense in depth: the receipt row comes from .git/apm; one naming a path outside
+    # the project is never read, recorded or adopted, even when its bytes match.
+    root, path, _record, digest = _world(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(path.read_bytes())
+    claims = {"../outside.md": (_OWNER, digest, stamp_of(os.lstat(outside)), _LATER)}
+    session = _unrecorded_session(root)
+
+    assert adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]]) == frozenset()
+    assert session._claims == {} and session._records == {}

@@ -104,14 +104,21 @@ def _adopt_unrecorded(session, claims, targets, recorded, adopted, folders) -> N
     empty-team migration handed it over from the lock): bytes equal to its receipt
     prove it APM's own write, so the deploy may update it after a version bump; an
     edited one stays the developer's and keeps its folder theirs (#6972, J34 step 23).
-    A path the lock claims is never adopted here."""
+    A path the lock claims, or one outside the project, is never adopted here.
+    cost: one read and hash per receipted file with no ledger record (the migration
+    handover shape only); none when every claim has a record."""
     from apm_cli.install.deployed_paths import skill_dir_entry
     from apm_cli.utils.content_hash import canonical_digest
+    from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 
     for value, (owner, content_hash, stamp, verified_at) in claims.items():
         if value in recorded or session._claims.get(value):
             continue
-        path = session.root / value
+        path = Path(session.root) / value
+        try:  # a malformed receipt row never points outside the project
+            ensure_path_within(path, Path(session.root))
+        except PathTraversalError:
+            continue
         try:
             held = _token_holds(path, stamp, verified_at) or (
                 path.is_file()
