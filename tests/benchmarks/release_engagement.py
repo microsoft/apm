@@ -45,6 +45,9 @@ RULES = {
     "install-noop-replay": ("hit",),
 }
 POPULATIONS = ("sha", "pypi", "binary")
+# The release cells every budget run must measure, whatever the T file calibrates
+# (perf-release-budget.yml runs --fixtures tree-10 --rtt 30): one missing is VOID.
+REQUIRED_FIXTURE, REQUIRED_RTT_MS = "tree-10", 30
 BINARY_COUNTS = (
     "N/A: a frozen binary does not load the PYTHONPATH counter hook, so its "
     "file-system counts are not measured"
@@ -213,9 +216,17 @@ def cell_key(fixture: str, journey: str, rtt_ms: float) -> str:
     return f"{fixture}/{journey}/{rtt_ms:g}"
 
 
+REQUIRED_CELLS = tuple(cell_key(REQUIRED_FIXTURE, j, REQUIRED_RTT_MS) for j in RULES)
+
+
 def load_budget(path: Path) -> dict:
-    """``{"population", "gated": {cell: T}, "reported": [cell]}``; T is a fraction (0.05)."""
-    return parse_budget(json.loads(path.read_text(encoding="utf-8")), str(path))
+    """``{"population", "gated": {cell: T}, "reported": [cell], "required": [cell]}``.
+
+    T is a fraction (0.05). ``required`` is always :data:`REQUIRED_CELLS`: the
+    release cells a run must measure, whatever the file calibrates.
+    """
+    budget = parse_budget(json.loads(path.read_text(encoding="utf-8")), str(path))
+    return {**budget, "required": list(REQUIRED_CELLS)}
 
 
 def _finite(value: object) -> bool:
@@ -299,7 +310,7 @@ def _cell_verdict(
     if key in budget["reported"] or (t is not None and t > T_CAP):
         return "REPORTED", "reported, not gated", False
     if t is None:
-        return "INCONCLUSIVE", "no T for this cell", False
+        return "INCONCLUSIVE", "no T for this cell (calibration pending)", False
     if context["attempt"] == 1:
         return _first_verdict(row, t)
     if earlier is None:
@@ -322,6 +333,8 @@ def _measured(key: str, row: dict, verdict: tuple[str, str, bool], t: float | No
 
 
 def _unmeasured_verdict(key: str, budget: dict, earlier: dict | None) -> tuple[str, str, bool]:
+    if key in budget.get("required", ()):
+        return "VOID", "required release cell not measured in this run", False
     t = budget["gated"].get(key)
     if earlier is None and (key in budget["reported"] or t is None or t > T_CAP):
         return "REPORTED", "reported, not gated; not measured in this run", False
@@ -356,7 +369,10 @@ def judge(
         "attempt": 2 if prior else 1,
     }
     roster = list(engaged)
-    roster += sorted({*budget["gated"], *budget["reported"], *earlier} - set(engaged))
+    # The required roster is constant: a T file with no calibration ("gated": {})
+    # never drops an unmeasured release cell from judgement (Copilot :359).
+    required = {*budget.get("required", ()), *budget["gated"], *budget["reported"], *earlier}
+    roster += sorted(required - set(engaged))
     cells = []
     for key in roster:
         settled = earlier.get(key)
