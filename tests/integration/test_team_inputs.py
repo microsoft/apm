@@ -163,17 +163,63 @@ def test_tracked_markers_join_and_untracked_or_home_folders_stay_personal(
     _assert_tree_unchanged(project, before)
 
 
-def test_an_unreadable_committed_lock_keeps_todays_behaviour(tmp_path: Path) -> None:
+def test_an_unreadable_committed_lock_makes_the_team_unknown(tmp_path: Path) -> None:
+    """QL condition (2) on #6616: a committed lock this APM cannot read never reads as
+    "no lock" (which would guess the team from markers alone): the team is unknown."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
     project = _repo(tmp_path / "repo")
     _write(project, "apm.lock.yaml", "lockfile_version: [unclosed\n")
     _commit(project, "apm.lock.yaml")
     before = _tree(project)
 
-    inputs = gather_team_inputs(project)
-
-    assert inputs[0] is None
-    assert infer_team_set(*inputs) is None
+    with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
     _assert_tree_unchanged(project, before)
+
+
+def test_git_that_cannot_run_in_a_checkout_makes_the_team_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL condition (2): a checkout (a .git is there) where git cannot run is not
+    "outside git": the team is unknown, never guessed."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+
+    def no_git() -> str:
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr("apm_cli.utils.git_env.get_git_executable", no_git)
+
+    with pytest.raises(TeamInputsUnknown, match="git could not run"):
+        gather_team_inputs(project)
+
+
+def test_an_unknown_team_withholds_personal_output_and_says_why_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """QL condition (2): with the team unknown the split is legacy (no personal
+    harness, so no personal file is written), and one [!] line names why."""
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.models.apm_package import APMPackage
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", "lockfile_version: [unclosed\n")
+    _write(project, "apm.yml", "name: team\nversion: 1.0.0\n")
+    _commit(project, "apm.lock.yaml", "apm.yml")
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+    capsys.readouterr()
+
+    first = manifest_split(project, manifest, ["cursor"])
+    second = manifest_split(project, manifest, ["cursor"])
+
+    out = capsys.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if "[!]" in line]
+    assert first.mode == "legacy" and second.mode == "legacy"
+    assert len(said) == 1 and "team" in said[0] and "cannot be read" in said[0], said
 
 
 def test_the_notice_is_one_line_once_per_clone_outside_the_project(tmp_path: Path) -> None:
