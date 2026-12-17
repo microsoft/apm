@@ -16,12 +16,12 @@ from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.install.errors import InstallFailureAlreadyRendered
 from apm_cli.install.manifest_journal import (
     ManifestJournal,
-    drop_staged_manifest,
     publish_staged_manifest,
     replay_abandoned_manifest,
     restore_manifest_from_snapshot,
     shell_words,
 )
+from apm_cli.install.manifest_restore import drop_staged_manifest
 from apm_cli.utils.yaml_io import sealed_bytes
 
 pytestmark = [
