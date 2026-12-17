@@ -924,6 +924,15 @@ def _tag_release(tag: str, dep: DependencyReference) -> tuple[SemVer, str] | Non
     return (matches[0][0], tag) if matches else None
 
 
+def locked_release_version(locked) -> str | None:
+    """The rendered version of the release a lock row recorded (its tag's), never the
+    package manifest's ``version`` a literal row carries (Copilot ref_reuse:582)."""
+    from apm_cli.deps.git_semver_resolver import GitSemverResolver
+
+    release = _locked_release(locked) if locked is not None else None
+    return GitSemverResolver._render_version(release[0]) if release else None
+
+
 def _locked_release(locked) -> tuple[SemVer, str] | None:
     """The release a lock row recorded: its resolved tag, or a literal tag it resolved."""
     if locked.resolved_tag:

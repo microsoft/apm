@@ -241,6 +241,10 @@ if _LOG:
             "apm_cli.integration.skill_discovery": ("discover_skills",),
             "apm_cli.install.retired_renders": ("render_retired",),
         }
+        if os.environ.get("APM_PERF_COUNT_STAGING") == "1":
+            # Opt-in, never a budget row: each staged copy the resolve phase publishes
+            # (one per fetch it did not reuse; #6901 restart reuse).
+            _COUNTED["apm_cli.install.phases.resolve"] = ("_activate_validated_candidate",)
 
         class _CallCounter(importlib.abc.MetaPathFinder):
             """Wrap each function in ``_COUNTED`` when its module first loads."""

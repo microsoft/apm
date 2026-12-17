@@ -9,7 +9,7 @@
   "properties": [
     "resolution.highest_release_satisfying_every_range"
   ],
-  "why_missed": "diamonds only covered agreeing ranges and the empty intersection; the outcome oracle checked the picked version, never the materialized commit against the lock's resolved_commit and any literal pin, nor the egress order (a policy-denied origin listed before its refusal), so an equal-version tag at another commit and a pre-policy tag listing both passed; the replay oracle never varied a literal lock row's manifest version against its tag, so a replayed range pick that carried the manifest's version (1.0.0 for v1.5.0) passed (Copilot :524); the restart oracle checked only the range annotations, never the fetch pin a pick leaves behind (Copilot immutable_requirements:118)",
+  "why_missed": "diamonds only covered agreeing ranges and the empty intersection; the outcome oracle checked the picked version, never the materialized commit against the lock's resolved_commit and any literal pin, nor the egress order (a policy-denied origin listed before its refusal), so an equal-version tag at another commit and a pre-policy tag listing both passed; the replay oracle never varied a literal lock row's manifest version against its tag, so a replayed range pick that carried the manifest's version (1.0.0 for v1.5.0) passed (Copilot :524); the restart oracle checked only the range annotations, never the fetch pin a pick leaves behind (Copilot immutable_requirements:118); the restart retired failures, depth chains and picks but not the remote path refusals an abandoned pass recorded (F-6803-stale-remote-local-refusal, Copilot range_selection:97), nor the notice it had already printed, which the success cell never read (Copilot range_selection:99), nor the update scope an abandoned release expanded, shared by reference with the plan annotation, because no targeted update crossed a restart (Copilot range_selection:90); replay was keyed on a lock row's manifest version and recorded constraint, so a literal row (no constraint, its manifest's version) never replayed under ranges admitting its tag (F-6803-literal-row-replay-gate, Copilot ref_reuse:582); the commit oracle checked a missing file against its own skill folder, so a whole skill the locked commit dropped was skipped as unverifiable (Copilot commit_oracle:70); the first fetch of a remote recorded no request, so every restart pass re-staged every unchanged remote it reached, and no oracle counted re-stages (Copilot local_content:626); the commit oracle read a virtual package's files at the repository root, never below its locked virtual_path, so stale bytes in a plugins/<x>/ package reported no mismatch and counted no check (false credit, Copilot commit_oracle:65)",
   "regression_tests": [
     "tests/lifecycle/scenarios/test_graph_version.py::test_a_diamond_one_release_satisfies_installs_the_highest_common_release",
     "tests/lifecycle/scenarios/test_graph_version.py::test_a_deeper_range_that_excludes_the_root_pick_selects_it_again_lower",
@@ -70,7 +70,15 @@
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_discarded_diamond_pick_never_survives_on_a_cached_manifest",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_moved_tag_never_admits_a_pin_through_a_resorted_winner",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_an_update_follows_a_moved_tag_to_the_commit_it_fetches",
-    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_lock_row_replayed_under_a_range_records_the_tags_version"
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_literal_lock_row_replayed_under_a_range_records_the_tags_version",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_remote_path_refusal_discarded_by_a_restart_refuses_nothing",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_remote_path_refusal_on_the_final_selection_still_refuses",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_literal_row_replays_under_admitting_ranges_without_the_network",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_targeted_update_drops_the_update_scope_a_restart_discards",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_catches_a_whole_skill_the_locked_commit_dropped",
+    "tests/unit/install/test_restart_reuses_fetched_copy.py::test_a_restart_reuses_the_copy_its_first_fetch_staged",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_a_restart_stages_each_unchanged_remote_once",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_reads_a_virtual_package_below_its_locked_path"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
 }
