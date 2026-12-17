@@ -300,3 +300,11 @@ def test_a_cache_entry_left_by_a_policy_or_egress_denial_is_red(tmp_path: Path) 
 
     assert "home:.cache/apm/git/checkouts_v1/ab/cd/full/HEAD" in found
     assert "cache:http_v1/entry" in found
+
+
+@pytest.mark.parametrize("returncode", [137, -9])
+def test_a_killed_command_is_not_a_refusal(tmp_path: Path, returncode: int) -> None:
+    """A SIGKILL (137, or -9 from the runner) is a crash for I7 and the kill points."""
+    assert _law_c(_World(tmp_path), _overlay, returncode) is None
+    found = _law_c(_World(tmp_path / "refused"), _overlay, 2, "[x] refused")
+    assert found is not None and "project:.git/apm/harness-overlay.json" in found[0]

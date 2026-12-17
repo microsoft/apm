@@ -41,6 +41,7 @@ _CACHE_PARENT = ".cache"
 # Content-addressed caches (QL A2): an allowed source fetched before an unrelated refusal
 # may leave entries; never when the refusal is a policy or egress denial.
 _CONTENT_CACHES = ("git", "http_v1")
+_SIGNALLED = 128
 _DENIAL = re.compile(r"^\s*\[x\].*\b(polic(y|ies)|denied|blocked|egress)\b", re.I | re.M)
 # The I7-X2 contract (QL B): an install that kept a user edit records what it wrote in
 # the lockfile and in a deployment receipt.
@@ -60,7 +61,10 @@ def enabled() -> bool:
 def refused(result: CommandResult | None) -> bool:
     if result is None:
         return False
-    return result.returncode != 0
+    code = result.returncode
+    # A signal death (negative, or 128 + signal) is a kill, not a refusal: I7 and the
+    # crash-recovery oracles judge what a killed command leaves behind.
+    return code != 0 and 0 < code < _SIGNALLED
 
 
 def _within(path: str, prefix: str) -> bool:
