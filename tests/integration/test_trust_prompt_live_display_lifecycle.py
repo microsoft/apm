@@ -1014,8 +1014,17 @@ def test_a_denied_or_revoked_plugin_with_a_changed_bin_parks_and_is_not_kept(
         )
         env = {**env, "APM_POLICY_SOURCE": str(policy)}
     else:
+        # The yes saved the pin as personal consent ($APM_HOME/config.json); a project
+        # grant lives in apm.yml. Revoke it wherever it is.
+        config = Path(env["APM_HOME"]) / "config.json"
+        personal = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
         manifest = load_yaml(cwd / "apm.yml")
-        manifest["executables"] = {"allow": {}}
+        granted = [store.get("executables", {}).get("allow") for store in (personal, manifest)]
+        assert any(granted), granted  # the pin being revoked
+        for store in (personal, manifest):
+            store.setdefault("executables", {})["allow"] = {}
+        if config.is_file():
+            config.write_text(json.dumps(personal), encoding="utf-8")
         dump_yaml(manifest, cwd / "apm.yml")
 
     run = _apm(apm_binary_path, cwd, env, "install")
