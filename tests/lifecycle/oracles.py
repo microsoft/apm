@@ -36,7 +36,7 @@ from tests.lifecycle import list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
 from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
-from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 _REPO_ROOT = Path(__file__).parents[2]
@@ -116,6 +116,16 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
+    "C": OracleLaw(
+        "Law C, a refusal writes nothing at any exit code: after a command that refuses "
+        "(exit code != 0, or an [x] line at exit 0) every observed root is byte-identical "
+        "(project incl. .git/apm and .git/info/exclude, HOME, APM_HOME: manifest, lock, "
+        "receipts, records, deployed files, MCP configs, consent, overlay state). No "
+        "bookkeeping exemption; exempt only per-process files (operation lock, version check, "
+        "device id, the entrypoint verdict store), git's own internals, a requested -o report "
+        "and the I7-X1/I7-X2 contract writes",
+        ("transaction.failed_command_preserves_state",),
+    ),
 }
 
 # Bookkeeping files any command may touch without changing durable state.
@@ -176,6 +186,9 @@ class Observation:
     # I4-X2: (exit code, output) of ``audit --ci`` run right after the step,
     # when a cell the gate does not allow holds only declared user bytes.
     audit_ci: tuple[int, str] | None = None
+    # Law C: APM_HOME captured whole (user manifest and lock, approvals, receipts,
+    # records), wherever it lives; HOME's capture misses it once it is moved out (#6635).
+    apm_home: ArtifactSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -1630,6 +1643,99 @@ def _i10_no_removal_through_a_link(
     return [Violation("I10", f"{op.name} {message}") for message in found]
 
 
+def apm_home_snapshot(apm_home: Path | None) -> ArtifactSnapshot | None:
+    """Law C's APM_HOME capture for an Observation (None when the world has none)."""
+    return None if apm_home is None else ArtifactSnapshot.capture(Path(apm_home))
+
+
+# Law C: an [x] line at exit 0 is a refusal the exit code hides.
+_REFUSED_AT_ZERO = re.compile(r"^\s*\[x\]", re.M)
+# Law C: per-process files, never user or APM state (I7's failure bookkeeping is NOT exempt).
+_C_PER_PROCESS = _BOOKKEEPING_NAMES
+# Git's own internals: APM's state under .git is its overlay record and the exclude block.
+_C_GIT_APM_STATE = (".git/apm", ".git/info/exclude")
+
+
+def refused(result: CommandResult | None) -> bool:
+    """Law C: the command refused (any exit code)."""
+    if result is None:
+        return False
+    return result.returncode != 0 or bool(_REFUSED_AT_ZERO.search(result.stdout + result.stderr))
+
+
+def _c_exempt(root_id: str, path: str, report: str | None) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    if name in _C_PER_PROCESS:
+        return True
+    if root_id in ("home", "user", "apm_home") and any(
+        _within(path, store) or _within(path, store.removeprefix(".apm/"))
+        for store in _VERDICT_STORE
+    ):
+        return True
+    if (path == ".git" or path.startswith(".git/")) and not any(
+        _bookkeeping(path, keep) for keep in _C_GIT_APM_STATE
+    ):
+        return True
+    return report is not None and root_id == "project" and path == report
+
+
+def _c_writes(
+    before: ArtifactSnapshotSet,
+    after: ArtifactSnapshotSet,
+    homes: tuple[ArtifactSnapshot | None, ArtifactSnapshot | None] = (None, None),
+) -> list[tuple[str, str]]:
+    """Every raw entry change across the observed roots, APM_HOME included."""
+    pairs = [(root_id, snap, after.snapshot(root_id)) for root_id, snap in before.snapshots]
+    if homes[0] is not None and homes[1] is not None:
+        pairs.append(("apm_home", homes[0], homes[1]))
+    changed = []
+    for root_id, earlier, later in pairs:
+        diff = earlier.diff(later)
+        changed.extend((root_id, path) for path in sorted(diff.added | diff.removed | diff.changed))
+    return changed
+
+
+def refusal_writes(
+    before: Observation | ArtifactSnapshotSet,
+    after: Observation | ArtifactSnapshotSet,
+    result: CommandResult,
+    op: Operation,
+    model=None,
+) -> list[str]:
+    """Law C: the writes a refusing command made that no exemption covers."""
+    observed = isinstance(before, Observation) and isinstance(after, Observation)
+    homes = (before.apm_home, after.apm_home) if observed else (None, None)
+    report = _requested_report(result.command)
+    kept = _i7_x2_kept_writes(op, result) or frozenset()
+    retirement = _i7_x1_retirement(before, after, model) if observed and model else None
+    if observed and model and retirement is None and kept:
+        retirement = _i7_x2_retirement(before, after, model, kept)
+    allowed = {f"project:{path}" for path in kept} | ({"project:apm.lock.yaml"} if kept else set())
+    return [
+        f"{root_id}:{path}"
+        for root_id, path in _c_writes(_artifacts(before), _artifacts(after), homes)
+        if not _c_exempt(root_id, path, report)
+        and f"{root_id}:{path}" not in allowed
+        and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
+        and not (retirement and _RETIREMENT_BOOKKEEPING in path)
+    ]
+
+
+def _c_message(op_name: str, result: CommandResult, writes: list[str]) -> str:
+    more = f" (+{len(writes) - 12} more)" if len(writes) > 12 else ""
+    return f"refused {op_name} (exit {result.returncode}) wrote {writes[:12]}{more}"
+
+
+def _c_refusal_writes_nothing(
+    before: Observation, after: Observation, result: CommandResult | None, model, op: Operation
+) -> list[Violation] | None:
+    """Law C: a refusal writes nothing, whatever its exit code."""
+    if before is None or after is None or not refused(result) or op.edit_only:
+        return None
+    writes = refusal_writes(before, after, result, op, model)
+    return [Violation("C", _c_message(op.name, result, writes))] if writes else []
+
+
 _CHECKS: dict[str, _Check] = {
     "I1": _i1_lock_deployed,
     "I2": _i2_idempotence,
@@ -1641,6 +1747,7 @@ _CHECKS: dict[str, _Check] = {
     "I8": _i8_exit_code,
     "I9": _i9_no_noise,
     "I10": _i10_no_removal_through_a_link,
+    "C": _c_refusal_writes_nothing,
 }
 _OUTPUT_LAWS = ("I6", "I8", "I9")
 
@@ -1820,6 +1927,10 @@ def check_obligation(
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
+    if before is not None and after is not None and refused(result):
+        # Law C runs on every generated step too, not only on machine and row steps.
+        writes = refusal_writes(before, after, result, _obligation_op(cell_id, result))
+        problems += [f"C: {_c_message(cell_id, result, writes)}"] if writes else []
     params: dict[str, object] = {"obligation": cell_id, "strength": strength}
     params.update(observed_dimensions(scope, before, result))
     problems += receipts.unexercised_dimensions(cell_id, params)
@@ -1838,6 +1949,12 @@ def check_obligation(
             lane=receipts.current_lane(),
         )
     )
+
+
+def _obligation_op(cell_id: str, result: CommandResult) -> Operation:
+    """The step a generated obligation ran, as Law C needs it (its CLI command name)."""
+    words = [arg for arg in list(result.command or ())[1:] if not arg.startswith("-")]
+    return Operation(name=cell_id, command=words[0] if words else "")
 
 
 def _strength_problems(strength, before, after, result, evidence: Evidence) -> list[str]:

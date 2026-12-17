@@ -44,6 +44,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     Operation,
+    apm_home_snapshot,
     check_cross_cutting,
     operation_for,
 )
@@ -228,6 +229,7 @@ class RowReplay:
             deploy_root=project,
             lock=LockFile.read(project / "apm.lock.yaml"),
             managed_paths=frozenset(managed),
+            apm_home=apm_home_snapshot(self.world.apm_home),
         )
 
     def _run(
