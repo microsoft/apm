@@ -1039,15 +1039,20 @@ def test_a_non_flag_service_decision_is_the_whole_inferred_team(
     assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
 
 
-@pytest.mark.parametrize("signal", [True, False], ids=["untracked-cursor", "no-signal"])
+@pytest.mark.parametrize(
+    ("signal", "locked"),
+    [(True, True), (False, True), (True, False)],
+    ids=["untracked-cursor", "no-signal", "new-project"],
+)
 def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_set(
-    tmp_path: Path, signal: bool
+    tmp_path: Path, signal: bool, locked: bool
 ) -> None:
     """#6616 Copilot team_split:213 (QL, team-lock integrity): an inferred run with an
     empty team and no personal harness (CI, or a saved empty choice) resolves to an
     authoritative empty set when the checkout holds harness folders, so an untracked
     .cursor/ never deploys as the team's or enters the shared lock. With no folder at
-    all there is nothing to resolve and "No harness detected" stands (None)."""
+    all there is nothing to resolve and "No harness detected" stands (None); a new
+    project (no lock anywhere, no team on record) keeps today's auto-detection (None)."""
     from types import SimpleNamespace
 
     from apm_cli.core.target_detection import TargetSplit
@@ -1059,6 +1064,8 @@ def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_
     (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
     if signal:
         (repo / ".cursor").mkdir()
+    if locked:
+        (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
     ctx = SimpleNamespace(
         apm_package=APMPackage.from_apm_yml(repo / "apm.yml"),
         project_root=repo,
@@ -1070,7 +1077,7 @@ def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_
 
     resolved = untracked_only_resolution(ctx)
 
-    if signal:
+    if signal and locked:
         assert resolved is not None and resolved.targets == []
     else:
         assert resolved is None
