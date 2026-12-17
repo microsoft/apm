@@ -189,7 +189,9 @@ def reteamed(decision: EffectiveTargetDecision, split) -> EffectiveTargetDecisio
     if decision.source in _CHOSEN or split is None or split.mode != "inferred":
         return decision
     if not split.team:
-        return decision
+        # An empty inferred team is the team (INT #6616 (2)): nothing deploys as the
+        # team's; the run's harnesses come from the personal side alone.
+        return decision if decision.value is None else EffectiveTargetDecision(None, split.source)
     if set(decision.canonical_targets or ()) == set(split.team):
         return decision
     return EffectiveTargetDecision(list(split.team), split.source)
@@ -219,6 +221,9 @@ def announce_inferred_team(ctx) -> None:
     """
     inferred = getattr(ctx, "inferred_team", None)
     logger = getattr(ctx, "logger", None)
+    if logger is not None and _previewed_without_inference(ctx):
+        logger.info(PREVIEW_UNINFERRED)  # an honest preview: it cannot run git (#6616)
+        return
     quiet = getattr(ctx, "dry_run", False) or getattr(ctx, "lockfile_only", False)
     if inferred is None or quiet or logger is None:
         return
@@ -230,6 +235,47 @@ def announce_inferred_team(ctx) -> None:
     for line in (team_line, uncommitted_harness_hint(ctx.project_root, inferred)):
         if line:
             logger.info(line)
+
+
+PREVIEW_UNINFERRED = (
+    "The team set is inferred from git at install time; this preview shows the "
+    "selection without that inference."
+)
+
+
+def announce_preview_uninferred(ctx) -> None:
+    """``--dry-run``'s one ``[i]`` that it previews without the inferred team (#6616)."""
+    logger = getattr(ctx, "logger", None)
+    if logger is not None and _previewed_without_inference(ctx):
+        logger.info(PREVIEW_UNINFERRED)
+
+
+def _previewed_without_inference(ctx) -> bool:
+    """A preview of a git project without apm.yml ``targets:``, said once per command.
+
+    Inference needs git, which a preview never spawns, so the preview names that
+    instead of showing another selection silently. Filesystem checks only.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.utils.paths import nearest_git_entry
+
+    package = getattr(ctx, "apm_package", None)
+    root = getattr(ctx, "project_root", None)
+    previewing = is_previewing() or getattr(ctx, "dry_run", False)
+    if not previewing or package is None or root is None or _user_scope(ctx):
+        return False
+    if package_target_selection(package) is not None:
+        return False
+    if nearest_git_entry(Path(root).resolve()) is None:
+        return False
+    memo = invocation_memo("preview-uninferred")
+    if memo is not None:
+        if memo:
+            return False
+        memo[True] = True
+    return True
 
 
 def _named_by_recorded_fallback(ctx, inferred) -> bool:

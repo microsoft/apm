@@ -66,6 +66,10 @@ def _lock_records(project_root: Path) -> dict[str, DeploymentRecord]:
         raise TeamInputsUnknown("git could not read the committed apm.lock.yaml")
     if done.returncode == 0:
         return _parsed_records(done.stdout, "the committed apm.lock.yaml cannot be read")
+    if not _absent_at_head(project_root, LOCKFILE_NAME):
+        # HEAD names a lock git cannot show (a corrupt or denied object): unknown,
+        # never the working tree's lock in its place (#6616 :72).
+        raise TeamInputsUnknown("the committed apm.lock.yaml cannot be read")
     from apm_cli.deps.lockfile_regular import LockfileNotRegularError, read_lockfile_bytes
 
     try:  # no lock in HEAD (none committed, or an unborn HEAD)
@@ -75,6 +79,20 @@ def _lock_records(project_root: Path) -> dict[str, DeploymentRecord]:
     except (OSError, LockfileNotRegularError) as error:
         raise TeamInputsUnknown("apm.lock.yaml cannot be read") from error
     return _parsed_records(data, "apm.lock.yaml cannot be read")
+
+
+def _absent_at_head(project_root: Path, name: str) -> bool:
+    """Whether ``HEAD`` provably holds no *name*: an unborn ``HEAD``, or its tree lists
+    no such path. Anything git cannot answer is not proof."""
+    from apm_cli.install.overlay_state import git_run
+
+    head = git_run(project_root, "rev-parse", "--verify", "-q", "HEAD")
+    if head is None:
+        return False
+    if head.returncode != 0:
+        return True  # unborn HEAD: nothing is committed yet
+    listed = git_run(project_root, "ls-tree", "HEAD", "--", name)
+    return listed is not None and listed.returncode == 0 and not listed.stdout.strip()
 
 
 def _parsed_records(data: bytes, unreadable: str) -> dict[str, DeploymentRecord]:

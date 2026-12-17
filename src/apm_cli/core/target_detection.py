@@ -1021,7 +1021,8 @@ def split_declared_targets(
     if inferred is not None:
         inferred_team = tuple(sorted(inferred.team))
         team, outside = _split_against(inferred_team, requested)
-        return TargetSplit(None, team, outside, flag_source or inferred.source, "inferred")
+        # --target narrows this run; ownership stays with the whole inferred team (#6616).
+        return TargetSplit(inferred_team, team, outside, flag_source or inferred.source, "inferred")
     return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
 
 
