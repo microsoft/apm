@@ -180,6 +180,6 @@ def _judge_law_c(args: Sequence[str], result: CommandResult, before, after) -> N
     op = oracles.Operation(name=args[0], command=args[0])
     kept = oracles._i7_x2_kept_writes(op, result)
     report = oracles._requested_report(result.command)
-    found = law_c.unexempt(before, after, report, kept)
+    found = law_c.unexempt(before, after, report, kept, result)
     if found:
         raise law_c.LawCViolation("Law C: " + law_c.message(args[0], result, found))
