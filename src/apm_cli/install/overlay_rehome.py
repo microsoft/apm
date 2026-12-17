@@ -86,7 +86,8 @@ def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[
         note = kept_note(
             f"personal files another project recorded at {names}",
             "that project moved and was not found where this one came from",
-            "They stay excluded from git; that project's next install reclaims them.",
+            "Their recorded paths stay excluded from git, but where that project moved is "
+            "not known: run install again in the moved project before staging its files.",
         )
         _rich_info(note, symbol="info")
     remaining = {root: ident for root, ident in roots.items() if ident not in lost}
