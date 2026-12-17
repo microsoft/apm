@@ -1768,8 +1768,8 @@ def test_local_bundle_hooks_must_use_canonical_owner(path: str, old: str, new: s
         ),
         (
             "src/apm_cli/install/drift.py",
-            "        project_root, config.policy_provider, user_scope=config.user_scope\n",
-            "        project_root\n",
+            "        project_root, config.policy_provider, user_scope=config.user_scope, targets=targets\n",
+            "        project_root, targets=targets\n",
         ),
         (
             "src/apm_cli/install/audit_replay.py",
@@ -9156,7 +9156,7 @@ def test_mcp_dependency_target_selection_guard_rejects_mutations(
     [
         pytest.param(
             "src/apm_cli/install/exec_gate.py",
-            "                status, allowed_types = current_exec_decision(",
+            "                status, allowed_types = locked_exec_decision(",
             "                status, allowed_types = package_exec_decision(",
             id="update-probe-reads-verdicts-outside-the-owner",
         ),
