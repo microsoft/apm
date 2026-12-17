@@ -568,6 +568,81 @@ def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
     assert said.count("Kept the personal-file block for " + project.as_posix()) == 1, said
 
 
+@pytest.mark.parametrize(
+    "lock", ["<<<<<<< HEAD\nlockfile_version: '1'\n=======\n>>>>>>> theirs\n", "\x00\xff not yaml"]
+)
+def test_retire_keeps_every_personal_file_when_the_team_lock_cannot_be_read(
+    tmp_path: Path, home: Path, lock: str
+) -> None:
+    """#6846 Copilot (data, :557): an unreadable or conflicted apm.lock.yaml is not
+    "no claims": the team may own any receipted path, so retirement deletes nothing,
+    keeps each file and names the unreadable lock once per file."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    (project / "apm.lock.yaml").write_text(lock, encoding="utf-8", errors="surrogateescape")
+
+    result = overlay.retire_personal(project, keep=[])
+
+    assert result.deleted == () and (project / ".cursor" / "a.mdc").is_file(), result
+    assert result.kept_unknown == (".cursor/a.mdc",), result
+    lines = result.unknown_lines()
+    assert len(lines) == 1 and "apm.lock.yaml cannot be read" in lines[0], lines
+
+
+def _lock_claiming(project: Path, claim: str) -> None:
+    (project / "apm.lock.yaml").write_text(
+        "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+        "  - repo_url: owner/repo\n    resolved_ref: v1.0.0\n    deployed_files:\n"
+        f"      - {claim}\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("claim", [".cursor/rules/", ".Cursor/rules/a.mdc"])
+def test_a_folder_or_case_variant_lock_claim_makes_a_receipted_file_the_teams(
+    tmp_path: Path, home: Path, claim: str
+) -> None:
+    """#6846 Copilot (data, overlay_state:844/:585): the lock claiming a receipted file's
+    folder, or the file in another letter case, makes it the team's: retirement never
+    deletes it and personal_entries never records it as personal."""
+    project = _repo(tmp_path / "p")
+    entry = _written(project, ".cursor/rules/a.mdc")
+    overlay.save_receipt(project, {".cursor/rules/a.mdc": entry})
+    _lock_claiming(project, claim)
+
+    personal = overlay.personal_entries(project, {".cursor/rules/a.mdc": entry})
+    result = overlay.retire_personal(project, keep=[])
+
+    assert personal == {}, personal
+    assert result.deleted == () and (project / ".cursor" / "rules" / "a.mdc").is_file(), result
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="POSIX mode 000"
+)
+def test_an_unreadable_receipted_file_is_named_once_and_never_aborts_the_check(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6846 Copilot (overlay_state:498): a receipted personal file that cannot be read
+    is not proven personal; the check names it once and goes on, never aborting the
+    team install or audit (#5955: a personal-layer failure never stops the team's)."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    unreadable = project / ".cursor" / "a.mdc"
+    unreadable.chmod(0o000)
+    capsys.readouterr()
+    from apm_cli.install import overlay_state
+
+    try:
+        personal = overlay_state.excluded_personal_files(project)
+    finally:
+        unreadable.chmod(0o644)
+
+    assert personal == frozenset(), personal
+    said = capsys.readouterr()
+    assert (said.out + said.err).count(".cursor/a.mdc") == 1, said
+
+
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
@@ -1119,3 +1194,183 @@ def test_a_new_projects_explicit_target_keeps_its_service_decision(tmp_path: Pat
 
     assert result == decision
     assert not (repo / "apm.lock.yaml").exists()
+
+
+def test_a_pre_write_exclude_sync_keeps_a_returning_projects_orphans_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """QL on #6841 (:280, privacy): a run's pre-write exclude sync (no rows given) reads
+    the orphans too, so a returning project's kept files never become committable if the
+    run stops before it publishes its receipt."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    shared, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_shared, p_only = _written(p_dir, shared), _written(p_dir, only_p, "only mine\n")
+    q_shared = _written(q_dir, shared, "theirs\n")
+    overlay.save_receipt(p_dir, {shared: p_shared, only_p: p_only})
+    overlay.save_receipt(q_dir, {shared: q_shared})
+    away = tmp_path / "away"
+    p_dir.rename(away)
+    q_dir.rename(repo / "a")
+    overlay.save_receipt(repo / "a", {shared: q_shared})  # Q orphans P's rows
+    away.rename(repo / "c")
+
+    overlay.sync_exclude(repo / "c", [])  # the pre-write cover of a run that then stops
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "c/.cursor" not in status, status
+    assert (repo / "c" / only_p).read_text(encoding="utf-8") == "only mine\n"
+
+
+def test_a_returning_projects_remove_keeps_its_orphaned_files_and_names_them_once(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """QL on #6841 (FVv27): P's rows were orphaned while it was away; back at c/, its
+    receipt carries them (load) and `targets remove --local` (a retire keeping nothing)
+    keeps every orphaned file, still git-excluded, named once, never silently dropped."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    shared, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_shared, p_only = _written(p_dir, shared), _written(p_dir, only_p, "only mine\n")
+    q_shared = _written(q_dir, shared, "theirs\n")
+    overlay.save_receipt(p_dir, {shared: p_shared, only_p: p_only})
+    overlay.save_receipt(q_dir, {shared: q_shared})
+    away = tmp_path / "away"
+    p_dir.rename(away)
+    q_dir.rename(repo / "a")
+    overlay.save_receipt(repo / "a", {shared: q_shared})  # Q orphans P's rows
+    away.rename(repo / "c")
+    p_now = repo / "c"
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    capsys.readouterr()
+
+    loaded = overlay.load_receipt(p_now)
+    result = overlay.retire_personal(p_now, keep=[])
+    again = overlay.retire_personal(p_now, keep=list(overlay.load_receipt(p_now)))
+
+    assert set(loaded) == {shared, only_p}
+    assert result.deleted == () and again.deleted == ()
+    assert (p_now / shared).read_text(encoding="utf-8") == "mine\n"
+    assert (p_now / only_p).read_text(encoding="utf-8") == "only mine\n"
+    text = state.read_text(encoding="utf-8")
+    assert p_shared.sha256 in text and p_only.sha256 in text, text
+    for path in ("c/.cursor/x.mdc", "c/.cursor/only-p.mdc"):
+        ignored = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", path])
+        assert ignored.returncode == 0, path
+    out = capsys.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if "Kept" in line]
+    assert len(said) == 1 and only_p in said[0] and shared in said[0], (out.out, out.err)
+
+
+def test_two_monorepo_projects_that_swap_folders_each_keep_rows_identity_and_exclusion(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 record (#6608 review follow-up): P (a/) and Q (b/) each receipt the same
+    relative path, then swap folders. Q's first save at a/ must not overwrite P's row or
+    root, and P's file (now at b/) stays recorded and git-excluded until P saves; after
+    both save, each loads its own row and both paths are excluded."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    p_entry = _written(p_dir, name)
+    (q_dir / ".cursor").mkdir()
+    (q_dir / name).write_text("theirs\n", encoding="utf-8")
+    q_entry = overlay.ReceiptEntry("cursor", overlay.file_digest(q_dir / name))
+    overlay.save_receipt(p_dir, {name: p_entry})
+    overlay.save_receipt(q_dir, {name: q_entry})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    p_now, q_now = repo / "b", repo / "a"
+
+    def stageable() -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    overlay.save_receipt(q_now, {name: q_entry})  # Q installs first, at a/
+
+    assert overlay.load_receipt(q_now) == {name: q_entry}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(p_now).items()} == {name: p_entry.sha256}
+    assert "b/.cursor/x.mdc" not in stageable() and "a/.cursor/x.mdc" not in stageable()
+
+    overlay.save_receipt(p_now, {name: p_entry})  # then P, at b/
+
+    assert {k: v.sha256 for k, v in overlay.load_receipt(p_now).items()} == {name: p_entry.sha256}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(q_now).items()} == {name: q_entry.sha256}
+    status = stageable()
+    assert "b/.cursor/x.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+    assert (p_now / name).is_file() and (q_now / name).read_text(encoding="utf-8") == "theirs\n"
+
+
+def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5955 (QL on #6841): P (a/) moved out of the worktree and Q moved into a/. Q's save
+    never drops P's colliding row: it stays as an orphan with its exclude lines (the safe,
+    over-excluding side), named once by an [i] line, and nothing becomes stageable. When P
+    comes back at c/ and saves, it reclaims its rows by root identity."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    shared, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_shared, p_only = _written(p_dir, shared), _written(p_dir, only_p, "only mine\n")
+    q_shared = _written(q_dir, shared, "theirs\n")
+    overlay.save_receipt(p_dir, {shared: p_shared, only_p: p_only})
+    overlay.save_receipt(q_dir, {shared: q_shared})
+    away = tmp_path / "away"
+    p_dir.rename(away)
+    q_dir.rename(repo / "a")
+    q_now = repo / "a"
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    capsys.readouterr()
+
+    def ignored(path: str) -> bool:
+        return subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", path]).returncode == 0
+
+    overlay.save_receipt(q_now, {shared: q_shared})  # Q installs first, at a/
+
+    out = capsys.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if "[i]" in line and "a/" in line]
+    assert len(said) == 1 and shared in said[0], (out.out, out.err)
+    text = state.read_text(encoding="utf-8")
+    assert p_shared.sha256 in text and p_only.sha256 in text, text
+    assert ignored("a/.cursor/only-p.mdc") and ignored("a/.cursor/x.mdc")
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ".cursor" not in status, status
+    assert overlay.load_receipt(q_now) == {shared: q_shared}
+
+    overlay.save_receipt(q_now, {shared: q_shared})  # named once, not on every save
+    again = capsys.readouterr()
+    assert [line for line in (again.out + again.err).splitlines() if "[i]" in line] == []
+
+    away.rename(repo / "c")
+    overlay.save_receipt(repo / "c", {shared: p_shared, only_p: p_only})  # P comes back
+
+    assert {k: v.sha256 for k, v in overlay.load_receipt(repo / "c").items()} == {
+        shared: p_shared.sha256,
+        only_p: p_only.sha256,
+    }
+    assert overlay.load_receipt(q_now) == {shared: q_shared}
+    rows = json.loads(state.read_text(encoding="utf-8"))["receipt"]
+    assert not rows.get("orphans"), rows
