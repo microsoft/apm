@@ -26,7 +26,6 @@ import pytest
 
 from tests.lifecycle import driver
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import BRANCH, Dev, TeamWorld
 
 pytestmark = [
@@ -34,16 +33,6 @@ pytestmark = [
     pytest.mark.promise("P-LAW-team.committed_files_path_independent", "P-INV-I5"),
 ]
 
-# Today a checkout lists only the name derived from its own origin, so a fork
-# refuses the name the team committed and its first session loads no plugin.
-_FORK = KnownFailure(
-    "#6609",
-    "a fork clone refuses the committed marketplace name",
-    r"ben's Claude Code registry lacks apm-p-[0-9a-f]{8}, which the committed "
-    r"\.claude/settings\.json enables: \[\"\[!\] APM did not list marketplace "
-    r"'apm-p-[0-9a-f]{8}' for Claude Code: this checkout's own marketplace name is "
-    r"'apm-p-[0-9a-f]{8}'",
-)
 TEAM_ORIGIN = "https://github.com/acme/web.git"
 FORK_ORIGIN = "https://github.com/ben/web.git"
 PLUGIN = "review"
@@ -119,7 +108,6 @@ def test_j_onboard_same_origin_at_another_path_loads_on_session_one(tmp_path: Pa
         oracles.committed_files_path_independent([alice, ben], args="mutation")
 
 
-@_FORK.mark()
 def test_j_onboard_a_fork_clone_loads_the_team_plugin_on_session_one(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     alice = _team_plugin_project(world)

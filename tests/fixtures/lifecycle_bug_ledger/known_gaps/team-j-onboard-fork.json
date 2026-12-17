@@ -1,9 +1,0 @@
-{
-  "id": "team-j-onboard-fork",
-  "summary": "A clone whose origin names another repository (a fork) derives a different marketplace name, refuses the one the team committed in .claude/settings.json, and its first Claude Code session loads none of the team's plugins.",
-  "properties": [
-    "team.committed_files_path_independent"
-  ],
-  "bounded_by": "tests/lifecycle/scenarios/test_team_onboard_journey.py::test_j_onboard_a_fork_clone_loads_the_team_plugin_on_session_one",
-  "next_decision": "W-HARNESS's fork fix registers the committed marketplace name for any clone of the project; the fork cell then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had a clone with another origin)."
-}

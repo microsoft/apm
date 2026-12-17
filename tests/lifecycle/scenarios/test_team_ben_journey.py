@@ -57,13 +57,13 @@ pytestmark = [
     ),
 ]
 
-# Today the selection line names only the team's claude: nothing deploys for
-# Ben's Cursor and the line has no team/yours split.
+# Since #6608 (C3h) the selection line splits team and yours and Cursor gets its
+# personal files; the first-run summary lines are not designed yet: no line names
+# the locked packages and the per-harness rows ("committed by team", "yours").
 _FIRST_RUN = KnownFailure(
     "#5955",
-    "a teammate's first install names and deploys only the team harness",
-    r"ben's first install: no line names claude from apm\.yml \+ cursor yours, "
-    r"running inside, not in apm\.lock\.yaml",
+    "a teammate's first install names its locked packages and each harness's share",
+    r"ben's first install: no line names 6 locked packages",
     kind="deferred-design",
 )
 TEAM = "claude"
