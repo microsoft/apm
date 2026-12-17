@@ -1062,6 +1062,44 @@ def test_a_promotion_that_fails_midway_leaves_apm_yml_and_the_receipt_as_they_we
     assert state.read_bytes() == saved, args
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for an unwritable exclude")
+@pytest.mark.parametrize("frozen", [False, True], ids=["plain", "frozen"])
+def test_a_team_only_install_with_a_linked_exclude_keeps_the_one_off_personal_files(
+    tmp_path: Path, frozen: bool
+) -> None:
+    # #6608 FXQej (C3i: personal failures never abort and never half-apply): after a
+    # one-off --target cursor, a team-only install retires cursor's files; with a linked
+    # .git/info/exclude the receipt cannot be saved, so it deleted the files and then
+    # raised. It now fails closed: files, receipt and exclude stay, one [!] names it,
+    # and the team install succeeds.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    one_off = bob.apm("install", "--target", "cursor")
+    assert one_off.returncode == 0, _args(bob, one_off)
+    personal = bob.project / ".agents" / "skills" / "review" / "SKILL.md"
+    assert personal.is_file(), _args(bob, one_off)
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    info = bob.project / ".git" / "info"
+    (info / "exclude").rename(info / "exclude.real")
+    (info / "exclude").symlink_to(info / "exclude.real")
+    saved, exclude = state.read_bytes(), (info / "exclude.real").read_bytes()
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install", *(["--frozen"] if frozen else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+    assert personal.is_file(), args
+    assert state.read_bytes() == saved, args
+    assert (info / "exclude.real").read_bytes() == exclude, args
+    assert world.lock_bytes(bob) == lock_before, args
+    warned = [ln for ln in result.stdout.splitlines() if "[!]" in ln and "exclude" in ln]
+    assert len(warned) == 1, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+
+
 def test_a_harness_installed_later_is_named_once_and_never_picked_up(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world)

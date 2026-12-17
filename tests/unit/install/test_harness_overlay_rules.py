@@ -509,12 +509,12 @@ def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_pat
 
     _hand_checkout(tmp_path)
     ctx = SimpleNamespace(project_root=tmp_path)
-    assert establish_exclude(ctx) is None
+    assert establish_exclude(ctx.project_root) is None
     exclude = tmp_path / ".git" / "info" / "exclude"
     assert exclude.is_file()
     exclude.write_bytes(b"# mine\r\n/keep\n")
     before = exclude.stat()
-    assert establish_exclude(ctx) is None
+    assert establish_exclude(ctx.project_root) is None
     after = exclude.stat()
     assert exclude.read_bytes() == b"# mine\r\n/keep\n"
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
@@ -591,14 +591,13 @@ def test_a_checkout_whose_git_probe_fails_withholds_every_personal_write(tmp_pat
     """#6613 review FWBFr, #6608 security (QL): in a recognized checkout where git cannot
     locate the exclude file (rev-parse fails), the exclude block is never 'established':
     establish_exclude refuses, so the personal-write gate withholds every personal file."""
-    from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
 
     _hand_checkout(tmp_path)
     (tmp_path / ".git" / "HEAD").write_text("not a ref\n", encoding="utf-8")
 
-    refused = establish_exclude(SimpleNamespace(project_root=tmp_path))
+    refused = establish_exclude(tmp_path)
 
     assert refused is not None and ".git/info/exclude" in refused, refused
     assert not (tmp_path / ".git" / "info").exists()
@@ -606,9 +605,8 @@ def test_a_checkout_whose_git_probe_fails_withholds_every_personal_write(tmp_pat
 
 def test_outside_git_there_is_no_exclude_to_establish(tmp_path: Path) -> None:
     """Control: no checkout at all is no refusal (nothing to exclude, legacy behaviour)."""
-    from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
 
-    assert establish_exclude(SimpleNamespace(project_root=tmp_path)) is None
+    assert establish_exclude(tmp_path) is None
     assert not (tmp_path / ".git").exists()
