@@ -73,7 +73,7 @@ steps:
       Windows the edit writes CRLF and APM keeps the file's line endings)
     file_lines: {apm.yml: ["targets:", "  - claude"]}
   - n: 6
-    files: [apm.yml, apm.lock.yaml, .claude/*, CLAUDE.md]
+    files: [apm.yml, apm.lock.yaml, .claude/*, CLAUDE.md, .gitattributes]
     edit:
       - {append: .claude/skills/review/SKILL.md, text: "\nMy own review notes.\n"}
     run: [apm targets remove claude]
@@ -137,8 +137,8 @@ steps:
     file_lines: {AGENTS.md: [Hand-written by the team.]}
     note: >-
       catalog step 7 (ii): under targets [] a --target compile is personal-only, so the
-      hand-written AGENTS.md stays as the team wrote it; B commits the .gitattributes
-      deletion step 10 left (its known cell). Whether a team under [] can compile a
+      hand-written AGENTS.md stays as the team wrote it (step 6 retired the team's
+      .gitattributes marking, so step 10 deletes nothing). Whether a team under [] can compile a
       committable AGENTS.md is the open #6609 scope question
   - n: 13
     run: [git -C ../project pull -q ../bob main]
@@ -146,7 +146,7 @@ steps:
     chdir: ../project
     note: A pulls B's commit
   - n: 14
-    files: [.claude/*, CLAUDE.local.md]
+    files: [.claude/*]
     run:
       - apm install
       - apm compile --target codex
@@ -237,7 +237,7 @@ steps:
     file_lines: {.claude/rules/style.md: [v2.0.0], .claude/skills/review/SKILL.md: [A personal note.]}
     note: catalog step 9, the personal copies move to v2; the file A edited is kept and named
   - n: 24
-    files: [CLAUDE.local.md]
+    files: []
     run: [apm compile --target codex, apm compile --target claude]
     exit: 0
     file_lines: {AGENTS.md: [Hand-written by the team.]}
@@ -300,11 +300,6 @@ steps:
     note: catalog step 13
 known_cells:
   # S7, I9 cosmetic, 1.0.x card
-  - id: migration-names-the-kept-skill-twice
-    law: FORBID
-    tracking: "#6976"
-    step: 6
-    match: 'Kept'
   # S2: declared [] replays the recorded targets as drift (None-vs-[] sweep, F3)
   - id: frozen-and-audit-ci-disagree-after-the-migration
     law: O5
@@ -312,11 +307,6 @@ known_cells:
     step: 8
     match: '''apm audit --ci'' exited 1'
   # S5, owner L3207
-  - id: personal-install-deletes-team-gitattributes
-    law: O9
-    tracking: "#6976"
-    step: 10
-    match: '\.gitattributes'
   # S4
   - id: install-hint-names-a-refused-compile
     law: FORBID
@@ -396,8 +386,3 @@ known_cells:
     step: 33
     match: 'apm\.lock\.yaml'
   # S12: the migration keeps the APM-compiled team CLAUDE.md (QL to classify)
-  - id: migration-keeps-the-compiled-team-claude-md
-    law: O9
-    tracking: "#6976"
-    step: 6
-    match: 'CLAUDE\.md'
