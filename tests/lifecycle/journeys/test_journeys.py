@@ -31,7 +31,8 @@ Journey YAML schema (``schema: 1``)
                                  # shell); "{release}" is the current release tag
         exit: 0                  # exit code of every command, or one per command
         scope: project           # project (default) | user: apm lines get the scope flag
-        env: {K: V}              # env for this step's commands only
+        env: {K: V}              # env for this step's commands only ("$HOME/<path>"
+                                 # or "$APM_HOME/<path>": that world path)
         edit:                    # applied before run (index kind "edit")
           - {append: <path>, text: <text>}     # creates a missing file ($HOME/<path>:
                                                # a user file, as in an outcome below)
@@ -951,7 +952,7 @@ class JourneyRun:
         n = step["n"]
         cells = self._cells(n)
         saved = dict(self.world.env)
-        self.world.env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
+        self.world.env.update(_step_env(self.world, step))
         self._seam = _SEAMS[step["seam"]] if step.get("seam") else None
         seam_log = self.world.root / "seam-writes.json"
         seam_log.unlink(missing_ok=True)
@@ -1506,7 +1507,7 @@ class JourneyRun:
         # records) by a hash of the resolved root, which a clone at another path orphans.
         # The world is then restored exactly: advice such as 'apm lifecycle trust' writes
         # APM_HOME, which a later step must not inherit (#6510).
-        env = {**self.world.env, **{k: str(v) for k, v in (step.get("env") or {}).items()}}
+        env = {**self.world.env, **_step_env(self.world, step)}
         probe = replace(self.world, env=env)
         # A warning step exits 0 already: the advice must also clear the warning (#6510).
         red = any(c.result.returncode for c in facts.apm)
@@ -1599,7 +1600,7 @@ class JourneyRun:
         found += [f"the failing step already prints {p!r}" for p in promises if p in facts.text]
         # The same state as the failing step: a full clone of the world (project, HOME,
         # APM_HOME and caches) under the step's own environment.
-        env = {**self.world.env, **{k: str(v) for k, v in (facts.step.get("env") or {}).items()}}
+        env = {**self.world.env, **_step_env(self.world, facts.step)}
         destination = self.world.root.parent / f"o8b-{self.world.root.name}-{facts.step['n']}"
         probe = clone(replace(self.world, env=env), destination)
         try:
@@ -2213,6 +2214,16 @@ def _world_path(world, path: str) -> Path:
         if path.startswith(prefix):
             return getattr(world, root) / path.removeprefix(prefix)
     return world.project / path
+
+
+def _step_env(world, step: Mapping) -> dict[str, str]:
+    """A step's ``env``; a ``$HOME/`` or ``$APM_HOME/`` value names that world path."""
+    return {
+        k: str(_world_path(world, str(v)))
+        if str(v).startswith(("$HOME/", "$APM_HOME/"))
+        else str(v)
+        for k, v in (step.get("env") or {}).items()
+    }
 
 
 def _sub(text: str) -> str:
