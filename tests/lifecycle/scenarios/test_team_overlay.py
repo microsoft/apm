@@ -4954,6 +4954,39 @@ def test_an_edited_personal_file_is_warned_before_a_teammate_commit_can_overwrit
     assert "review" in warned[0] and "source package" in warned[0], (warned, args)
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="a read-only folder needs POSIX modes and a non-root user",
+)
+def test_a_pull_risk_record_that_cannot_be_saved_never_fails_the_team_install(
+    tmp_path: Path,
+) -> None:
+    """#6913 Copilot (overlay_pull_risk.py:149, QL): an edited, excluded personal file and
+    a .git/apm APM cannot write: the warned-edit record cannot be saved, yet the team
+    install succeeds, names .git/apm once with the repair, and keeps the edit. The
+    writable control is the edited case of the cell above."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    before = personal.read_bytes()
+    ana.write(rel, "---\nname: review\ndescription: Team\n---\nThe team's copy.\n")
+    ana.commit_push("team commits the same path")
+    state_dir = bob.project / ".git" / "apm"
+    state_dir.chmod(0o500)
+    try:
+        result = bob.apm("install")
+    finally:
+        state_dir.chmod(0o700)
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_bytes() == before, args
+    assert len(_said(result, _OVERWRITE_RISK)) == 1, args
+    named = [line for line in (result.stdout + result.stderr).splitlines() if ".git/apm" in line]
+    assert len(named) == 1 and "[!]" in named[0], (named, args)
+
+
 def test_a_dry_run_with_an_edited_personal_file_previews_without_git(tmp_path: Path) -> None:
     """#6840 :938: a preview never writes and never fails: an edited personal file makes
     `install --dry-run` name the risk without running the replaced check."""

@@ -34,6 +34,7 @@ from apm_cli.install.overlay_state_file import (
     OverlayStateUnreadable,
     _read_state,
     _write_state,
+    load_state,
     name_unreadable,
 )
 from apm_cli.install.overlay_withhold import exclude_bytes
@@ -759,7 +760,10 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     """Record the personal files and keep the exclude block in step with them."""
     offset = _offset(project_root)
     prefix = "" if offset == "." else offset + "/"
-    data = _read_state(project_root).get("receipt")
+    # Strict: a record named unreadable earlier in this command reads as no state, and
+    # acting on that would rewrite the exclude block before the state write refuses (#6938).
+    path = state_path(project_root)
+    data = (load_state(path)[0] if path is not None else {}).get("receipt")
     roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
