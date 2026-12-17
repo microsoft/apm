@@ -36,13 +36,18 @@ def declares_removed_placeholders(project_root: Path) -> bool:
 
 
 def _authored_mcp_servers(manifest: Path) -> list[Any]:
-    """The manifest's prod and dev MCP servers; none when it is absent or does not parse."""
+    """The manifest's prod and dev MCP servers; none when it is absent or does not parse.
+
+    A silent probe: the command's own parse prints the manifest's notices once.
+    """
+    from apm_cli.install.fast_output import quiet
     from apm_cli.models.apm_package import APMPackage
 
     if not manifest.is_file():
         return []
     try:
-        package = APMPackage.from_apm_yml(manifest, create_config=False)
+        with quiet():
+            package = APMPackage.from_apm_yml(manifest, create_config=False)
     except Exception:
         return []
     return package.get_all_mcp_dependencies()
