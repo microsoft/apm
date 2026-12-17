@@ -841,3 +841,21 @@ def test_an_unreadable_personal_record_never_aborts_the_graph_only_install(
     assert output.count("Ignoring this clone's personal harness record") == 1, args
     assert (ana.project / "apm.lock.yaml").is_file(), args
     assert not (ana.project / ".claude" / "skills").exists(), args
+
+
+def test_compile_honors_an_explicit_target_under_an_empty_team(tmp_path: Path) -> None:
+    """req-mf-030 (f): with targets: [], `apm compile --target claude` compiles for ana's
+    own claude instead of failing on the unused empty manifest selection; with no flag
+    the refusal names the fix and never falls back to auto-detection."""
+    ana = _team(TeamWorld(tmp_path), "[]")
+    ana.write(".apm/instructions/style.instructions.md", "---\napplyTo: '**'\n---\nBe terse.\n")
+    assert ana.apm("install").returncode == 0
+
+    flagged = ana.apm("compile", "--target", "claude")
+    bare = ana.apm("compile")
+
+    args = _evidence("ana", flagged)
+    assert flagged.returncode == 0, args
+    assert "No compile-capable target" not in flagged.stdout + flagged.stderr, args
+    assert bare.returncode != 0, _evidence("ana", bare)
+    assert "--target" in bare.stdout + bare.stderr, _evidence("ana", bare)
