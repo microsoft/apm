@@ -1,0 +1,22 @@
+{
+  "issue": 6954,
+  "pr": 6955,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, apm preview printed cat [REDACTED] for cat .apm\\compiled\\review.txt: shape_command_line read any backslash word as a value. A Windows path (either separator, trailing separator allowed, anchor kept) is now judged as its POSIX spelling on every branch, including the length cap and line-break masks: a relative one prints as written, a drive- or UNC-anchored one is absolute and masks like /x/y. A word whose shell-unescaped spelling names a credential (to\\ken) is never a path; a declared secret inside a shown path is still masked by value. Known secret prefixes mask across backslash splits (.apm\\gh\\p_... is sought from each former separator on, as main masked it); token entropy shape is judged per segment, not on the joined spelling, which is the trade-off that lets long relative paths such as .apm\\compiled\\agents1\\review.txt show. The joined-spelling shape check is a 1.0.x follow-up (owner F3).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_hook_command_shape.py::test_a_windows_path_renders_like_its_posix_spelling",
+    "tests/unit/utils/test_hook_command_shape.py::test_an_escaped_credential_label_masks_like_its_shell_reading",
+    "tests/unit/utils/test_hook_command_shape.py::test_a_token_split_by_backslashes_masks_like_its_shell_reading",
+    "tests/unit/utils/test_hook_command_shape.py::test_an_overlong_windows_path_word_masks_with_no_suffix_scan",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J13]"
+  ],
+  "why_missed": "the display oracle was only exercised with POSIX paths; journeys run on Windows post-land only",
+  "negative_control": "tests/unit/utils/test_hook_command_shape.py::test_a_declared_secret_inside_a_windows_path_is_still_masked (a declared secret inside a shown relative Windows path is still masked: the structural keep runs before the by-value mask, never instead of it)",
+  "notes": "Scope record https://github.com/microsoft/apm/issues/6954#issuecomment-7809547533 (QL parity ruling): relative backslash paths show, drive- and UNC-anchored paths are absolute operands and mask like POSIX /x/y. Cost: one SECRET_RE search per backslash segment of a Windows path word, only for words of at most 128 characters (_PLAIN_WORD_MAX) that hold a backslash and fullmatch the Windows path pattern, so at most ~64 searches over at most 128 characters per word; a longer word masks before any scan, and costs exactly the SECRET_RE work of its POSIX spelling (a 4 KB word: 4 calls, was 823)."
+}
