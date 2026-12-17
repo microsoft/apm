@@ -462,44 +462,9 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         and contained_file(project_root, name)
         and _bytes_held(project_root / name, entry)
     )
+    from apm_cli.install.overlay_ignore import _effectively_ignored
+
     return _effectively_ignored(project_root, candidates)
-
-
-def _effectively_ignored(project_root: Path, candidates: list[str]) -> frozenset[str]:
-    """The *candidates* git itself ignores (#6608 _heD): an exclude line is not proof, as
-    a ``.gitignore`` negation or a force-added (tracked) path keeps it while git stages
-    the file. Any failure counts none."""
-    rules = ignore_rules(project_root, candidates) or {}
-    return frozenset(name for name in candidates if not stageable_rule(rules.get(name)))
-
-
-def stageable_rule(rule: tuple[str, str, str] | None) -> bool:
-    """Whether git would stage a path whose last matching ignore *rule* this is."""
-    return rule is None or not rule[2] or rule[2].startswith("!")
-
-
-def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
-    """Git's last matching ignore rule ``(source, line, pattern)`` for each candidate,
-    empty fields when none matches or git tracks it; ``None`` when git cannot say.
-    One batched ``check-ignore`` per invocation and candidate set (#6608 _heD, C3d)."""
-    if not candidates:
-        return {}
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    memo = invocation_memo("overlay-check-ignore")
-    key = (os.fspath(project_root), tuple(candidates))
-    if memo is not None and key in memo:
-        return memo[key]
-    # The paths go through stdin, NUL-separated: no command-line limit (Windows argv).
-    stdin = b"".join(name.encode("utf-8") + b"\0" for name in candidates)
-    done = git_run(project_root, "check-ignore", "--stdin", "-z", "-v", "-n", stdin=stdin)
-    found: dict | None = None  # unknown: the checks report the files
-    if done is not None and done.returncode in (0, 1):
-        fields = done.stdout.decode("utf-8", errors="replace").split("\0")
-        found = {fields[i + 3]: tuple(fields[i : i + 3]) for i in range(0, len(fields) - 3, 4)}
-    if memo is not None:
-        memo[key] = found
-    return found
 
 
 def _bytes_held(path: Path, entry: ReceiptEntry, status=None) -> bool:
