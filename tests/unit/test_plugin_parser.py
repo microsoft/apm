@@ -1550,6 +1550,24 @@ class TestMapPluginArtifactsPrePositioned:
         )
         assert (skill_dir / "SKILL.md").read_text() == "# Skill"
 
+    def test_skills_inside_apm_survive_a_second_normalization(self, tmp_path):
+        """#5838 (Copilot :375, DATA LOSS): a declared skill that IS .apm/skills/<name>
+        is the receipt's source, never a legacy copy; normalizing twice keeps it."""
+        plugin_dir = tmp_path / "pkg"
+        apm_dir = plugin_dir / ".apm"
+        skill_dir = apm_dir / "skills" / "my-skill"
+        (skill_dir / "references").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_bytes(b"# Skill\n")
+        (skill_dir / "references" / "r.md").write_bytes(b"# r\n")
+        manifest = {"name": "test", "skills": [".apm/skills/my-skill"]}
+
+        _map_plugin_artifacts(plugin_dir, apm_dir, manifest=manifest)
+        _map_plugin_artifacts(plugin_dir, apm_dir, manifest=manifest)
+
+        assert (skill_dir / "SKILL.md").read_bytes() == b"# Skill\n"
+        assert (skill_dir / "references" / "r.md").read_bytes() == b"# r\n"
+        assert normalized_plugin_skill_sources(plugin_dir)[0] == {"my-skill": skill_dir.resolve()}
+
     def test_commands_inside_apm_are_preserved(self, tmp_path):
         """Manifest commands pointing into .apm/ must not be rmtree'd."""
         plugin_dir = tmp_path / "pkg"
@@ -2184,8 +2202,8 @@ def _legacy_world(tmp_path: Path) -> tuple[Path, Path, Path]:
     plugin_dir = tmp_path / "plugin"
     source = plugin_dir / "skills" / "kept-skill"
     (source / "references").mkdir(parents=True)
-    (source / "SKILL.md").write_text("# kept-skill\n", encoding="utf-8")
-    (source / "references" / "r.md").write_text("# r\n", encoding="utf-8")
+    (source / "SKILL.md").write_bytes(b"# kept-skill\n")
+    (source / "references" / "r.md").write_bytes(b"# r\n")
     _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
     copy = plugin_dir / ".apm" / "skills" / "kept-skill"
     shutil.copytree(source, copy)
@@ -2193,11 +2211,11 @@ def _legacy_world(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def _edited(copy: Path, outside: Path) -> None:
-    (copy / "SKILL.md").write_text("# kept-skill\nmy local edit\n", encoding="utf-8")
+    (copy / "SKILL.md").write_bytes(b"# kept-skill\nmy local edit\n")
 
 
 def _extra(copy: Path, outside: Path) -> None:
-    (copy / "notes.md").write_text("# mine\n", encoding="utf-8")
+    (copy / "notes.md").write_bytes(b"# mine\n")
 
 
 def _missing(copy: Path, outside: Path) -> None:
@@ -2228,7 +2246,7 @@ def test_a_legacy_skill_copy_that_is_not_exactly_its_source_is_kept_and_named(
     """#5838: the cleanup deletes only an exact lstat copy; anything else is kept, named once."""
     plugin_dir, source, copy = _legacy_world(tmp_path)
     outside = tmp_path / "outside.md"
-    outside.write_text("# outside\n", encoding="utf-8")
+    outside.write_bytes(b"# outside\n")
     mutate(copy, outside)
     before = {
         p.relative_to(copy).as_posix(): (p.is_symlink(), None if p.is_fifo() else p.read_bytes())
@@ -2256,7 +2274,7 @@ def test_a_legacy_skill_copy_holding_a_link_is_refused_and_kept(tmp_path):
     """#5838: a link inside the copy fails closed before any removal; nothing is followed."""
     plugin_dir, _source, copy = _legacy_world(tmp_path)
     outside = tmp_path / "outside.md"
-    outside.write_text("# outside\n", encoding="utf-8")
+    outside.write_bytes(b"# outside\n")
     _inner_link(copy, outside)
 
     with pytest.raises(PluginIntegrityError, match="symlinked entry"):

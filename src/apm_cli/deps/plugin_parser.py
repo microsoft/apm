@@ -371,6 +371,13 @@ def _retire_legacy_skill_copy(plugin_path: Path, copy: Path, source: Path) -> No
         return
     if not os.path.lexists(copy):
         return
+    real_copy, real_source = Path(os.path.realpath(copy)), Path(os.path.realpath(source))
+    if (
+        real_copy == real_source
+        or real_copy.is_relative_to(real_source)
+        or real_source.is_relative_to(real_copy)
+    ):
+        return  # a declared source inside .apm/skills is the skill itself, never a copy
     if _is_exact_copy_of(copy, source):
         robust_rmtree(copy)
         return

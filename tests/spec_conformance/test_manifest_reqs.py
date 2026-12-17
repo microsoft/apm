@@ -23,7 +23,7 @@ import pytest
 from apm_cli.adapters.client.base import MCPClientAdapter
 from apm_cli.adapters.client.opencode import OpenCodeClientAdapter
 from apm_cli.core.scope import InstallScope
-from apm_cli.deps.plugin_parser import normalize_plugin_directory
+from apm_cli.deps.plugin_parser import normalize_plugin_directory, normalized_plugin_skill_sources
 from apm_cli.install.phases.finalize import _hint_project_compile_needed
 from apm_cli.install.target_filter import resolve_effective_package_targets
 from apm_cli.integration.agent_integrator import AgentIntegrator
@@ -812,10 +812,11 @@ def test_consumer_names_skills_a_plugin_collection_exposes(tmp_path: Path) -> No
 
     normalize_plugin_directory(plugin, plugin_json)
 
-    # The declared container names the skills; it is not itself one.
-    normalized = plugin / ".apm" / "skills"
-    assert not (normalized / "skills").exists()
-    assert (normalized / "csharp-scripts" / "SKILL.md").is_file()
+    # The declared container names the skills; it is not itself one. The receipt
+    # maps each named skill to its source (#5838: no .apm/skills copy is made).
+    sources, _declared = normalized_plugin_skill_sources(plugin)
+    assert set(sources) == {"csharp-scripts", "dotnet-pinvoke"}
+    assert "skills" not in sources
 
     available = SkillIntegrator.available_skill_names(
         SimpleNamespace(install_path=plugin, package_type=PackageType.MARKETPLACE_PLUGIN)
