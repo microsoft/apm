@@ -370,7 +370,11 @@ OS, score (L x I), rock, existing coverage, instrument.
 
 ### Backlog (ranks 11-24): see section 4.
 
-## 3. TAG-GATING SUBSET (proposed: 10; QL decides)
+## 3. TAG-GATING SUBSET (ACCEPTED by Daniel as the 1.0 tag gate on 3 OS; VER 23:45)
+
+Daniel also decided the stale-AGENTS.md question (T12, #6981): `apm compile --check` runs inside
+`apm audit --ci` and judges only APM-owned content. A stale managed block fails, with a
+converging compile remedy; a hand edit outside the block never fails. G1 asserts both.
 
 | G | Journey | Required by | Rock | Instrument | OS | New cost (CI, rough) | Proposed owner (plan S6/S8) |
 |---|---|---|---|---|---|---|---|
