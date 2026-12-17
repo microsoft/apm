@@ -95,7 +95,8 @@ steps:
       - "--target claude is outside this project's team targets: deployed for you only"
     forbidden_lines: ["[x]", "Not deploying personal harness claude"]
     outcome:
-      lacks: {.git/apm/harness-overlay.json: ['"left_team"']}
+      # cursor left the team in step 3; the declared copilot never did.
+      lacks: {.git/apm/harness-overlay.json: ["\"left_team\": [\n    \"copilot\""]}
   # Step 7: an allowed team target joins: claude deploys.
   - n: 7
     run: [apm targets add claude, apm install]
