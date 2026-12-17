@@ -513,6 +513,27 @@ def test_a_stale_whole_pin_parks_a_claude_only_plugin_and_the_lock_says_so(
     assert row.get("exec_status") == "gated_pending_approval", row
 
 
+def test_a_whole_claude_plugin_parked_for_its_untrusted_bin_is_not_locked_deployed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review (QL): the park OUTCOME owns the lock row, not the trust verdict.
+
+    The whole-plugin pin still admits the plugin, but ``--no-trust-bin`` parks it
+    for its bin/ in this run: nothing is registered, so the lock never says
+    ``deployed``. The yes run before it is the negative control (deployed).
+    """
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") == "deployed", row
+
+    again = _apm(apm_binary_path, cwd, env, "install", "--no-trust-bin")
+
+    output = " ".join((again.stdout + again.stderr).split())
+    assert "not trusted in this run" in output, output
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") == "gated_pending_approval", row
+
+
 def test_a_hook_parked_at_the_write_never_downgrades_a_deny_in_the_lock(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

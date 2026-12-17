@@ -77,3 +77,34 @@ def test_a_write_time_rebuild_never_plans_a_file_the_preflight_never_saw(tmp_pat
     assert [p.name for p in rebuilt.hook_source_selection.descriptors_for("claude")] == [
         "kept.json"
     ]
+
+
+@pytest.mark.parametrize(
+    ("parked_status", "recorded"),
+    [(None, "gated_pending_approval"), ("denied", "denied")],
+    ids=["non-trust-park", "policy-park"],
+)
+def test_a_parked_whole_claude_plugin_is_never_recorded_deployed(
+    tmp_path: Path, parked_status: str | None, recorded: str
+) -> None:
+    """#6825 review (QL): a park's outcome owns the lock row; the native trust
+    verdict (here: allowed) only refines a deploy and never overrides a park."""
+    from apm_cli.claude_plugins.admission import ClaudeNativePlugin, queue_native_claude
+
+    extra = {} if parked_status is None else {"parked_status": parked_status}
+    plugin = ClaudeNativePlugin(
+        "acme/p", "p", tmp_path, "", parked="Parked native plugin acme/p: why", **extra
+    )
+    ctx = SimpleNamespace(
+        exec_trust_ctx=object(),
+        package_exec_status={"acme/p": "gated_pending_approval"},
+        package_exec_allowed_types={},
+        claude_native_keys=set(),
+        native_rejected_names=set(),
+        blocked_executables=[],
+    )
+
+    with patch("apm_cli.install.exec_gate.current_exec_decision", return_value=("deployed", ())):
+        queue_native_claude(ctx, "acme/p", plugin, None, SimpleNamespace())
+
+    assert ctx.package_exec_status["acme/p"] == recorded
