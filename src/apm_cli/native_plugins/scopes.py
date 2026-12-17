@@ -95,7 +95,7 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
 
     A parked whole plugin has no ``native_plugin`` record (that records deployed
     ownership): its route is decided as install decided it, by
-    ``native_claude_harnesses`` on the same package, selection and targets.
+    ``native_claude_harnesses`` on the same package, selection, targets and scope.
 
     cost: none with a record; otherwise one plugin-manifest probe per locked row.
     """
@@ -119,10 +119,24 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
         harnesses = native_claude_harnesses(
             package_info,
             targets=list(effective.targets),
-            scope=None,  # a locked row replays in its own (project) workspace
+            scope=_install_scope_of(package_info),
             skill_subset=effective_dependency_selection(dep.to_dependency_ref()).skill_subset,
         )
     return bool(harnesses) and loads_whole([t.name for t in effective.targets], harnesses)
+
+
+def _install_scope_of(package_info: Any) -> Any:
+    """The scope whose ``apm_modules`` holds *package_info*: user scope when it is under
+    ``$APM_HOME``'s modules, else ``None`` (project). A replay (``apm install -g``,
+    ``apm audit -g --ci``) judges a record-less row with that scope's harnesses."""
+    from apm_cli.core.scope import InstallScope, get_modules_dir
+
+    try:
+        user_modules = get_modules_dir(InstallScope.USER).resolve()
+        Path(package_info.install_path).resolve().relative_to(user_modules)
+    except (OSError, ValueError):
+        return None
+    return InstallScope.USER
 
 
 def native_source_current(locked: Any, source_root: Path) -> bool:
