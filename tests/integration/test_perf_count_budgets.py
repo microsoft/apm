@@ -794,10 +794,37 @@ def test_a_noop_install_writes_no_file_inside_the_project(journal_runs) -> None:
     ]
     journal = [p for p in inside if p.name.endswith(".owner") or p.name.startswith("journal.")]
     assert journal == [], journal
-    stray = [p for p in inside if p.parts[:2] != ("apm_modules", ".apm-resolution-staging")]
+    stray = [
+        p
+        for p in inside
+        if p.parts[:2] not in (("apm_modules", ".apm-resolution-staging"), _LOCAL_COPIES)
+    ]
     assert stray == [], stray
     assert not (project / "apm_modules" / ".apm-resolution-staging").exists()
-    assert after == before, sorted(set(after.items()) ^ set(before.items()))
+    changed = set(after.items()) ^ set(before.items())
+    assert sorted(c for c in changed if not c[0].startswith("apm_modules/_local/")) == []
+
+
+# The local package copies under apm_modules/_local: a no-op install leaves them
+# untouched since #6704 (it recopied them, same bytes and new inodes, before).
+_LOCAL_COPIES = ("apm_modules", "_local")
+
+
+def test_a_noop_install_never_recopies_a_local_package(journal_runs) -> None:
+    """The one write the no-op cell above leaves to this cell: the local package copies
+    under ``apm_modules/_local`` are neither rewritten nor touched by a no-op install."""
+    result, written, project, before, after = journal_runs["noop"]
+    assert result.returncode == 0, result.stderr[-3000:]
+    root = project.resolve()
+    recopied = [
+        (root / path).resolve().relative_to(root)
+        for path in written
+        if not path.isdigit()
+        and (root / path).resolve().is_relative_to(root / "apm_modules" / "_local")
+    ]
+    assert recopied == [], recopied[:5]
+    changed = set(after.items()) ^ set(before.items())
+    assert sorted(c[0] for c in changed if c[0].startswith("apm_modules/_local/")) == []
 
 
 @pytest.mark.parametrize("journey", CLAUDE_JOURNEYS)

@@ -3610,6 +3610,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The install pipeline loses its rollback wrapper (#5645).",
     ),
     MutationCase(
+        guard_id="install-deployment-journal-fs-safety",
+        rule_id="install-deployment-journal-fs-safety",
+        path="src/apm_cli/install/deploy_replay_state.py",
+        old="        stores = entries_named(store_parent, journal._STORE_PREFIX)\n",
+        new='        stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))\n',
+        intent="The deploy-journal listing reads an unlistable snapshots folder as empty.",
+    ),
+    MutationCase(
         guard_id="install-deployment-lifecycle-lock-holder-marker",
         rule_id="install-deployment-lifecycle-lock-holder-marker",
         path="src/apm_cli/core/script_executors.py",

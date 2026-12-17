@@ -1215,7 +1215,7 @@
       "fs.scandir_calls": {
         "budget": 2032,
         "measured": 1935,
-        "reason": "1713 -> 1935: a sealed plugin image proves every member its deploy plan does not list is still a regular file with no link on the way by listing each folder on the way once per plan build (os.scandir, entry types from d_type; a package's plan is built at up to six sites) instead of lstat-ing every path component, which holds fs.lstat_calls at main's row; a member deleted or swapped after the seal is refused instead of silently left out (#6704 integrity); non-editable Linux PR CI Lifecycle Smoke run 49821436600 at ee6dc1e2 merged with main",
+        "reason": "1713 -> 1935: a sealed plugin image proves every member its deploy plan does not list is still a regular file with no link on the way by listing each folder on the way once per folder per install (#6704 presence listing; os.scandir, entry types from d_type) instead of lstat-ing every path component, which holds fs.lstat_calls at main's row; a member deleted or swapped after the seal is refused instead of silently left out (#6704 integrity); non-editable Linux PR CI Lifecycle Smoke run 49821436600 at ee6dc1e2 merged with main",
         "pr": "#6704"
       },
       "fs.stat_calls": {
@@ -1475,10 +1475,10 @@
     },
     "install-local-claude-dropped-full": {
       "fs.files_written": {
-        "budget": 18,
-        "measured": 17,
-        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
-        "pr": "#6311"
+        "budget": 19,
+        "measured": 19,
+        "reason": "17 -> 19: a mutating install writes its crash marker apm_modules/.apm-install-unfinished (#6383 promise) and its deploy store's journal.owner, the #6383 reader liveness contract, one per mutating install, never on a no-op (QL ruling B, #6649); exact (CI Lifecycle Smoke Shard 4 job 153314652207, #6649@4c2d72c5 merged with main c5221ee6)",
+        "pr": "#6649"
       },
       "fs.hash_objects": {
         "budget": 310,
@@ -1549,10 +1549,10 @@
         "pr": "#6383"
       },
       "fs.files_written": {
-        "budget": 282,
-        "measured": 282,
-        "reason": "280 -> 282: the shipped apm entrypoint (#6573, #6346) writes its two local re-pass records (.apm-local/apm-atomic-*) on a first install; exact, no file beyond those (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
-        "pr": "#6467"
+        "budget": 283,
+        "measured": 283,
+        "reason": "282 -> 283: a mutating install writes its crash marker apm_modules/.apm-install-unfinished (#6383 promise: a kill after mark keeps readers stopped until install replays) and its deploy store's journal.owner, the #6383 reader liveness contract, one per mutating install, never on a no-op (QL ruling B, #6649); call-site attribution against main shows those two files, the row nets +1; exact (CI Lifecycle Smoke Shard 4 job 153314652207, #6649@4c2d72c5 merged with main c5221ee6)",
+        "pr": "#6649"
       },
       "fs.hash_objects": {
         "budget": 451,
@@ -1561,10 +1561,10 @@
         "pr": "#6383"
       },
       "fs.hashed_bytes": {
-        "budget": 258264,
-        "measured": 245965,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 208238,
+        "measured": 198321,
+        "reason": "re-seeded from measurement: observed 198321 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 245965, budget 258264, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.lockfile_reads": {
         "budget": 11,
@@ -1585,10 +1585,10 @@
         "pr": "#6383"
       },
       "fs.realpath_calls": {
-        "budget": 184,
-        "measured": 175,
-        "reason": "163 -> 175: shipped apm entrypoint (#6573) on the journaled add; the same switch moved main's sibling local-install journeys 217 -> 235 (#6346) (CI job 152889226596, composed tree 03410a33 + main a0aff642)",
-        "pr": "#6467"
+        "budget": 167,
+        "measured": 159,
+        "reason": "re-seeded from measurement: observed 159 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 175, budget 184, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.scandir_calls": {
         "budget": 687,
@@ -1635,16 +1635,16 @@
         "pr": "#6467"
       },
       "fs.hash_objects": {
-        "budget": 445,
-        "measured": 423,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 236,
+        "measured": 224,
+        "reason": "re-seeded from measurement: observed 224 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 423, budget 445, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.hashed_bytes": {
-        "budget": 124063,
-        "measured": 118155,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 65894,
+        "measured": 62756,
+        "reason": "re-seeded from measurement: observed 62756 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 118155, budget 124063, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.lockfile_reads": {
         "budget": 19,
@@ -1653,22 +1653,22 @@
         "pr": "#6383"
       },
       "fs.lstat_calls": {
-        "budget": 2540,
-        "measured": 2419,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 2003,
+        "measured": 1907,
+        "reason": "re-seeded from measurement: observed 1907 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 2419, budget 2540, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.open_reads": {
-        "budget": 1065,
-        "measured": 1014,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 642,
+        "measured": 611,
+        "reason": "re-seeded from measurement: observed 611 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 1014, budget 1065, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.realpath_calls": {
-        "budget": 220,
-        "measured": 209,
-        "reason": "measured (origin/main 7f312ae64, non-editable install, Linux, measured twice (identical))",
-        "pr": "#6383"
+        "budget": 204,
+        "measured": 194,
+        "reason": "re-seeded from measurement: observed 194 on the shipped entrypoint (CI Lifecycle Smoke Shard 4 job 153774647405, #6649@00e2a9c6 merged with main c9da9cd5; the same on #6649@66627faa, job 153504264733); budget = observed + slack (max(1, 5%, jitter+1)); was measured 209, budget 220, seeded before the J2 and G2 folds",
+        "pr": "#6649"
       },
       "fs.scandir_calls": {
         "budget": 720,

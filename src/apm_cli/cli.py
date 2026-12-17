@@ -614,7 +614,9 @@ def cli(ctx, verbose: bool) -> None:
 _PROJECT_STATE_READERS = frozenset(
     {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
     | {"uninstall", "view", "info", "approve", "deny", "preview"}
-    | {"export-patch", "targets", "publish", "lifecycle"}
+    | {"export-patch", "targets", "publish", "lifecycle", "doctor", "find", "profile"}
+    | {"config"}  # bare ``apm config`` prints the project's apm.yml; see :func:`_stops`
+    | {"unpack"}  # reads and writes its --output destination's state (#6649)
 )
 
 
@@ -655,6 +657,10 @@ class _Invocation(NamedTuple):
 
 
 def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
+    if ctx.invoked_subcommand in ("install", "update") and "--dry-run" not in raw_args:
+        return  # as _stops: they replay the record; never import their module here (#6649)
+    if not _may_read_marked(ctx.invoked_subcommand, raw_args, cwd):
+        return
     invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
     stops = _stops(invocation)
     if stops is None or (locked and not stops):
@@ -667,10 +673,51 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
     if not stops:  # audit reports; one more line
         ctx.call_on_close(lambda: _audit_reports_unfinished(advice, _rich_info))
         return
-    _rich_error(advice)
+    _rich_error(advice, symbol="error")
     if locked:
         raise SystemExit(1)
     ctx.exit(1)
+
+
+def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
+    """Whether a workspace this invocation may read is marked, before anything is parsed or
+    the marker owners are imported (#6649): the current folder, the user workspace only
+    when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
+    resolved as Click resolves it (realpath), and the folder each one's linked apm.yml
+    names. ``lock`` and ``update`` find their project in an ancestor, and ``unpack``
+    writes into its ``--output`` however Click is given it: the full check, which reads
+    the destination only from Click's parsed value (#6649 :695).
+    Cost: per probed project folder, one lstat of its apm.yml (a realpath more only for
+    a link) and one lstat with no ``apm_modules``, two with one: 2-3 for a project
+    command, which never probes APM home, 1-2 more with the user workspace, one realpath
+    more per ``--root``; bounded by the folders the command names (the cwd and each
+    explicit ``--root``), never per package. ``lock`` and ``update --dry-run`` take the
+    full check instead; so does ``unpack``, at the cost of one Click parse."""
+    if verb in ("lock", "update", "unpack"):
+        return True
+    import os
+    from pathlib import Path
+
+    from apm_cli.core.scope import (
+        get_apm_home,
+        manifest_referent_workspace,
+        reads_user_workspace,
+        workspace_marked,
+    )
+
+    roots = [Path(cwd)]
+    if reads_user_workspace(verb, raw_args):
+        roots.append(get_apm_home())  # the user workspace is APM home (get_apm_dir)
+    for at, arg in enumerate(raw_args):
+        given = None
+        if arg.startswith("--root="):
+            given = arg.partition("=")[2]
+        elif arg == "--root" and at + 1 < len(raw_args):
+            given = raw_args[at + 1]
+        if given:  # where the command writes: a link resolved, as Click's resolve_path does
+            roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
+    linked = [manifest_referent_workspace(root) for root in roots]  # the user's apm.yml too
+    return any(workspace_marked(root) for root in [*roots, *filter(None, linked)])
 
 
 def _stops(invocation: _Invocation) -> bool | None:
@@ -681,6 +728,10 @@ def _stops(invocation: _Invocation) -> bool | None:
     if path[0] == "policy" and path[1:2] != ("explain",):  # only explain reads installed state
         return None
     if path[0] == "marketplace" and path[1:2] and path[1] not in _MARKETPLACE_AUTHORING:
+        return None
+    if path[0] == "profile" and path[1:2] not in (("apply",), ("reset",)):  # these read it
+        return None
+    if path[0] == "config" and path[1:]:  # its subcommands read APM's global settings only
         return None
     if path[0] in ("install", "update"):  # these entries replay the record; a dry run never does
         return True if params.get("dry_run") else None
@@ -695,23 +746,26 @@ def _unfinished_advice(invocation: _Invocation, cwd: str, *, stops: bool) -> str
 
     from apm_cli.install.unfinished_install import (
         candidate_workspaces,
+        scope_and_root,
         unfinished_install_advice,
         workspace_marked,
     )
 
-    candidates = candidate_workspaces(
-        invocation.path,
-        invocation.params,
-        Path(cwd),
-        _discovered_project(invocation.path[0], Path(cwd)),
-    )
+    # -g reads only the user workspace: no project walk, so no "Not using" warning.
+    walk = not scope_and_root(invocation.params)[0]
+    discovered = _discovered_project(invocation.path[0], Path(cwd)) if walk else None
+    candidates = candidate_workspaces(invocation.path, invocation.params, Path(cwd), discovered)
     # One stat per workspace: APM home is read only where an install left its marker.
     candidates = [c for c in candidates if workspace_marked(c[0], c[1])]
     return next(
         (
             found
             for scope, workspace, deploys in candidates
-            if (found := unfinished_install_advice(scope, workspace, stops=stops, deploys=deploys))
+            if (
+                found := unfinished_install_advice(
+                    scope, workspace, stops=stops, deploys=deploys, cwd=Path(cwd)
+                )
+            )
             is not None
         ),
         None,
@@ -765,7 +819,7 @@ def _discovered_project(verb: str | None, cwd):
         return None
     from apm_cli.commands._helpers import discover_project_manifest
 
-    return discover_project_manifest(cwd)[0]
+    return discover_project_manifest(cwd, quiet=True)[0]  # the command warns, once
 
 
 def _audit_reports_unfinished(advice: str, info) -> None:

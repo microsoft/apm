@@ -473,7 +473,8 @@ def test_rollback_reports_action_when_created_manifest_cannot_be_removed(
     )
     manifest.write_text("name: created\n", encoding="ascii")
 
-    with patch.object(Path, "unlink", side_effect=OSError("permission denied")):
+    # The removal goes through path_security.unlink_in, by name (#6649): os.unlink.
+    with patch("os.unlink", side_effect=OSError("permission denied")):
         transaction.rollback()
 
     logger.warning.assert_called_once()

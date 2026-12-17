@@ -13,13 +13,11 @@ Opens made by the import system itself (module sources, ``__pycache__``
 bytecode) are not counted. Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
-``APM_PERF_COUNT_JOURNAL=1`` counts every durable install-journal write
-(``calls.journal_writes``, #6383).
-
 ``APM_PERF_COUNT_OPENED=<basename>[,...]`` (with the fs counters) also counts reads
 of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own oracle.
 
-``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
+``APM_PERF_COUNT_JOURNAL=1`` counts every durable install-journal write
+(``calls.journal_writes``, #6383). ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
 ``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
 ``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
 (every skill-folder walk, #5990) calls, the install hint's instruction walks
