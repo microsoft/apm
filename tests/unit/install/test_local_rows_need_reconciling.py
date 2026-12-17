@@ -31,7 +31,7 @@ def _lockfile() -> LockFile:
         (None, None, "claude", (), True),
         (None, None, None, (".claude",), True),
         (None, None, None, (), False),
-        (None, None, None, (".claude", ".cursor"), False),
+        (None, None, None, (".claude", ".cursor"), True),
     ],
     ids=[
         "target-flag",
@@ -39,7 +39,7 @@ def _lockfile() -> LockFile:
         "config-default",
         "detected-harness",
         "no-target",
-        "ambiguous-harnesses",
+        "several-harnesses",
     ],
 )
 def test_retained_rows_need_a_resolvable_target(
@@ -64,6 +64,32 @@ def test_retained_rows_need_a_resolvable_target(
             _lockfile(), tmp_path, SimpleNamespace(), target=explicit, scope=None
         )
         is expected
+    )
+
+
+def test_several_root_harnesses_reconcile_to_exactly_their_union(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5955 T3: several root harness markers resolve to their union, so retained rows
+    are reconciled for exactly those harnesses, never more and never none."""
+    from apm_cli.core.target_detection import resolve_package_target_decision
+
+    monkeypatch.setattr("apm_cli.config.get_install_target", lambda **_: None)
+    monkeypatch.setattr("apm_cli.models.apm_package.package_target_selection", lambda _: None)
+    for marker in (".claude", ".cursor"):
+        (tmp_path / marker).mkdir()
+
+    decision = resolve_package_target_decision(
+        tmp_path,
+        package=SimpleNamespace(),
+        explicit_target=None,
+        user_scope=False,
+        create_config=False,
+    )
+
+    assert sorted(decision.canonical_targets) == ["claude", "cursor"]
+    assert local_rows_need_reconciling(
+        _lockfile(), tmp_path, SimpleNamespace(), target=None, scope=None
     )
 
 
