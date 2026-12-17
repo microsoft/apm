@@ -19,6 +19,7 @@ import pytest
 
 from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 from apm_cli.core.deployment_personal import adopt_personal_receipts
+from apm_cli.core.receipt_history import ReceiptHistory
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.stat_token import stamp_of
@@ -43,6 +44,7 @@ def _session(root: Path, path: Path, record) -> SimpleNamespace:
         _dirty=False,
         _holds=DeploymentMaterializationSession._holds,
         _claim_signature=lambda value: f"sig:{value}",
+        _history=ReceiptHistory(),
     )
 
 
@@ -142,18 +144,35 @@ def test_an_edited_copy_is_never_adopted(tmp_path: Path, flow: str) -> None:
     assert session._bindings == {}
 
 
-def test_a_lock_claim_wins_over_the_overlay(tmp_path: Path) -> None:
-    root, path, record, digest = _world(tmp_path)
+@pytest.mark.parametrize("lock_owner_installed", [True, False])
+def test_a_lock_claim_for_another_owner_wins_over_the_overlay(
+    tmp_path: Path, lock_owner_installed: bool
+) -> None:
+    # #5955 (4) (QL, #6846): the lock claims the path for another owner, and the lock
+    # wins. An unedited, receipt-proven copy is rebound to the lock's claim under the
+    # lock's owner (the deploy then replaces it). A lock owner this lock does not
+    # install keeps today's outcome: nothing adopted, nothing bound (OLD cell).
+    from apm_cli.core.deployment_state import DeploymentRecord
+
+    root, path, _record, digest = _world(tmp_path)
+    record = DeploymentRecord(SimpleNamespace(target="claude"), (_OWNER,), _OWNER, digest)
     session = _session(root, path, record)
-    lock_record = SimpleNamespace(active_owner="team-pkg")
+    session._valid_owners = frozenset({"team-pkg"} if lock_owner_installed else ())
+    lock_record = SimpleNamespace(active_owner="team-pkg", content_hash="sha256:team")
     session._claims[_RULE] = [lock_record]
     claims = _claim(path, digest, time.time_ns() + _LATER)
 
     adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
 
-    assert adopted == frozenset()
     assert session._claims[_RULE] == [lock_record]
-    assert session._bindings == {}
+    if not lock_owner_installed:
+        assert adopted == frozenset()
+        assert session._bindings == {}
+        return
+    assert session._bindings["k"] == ["team-pkg", f"sig:{_RULE}"]
+    assert session._records["k"].active_owner == "team-pkg"
+    assert session._migrated["k"] == _RULE and session._dirty
+    assert _RULE in adopted
 
 
 @pytest.mark.parametrize("edited", [False, True])
