@@ -102,7 +102,7 @@ def test_install_and_both_gates_agree_on_a_tracked_team_orphan(tmp_path: Path) -
     assert frozen_before.returncode != 0 and f"orphaned: {_TRIAGE}" in before[1], args
     assert result.returncode == 0 and not triage.exists(), args
     after = [run.stdout + run.stderr for run in (audit_after, frozen_after)]
-    assert frozen_after.returncode == 0, args
+    assert audit_after.returncode == 0 and frozen_after.returncode == 0, args
     assert all(_TRIAGE not in text for text in after), args
 
 
