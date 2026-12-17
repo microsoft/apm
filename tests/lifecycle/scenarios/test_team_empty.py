@@ -688,6 +688,9 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
     assert "# my concurrent save" in after, f"the user's apm.yml save was overwritten: {args}"
     assert output.count("Kept apm.yml: it changed while this command ran") == 1, args
     assert "apm.yml keeps its team targets" not in output, args
+    if failure == "lockfile":  # the journal put every file back: no success line claims otherwise
+        assert "Removed .claude/" not in output, args
+        assert "Disabled APM's hooks" not in output, args
 
 
 def test_a_failed_commit_whose_restore_fails_keeps_the_recovery_copies(tmp_path: Path) -> None:
@@ -759,6 +762,7 @@ def test_an_interrupted_migration_leaves_manifest_and_lock_consistent(
     args = _evidence("ana", again)
     assert again.returncode == 0, args
     assert not (ana.project / ".claude" / "skills" / "review").exists(), args
+    assert "Removed .claude/skills/review/" in again.stdout, args  # once the commit lands
     assert "targets: []" in (ana.project / "apm.yml").read_text(encoding="utf-8"), args
 
 
