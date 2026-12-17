@@ -30,7 +30,7 @@ from pathlib import Path
 from tests.utils.apm_launcher import ENTRY_GUARD_DIR, guarded_env
 
 SPAWN_COUNTER_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "spawn_counter"
-_TABLES = ("spawns", "git_verbs", "fs", "calls")
+_TABLES = ("spawns", "git_verbs", "fs", "calls", "fallbacks")
 
 # Rule (e), the harness env: a count row's child reads no host-dependent string. The
 # install verdict key hashes the env the run reads (as it must), so an inherited PATH,
@@ -65,6 +65,18 @@ def pinned_env(env: dict[str, str], root: Path) -> dict[str, str]:
             entries.append(str(Path(git).parent))
     pinned["PATH"] = os.pathsep.join([*entries, *_SYSTEM_PATH])
     return pinned
+
+
+def spawn_counter_module():
+    """The counter's ``sitecustomize``, loaded by path: no hook, no chained file."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "apm_perf_spawn_counter", SPAWN_COUNTER_DIR / "sitecustomize.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _under(entry: str, root: Path) -> bool:

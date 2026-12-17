@@ -92,7 +92,7 @@ use the user installation's lockfile; retain `--global` when retrying.
 | Flag | Default | Description |
 |---|---|---|
 | `--target`, `-t VALUE` | auto-detect | Force deployment targets. Comma-separated for multiple (`-t claude,cursor`). Values: `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `intellij`, `agent-skills`, `hermes`, `grok-bot`, `all`; experimental `copilot-cowork`, `copilot-app`, `openclaw`, and `grok-cloud` (skills only) are also accepted when enabled. Aliases: `agents` for `copilot`, `agy` for `antigravity`; `vscode` is a deprecated alias of `copilot` and warns. Hermes and grok-bot are stable but explicit-only. IntelliJ-specific integration is MCP-only and writes JetBrains Copilot's user-scope MCP config; package file primitives use the Copilot profile. `all` excludes `agent-skills`, `antigravity`, `grok-bot`, `hermes`, `intellij`, and all experimental targets; combine them explicitly to add them, for example `all,hermes`. Explicit MCP target lists are exact: `intellij,claude` writes only those two MCP configs. See the precedence note below. With nothing to detect, install exits `2` with a teaching message. |
-| `--runtime VALUE` | unset | Legacy alias for `--target` (single value only). Still accepted; prefer `--target`. |
+| `--runtime VALUE` | unset | Legacy alias for `--target` (single value only). Still accepted; prefer `--target`. Judged exactly like `--target`, including the team/personal split. |
 | `--exclude VALUE` | unset | Skip one runtime from the resolved MCP/LSP target set (explicit selection, manifest, saved config, or auto-detection). |
 | `--only apm\|mcp` | both | Install only APM packages or MCP/LSP service dependencies. Use `--only=apm` to skip service configuration and `--only=mcp` to select MCP and LSP services only. |
 | `-g`, `--global` | off | Install to user scope under the APM home (`$APM_HOME`, default `~/.apm`) instead of the current project. `apm install -g --mcp NAME` creates or updates `$APM_HOME/apm.yml`, then deploys only to global-capable runtimes, such as Copilot CLI, Claude Code, Cursor, OpenCode, Codex CLI, Gemini CLI, Antigravity CLI, Hermes, Kiro, Windsurf, and JetBrains Copilot. `APM_HOME` does not move target files; see the [`APM_HOME` path contract](../../environment-variables/#apm_home-path-contract). Mixed selections skip workspace-only targets with a warning. A selection with no global-capable target exits `2` before changing the user manifest, lockfile, or runtime configuration. |
@@ -188,6 +188,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
 
 ## Behavior
 
+- **Changed config files are named.** A merged hook line names the config and
+  its `apm-hooks.json` sidecar (`1 hook integrated -> .claude/settings.json,
+  .claude/apm-hooks.json`), and each MCP server line names the config file it
+  wrote (`+- wrote: .cursor/mcp.json (Cursor)`). An install that changes
+  neither names neither.
 - **Unmanaged skill conflicts fail by default.** A differing user-owned file
   at any selected skill destination refuses the complete selected deployment
   plan before native writes, success-shaped manifest/lock updates, or cleanup.
@@ -403,10 +408,15 @@ still cleans up its managed files, subject to the usual user-edit protections.
   with the same name, the shallower declaration wins: a package you declare in
   `apm.yml` is deployed in every skill folder over a transitive one, and the
   deeper copy is not written (one warning names both). When dependencies at the
-  same depth deploy the same skill directory,
-  matching managed files still use last-writer behavior (one warning names both
-  packages and notes that this rule may change in a future release), but reinstalling one
-  package preserves the other's unique assets. This applies to project and
+  same depth ship a skill with the same name, the first declared one wins
+  (manifest order, direct dependencies first, transitive ones in lockfile
+  order, which sorts by depth and then repository URL, so a marketplace
+  dependency keeps its manifest position): it owns the skill's `SKILL.md` and
+  every file both ship, in every skill folder, and the others still deploy
+  their own unique files. The first install that changes a
+  project's winner prints one line naming the skill, the new winner and the
+  replaced package; a repeat install prints none. Reinstalling one package
+  preserves the other's unique assets. This applies to project and
   global installs, including shared `.agents/skills/` destinations. Ownership
   and hashes record successfully deployed files, not unrelated destination files.
   Overwrite warnings name the previous owner when known and suggest removing
@@ -417,6 +427,11 @@ still cleans up its managed files, subject to the usual user-edit protections.
   of overlapping files instead of restoring a relinquished claim.
   An unreadable or missing expected source directory fails installation rather
   than treating an incomplete scan as a successful replacement.
+- **Same-name agents, prompts and instructions.** When two dependencies ship
+  one that deploys to the same file, the same rule decides on every install:
+  the shallower declaration wins, and at the same depth the first declared
+  one wins. The other package's copy is not written, one warning names both,
+  and `apm.lock.yaml` records the file under the winner only.
 - **User-scope root context hint.** Compilation stays explicit. After `apm install -g`, targets with native user-scope instruction files pick up global instructions during install. Targets whose user-scope instruction surface is a root context file require [`apm compile --global`](../compile/#global-compilation); install prints a one-line `[i]` hint and writes no root context file.
 - **OpenCode user scope.** `apm install -g --target opencode` deploys skills to
   `~/.agents/skills/`, which OpenCode reads. Run `apm compile -g` to refresh
@@ -524,8 +539,8 @@ under `Would retire N hook entries that <package> no longer ships:`, with the
 real run's lines, for every package whose source is on disk (a local path, or
 a locked release already in `apm_modules/`). A package whose new release is
 not in `apm_modules/` yet is named once with `Run 'apm install' ...`; the
-preview fetches no package content for it. Stale-file integration cleanup is
-not previewed.
+preview fetches no package content for it. Stale-file integration cleanup and
+same-name skill winners are not previewed.
 
 ### Redirect writes to a scratch directory
 
@@ -604,7 +619,7 @@ apm install owner/skill-bundle --skill '*'         # reset to all skills
 | Code | Meaning |
 |---|---|
 | `0` | Successful install or `--dry-run` preview. A preview does not certify real install success. For Agent Plugins v1 packages, a mixed install still succeeds when target exclusion skips one package but at least one other package deploys. |
-| `1` | Install failure: security scan blocked a critical finding, auth error, manifest or required MCP/LSP config write error, dependency resolution error, Agent Plugins v1 target exclusion left no package deployed on a non-dry-run install, `--frozen` with a missing lockfile, a direct dependency absent from `apm.lock.yaml`, or an install that deploys files `apm.lock.yaml` does not record, any reported install error (the diagnostic summary closes with `Installation failed with N error(s)`), or unhandled exception. `--force` does **not** suppress general install errors. The diagnostic summary names the cause. |
+| `1` | Install failure: security scan blocked a critical finding, auth error, manifest or required MCP/LSP config write error, dependency resolution error, Agent Plugins v1 target exclusion left no package deployed on a non-dry-run install, `--frozen` with a missing lockfile, a direct dependency absent from `apm.lock.yaml`, a refused `path:` that a remote package declares (nothing is committed), or an install that deploys files `apm.lock.yaml` does not record, any reported install error (the diagnostic summary closes with `Installation failed with N error(s)`), or unhandled exception. `--force` does **not** suppress general install errors. The diagnostic summary names the cause. |
 | `2` | Usage error: no deployment target detectable (no `--target`, no `target(s):` in `apm.yml`, no default target configured via `apm config set target <value>`, and no harness signal in the project), `--ssh` and `--https` both passed, `--frozen` and `--update` both passed, `--root` combined with `--global`, or a Click flag conflict. |
 
 ## Notes

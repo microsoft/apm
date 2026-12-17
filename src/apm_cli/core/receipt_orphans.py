@@ -274,14 +274,33 @@ def held_orphan_paths(
     """The leftovers ``audit --ci`` reports orphaned and ``install --frozen`` refuses on (I3).
 
     The one predicate both gates share: unedited receipted files under the
-    project-relative *targets* that *lockfile* no longer claims.
+    project-relative *targets* that *lockfile* no longer claims. This clone's
+    proven personal files are its own, never leftovers (#5955 (c)).
     """
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_state import excluded_personal_files
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     project = [target for target in targets if target.managed_deploy_root is None]
     orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project)
-    return [orphan.path for orphan in orphans if orphan.held]
+    personal = frozenset() if user_scope else excluded_personal_files(deploy_root)
+    held = [orphan for orphan in orphans if orphan.held and orphan.path not in personal]
+    return [orphan.path for orphan in _untracked(deploy_root, user_scope, held)]
+
+
+def _untracked(deploy_root: Path, user_scope: bool, orphans):
+    """*orphans* minus every file git tracks: the one tracked-path veto (#6608 8eXZ, FSN1l).
+
+    A tracked file is the team's (a personal output since force-added, or a file the
+    team committed as its own), never a leftover: install keeps it, so audit --ci and
+    install --frozen never report it. When git cannot say, every path counts as tracked.
+    """
+    if not orphans or user_scope:
+        return list(orphans)
+    from apm_cli.install.overlay_state import tracked_or_all
+
+    tracked = tracked_or_all(deploy_root, [orphan.path for orphan in orphans])
+    return [orphan for orphan in orphans if orphan.path not in tracked]
 
 
 def lockless_leftovers(
@@ -399,6 +418,14 @@ def remove_receipt_orphans(
         # A receipt for a file the user moved aside is stale: identical bytes the
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)
+    if orphans and not user_scope:
+        from apm_cli.install.overlay_state import tracked_if_known
+
+        # A file git positively tracks is the team's: its bytes stay and APM's claim
+        # on them goes (#6858 FX8GS). When git cannot say, both stay.
+        known = tracked_if_known(deploy_root, [orphan.path for orphan in orphans])
+        session.retire([session.root / path for path in sorted(known)])
+    orphans = _untracked(deploy_root, user_scope, orphans)
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root

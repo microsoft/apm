@@ -15,12 +15,32 @@
   a `policy.hash` mismatch, never falling back to discovery or a stale cache.
   `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
   layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
-  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
+  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it and
+  says so once per `-g` command.
+- **User-scope source:** `apm config set policy-source <local file | https:// URL>`
+  is the policy `install -g`, `update -g` and `uninstall -g` enforce, with the same
+  fail-closed and cache rules; `apm policy status -g` shows it; `apm config unset
+  policy-source` removes it.
 
-Org policy governs project installs only: discovery starts from the project's
-git remote. `apm install -g` (user scope) has no git remote, so user-scope
-installs, updates and uninstalls are not governed by org policy today
-(including lifecycle `executables.deny_all`).
+Discovery starts from the project's git remote. `apm install -g` (user scope) has
+no git remote, so without the `policy-source` key user-scope installs, updates and
+uninstalls are not governed by org policy (including lifecycle
+`executables.deny_all`).
+
+- **Machine (admin) policy:** `/etc/apm/policy.yml` (Linux),
+  `/Library/Application Support/apm/policy.yml` (macOS) or
+  `%ProgramData%\apm\policy.yml` (Windows) applies at user and project scope,
+  beneath every other source (they only tighten it). APM refuses a linked file
+  or one writable by a non-administrator, and one it cannot read, parse or
+  validate (or whose local `extends:` parent is missing). `extends:` may name
+  only a local file (URLs and `owner/repo`/`org` shorthand are refused before
+  any fetch). `required: true` refuses `--no-policy` and `APM_POLICY_DISABLE=1`. Recovery is
+  administrator-only: edit or remove the file; `apm policy status` prints its path.
+  The discovered org policy, `--policy` and the user-scope source compose on top
+  of it and can only tighten it; `apm policy status` lists every layer (`Layers`).
+- **Client roots outside the project:** `unmanaged_files` judges a client root
+  an environment variable places outside the project (for example `CODEX_HOME`)
+  by its absolute path, in `directories`, `exclude` and the lockfile alike.
 
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer
@@ -45,10 +65,10 @@ native YAML type are rejected; for example, `cache` must be a mapping and
 `$schema` (optional) pins the published policy schema the file targets. This
 APM reads policy major 0 (`policy-v0.1`, any 0.1.x revision; the revision `policy-v0.1.92.schema.json` documents both fields) and policy major 1 (`policy-1.0.0-rc.2`, published ids only). With no `$schema`,
 `policy-v0.1` or `policy-1.0.0-rc.2`, the policy is enforced exactly as without the pin. A later version of a known
-major (`policy-v0.2`, `policy-1.1.0`) is enforced under the newest rules this APM reads, and every command that enforces policy warns once. Any
+major (`policy-v0.2`, `policy-1.1.0`) is enforced under the newest rules this APM reads, and every command that enforces policy warns once, naming a published schema to pin instead. Any
 other major, an unpublished major-1 id (`policy-1.0.0-rc.1`), a major-1 id with a `v` prefix or without PATCH,
 or a value outside the schema identity grammar, gives outcome `unsupported_schema`, which always blocks. The message names
-the supported majors. `apm policy status` shows the pin as `Schema pin`
+the supported majors and a published schema URL of each major this APM reads. `apm policy status` shows the pin as `Schema pin`
 (`schema_pin` in JSON). Add `schema_required: true` (only with `$schema`) to require that
 version: an older APM refuses the policy (`unsupported_schema`, always blocks,
 offline) and names the APM release to install, and any unknown top-level or
@@ -561,7 +581,7 @@ These checks run without a policy file:
 - `native-mcp-ownership` -- no unrecorded same-name native MCP entry differs from its self-defined declaration on a runtime the declaration targets; `apm install --frozen` refuses the same entry
 - `native-mcp-drift` -- reported only when a native MCP entry the lockfile records APM writing for a self-defined server was edited since (detail names the server and config file); undo the edit or remove the entry, then run `apm install` (`-g` at user scope)
 - `kept-mcp-entries` -- reported only when an install without `apm.lock.yaml` kept an MCP entry it could not confirm it wrote for a server it no longer deploys, kept a declared server's entry for a runtime `targets:` no longer selects, or met an unusable MCP write record (still reported after the lockfile is rewritten; every later install announces kept entries); remove the entry, declare the server or target its runtime again, remove an unusable record file, then run `apm install`. An entry the lockfile still claims for a runtime the manifest no longer selects (a refused deselection) also fails `apm install --frozen`, with the same remedy: remove each from its file, then run 'apm install' to confirm no kept MCP entry remains. Without this machine's records (CI) the kind of kept entry is not shown
-- `shared-mcp-entries` -- warn-only (never fails the audit or changes its exit code; the summary calls it advisory); reported only when an entry this project's install wrote on this machine for a runtime with one user-wide MCP config (Windsurf, Hermes, IntelliJ) is missing from that shared file (detail names the server, runtime and file), or when that file cannot be read (reported as unusable); without this machine's MCP write records (fresh clone, CI) or with the file absent nothing is judged; a server apm.yml no longer declares, that the trust or executables gate withholds, or that a local bundle wired, is not judged; fix or remove an unreadable file, then run the printed command (`apm install`, or with IntelliJ `apm install --target <project targets>,intellij`).
+- `shared-mcp-entries` -- warn-only (never fails the audit or changes its exit code; the summary calls it advisory); reported only when an entry this project's install wrote, or adopted (found already there, identical), on this machine for a runtime with one user-wide MCP config (Windsurf, Hermes, IntelliJ) is missing from that shared file (detail names the server, runtime and file), or when that file cannot be read (reported as unusable); without this machine's MCP records (fresh clone, CI) or with the file absent nothing is judged; a server apm.yml no longer declares, that the trust or executables gate withholds, or that a local bundle wired, is not judged; fix or remove an unreadable file, then run the printed command (`apm install`, or with IntelliJ `apm install --target <project targets>,intellij`; it adds `--no-frozen` for an adopted entry).
 - `content-integrity` -- no critical Unicode in deployed files, and no SHA-256 drift between on-disk content and the hash recorded at install time (line endings are normalized, so CRLF/LF platform differences never false-positive)
 - `hook-approval-pins` -- every hook file the lockfile records as deployed still matches its pinned approval; `apm install --frozen` refuses on the same mismatch. It also fails, naming the path, on a file the lockfile does not record at a denied or unapproved package's own hook path, or on a merged hook config entry (`.claude/settings.json`, `.cursor/hooks.json`, `.codex/hooks.json`, ...) matching that package's hook that no other source owns (`apm install` keeps it and warns; it never deletes it)
 - `includes-consent` -- advisory notice when local content lacks an explicit `includes:` declaration

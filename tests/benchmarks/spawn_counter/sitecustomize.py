@@ -13,6 +13,9 @@ Opens made by the import system itself (module sources, ``__pycache__``
 bytecode) are not counted. Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
+``APM_PERF_COUNT_OPENED=<basename>[,...]`` (with the fs counters) also counts reads
+of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own oracle.
+
 ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
 ``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
 ``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
@@ -20,6 +23,15 @@ them are not comparable.
 (``_parsed_instructions``) and listed directories (``_hint_listing``), retired-shape renders
 (``render_retired``, #6382) and ``Path.home()`` lookups (the ``calls`` table, #5838). They are
 engine invariants, not budget rows.
+
+Always (with the log): each in-process ref listing or fetch that falls back to
+git is recorded by reason in ``fallbacks`` (not a budget row), so an over-budget
+git counter names its cause.
+
+``APM_PERF_PIN_CLOCK=1`` makes ``time.time()`` whole seconds (rule (e)). A verdict
+record hashes ``repr()`` of its timestamps, whose width follows the clock's last
+digits, so hashed_bytes moves by two bytes per character. With the pin every
+timestamp has one width, and two runs hash the same bytes.
 """
 
 import atexit
@@ -30,11 +42,28 @@ import threading
 
 _LOG = os.environ.get("APM_PERF_SPAWN_LOG")
 
+
+def whole_seconds(clock):
+    """*clock* truncated to whole seconds: ``repr()`` of each reading and of a whole
+    number of seconds added to it has one width (until the year 2286)."""
+
+    def pinned():
+        return float(int(clock()))
+
+    return pinned
+
+
+if os.environ.get("APM_PERF_PIN_CLOCK") == "1":
+    import time
+
+    time.time = whole_seconds(time.time)
+
 if _LOG:
     _counts = {}
     _git_verbs = {}
     _fs = {}
     _calls = {}
+    _fallbacks = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
@@ -126,11 +155,44 @@ if _LOG:
             record["fs"] = _fs
         if _calls:
             record["calls"] = _calls
+        if _fallbacks:
+            record["fallbacks"] = _fallbacks
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
     sys.addaudithook(_hook)
     atexit.register(_flush)
+
+    import logging as _logging
+
+    class _FallbackRecorder(_logging.Handler):
+        """Each in-process ref listing that ran ``git ls-remote`` instead, by reason.
+
+        Not a budget row: it names why a run took the git path (one more
+        ``git.ls-remote`` and ``http.connects``), so an over-budget line says it.
+        """
+
+        def emit(self, record):
+            message = record.getMessage()
+            head, sep, reason = message.partition(" falls back to git: ")
+            if sep:
+                _bump(_fallbacks, f"{head}: {reason}"[:120])
+            elif message.startswith("in-process fetch ") and ": " in message:
+                outcome = message.split(": ", 1)[1]  # never the URL
+                if "fallback" in outcome:
+                    _bump(_fallbacks, f"in-process fetch: {outcome}"[:120])
+                elif outcome.startswith("rate limited"):
+                    _bump(_fallbacks, "in-process fetch: skipped, rate limited")
+            # The command's own output is unchanged: a record the root would
+            # show still reaches it; the debug lines this level adds do not.
+            if record.levelno >= _logging.getLogger("apm_cli").getEffectiveLevel():
+                _logging.getLogger().handle(record)
+
+    for _name in ("apm_cli.deps.anonymous_ref_listing", "apm_cli.cache.inprocess_fetch"):
+        _recorded = _logging.getLogger(_name)
+        _recorded.setLevel(_logging.DEBUG)
+        _recorded.propagate = False
+        _recorded.addHandler(_FallbackRecorder(_logging.DEBUG))
 
     if os.environ.get("APM_PERF_COUNT_CALLS") == "1":
         import importlib.abc
@@ -206,6 +268,9 @@ if _LOG:
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib
 
+        # Opt-in per-file read counts (``opened.<basename>``), never a budget row.
+        _OPENED = frozenset(filter(None, os.environ.get("APM_PERF_COUNT_OPENED", "").split(",")))
+
         _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
         _HOOK_FILE = __file__
@@ -239,8 +304,11 @@ if _LOG:
                 _bump(_fs, "files_written")
                 return
             _bump(_fs, "open_reads")
-            if os.path.basename(str(path)) == "apm.lock.yaml":
+            base = os.path.basename(str(path))
+            if base == "apm.lock.yaml":
                 _bump(_fs, "lockfile_reads")
+            if base in _OPENED:
+                _bump(_fs, f"opened.{base}")
 
         sys.addaudithook(_fs_hook)
 
@@ -325,4 +393,5 @@ def _chain_next_sitecustomize():
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
-_chain_next_sitecustomize()
+if __name__ == "sitecustomize":  # a test loading this file by path chains nothing
+    _chain_next_sitecustomize()

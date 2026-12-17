@@ -23,9 +23,15 @@ fields without prompts.
 With `--discover`, inventories existing skill and package
 directories in recognized layouts, and the plugins and MCP servers that
 Claude Code and GitHub Copilot settings already declare. It
-does not copy, translate, or execute their content. Add `--apply` (or `--write`)
-to merge missing local package references, plugins, and MCP servers into
-`apm.yml`; `--apply` implies `--discover`.
+does not copy, translate, or execute their content. It reads each target's
+skills where `apm install` places them, at either scope (for example
+`agent-data/workflows/` for grok-bot, and with `--global` `~/.pi/agent/skills`
+or `~/.hermes/skills`). Add `--apply` (or `--write`)
+to merge missing local package references, plugins, and MCP servers into `apm.yml`;
+`--apply` implies `--discover`. At project scope it also pins each accepted skill
+folder in place in `apm.lock.yaml` (its `local_path`), deploying nothing. The skill
+is declared, not installed: `apm install --frozen` and `apm audit --ci` ask for
+`apm install` until one has run.
 
 To scaffold a plugin, use [`apm plugin init`](../plugin/); to add a
 marketplace authoring block, use [`apm marketplace init`](../marketplace/).
@@ -42,8 +48,8 @@ marketplace authoring block, use [`apm marketplace init`](../marketplace/).
 |---|---|---|
 | `-y`, `--yes` | off | Skip interactive prompts. Plain `apm init --yes` keeps its existing behavior and overwrites an existing `apm.yml`; with `--discover --apply`, it consents to a merge instead. |
 | `--discover` | off | Report admissible existing skill and package directories, plus the plugins and MCP servers harness settings declare, without changing files. Unsupported loose native rules, hooks, and similar files are reported but not translated. Discovery checks root files and known target directories (for example `.claude/`, including their subdirectories); it does not search the rest of the project tree, so a file such as `sub/CLAUDE.md` is not listed. |
-| `--format text\|json\|yaml` | `text` | Select discovery report format. Used with `--discover`. |
-| `--apply`, `--write` | off | Run discovery, then create or merge the consumer `apm.yml` with missing `dependencies.apm` local path references and plugins, `dependencies.mcp` servers, and `marketplaces` entries. Implies `--discover`. Requires consent unless `--yes` is set. |
+| `--format text\|json\|yaml` | `text` | Select discovery report format. Used with `--discover`. In CI, every format shows an absolute local path as `[local-path] <folder name> #<short hash>` (the home folder as `[local-path]`), never the full path; `--apply` still writes the real path to `apm.yml`. |
+| `--apply`, `--write` | off | Run discovery, then create or merge the consumer `apm.yml` with missing `dependencies.apm` local path references and plugins, `dependencies.mcp` servers, and `marketplaces` entries, and pin accepted skill folders in place in `apm.lock.yaml` (project scope). Implies `--discover`. Requires consent unless `--yes` is set. When `CI` is set and `apm.lock.yaml` exists, it refuses and writes nothing rather than change the lockfile. |
 | `-g`, `--global` | off | Discover user-scope packages. Applied local references use installer-compatible absolute or home-rooted paths, not project-relative paths. |
 | `--target` | (prompt) | Comma-separated target list for normal initialization. It cannot be combined with `--discover`; select deployment targets on the later `apm install`. Stable manifest targets include `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `agent-skills`, and the explicit-only `hermes` and `grok-bot`; `all` expands the default stable set. |
 | `--name` | directory name | Project name written to `apm.yml` for in-place init. Same rules as `PROJECT_NAME`. Ignored, with a warning, when `PROJECT_NAME` is given. |
@@ -179,7 +185,14 @@ the author and target harness remain responsible for compliance.
   stays in place untouched. Discovery checks root files and known target
   directories (for example `.claude/`, including their subdirectories); it does
   not search the rest of the project tree, so a file such as `sub/CLAUDE.md` is
-  not listed.
+  not listed. A target root that an environment variable places outside the
+  home folder (for example `HERMES_HOME` or `CODEX_HOME`) is read within that
+  root: only the target's known skills layout, never its other folders, and a
+  link out of it is `unsafe`. A root that is not a real directory (a link or
+  junction) or holds the home folder is named once as `unsupported` with the
+  reason and not scanned; one inside the project is named once and left to the
+  project scan. Copilot Cowork with more than one OneDrive
+  folder is named with its `APM_COPILOT_COWORK_SKILLS_DIR` remedy.
 - **Structured reports:** JSON and YAML reports include `scope`, `root`,
   `manifest`, `findings`, `additions`, and `applied`; JSON also carries
   `schema_version` (`1`). Each finding includes its

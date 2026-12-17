@@ -243,6 +243,24 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
+    "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
+)
+LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
+# With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
+LOCK_MIRROR_REWRITE_FROZEN = _entry(
+    "lock-mirror-frozen",
+    "apm install --no-frozen",
+    "rewrite the lockfile mirror",
+    then="commit apm.lock.yaml",
+)
+# At user scope (an audit run in APM_HOME) the rewrite is the user installation's (#6609).
+LOCK_MIRROR_REWRITE_GLOBAL = _entry(
+    "lock-mirror-global", "apm install --global", "rewrite the lockfile mirror"
+)
+LOCK_MIRROR_REWRITE_FROZEN_GLOBAL = _entry(
+    "lock-mirror-frozen-global", "apm install --global --no-frozen", "rewrite the lockfile mirror"
+)
 # A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
@@ -902,6 +920,14 @@ USER_MANIFEST_MISSING = _entry(
     "apm install -g <org/repo>",
     "create the user manifest with that package",
 )
+# init --discover --apply pins only into a content-hash format 4 lock (#6550); a plain
+# install promotes a legacy-stream lock (install/phases/content_hash_stream.py).
+LOCKFILE_PIN_FORMAT_UPGRADE = _entry(
+    "lockfile-pin-format-upgrade",
+    "apm install",
+    "upgrade it to content-hash format 4",
+    then="apply discovery again",
+)
 DEPENDENCIES_NOT_INSTALLED = _entry(
     "dependencies-not-installed", "apm install", "install the dependencies apm.yml declares"
 )
@@ -1365,6 +1391,15 @@ MCP_REGISTRY_URL_SET = _entry(
     "apm config set mcp-registry-url <url>",
     "use your proxied MCP registry (replace <url>)",
 )
+# A same-repository path child whose declarer's fetch and lock row record no full
+# commit is refused (req-mf-016 (e)(2), #2818); an update resolves and pins it. The
+# declarer may be transitive, which 'apm update <package>' cannot name, so the
+# remedy refreshes the project.
+SAME_REPO_CHILD_UNPINNED = _entry(
+    "same-repo-child-unpinned",
+    "apm update",
+    "pin it to the commit its declaring package's ref resolves to",
+)
 # -- end W3 deps-compilation --
 # -- W3 plugins-runtime --
 # Advice printed by adapters/, agent_plugins/, claude_plugins/, codex_plugins/,
@@ -1682,6 +1717,7 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     UNMANAGED_FILE_TRACK,
     USER_PACKAGE_COPIES_STALE,
     USER_PACKAGE_MATERIALIZATION_MISSING,
+    USER_POLICY_SOURCE_UNSET,
     USER_ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_DECLARE,
     WITHHELD_HOOK_ENTRY_UNRECORDED,

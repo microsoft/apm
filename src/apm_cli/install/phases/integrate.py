@@ -38,6 +38,7 @@ from apm_cli.install.template import (
     prepare_integration_materialization,
     run_integration_template,
 )
+from apm_cli.integration.same_name_winners import integration_order
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -566,6 +567,7 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
             logger.info(remedy, symbol="info")
         return
 
+    from apm_cli.install.trust_question import not_yet_asked
     from apm_cli.security.executables import (
         load_user_executables,
         prompt_executable_approval,
@@ -577,7 +579,7 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     allow_exec, deny_exec = load_user_executables()
 
     updated = prompt_executable_approval(
-        ctx.blocked_executables,
+        not_yet_asked(ctx),
         allow_executables=allow_exec,
         recommend=recommend,
     )
@@ -734,7 +736,7 @@ def run(ctx: InstallContext) -> None:
     # in-place mutations by helpers are visible through ctx.  Int
     # counters are accumulated into locals and written back at the end.
     # ------------------------------------------------------------------
-    deps_to_install = ctx.deps_to_install
+    deps_to_install = integration_order(ctx, ctx.deps_to_install)  # #6610
     apm_modules_dir = ctx.apm_modules_dir
     if apm_modules_dir is None:
         raise RuntimeError("Resolution must set apm_modules_dir before integration")

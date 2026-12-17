@@ -1,0 +1,38 @@
+{
+  "issue": 6802,
+  "pr": 6807,
+  "fixed_in": "Unreleased",
+  "summary": "An interactive apm install asked 'Trust <package>? [y/N]' while the install progress display kept repainting over it, so the question was invisible and the install looked hung; a 'y' only saved the approval and deployed nothing until the next install. The question now goes through one owner that pauses any live progress display while it is asked, and it is asked at the trust gate before the package deploys, so a 'y' deploys the approved hook in the same run, pinned to the listed fingerprint, and an 'n' parks it.",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_keeps_the_question_visible_and_deploys_the_approved_hook",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_no_keeps_the_question_visible_and_parks_the_hook",
+    "tests/unit/security/test_trust_admission.py::test_a_trust_answer_for_a_native_plugin_with_hooks_is_its_whole_plugin_pin[yes]",
+    "tests/unit/test_install_tui.py::TestSuspendDuringStart::test_suspend_mid_start_leaves_no_repaint_after_the_question",
+    "tests/unit/test_install_tui.py::TestSuspendDuringStart::test_suspend_before_start_reads_live_keeps_progress_for_after_the_answer",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_pins_the_listed_hook_so_bytes_changed_during_the_question_never_deploy",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_approved_hook_changed_while_a_later_question_is_open_never_deploys[swapped]",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_dropped_hook_keeps_the_skill_files_it_shares",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_hook_changed_after_its_last_check_never_deploys",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned[during-later-question]",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned[after-check]",
+    "tests/unit/security/test_trust_admission.py::test_a_sealed_hook_bundle_is_every_member_its_pin_binds",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned[apm-reference-during-later-question]",
+    "tests/unit/security/test_trust_fingerprint.py::test_sealing_reads_module_metadata_only_inside_the_package",
+    "tests/unit/security/test_trust_fingerprint.py::test_binding_never_replaces_an_image_seal_digest",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_hook_parked_at_the_write_never_downgrades_a_deny_in_the_lock",
+    "tests/unit/security/test_trust_fingerprint.py::test_a_package_json_created_after_the_seal_never_changes_the_module_type",
+    "tests/unit/security/test_trust_fingerprint.py::test_a_refused_package_json_replaced_after_the_seal_never_changes_the_module_type",
+    "tests/unit/security/test_trust_fingerprint.py::test_an_absence_claim_never_hides_a_verified_image_member",
+    "tests/unit/copilot_plugins/test_pr2705_folds.py::test_a_late_native_refusal_records_its_verdict_in_the_lock_status",
+    "tests/unit/security/test_trust_admission.py::test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with"
+  ],
+  "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route",
+  "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_non_interactive_install_parks_without_a_question"
+}

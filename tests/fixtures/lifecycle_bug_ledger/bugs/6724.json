@@ -1,0 +1,22 @@
+{
+  "issue": 6724,
+  "pr": 6724,
+  "fixed_in": "Unreleased",
+  "summary": "A machine (admin) policy file that failed to load printed two [x] lines, a missing APM_TEST_ADMIN_POLICY_FILE path was skipped instead of failing closed, and an owner/repo or org shorthand extends: in the admin file passed the host check and fetched a parent from the default host. Each failure now prints one [x] naming the file (the seam labelled as the test seam), and every non-local extends: is refused at parse with no request.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.diagnostics_once",
+    "outcome.local_refusal_before_network"
+  ],
+  "why_missed": "the admin leaf reused the leaf-host check, which treats shorthand as same-host; no cell asserted zero egress for a shorthand extends or counted [x] per failed admin layer",
+  "negative_control": "drop the _local_extends_path check in src/apm_cli/policy/admin_source.py _refuse_host_qualified_extends -> test_a_shorthand_extends_in_the_admin_file_is_refused_without_a_fetch[acme/policy] fails with no cross-host [x] line naming the file",
+  "regression_tests": [
+    "tests/lifecycle/security/test_admin_policy_file.py::test_a_required_admin_file_that_cannot_load_fails_closed_with_one_error",
+    "tests/lifecycle/security/test_admin_policy_file.py::test_a_host_qualified_extends_in_the_admin_file_is_refused_without_a_fetch",
+    "tests/lifecycle/security/test_admin_policy_file.py::test_a_shorthand_extends_in_the_admin_file_is_refused_without_a_fetch",
+    "tests/lifecycle/security/test_admin_policy_file.py::test_no_policy_bypasses_an_optional_admin_require_on_a_dependency_free_project",
+    "tests/unit/policy/test_admin_windows.py::test_only_a_folder_no_other_account_can_empty_is_trusted"
+  ]
+}

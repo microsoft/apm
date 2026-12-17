@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.integration._install_audit_replay_kit import (
@@ -285,6 +286,74 @@ def test_fast_paths_keep_a_deleted_block_deleted_until_opted_in(
         # The hint replaces the opt-in line; adding 'off' beside it would refuse.
         hint = restored.stdout + restored.stderr
         assert "replace '# apm: generated-marking on' with" in hint, _evidence(restored)
+
+
+@pytest.mark.parametrize("before", ["pins-only", "installed-row", "mcp-only"])
+def test_the_first_install_after_an_init_pin_creates_the_block(
+    tmp_path: Path, apm_binary_path: Path, before: str
+) -> None:
+    """#6550 (QL ruling A): a lock holding only init pins has had no install, so the
+    first install creates the block. A lock with an installed row, or installed MCP
+    state and no rows, is an existing locked project: never given one unasked (#3207)."""
+    world = _World(tmp_path, apm_binary_path)
+    if before == "installed-row":
+        world.depend(world.alpha)
+        world.ok("install")
+        world.attributes.unlink()
+    elif before == "mcp-only":
+        manifest = world.root / "apm.yml"
+        data = yaml.safe_load(manifest.read_text("utf-8"))
+        server = {"name": "managed-stdio", "registry": False, "transport": "stdio"}
+        server.update(command="echo", args=["hello"])
+        data.setdefault("dependencies", {})["mcp"] = [server]
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), "utf-8")
+        world.ok("install")
+        assert "managed-stdio" in (world.root / "apm.lock.yaml").read_text("utf-8")
+        assert not world.attributes.exists()
+    skill = world.root / ".claude" / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\nR\n", "ascii")
+    world.ok("init", "--discover", "--apply", "--yes")
+    assert "./.claude/skills/review" in (world.root / "apm.lock.yaml").read_text("utf-8")
+    assert not world.attributes.exists()
+    world.depend(world.beta)
+
+    installed = world.ok("install")
+
+    if before != "pins-only":
+        assert not world.attributes.exists(), _evidence(installed)
+    else:
+        text = world.attributes.read_text("utf-8")
+        assert text.startswith("# BEGIN apm generated files: /\n"), _evidence(installed)
+        assert f"{_BETA_LINES[0]}\n" in text, text
+
+
+def test_a_trusted_post_install_command_keeps_the_pins_only_first_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6658 review (QL; red at 6e30c3a8): a trusted post-install command clears the
+    invocation memos (core/lifecycle_scripts.py), which held the lock the command
+    started with, so the first install after a pins-only apply wrote no block and no
+    later install could add one. The decision is taken once, before the run."""
+    world = _World(tmp_path, apm_binary_path)
+    skill = world.root / ".claude" / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\nR\n", "ascii")
+    world.ok("init", "--discover", "--apply", "--yes")
+    manifest = world.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text("utf-8"))
+    data["lifecycle"] = {"post-install": [{"type": "command", "run": "true"}]}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), "utf-8")
+    world.ok("lifecycle", "trust")
+    world.depend(world.beta)
+
+    installed = world.ok("install")
+    first = world.attributes.read_text("utf-8") if world.attributes.exists() else ""
+    again = world.ok("install")
+
+    assert first.startswith("# BEGIN apm generated files: /\n"), _evidence(installed)
+    assert f"{_BETA_LINES[0]}\n" in first, first
+    assert world.attributes.read_text("utf-8") == first, _evidence(again)
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -1092,3 +1161,168 @@ def test_audit_checks_each_file_under_a_directory_only_claim(
     lines = [line for line in drifted.stderr.splitlines() if "generated-marking" in line]
     assert len(lines) == 1 and "has a stale APM block" in lines[0], _evidence(drifted)
     assert world.attributes.read_text(encoding="utf-8") == missing
+
+
+def test_the_decide_diagnostic_never_calls_a_stale_block_a_no_op(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6415: APM_INSTALL_FAST_PATH=decide counts block freshness. A current block is a
+    no-op; a stale one is reported as a change, and deciding writes nothing."""
+    from apm_cli.install.fast_entry import DECIDE_EXIT
+
+    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "tree")
+    with serve_offline(tree, tmp_path / "world") as served:
+        project = tmp_path / "project"
+        shutil.copytree(tree.project, project)
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
+        runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=600)
+
+        def install(mode: str, *args: str, **extra: str) -> CommandResult:
+            run_env = {**env, **extra, "APM_INSTALL_FAST_PATH": mode}
+            if mode != "decide":
+                return runner.run(("install", *args), cwd=project, env=run_env)
+            from tests.utils.lifecycle_evidence import expect_output_violation
+
+            why = f"the decide seam exits DECIDE_EXIT={DECIDE_EXIT} by design; the cell asserts it"
+            with expect_output_violation("I8", reason=why):
+                return runner.run(("install", *args), cwd=project, env=run_env)
+
+        assert install("verdict").returncode == 0
+        attributes = project / ".gitattributes"
+        block = attributes.read_bytes()
+        assert block.count(b" linguist-generated\n") >= 10, block
+
+        current = install("decide")
+        assert current.returncode == DECIDE_EXIT, _evidence(current)
+        assert "install fast path: no-op" in current.stderr, _evidence(current)
+
+        lines = block.splitlines(keepends=True)
+        stale = b"".join(line for line in lines if line != lines[1])
+        attributes.write_bytes(stale)
+        tree_before = _tree(project)
+
+        decided = install("decide")
+
+        assert decided.returncode == DECIDE_EXIT, _evidence(decided)
+        assert "install fast path:" in decided.stderr, _evidence(decided)
+        assert "no-op" not in decided.stderr, _evidence(decided)
+        assert attributes.read_bytes() == stale and _tree(project) == tree_before
+
+        # A frozen run (explicit or CI-implied) never syncs the block, so deciding one
+        # over the same stale block is a no-op, as the real frozen run proves.
+        for args, extra in ((("--frozen",), {}), ((), {"CI": "true"})):
+            frozen = install("decide", *args, **extra)
+            assert frozen.returncode == DECIDE_EXIT, _evidence(frozen)
+            assert "install fast path: no-op" in frozen.stderr, _evidence(frozen)
+        replayed = install("verdict", "--frozen")
+        assert replayed.returncode == 0, _evidence(replayed)
+        assert attributes.read_bytes() == stale, _evidence(replayed)
+
+
+@pytest.mark.parametrize(("damaged", "named"), _DAMAGED)
+def test_a_damaged_file_refusal_line_carries_the_error_symbol(
+    tmp_path: Path, apm_binary_path: Path, damaged: bytes, named: str
+) -> None:
+    """#6415: the damaged-file refusal is one line that starts with [x]."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.attributes.write_bytes(damaged)
+
+    result = world.apm("install")
+
+    said = result.stdout + result.stderr
+    lines = [
+        line for line in said.splitlines() if ".gitattributes" in line and named in line.lower()
+    ]
+    assert result.returncode == 1 and len(lines) == 1, _evidence(result)
+    assert lines[0].startswith("[x] "), _evidence(result)
+    assert world.attributes.read_bytes() == damaged
+
+
+def _deployed_claims(lock: bytes) -> set[str]:
+    """Every deployed file path apm.lock.yaml records, dependency rows and local rows."""
+    import yaml
+
+    data = yaml.safe_load(lock.decode("utf-8")) or {}
+    # Local claims are a flat path list; dependency rows carry deployed_files.
+    claims = set(data.get("local_deployed_files") or [])
+    for row in data.get("dependencies") or []:
+        claims.update(row.get("deployed_files") or [])
+    return claims
+
+
+def test_a_path_a_surviving_package_still_needs_keeps_its_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6415: gamma is shared by alpha and beta; removing beta keeps gamma's line,
+    byte for byte, and the block lists exactly what apm.lock.yaml still records."""
+    world = _World(tmp_path, apm_binary_path)
+    gamma = world._package("gamma")
+    world.packages.add_relative_dependency(world.alpha, gamma)
+    world.packages.add_relative_dependency(world.beta, gamma)
+    world.depend(world.alpha, world.beta)
+    world.ok("install")
+    gamma_line = "/.claude/skills/gamma-skill/SKILL.md linguist-generated"
+    shared = tuple(sorted((*_ALPHA_LINES, *_BETA_LINES, gamma_line)))
+    assert world.attributes.read_bytes() == _block("/", shared).encode()
+
+    world.ok("uninstall", "../beta")
+
+    survivors = tuple(sorted((*_ALPHA_LINES, gamma_line)))
+    assert world.attributes.read_bytes() == _block("/", survivors).encode()
+    lock = (world.root / "apm.lock.yaml").read_bytes()
+    marked = {line.split(" ", 1)[0].lstrip("/") for line in survivors}
+    assert {c for c in _deployed_claims(lock) if not c.endswith("/")} >= marked, lock
+    # Converged: a repeat install changes neither file's bytes.
+    attributes_before, lock_before = world.attributes.read_bytes(), lock
+    world.ok("install")
+    assert world.attributes.read_bytes() == attributes_before
+    assert (world.root / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_gitattributes_is_never_recorded_in_the_lock(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#6415: the block APM writes is never an APM-deployed file in apm.lock.yaml,
+    through install, a repeat, uninstall and prune."""
+    # Control: the oracle sees a claim in either place the lock records one.
+    for recorded in (
+        b"local_deployed_files:\n- .gitattributes\n",
+        b"dependencies:\n- repo_url: o/r\n  deployed_files:\n  - .gitattributes\n",
+    ):
+        assert any(c.endswith(".gitattributes") for c in _deployed_claims(recorded)), recorded
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha, world.beta)
+    lock_path = world.root / "apm.lock.yaml"
+    for step in (("install",), ("install",), ("uninstall", "../beta"), ("prune",)):
+        world.ok(*step)
+        lock = lock_path.read_bytes()
+        assert b".gitattributes" not in lock, (step, lock)
+        assert not any(c.endswith(".gitattributes") for c in _deployed_claims(lock)), step
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
+
+
+def test_after_a_failed_install_the_block_matches_what_is_deployed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6415: an install that fails part way (beta is refused after alpha resolved)
+    commits nothing, so the block keeps marking exactly what is deployed, never the
+    intended work: .gitattributes and apm.lock.yaml keep their bytes."""
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    lock_path = world.root / "apm.lock.yaml"
+    attributes_before, lock_before = world.attributes.read_bytes(), lock_path.read_bytes()
+    assert attributes_before == _block("/", _ALPHA_LINES).encode()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the package's\n", encoding="utf-8")
+    skill = next(world.beta.root.rglob("SKILL.md")).parent
+    (skill / "escape.md").symlink_to(outside)
+    world.depend(world.beta)
+
+    failed = world.apm("install")
+
+    assert failed.returncode == 1, _evidence(failed)
+    assert world.attributes.read_bytes() == attributes_before
+    assert lock_path.read_bytes() == lock_before
+    assert b"beta-skill" not in world.attributes.read_bytes()
+    assert not (world.root / ".claude" / "skills" / "beta-skill").exists()

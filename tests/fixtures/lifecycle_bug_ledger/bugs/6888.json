@@ -1,0 +1,20 @@
+{
+  "issue": 6888,
+  "pr": 6888,
+  "fixed_in": "Unreleased",
+  "summary": "When the Copilot CLI that apm runtime setup copilot installed could not run (upstream @github/copilot 1.0.128's darwin-x64 binary crashes at load), setup failed with two raw npm commands as its next step, neither through APM. It now names one action: apm runtime setup copilot --version <version>, in both setup-copilot.sh and setup-copilot.ps1.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "runtime.setup_success_means_runnable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_runtime_setup_runnable_lifecycle.py::test_setup_fails_when_the_installed_runtime_cannot_run",
+    "tests/integration/test_runtime_setup_runnable_check.py::test_copilot_setup_names_one_apm_action_when_copilot_cannot_run",
+    "tests/integration/test_runtime_setup_runnable_check.py::test_the_windows_copilot_setup_names_the_same_one_action"
+  ],
+  "why_missed": "the crash path asserted exit 1 only, never the printed next action: #6582's runnable check proved setup fails when the runtime cannot run, but no cell executed or read the remedy each script passes, so copilot kept a two-action raw npm remedy (red-first at 0b29c8ad)",
+  "negative_control": "tests/integration/test_runtime_setup_runnable_check.py::test_bash_check_passes_a_runtime_that_runs (a runtime that runs still passes setup with no remedy printed)",
+  "notes": "1.0.x follow-up, not a tag blocker. The remedy uses the existing --version flag of apm runtime setup, which runtime/manager.py passes to both scripts; there is no OS-specific default."
+}

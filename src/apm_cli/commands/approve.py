@@ -35,6 +35,7 @@ from apm_cli.core.remediation import (
 )
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import serialized_lifecycle
+from apm_cli.utils import interactive
 
 from ..core.command_logger import CommandLogger
 from ..install.errors import PolicyViolationError
@@ -1256,7 +1257,7 @@ def _confirm_first_approval(parked: list[tuple[str, list[str]]]) -> bool:
     _rich_echo(f"    Review: apm approve --pending  |  Approve them: apm approve {names}")
     if not _is_interactive():
         return True
-    return click.confirm("    Continue?", default=False)
+    return interactive.confirm("    Continue?", default=False)
 
 
 def _record_and_save(

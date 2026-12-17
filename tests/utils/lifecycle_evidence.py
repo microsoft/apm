@@ -437,19 +437,8 @@ def _scenario_runs(command: str, *ids: str) -> Callable[[tuple[str, ...], str], 
 
 # Product defects the oracle observes on main; each one names its issue and
 # is keyed by the surface family (command, flags, output shape) it occurs in.
-KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = (
-    # audit drift summary printed twice; fix: PGM direct PR.
-    KnownOutputCell(
-        id="audit-drift-summary-twice",
-        law="I9",
-        issue="#6552",
-        applies=_text_report("audit"),
-        message=r"repeated warning: '\[!\] Drift detected: \d+ file\(s\)'",
-        output=r"^\s*\[!\] Drift detected: \d+ file\(s\)\s*$",
-        family_only=True,
-        stdout_summary=r"^\s*\[.\] Drift detected: \d+ file\(s\)\s*$",
-    ),
-)
+# Empty while no strict output cell is open (#6552's drift summary repeat is fixed).
+KNOWN_OUTPUT_CELLS: tuple[KnownOutputCell, ...] = ()
 
 _EXPECTED_VIOLATIONS: ContextVar[frozenset[str]] = ContextVar(
     "apm_expected_output_violations", default=frozenset()
