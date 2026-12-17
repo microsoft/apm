@@ -483,8 +483,8 @@ def remove_personal_target(
     project_root: Path, names: Iterable[str]
 ) -> tuple[list[str], list[str], RetireResult]:
     """Drop *names* from this clone's harnesses and retire only their files."""
-    current = _current_personal(project_root)
-    removed = _personal_names(names, saved=current)
+    current = _current_personal(project_root)  # a config default only decides what stays
+    removed = _personal_names(names, saved=read_saved_choice(project_root) or ())
     unchanged = [name for name in removed if name not in current]
     updated = sorted(name for name in current if name not in removed)
     save_choice(project_root, updated)
