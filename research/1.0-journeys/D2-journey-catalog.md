@@ -397,7 +397,7 @@ figures are (inferred) estimates for the step-4 SHA to replace with measured `--
   lockfile commit fails (ENOSPC). The command exits 1 but leaves apm.yml edited and
   `.agents/skills/lint/SKILL.md` deleted. That breaks
   P-LAW-transaction.failed_command_preserves_state. It reproduces on main db36bd5b and on the train
-  at 1dec6299. It is being filed as an issue and bound by a strict KnownFailure. G2 (FAULT=lock-write
+  at 1dec6299. Filed as #6966, which also covers `prune` (repro on v0.42.0). TS rows ts-56655252dd and ts-82d5f3b379 are bound by a strict KnownFailure #6966, and G9 should hit it too. G2 (FAULT=lock-write
   x uninstall) and G8 (an `uninstall` kill scenario) must both go red on it, so add it to S7 as a
   seed row.
 
