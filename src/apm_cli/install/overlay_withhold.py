@@ -786,6 +786,7 @@ def _readable_replay_refusal(
     project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
 ) -> str | None:
     from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
+    from apm_cli.install.overlay_pull_risk import _receipt_refusal, retirement_owed, warned_pending
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
     from apm_cli.install.overlay_state_file import _read_state
 
@@ -806,8 +807,13 @@ def _readable_replay_refusal(
     gone = unstated_receipt(project_root, manifest)
     if gone and saved is None:  # the harnesses the full run would choose are stated (#6616)
         gone -= set(found if probe else personal_choice(project_root).harnesses)
-    if unserved_personal(project_root, manifest) or gone:
-        return "personal harness set changed"
+    changed = unserved_personal(project_root, manifest) or gone
+    if why := (  # a set change, else a denied cleanup's retry (#6913)
+        "personal harness set changed"
+        if changed
+        else retirement_owed(project_root, manifest, receipt)
+    ):
+        return why
     from apm_cli.install.team_split import manifest_split
 
     split = manifest_split(project_root, manifest)
@@ -823,29 +829,9 @@ def _readable_replay_refusal(
         return None
     if policy_constrains:
         return "policy judges a personal harness"
-    from apm_cli.install.overlay_pull_risk import warned_pending
-
     if warned_pending(project_root, receipt, state):
         return "personal edit warned"  # the full run names it replaced or clears it
     return _receipt_refusal(project_root, receipt, state)
-
-
-def _receipt_refusal(project_root: Path, receipt, state: dict | None = None) -> str | None:
-    """Why the receipted personal state on disk is not what a replay would leave: a
-    receipted file is missing or edited, or its exclude block is not current (FWc55)."""
-    from apm_cli.install.overlay_state import _bytes_held, exclude_current
-
-    for path, entry in receipt.items():  # one lstat each: missing, then the same owner
-        try:  # an edit is never replayed: the full run names its pull risk (#6840)
-            status = os.lstat(project_root / path)
-        except OSError:
-            return "personal output missing"
-        if not _bytes_held(project_root / path, entry, status):
-            return "personal file edited"
-
-    if receipt and not exclude_current(project_root, receipt, state=state):
-        return "personal exclude block missing"  # present files a removed block exposes
-    return None
 
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:

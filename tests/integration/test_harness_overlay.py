@@ -2395,8 +2395,8 @@ _STATE_WRITERS = frozenset(
 # The span the replay refusal threads its one state read through (t4b (B), #6840):
 # module -> functions. None may write the state file, so the threaded state is never stale.
 _THREADED_SPAN = {
-    "overlay_withhold.py": ("_readable_replay_refusal", "_receipt_refusal"),
-    "overlay_pull_risk.py": ("warned_pending",),
+    "overlay_withhold.py": ("_readable_replay_refusal",),
+    "overlay_pull_risk.py": ("warned_pending", "_receipt_refusal"),
     "overlay_state.py": ("exclude_current", "_receipt_files", "_moved_worktrees"),
     "overlay_exclude.py": ("_rendered_exclude",),
     "overlay_rehome.py": ("orphan_paths",),
