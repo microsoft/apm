@@ -572,6 +572,37 @@ def test_a_failed_personal_edit_never_restores_into_a_linked_info_folder(tmp_pat
     assert sorted(p.name for p in elsewhere.iterdir()) == ["exclude"]
 
 
+def test_a_failed_personal_edit_never_restores_through_a_git_folder_swapped_for_a_link(
+    tmp_path: Path,
+) -> None:
+    """#6865 review (overlay_rollback:58, security): .git renamed away and replaced by a
+    link to another checkout's metadata after the snapshot. Each ancestor of the
+    snapshotted files is pinned by its (dev, ino) without following links, so the
+    rollback refuses and writes nothing into the other folder."""
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    _hand_checkout(tmp_path)
+    info = tmp_path / ".git" / "info"
+    info.mkdir()
+    (info / "exclude").write_bytes(b"# before\n")
+    other = tmp_path.parent / f"{tmp_path.name}-other-git"
+    (other / "info").mkdir(parents=True)
+    (other / "info" / "exclude").write_bytes(b"# another checkout\n")
+
+    with pytest.raises(RuntimeError, match="edit failed"):
+        with personal_state_restored(tmp_path):
+            (tmp_path / ".git").rename(tmp_path / ".git-moved")
+            try:
+                (tmp_path / ".git").symlink_to(other, target_is_directory=True)
+            except OSError:
+                pytest.skip("this host cannot create a link")
+            raise RuntimeError("edit failed")
+
+    assert (other / "info" / "exclude").read_bytes() == b"# another checkout\n"
+    assert sorted(p.name for p in (other / "info").iterdir()) == ["exclude"]
+    assert not (other / "apm").exists()
+
+
 def test_a_folder_is_tracked_only_when_git_lists_a_file_under_it() -> None:
     """#6836 FWc7j: the tracked set is judged by folder membership built once; a folder
     holding a listed file is tracked, a look-alike sibling prefix never is."""
