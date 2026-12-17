@@ -175,17 +175,6 @@ def _bound_session(
         return None
 
 
-def release_team_replaced(project_root: Path, paths: Iterable[str]) -> None:
-    """Forget APM's deployment records for *paths* git replaced with files the team
-    tracks: they are the team's now, so no later cleanup may delete them as APM's, even
-    if git restores the bytes APM first wrote (Copilot on #6923, :474)."""
-    from apm_cli.core.scope import InstallScope
-
-    session = _bound_session(project_root, InstallScope.PROJECT)
-    if session is not None:
-        session.retire([project_root / path for path in paths])
-
-
 def _select(
     session: DeploymentMaterializationSession,
     lockfiles: Iterable[LockFile | None],

@@ -153,12 +153,14 @@ def warn_personal_at_risk(ctx) -> None:
     if replaced:
 
         def forget() -> None:
-            from apm_cli.core.receipt_orphans import release_team_replaced
+            from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 
             save_receipt(root, {k: v for k, v in load_receipt(root).items() if k not in replaced})
             # The same handoff: APM's deployment record for the replaced path goes too, so
             # bytes git later restores are never deleted as APM's (Copilot on #6923, :474).
-            release_team_replaced(root, replaced)
+            DeploymentMaterializationSession.retire_removed(
+                root, [root / name for name in replaced], user_scope=False
+            )
             left, gone = _warned(_read_state(root)), {prefix + name for name in replaced}
             if left.keys() & gone:
                 kept = {k: v for k, v in left.items() if k not in gone}
