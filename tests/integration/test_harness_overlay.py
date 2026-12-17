@@ -1237,6 +1237,43 @@ def test_the_pre_write_cover_after_a_folder_swap_excludes_the_other_projects_own
     assert "b/.cursor/only-p.mdc" not in status and "b/.cursor/x.mdc" not in status, status
 
 
+def test_the_pre_write_cover_after_a_folder_swap_covers_the_other_projects_files_with_no_new_name(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYuvC): as FYHAh, but Q's run only rewrites the file it had
+    already receipted (no new name). The cover still writes the lines the save will
+    re-home, so P's own file at its new folder is excluded before Q's receipt is
+    published, and a run that stops there leaves nothing personal stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_entries = {name: _written(p_dir, name), only_p: _written(p_dir, only_p, "p only\n")}
+    overlay.save_receipt(p_dir, p_entries)
+    overlay.save_receipt(q_dir, {name: _written(q_dir, name, "theirs\n")})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install rewrites only its receipted file, then stops
+        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert cover_personal(q_now, [name]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/only-p.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+
+
 def test_an_interrupted_install_then_a_checkout_move_keeps_the_covered_file_excluded(
     tmp_path: Path, home: Path
 ) -> None:
