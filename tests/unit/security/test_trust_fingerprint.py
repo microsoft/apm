@@ -206,6 +206,36 @@ def test_an_untouched_sealed_native_plugin_reads_as_unchanged(tmp_path) -> None:
         assert native_seal_changed(plugin) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no RLIMIT_NOFILE on Windows")
+@pytest.mark.parametrize("folders", [80, 2], ids=["more-folders-than-descriptors", "few-control"])
+def test_an_intact_plugin_with_many_folders_reads_as_unchanged(tmp_path, folders: int) -> None:
+    """#6802 (#6940 review, trust_fingerprint:412): the seal recheck keeps only the
+    current member's ancestor folders open, so an intact plugin with more folders than
+    the process may hold open is still unchanged, never parked as changed."""
+    import resource
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import native_seal_changed, seal_native_plugin
+
+    plugin = tmp_path / "clawd"
+    _sealed_native_plugin(plugin)
+    for index in range(folders):
+        member = plugin / "skills" / f"s{index:03d}" / "SKILL.md"
+        member.parent.mkdir(parents=True)
+        member.write_text(f"# s{index}\n", encoding="utf-8")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    in_use = len(os.listdir("/dev/fd"))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (in_use + 24, hard))
+        try:
+            changed = native_seal_changed(plugin)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    assert changed is None
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_a_sealed_member_swapped_for_a_link_after_its_check_reads_as_changed(
     tmp_path, monkeypatch

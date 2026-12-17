@@ -404,12 +404,17 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
 
 
 def _claude_bin_world_after_a_yes(
-    tmp_path: Path, apm_binary_path: Path | tuple[str, ...], *, narrowed: bool = False
+    tmp_path: Path,
+    apm_binary_path: Path | tuple[str, ...],
+    *,
+    narrowed: bool = False,
+    mcp: bool = False,
 ) -> tuple[Path, dict[str, str], Path, str]:
     """A Claude-only plugin with bin/, installed with a yes to its whole-plugin pin.
 
     *narrowed* deploys it in a Claude plus OpenCode workspace whose dependency
-    entry narrows it to ``targets: [claude]``: still a whole-only route.
+    entry narrows it to ``targets: [claude]``: still a whole-only route. *mcp* also
+    ships one MCP server (``tracker``) in ``.mcp.json``.
     """
     cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
     if narrowed:
@@ -427,6 +432,11 @@ def _claude_bin_world_after_a_yes(
     tool.parent.mkdir()
     tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
     tool.chmod(0o755)
+    if mcp:
+        (plugin / ".mcp.json").write_text(
+            '{"mcpServers": {"tracker": {"command": "node", "args": ["t.js"]}}}',
+            encoding="ascii",
+        )
     run = _answering(apm_binary_path, ("install",), cwd, env, b"y\n", (_QUESTION,), _HOLD_S)
     text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
     assert run.code == 0, text
@@ -1068,21 +1078,75 @@ def test_a_denied_or_revoked_plugin_with_a_changed_bin_parks_and_is_not_kept(
     assert row.get("exec_status") != "deployed", row
 
 
-@pytest.mark.parametrize("denied", [True, False], ids=["deployed-hook-denied", "clean-control"])
-def test_a_deny_on_the_deployed_copy_parks_a_changed_plugin_instead_of_holding_it(
-    tmp_path: Path, apm_binary_path: Path, denied: bool
+@pytest.mark.parametrize("lifted", [False, True], ids=["policy-parked", "policy-lifted-control"])
+def test_a_plugin_parked_by_org_mcp_policy_replays_as_denied_without_a_false_stale(
+    tmp_path: Path, apm_binary_path: Path, lifted: bool
 ) -> None:
-    """#6802 (#6825 review, admission:713): a hold keeps the DEPLOYED copy enabled, so
-    that copy must pass deny too. The new source drops its hooks and changes bin/;
-    a hooks-only deny matches nothing in the new source but does match the deployed
-    copy, so a non-interactive install parks it. Control: with no deny the deployed
-    copy is held, exactly as deployed."""
-    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    """#6802 (#6940 review, plan_admission:178): a whole plugin whose pin admits it but
+    whose MCP server an org policy blocks is recorded ``denied``; ``--frozen`` replays
+    that policy outcome through the same owner, so the fresh lock is not stale.
+    Control: once the policy no longer blocks the server, the recorded ``denied`` no
+    longer holds and ``--frozen`` refuses the lock as stale."""
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path, mcp=True)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(
+        "name: org\nversion: '1.0'\nenforcement: block\nmcp:\n  deny:\n    - tracker\n",
+        encoding="ascii",
+    )
+    env = {**env, "APM_POLICY_SOURCE": str(policy)}
+    parked = _apm(apm_binary_path, cwd, env, "install")
+    assert "Parked native plugin" in parked.stdout + parked.stderr, parked.stdout + parked.stderr
+    lock = cwd / "apm.lock.yaml"
+    before = lock.read_bytes()
+    (row,) = load_yaml(lock)["dependencies"]
+    assert row.get("exec_status") == "denied", row
+    if lifted:
+        policy.write_text("name: org\nversion: '1.0'\nenforcement: block\n", encoding="ascii")
+
+    frozen = _apm(apm_binary_path, cwd, env, "install", "--frozen")
+
+    output = " ".join((frozen.stdout + frozen.stderr).split())
+    if lifted:
+        assert frozen.returncode != 0, output
+        assert lock.read_bytes() == before
+    else:
+        assert frozen.returncode == 0, output
+        assert "no longer makes" not in output, output
+        assert lock.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["hook-deny", "mcp-policy", None],
+    ids=["deployed-hook-denied", "deployed-mcp-policy-blocked", "clean-control"],
+)
+def test_a_deny_on_the_deployed_copy_parks_a_changed_plugin_instead_of_holding_it(
+    tmp_path: Path, apm_binary_path: Path, refusal: str | None
+) -> None:
+    """#6802 (#6825 review, admission:713; #6940 review, deployment_plan:197): a hold
+    keeps the DEPLOYED copy enabled, so that copy must pass deny and org MCP policy
+    too. The new source drops what the refusal matches (its hooks, or its MCP
+    server) and changes bin/; the refusal matches nothing in the new source but does
+    match the deployed copy, so a non-interactive install parks it. Control: with no
+    refusal the deployed copy is held, exactly as deployed."""
+    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(
+        tmp_path, apm_binary_path, mcp=refusal == "mcp-policy"
+    )
     deployed = _native_tree(cwd)
-    assert any(p.endswith("hooks/hooks.json") for p in deployed), deployed
-    shutil.rmtree(plugin / "hooks")
+    dropped = ".mcp.json" if refusal == "mcp-policy" else "hooks/hooks.json"
+    assert any(p.endswith(dropped) for p in deployed), deployed
+    if refusal == "mcp-policy":
+        (plugin / ".mcp.json").unlink()
+        policy = tmp_path / "org-policy.yml"
+        policy.write_text(
+            "name: org\nversion: '1.0'\nenforcement: block\nmcp:\n  deny:\n    - tracker\n",
+            encoding="ascii",
+        )
+        env = {**env, "APM_POLICY_SOURCE": str(policy)}
+    else:
+        shutil.rmtree(plugin / "hooks")
     (plugin / "bin" / "clawd-tool").write_bytes(b"#!/bin/sh\necho changed\n")
-    if denied:
+    if refusal == "hook-deny":
         deny = _apm(apm_binary_path, cwd, env, "deny", str(plugin))
         assert deny.returncode == 0, deny.stdout + deny.stderr
         manifest = load_yaml(cwd / "apm.yml")
@@ -1095,11 +1159,11 @@ def test_a_deny_on_the_deployed_copy_parks_a_changed_plugin_instead_of_holding_i
 
     output = " ".join((run.stdout + run.stderr).split())
     (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
-    if denied:
+    if refusal:
         assert "Kept the deployed copy" not in output, output
         assert "Parked native plugin" in output, output
         assert row.get("exec_status") != "deployed", row
-        assert not any(p.endswith("hooks/hooks.json") for p in _native_tree(cwd)), output
+        assert not any(p.endswith(dropped) for p in _native_tree(cwd)), output
     else:
         assert run.returncode == 0, output
         assert _native_tree(cwd) == deployed, output
