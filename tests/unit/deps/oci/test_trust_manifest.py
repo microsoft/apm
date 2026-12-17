@@ -424,7 +424,7 @@ def test_unavailable_referrers_are_missing_evidence_but_insecure_transport_propa
 # --------------------------------------------------------------------------- CLI-made fixtures
 
 CLI_FIXTURES = Path(__file__).parents[3] / "fixtures" / "oci" / "trust" / "cli"
-CLI_SUBJECT = "sha256:fbe717a3b7b6e9198fa4480e91c9c3e0c5bb21927f6bc2aca96a372bfa76e973"
+CLI_SUBJECT = "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81"
 CLI_NOW = dt.datetime(2027, 1, 1, tzinfo=dt.UTC).timestamp()
 
 

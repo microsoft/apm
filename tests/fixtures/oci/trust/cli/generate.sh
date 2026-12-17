@@ -6,15 +6,22 @@ OUT=${OUT:-out}  # then copy $OUT/* over tests/fixtures/oci/trust/cli/
 T=${TOOLS:-/tmp/ocitools}
 export COSIGN_PASSWORD="" XDG_CONFIG_HOME="$PWD/xdg"
 rm -rf "$OUT" xdg && mkdir -p "$OUT" xdg
-printf 'name: demo-skill\n' > SKILL.md
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf skill.tar.gz SKILL.md
+# The subject is the unmodified NGC openfold3-nim skill (an APS-valid artifact,
+# tests/fixtures/oci/ngc-openfold3-nim): an OCI image layout built from its
+# committed bytes, copied into the registry so the manifest digest is preserved.
+NGC=${NGC:-../../ngc-openfold3-nim}
+SUBJECT=sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+rm -rf ngc-layout && mkdir -p ngc-layout/blobs/sha256
+for f in manifest.json config.json payload.tar.gz; do
+  cp "$NGC/$f" "ngc-layout/blobs/sha256/$(sha256sum "$NGC/$f" | cut -d' ' -f1)"
+done
+printf '{"imageLayoutVersion":"1.0.0"}' > ngc-layout/oci-layout
+printf '{"schemaVersion":2,"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":%s,"annotations":{"org.opencontainers.image.ref.name":"0.1.0"}}]}' \
+  "$SUBJECT" "$(wc -c < "$NGC/manifest.json")" > ngc-layout/index.json
 
-push() {  # push the same artifact to repo $1, print its digest
-  "$T/oras" push --plain-http --disable-path-validation "$REG/$1:1.0" \
-    --artifact-type application/vnd.agentpackage.skill.v1 \
-    skill.tar.gz:application/vnd.agentpackage.skill.layer.v1.tar+gzip \
-    --annotation org.opencontainers.image.created=1970-01-01T00:00:00Z >/dev/null
-  "$T/oras" resolve --plain-http "$REG/$1:1.0"
+push() {  # copy the NGC artifact to repo $1, print its digest
+  "$T/oras" cp --from-oci-layout --to-plain-http "ngc-layout:0.1.0" "$REG/$1:0.1.0" >/dev/null
+  "$T/oras" resolve --plain-http "$REG/$1:0.1.0"
 }
 
 "$T/cosign2" generate-key-pair --output-key-prefix "$OUT/cosign" >/dev/null 2>&1
@@ -65,5 +72,6 @@ for repo in cosign-simplesigning cosign-bundle notation-jws; do
     "$T/oras" cp --from-plain-http "$REG/skills/$repo:$tag" --to-oci-layout "$OUT/$repo:$tag" >/dev/null
   fi
 done
-rm -f "$OUT/cosign.key"
+rm -rf "$OUT/cosign.key" ngc-layout
+[ "$D" = "$SUBJECT" ] || { echo "subject $D is not the NGC digest $SUBJECT" >&2; exit 1; }
 echo "subject $D"
