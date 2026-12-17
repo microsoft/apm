@@ -1,0 +1,4 @@
+{
+  "schema": "seed rows: id, summary, pre_fix, post_fix, oracle_ref (tests tree holding the NEW law/oracle cell), cell (its pytest node id)",
+  "seeds": []
+}
