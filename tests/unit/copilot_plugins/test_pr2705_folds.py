@@ -326,6 +326,61 @@ def test_approved_exec_policy_admits_native_registration(tmp_path: Path) -> None
     assert queued.bundle_hash.startswith("sha256:")
 
 
+@pytest.mark.parametrize("earlier", [None, "deployed", TRUST_DENIED])
+def test_a_late_native_refusal_records_its_verdict_in_the_lock_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: str | None
+) -> None:
+    """#6802 (#6825 FY0KT): the saved whole-plugin verdict refuses after the gate passed.
+
+    The plugin is parked, so the lock never keeps the gate's earlier ``deployed``:
+    it records the pending approval, and a ``denied`` is never downgraded.
+    """
+    from apm_cli.install import native_plugin_admission
+
+    root = write_agent_plugin(tmp_path / "plugin", name="plugin")
+    ctx = SimpleNamespace(
+        exec_trust_ctx=build_exec_trust_context(
+            policy=None,
+            project_data={"executables": {"allow": {"owner/plugin": {"mcp": True, "bin": True}}}},
+        ),
+        package_exec_status={} if earlier is None else {"owner/plugin": earlier},
+        package_exec_allowed_types={"owner/plugin": ("mcp",)},
+        native_rejected_names=set(),
+        scope=InstallScope.PROJECT,
+        claude_native_plugins={},
+    )
+    package_info = _native_package_info(tmp_path / "base")
+    package_info.install_path = root
+    package_info.package = SimpleNamespace(
+        agent_plugin=SimpleNamespace(identity=SimpleNamespace(name="plugin"))
+    )
+    refused = SimpleNamespace(allowed=False, reason="changed", detail="", pin=None)
+    monkeypatch.setattr(native_plugin_admission, "_saved_plugin_verdict", lambda *_: refused)
+
+    finalized = finalize_native_plugin(
+        {"native_plugin": False},
+        package_info,
+        "owner/plugin",
+        [SimpleNamespace(name="copilot")],
+        hooks_approved=True,
+        mcp_approved=True,
+        bin_approved=True,
+        canvas_approved=True,
+        lsp_approved=True,
+        ctx=ctx,
+        diagnostics=DiagnosticCollector(),
+        logger=None,
+    )
+
+    assert finalized["native_plugin"] is False
+    assert ctx.claude_native_plugins == {}
+    assert ctx.native_rejected_names == {"plugin"}
+    assert ctx.package_exec_status["owner/plugin"] == (
+        earlier if earlier == TRUST_DENIED else TRUST_GATED
+    )
+    assert "owner/plugin" not in ctx.package_exec_allowed_types
+
+
 @pytest.mark.parametrize(
     ("targets", "skipped"),
     [(("copilot",), None), (("pi", "copilot"), "pi"), (("codex", "copilot"), "codex")],
