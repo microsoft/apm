@@ -65,6 +65,11 @@ COMPONENT_ONLY: dict[str, str] = {
     "agent-plugin-bundle-consumer": _OUTSIDE,
     "auth-token-unexported": _NETWORK,
     "bundle-target-mismatch": _OUTSIDE,
+    "claude-plugin-bundle-share": (
+        "executed as printed by journey J11 step 8 (a hint on step 7's pack output) and "
+        "tests/integration/test_pack_bundle_roundtrip_lifecycle.py::"
+        "test_share_hint_in_a_bare_directory_leaves_an_auditable_project (#6823)"
+    ),
     "claude-plugin-registration-stale": _FAULT,
     "cli-binary-outdated": _NETWORK,
     "cli-update-check-skipped": _NETWORK,
@@ -93,6 +98,10 @@ COMPONENT_ONLY: dict[str, str] = {
     "local-dependency-unmapped": "needs a hand-edited lockfile local key",
     "local-dependency-unresolved": _FAULT,
     "lockfile-records-inconsistent": "needs duplicate or invalid lockfile rows",
+    "lockfile-pin-format-upgrade": (
+        "executed end to end by tests/integration/test_brownfield_lifecycle.py::"
+        "test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges and J15 step 8 (#6550)"
+    ),
     "lockfile-version-upgrade-apm": _NETWORK,
     "lockfile-state-unreconciled": _FAULT,
     "marketplace-add-failed": _OUTSIDE,

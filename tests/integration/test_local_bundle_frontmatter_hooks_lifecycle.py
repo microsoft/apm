@@ -754,3 +754,41 @@ def test_an_explicit_bundle_reinstall_reports_each_markdown_retirement_once(
         assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
     else:
         assert _DEPLOYED["command"] in world.lock(consumer)["local_deployed_files"]
+
+
+_ROOT_HOOKS = _HOOKS.replace("echo bundled", "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh")
+
+
+@pytest.mark.parametrize("hooked", ["command", "skill"])
+def test_an_approved_frontmatter_hook_that_needs_the_plugin_root_is_never_written(
+    tmp_path: Path, apm_binary_path: Path, hooked: str
+) -> None:
+    """FU-6826a (#6826 Copilot local_bundle_hook_roots:150): the loose bundle route sets
+    no ${CLAUDE_PLUGIN_ROOT} and rewrites no Markdown, so an approved command or skill
+    whose frontmatter hook runs from it would deploy broken. It is skipped and named
+    with the declared route; the bundle's other files still deploy."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _bundle(world, tmp_path, hooked)
+    packed = bundle / _PACKED[hooked]
+    packed.write_text(packed.read_text(encoding="utf-8").replace(_HOOKS, _ROOT_HOOKS), "utf-8")
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    lock["pack"]["bundle_files"][_PACKED[hooked]] = hashlib.sha256(packed.read_bytes()).hexdigest()
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    info = detect_local_bundle(bundle)
+    key = local_bundle_approval_key(
+        info.package_id, str(info.plugin_json.get("version") or ""), info.source_dir, info.lockfile
+    )
+    consumer = _consumer(world, f"root-{hooked}-consumer")
+    other = "command" if hooked == "skill" else "skill"
+    world.apm(consumer, "install", str(bundle), "--no-policy")
+    approved = output(world.apm(consumer, "approve", key))
+    assert "[+] Approved local bundle 'fmpkg': hooks" in approved, approved
+
+    text = output(world.apm(consumer, "install", str(bundle), "--no-policy"))
+
+    assert not (consumer / _DEPLOYED[hooked]).exists(), text
+    assert _DEPLOYED[hooked] not in world.lock(consumer).get("local_deployed_files", [])
+    named = [line for line in text.splitlines() if _PACKED[hooked] in line and "Skipped" in line]
+    assert len(named) == 1 and "${CLAUDE_PLUGIN_ROOT}" in named[0], text
+    assert "dependencies.apm" in named[0], text
+    assert (consumer / _DEPLOYED[other]).is_file(), text

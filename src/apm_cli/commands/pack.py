@@ -10,6 +10,7 @@ import click
 from apm_cli.core.remediation import (
     AGENT_PLUGIN_BUNDLE_CONSUMER,
     BUNDLE_TARGET_MISMATCH,
+    CLAUDE_PLUGIN_BUNDLE_SHARE,
     DEPLOYMENT_RECORDS_STALE,
 )
 from apm_cli.core.scope import manifest_file
@@ -725,6 +726,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                 bundle_format,
                 target,
                 effective_dry_run,
+                archive=archive,
                 show_zip_migration_notice=(
                     archive
                     and archive_format == "zip"
@@ -860,9 +862,14 @@ def _render_bundle_result(
     target,
     dry_run,
     *,
+    archive: bool = False,
     show_zip_migration_notice: bool = False,
 ):
-    """Mirror the legacy ``apm pack`` output for the bundle producer."""
+    """Mirror the legacy ``apm pack`` output for the bundle producer.
+
+    *archive* is the run's ``--archive`` decision: a directory whose name ends in
+    ``.zip`` (a version such as ``1.2.3-rc.zip``) is still a directory (#6826).
+    """
     if pack_result is None:
         return
 
@@ -931,9 +938,45 @@ def _render_bundle_result(
             # A bare 'build/x' would parse as owner/repo; spell it as a path.
             share = Path(pack_result.bundle_path)
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
-            # Only the Claude plugin layout installs imperatively (#3994).
-            if fmt == BundleFormat.CLAUDE_PLUGIN:
-                logger.info(f"Share with: apm install {share_arg}")
+            # The declared route loads a Claude plugin bundle natively; `apm install
+            # <bundle>` registers no plugin (#6823). The lines below are pasted as is.
+            if fmt == BundleFormat.CLAUDE_PLUGIN and archive:
+                # The declared route reads a folder, never an archive (#6823).
+                logger.info(
+                    f"Share with: extract {share_arg} with an archive tool, then declare "
+                    "the extracted folder that holds plugin.json under dependencies.apm "
+                    f"in the consumer's apm.yml; then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
+                )
+            elif fmt == BundleFormat.CLAUDE_PLUGIN and not _declarable(share.resolve()):
+                # A path the dependency parser rejects (a newline or tab in it) would
+                # print a recipe that fails: name the move instead (#6826).
+                logger.info(
+                    "Share with: move or repack the bundle to a folder whose path has no "
+                    "control characters (such as a newline or tab), then declare that folder "
+                    "under dependencies.apm in the consumer's apm.yml; then "
+                    f"{CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
+                )
+            elif fmt == BundleFormat.CLAUDE_PLUGIN:
+                from ..utils.yaml_io import yaml_flow_scalar
+
+                # Absolute: install resolves a local entry from the consumer's apm.yml,
+                # which may sit anywhere; soft-wrapped so a long path stays one scalar
+                # on a narrow terminal (#6826).
+                entry = yaml_flow_scalar(str(share.resolve()))
+                logger.info(
+                    "Share with: declare the bundle in the consumer's apm.yml:\n"
+                    f"dependencies:\n  apm:\n    - {entry}\n"
+                    f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}.",
+                    soft_wrap=True,
+                )
+                # A second `dependencies:` key is rejected (an `apm init` manifest has one).
+                logger.info(
+                    "If the consumer's apm.yml already has a 'dependencies:' key, add only "
+                    f"the '- {entry}' line to its 'apm:' list (create the list if it is "
+                    "missing); paste the block above only when there is no 'dependencies:' "
+                    "key.",
+                    soft_wrap=True,
+                )
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")
             else:
@@ -941,6 +984,17 @@ def _render_bundle_result(
                     f"Share with: apm unpack {share_arg} (deprecated legacy layout; "
                     "pack without --format apm to share with 'apm install')"
                 )
+
+
+def _declarable(path: Path) -> bool:
+    """Whether *path* can be declared under dependencies.apm as a local entry."""
+    from ..models.dependency.reference import DependencyReference
+
+    try:
+        DependencyReference.parse(str(path))
+    except ValueError:
+        return False
+    return True
 
 
 def _render_marketplace_result(logger, report, dry_run, extra_warnings=None, outputs=None):

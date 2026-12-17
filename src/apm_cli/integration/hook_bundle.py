@@ -122,15 +122,24 @@ def governing_package_json(package_path: Path, hook_source_root: Path) -> Path |
     A sealed ``package.json`` deleted or left dangling after its seal is refused,
     never skipped: skipping it would silently make the hooks commonjs.
     """
-    from apm_cli.utils.sealed_probe import sealed_member_present
+    from apm_cli.utils.sealed_probe import sealed_absent, sealed_member_present
 
-    current = hook_source_root
-    while True:
-        package_json = current / "package.json"
+    for package_json in package_json_chain(package_path, hook_source_root):
+        if sealed_absent(package_json):
+            continue  # judged absent when the hook was sealed (#6802)
         if package_json.exists() or sealed_member_present(package_json):
             return package_json
+    return None
+
+
+def package_json_chain(package_path: Path, hook_source_root: Path) -> list[Path]:
+    """Every ``package.json`` the module-type lookup may consult, nearest first."""
+    chain = []
+    current = hook_source_root
+    while True:
+        chain.append(current / "package.json")
         if current in (package_path, current.parent):
-            return None
+            return chain
         current = current.parent
 
 
@@ -401,6 +410,7 @@ def copy_deployed_hook_bundle(
         # passes containment but would mkdir its detour outside the root.
         checked = ensure_path_within(target_file, containment)
         if integrator.try_adopt_identical(target_file, source_file, target_paths):
+            integrator.note_hook_source(source_file)
             if integrator.receipted_unchanged(target_file):
                 continue  # unchanged since APM wrote it: not an adoption (RA-007)
             # A managed script already holding the source bytes is APM's: record
@@ -422,12 +432,14 @@ def copy_deployed_hook_bundle(
         if integrator.keeps_edited_output(
             target_file, source_file, target_rel, force, diagnostics, target_paths
         ):
+            integrator.note_hook_source(source_file)
             continue
         refuse_foreign_user_link(target_file)
         write_seam.mkdir(checked.parent, parents=True, exist_ok=True)
         write_seam.copy2(source_file, checked)
         written = _written_path(target_file, checked)
         integrator.note_rendered_write(written)
+        integrator.note_hook_source(source_file)
         if target_file in command_targets:
             result.scripts_copied += 1
         target_paths.append(written)

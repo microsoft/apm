@@ -91,6 +91,10 @@
     "claude-packed-user": {"verdict": "PARTIAL", "issue": 6823, "note": "#5752 finding (first run 49908851174, Claude 2.1.323 and 2.1.326): apm install -g --target claude <packed bundle> takes the local-bundle route, so the skill and hook deploy loose and the MCP server is wired with ${CLAUDE_PLUGIN_ROOT} unresolved: hook and skill load, the MCP server never starts and the plugin is not listed. The unpacked source at user scope and the packed bundle at project scope both LOAD"},
     "claude-packed-project": {"verdict": "LOADS", "note": "#5752: the probe plugin packed with apm pack (claude-plugin), then installed"},
     "copilot-packed-user": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token): #5752: packed with apm pack (agent-plugin), then installed"},
-    "copilot-packed-project": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token): #5752: packed with apm pack (claude-plugin), then installed"}
+    "copilot-packed-project": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token): #5752: packed with apm pack (claude-plugin), then installed"},
+    "claude-packed-declared-user": {"verdict": "LOADS", "note": "#6823: the packed bundle declared in ~/.apm/apm.yml, the route apm pack prints, loads as a native plugin: skill, hook and MCP server. Not listed: claude plugin list shows no APM-deployed plugin at any scope (run 49980013927), so the listing is no signal"},
+    "claude-packed-declared-project": {"verdict": "LOADS", "note": "#6823: the packed bundle declared in apm.yml, the route apm pack prints"},
+    "copilot-packed-declared-user": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token): #6823: the packed bundle declared in ~/.apm/apm.yml"},
+    "copilot-packed-declared-project": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token): #6823: the packed bundle declared in apm.yml"}
   }
 }
