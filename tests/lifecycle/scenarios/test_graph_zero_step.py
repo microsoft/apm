@@ -56,8 +56,15 @@ GENERATOR = (
 )
 
 
-def _repo(world, name: str, tags: dict[str, tuple[str, ...]], labels: dict[str, str]) -> None:
-    """``lifecycle/<name>`` with one commit per tag (its dependencies), or one untagged."""
+def _repo(
+    world,
+    name: str,
+    tags: dict[str, tuple[str, ...]],
+    labels: dict[str, str],
+    broken: frozenset[str] = frozenset(),
+) -> None:
+    """``lifecycle/<name>`` with one commit per tag (its dependencies), or one untagged.
+    A *broken* tag's manifest does not parse, so fetching that release fails."""
     factory = LocalGitRepositoryFactory(world.root / "repos", env=world.env)
     repository = factory.create(
         name, source_tree=skill_package(LocalPackageFactory(world.root / f"{name}-src"), name)
@@ -66,7 +73,9 @@ def _repo(world, name: str, tags: dict[str, tuple[str, ...]], labels: dict[str, 
         tree = skill_package(
             LocalPackageFactory(world.root / f"{name}-{tag or 'head'}"), name, dependencies=deps
         )
-        (repository.worktree / "apm.yml").write_bytes((tree / "apm.yml").read_bytes())
+        (repository.worktree / "apm.yml").write_bytes(
+            b"name: [unclosed\n" if tag in broken else (tree / "apm.yml").read_bytes()
+        )
         (repository.worktree / "skills" / name / "SKILL.md").write_text(
             f"---\nname: {name}\ndescription: {name} {tag}.\n---\n\nUse {name} {tag or 'head'}.\n",
             encoding="ascii",
@@ -470,6 +479,87 @@ def test_a_targeted_update_replays_an_unselected_diamond_offline(lifecycle_world
     assert result.returncode == 0, output
     assert _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-tags") == before
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_failed_fetch_leaves_no_metadata_for_the_restarted_release(lifecycle_world) -> None:
+    """#6797 (Copilot range_selection:94): g-a@2 requires g-b ``^2.0.0``, whose v2.0.0
+    fails to fetch; g-c, the first root, requires g-a ``<2.0.0``, so the restart selects
+    g-a@1, which
+    pins g-b#v1.0.0. The abandoned pass's v2 resolution is retired with its failure:
+    g-b's lock row names v1.0.0 and its commit, never v2's ref, version or range, and
+    the deployed bytes are v1.0.0's."""
+    labels: dict[str, str] = {}
+    _repo(
+        lifecycle_world,
+        "g-b",
+        {"v1.0.0": (), "v2.0.0": ()},
+        labels,
+        broken=frozenset({"v2.0.0"}),
+    )
+    _repo(
+        lifecycle_world,
+        "g-a",
+        {"v1.0.0": ("lifecycle/g-b#v1.0.0",), "v2.0.0": ("lifecycle/g-b#^2.0.0",)},
+        labels,
+    )
+    _repo(lifecycle_world, "g-c", {"v1.0.0": ("lifecycle/g-a#<2.0.0",)}, labels)
+    use_policy(lifecycle_world, "allow")
+
+    # g-c first: its ``<2.0.0`` edge excludes g-a@2 before g-a@2's ``^2.0.0`` edge to
+    # g-b is reached, so that edge (and its failed fetch) is discarded unseen.
+    result = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-c#v1.0.0", "lifecycle/g-a#>=1.0.0")
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    lock_text = (lifecycle_world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    row = _lock_row(lock_text, "lifecycle/g-b")
+    v1 = next(sha for sha, label in labels.items() if label == "g-b:v1.0.0")
+    assert f"resolved_commit: {v1}" in row, row
+    assert "2.0.0" not in row, row
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-b" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-b v1.0.0.\n"), output
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_failed_refetch_never_serves_the_earlier_passes_bytes(lifecycle_world) -> None:
+    """#6797 (Copilot local_content:626), three passes. g-c (first root) requires g-a and
+    g-x ``<2.0.0``. Pass 1 publishes g-b v2.0.0 for g-a@2's range; the restart to g-a@1
+    pins g-b#v1.0.0, whose fetch fails in pass 2; g-x then restarts again. Pass 3 meets
+    g-b#v1.0.0 unforced and retries it (a failed fetch leaves no staged selector), so
+    the install refuses naming g-b: v2.0.0's bytes never stand in for v1.0.0."""
+    labels: dict[str, str] = {}
+    _repo(
+        lifecycle_world,
+        "g-b",
+        {"v1.0.0": (), "v2.0.0": ()},
+        labels,
+        broken=frozenset({"v1.0.0"}),
+    )
+    _repo(lifecycle_world, "g-x", {"v1.0.0": (), "v2.0.0": ()}, labels)
+    _repo(
+        lifecycle_world,
+        "g-a",
+        {"v1.0.0": ("lifecycle/g-b#v1.0.0",), "v2.0.0": ("lifecycle/g-b#>=1.0.0",)},
+        labels,
+    )
+    _repo(
+        lifecycle_world,
+        "g-c",
+        {"v1.0.0": ("lifecycle/g-a#<2.0.0", "lifecycle/g-x#<2.0.0")},
+        labels,
+    )
+    use_policy(lifecycle_world, "allow")
+    install = ("install", "lifecycle/g-c#v1.0.0", "lifecycle/g-a#>=1.0.0", "lifecycle/g-x#>=1.0.0")
+
+    result = driver.run(lifecycle_world, install)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "g-b" in result.stdout, output
+    assert not (lifecycle_world.project / ".agents" / "skills" / "g-b").exists(), output
+    assert not (lifecycle_world.project / "apm.lock.yaml").exists(), output
 
 
 def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:

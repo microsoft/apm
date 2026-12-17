@@ -363,8 +363,11 @@ def _attach_resolver_marketplace_provenance(ctx: InstallContext, resolver) -> No
     ctx.marketplace_provenance.update(resolver.marketplace_provenance)
 
 
-def _build_dependency_graph(ctx: InstallContext, resolver):
-    """Resolve the manifest graph and retain its marketplace provenance."""
+def _build_dependency_graph(ctx: InstallContext, resolver, *pass_failures):
+    """Resolve the graph, keep its provenance; a restart retires a pass's failures (#6797)."""
+    from apm_cli.install.phases.local_content import retire_failed_pass
+
+    resolver.retire_pass = partial(retire_failed_pass, ctx, *pass_failures)
     manifest_anchor = ctx.source_root if ctx.source_root != ctx.project_root else ctx.apm_dir
     dependency_graph = resolver.resolve_dependencies(
         manifest_anchor,
@@ -426,7 +429,7 @@ def _resolve_dependencies(
     direct_dep_keys = builtins.set(dep.get_unique_key() for dep in ctx.all_apm_deps)
     callback_downloaded: builtins.dict = {}
     pending_callback_downloads: builtins.dict[Path, tuple[str, str | None]] = {}
-    transitive_failures, callback_failures = builtins.list(), builtins.set()  # per pass
+    pass_failures = transitive_failures, callback_failures = builtins.list(), builtins.set()
     # F7 (#1116): the resolver may dispatch ``download_callback`` calls
     # across a worker pool. CPython's GIL makes individual dict/set/list
     # mutations atomic, but logging emission and the read+update on
@@ -785,9 +788,8 @@ def _resolve_dependencies(
             fetched_this_run=False,
         ),
     )
-    resolver.pass_failures = (transitive_failures, callback_failures)  # a restart clears them
     # The graph reads source_root; apm_modules_dir remains the deployment root.
-    dependency_graph = _build_dependency_graph(ctx, resolver)
+    dependency_graph = _build_dependency_graph(ctx, resolver, *pass_failures)
     _judge_resolution(ctx, dependency_graph, transitive_failures, depth_policy, resolver)
 
     # Fold remote-parent local_path rejections into ``callback_failures`` so

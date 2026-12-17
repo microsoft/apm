@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
@@ -131,7 +131,7 @@ class ImmutableRequirements:
         *,
         frozen: bool = False,
         update_refs: bool = False,
-        update_keys: set[str] | None = None,
+        update_scope: Callable[[DependencyReference], bool] | None = None,
         forced: Mapping[str, RangePick] | None = None,
         carried: Mapping[str, list] | None = None,
         releases: dict | None = None,
@@ -157,8 +157,9 @@ class ImmutableRequirements:
         self._lockfile = lockfile
         self._frozen = frozen
         self._update_refs = update_refs
-        # A targeted update re-resolves only the selected subtree's keys (#3649, #6271).
-        self._update_keys = update_keys
+        # The resolver's update scope: a targeted update re-resolves only the selected
+        # subtree (#3649, #6271); without one, update_refs reaches every identity.
+        self._update_scope = update_scope
         self._first: dict[str, _Requirement] = {}
         # Literal tag/commit requirements per package, each with its queue position.
         self._literals: dict[str, list[tuple[int, _Requirement]]] = {}
@@ -793,10 +794,10 @@ class ImmutableRequirements:
         return commit
 
     def _updating(self, dep: DependencyReference) -> bool:
-        """Whether this run's update reaches *dep* (the drift owner's update scope)."""
-        from apm_cli.drift import in_update_scope
-
-        return self._update_refs and in_update_scope(dep, self._update_keys)
+        """Whether this run's update reaches *dep* (the resolver's update scope)."""
+        if self._update_scope is not None:
+            return self._update_scope(dep)
+        return self._update_refs
 
     def _resolve_commit(self, dep: DependencyReference) -> str | None:
         ref_type, ref = parse_git_reference(dep.reference)

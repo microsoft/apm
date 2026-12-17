@@ -621,8 +621,9 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
         # range the restart discarded never survives.
         request = (dep_ref.reference, getattr(dep_ref, "range_pick", None))
         staged = ctx.__dict__.setdefault("_staged_selectors", {})
-        if staged.get(install_path) != request:
-            staged[install_path] = request
+        if staged.get(install_path, (None,))[0] != request:
+            # Retired by retire_failed_pass if this fetch fails (Copilot local_content:626).
+            staged[install_path] = (request, dep_ref.get_unique_key())
             staging_session.reselect(install_path)
             if dep_ref.ref_kind != "semver":
                 # The request is no longer a range: an earlier pass's semver resolution
@@ -654,6 +655,25 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
     return reuse_unchanged_local_plugin(
         ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
     ) or keeps_unchanged_local_image(ctx, dep_ref, source_dir, install_path)
+
+
+def retire_failed_pass(ctx, transitive_failures: list, callback_failures: set) -> None:
+    """A restart discards the pass that recorded these failures (#6797 class B).
+
+    The next pass re-fetches every edge it still reaches, so a failure fails nothing on
+    its own; a failed fetch also leaves no evidence behind: neither its semver
+    resolution (Copilot range_selection:94) nor its staged selector (local_content:626),
+    so the lock never pairs another release's metadata with the bytes fetched later.
+    """
+    failed = set(callback_failures)
+    resolutions = getattr(ctx, "git_semver_resolutions", None) or {}
+    for key in failed:
+        resolutions.pop(key, None)
+    staged = ctx.__dict__.get("_staged_selectors", {})
+    for path in [path for path, (_request, key) in staged.items() if key in failed]:
+        del staged[path]
+    transitive_failures.clear()
+    callback_failures.clear()
 
 
 def keeps_unchanged_local_image(ctx, dep_ref, source: Path, install_path: Path) -> bool:

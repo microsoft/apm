@@ -673,7 +673,6 @@ class APMDependencyResolver:
             MARKETPLACE_LOCAL_CATALOG,
             catalog_metadata_refusal,
             frozen_marketplace_refusal,
-            in_update_scope,
             local_catalog_refusal,
             locked_marketplace_replay,
         )
@@ -690,7 +689,7 @@ class APMDependencyResolver:
             dep_ref,
             self._existing_lockfile,
             # A targeted update replays an unselected sibling's lock row (#6271).
-            update_refs=self._update_refs and in_update_scope(dep_ref, self._update_keys),
+            update_refs=self._updates(dep_ref),
             modules_dir=self._apm_modules_dir,
         )
         if decision.reference is not None:
@@ -886,7 +885,7 @@ class APMDependencyResolver:
             self._existing_lockfile,
             frozen=self._frozen,
             update_refs=self._update_refs,
-            update_keys=self._update_keys if self._update_refs else None,
+            update_scope=self._updates,
             **reselection_state(self, root_package, _reselect),
         )
 
@@ -1528,6 +1527,12 @@ class APMDependencyResolver:
             if self._read_only:
                 return (item, None, exc)
             raise
+
+    def _updates(self, dep_ref: DependencyReference) -> bool:
+        """The one update-scope decision: this run's update reaches *dep_ref*."""
+        from apm_cli.drift import in_update_scope
+
+        return self._update_refs and in_update_scope(dep_ref, self._update_keys)
 
     def _should_force_recheck(self, dep_ref: DependencyReference) -> bool:
         """Delegate existing-path recheck policy to the canonical drift owner."""
