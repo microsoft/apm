@@ -340,6 +340,7 @@ class InstallTransaction:
             self._ref_pins = open_ref_pin_stage(accept_changes=accept_ref_changes)
             # Commit reachability verdicts of this attempt; written on commit only.
             self._verdicts = open_verdict_stage()
+            self._staged_consent: tuple[dict, dict] | None = None  # a trust "yes" (#6825)
             if journal_packages:
                 self._journal_manifest(list(journal_packages), journal_options)
         except BaseException:
@@ -489,10 +490,11 @@ class InstallTransaction:
                     self._settle_materialization_moves()
                     self._ref_pins.commit()
                     self._verdicts.commit()
+                    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
                     from apm_cli.install.trust_question import persist_staged_trust
 
-                    with contextlib.suppress(OSError):  # a trust "yes" is saved only here (#6825)
-                        persist_staged_trust()
+                    # A trust "yes" is saved once the lockfile write lands (#6825 review).
+                    after_lockfile_commit(lambda: persist_staged_trust(self._staged_consent))
                     self._completed = True
                     cleanup_issues.extend(self._resolution.remove_abandoned_roots())
                     self._report_resolution_cleanup_issues(cleanup_issues)
@@ -858,6 +860,10 @@ class InstallTransaction:
         )
         for path, reason in issues:
             self._logger.warning(f"Deploy restore path {path}: {reason}")
+
+    def stage_consent(self, allow: dict, deny: dict) -> None:
+        """Hold a trust "yes" until this install's lockfile write lands (#6825 review)."""
+        self._staged_consent = (allow, deny)
 
     def rollback(self) -> None:
         """Restore the manifest, journaled deploy paths and resolution paths."""
