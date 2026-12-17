@@ -3792,7 +3792,7 @@ def test_an_unreadable_overlay_record_withholds_every_personal_file_under_one_li
     warned = _warned(result)
     assert result.returncode == 0, args
     assert len(warned) == 1 and "harness-overlay.json" in warned[0], (warned, args)
-    assert "`mv " in warned[0] and re.search(r"\.bak-\d{14}(-\d+)?`", warned[0]), (warned, args)
+    assert "`mv " in warned[0] and re.search(r"\.bak(-\d+)?`", warned[0]), (warned, args)
     assert state.read_bytes() == _CORRUPT[kind], args
     assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
     assert not (bob.project / ".agents").exists(), args
@@ -3826,9 +3826,7 @@ def test_targets_and_list_name_an_unreadable_overlay_record_and_keep_its_bytes(
     assert team and team[0][:2] == ["review", "skill"], (team, args)
     said = _warned(listed)  # the listing wraps its own lines: the path is read unwrapped
     assert len(said) == 1 and "personal overlay receipt" in said[0], (said, args)
-    assert re.search(
-        r"harness-overlay\.json\.bak-\d{14}(-\d+)?`", "".join(listed.stdout.split())
-    ), args
+    assert re.search(r"harness-overlay\.json\.bak(-\d+)?`", "".join(listed.stdout.split())), args
     assert state.read_bytes() == _CORRUPT["invalid-json"], args
 
 
@@ -3867,7 +3865,8 @@ def test_the_printed_fix_for_an_unreadable_overlay_record_restores_the_personal_
 ) -> None:
     # #6608 QL: the [!] line's own command is the fix. Run as printed, the next install
     # detects and saves cursor as yours, deploys it, and names nothing. The move goes to
-    # a fresh timestamped name, so an earlier <record>.bak keeps its bytes.
+    # the first free aside, never a clock-made name (#6628): <record>.bak is taken by an
+    # earlier copy, so it is <record>.bak-2 and the earlier copy keeps its bytes.
     world = TeamWorld(tmp_path)
     _team_project(world)
     bob = world.dev("bob", harness="cursor")
@@ -3879,7 +3878,7 @@ def test_the_printed_fix_for_an_unreadable_overlay_record_restores_the_personal_
     assert first.returncode == 0 and len(warned) == 1, _args(bob, first)
     command = shlex.split(warned[0].split("`")[1])
     assert command[0] == "mv" and Path(command[1]).name == state.name, command
-    assert re.fullmatch(re.escape(command[1]) + r"\.bak-\d{14}(-\d+)?", command[2]), command
+    assert command[2] == command[1] + ".bak-2", command
 
     if shutil.which("mv"):
         subprocess.run(command, check=True)
@@ -4261,3 +4260,141 @@ def test_a_malformed_warned_edit_record_reads_as_none(tmp_path: Path, record) ->
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert [ln for ln in (result.stdout + result.stderr).splitlines() if "[!]" in ln] == [], args
+
+
+@pytest.mark.parametrize("command", ["list", "audit"])
+def test_a_fifo_commondir_never_hangs_the_personal_receipt_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    # #6628 FTFQi (#6608 follow-up): a linked worktree's <git-dir>/commondir replaced by a
+    # FIFO. The receipt read (overlay_state._git_identity) opens it non-blocking and
+    # regular-only, so the command finishes instead of hanging; the driver timeout bounds
+    # the red run.
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs are POSIX")
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    wt = _linked_worktree(bob, tmp_path)
+    assert wt.apm("install").returncode == 0
+    own = wt.project / wt.git("rev-parse", "--git-dir").stdout.strip()
+    (own / "commondir").unlink()
+    os.mkfifo(own / "commondir")
+    monkeypatch.setattr(driver, "TIMEOUT_SECONDS", 60.0)
+
+    result = wt.apm(command)
+
+    args = _args(wt, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+
+
+def test_a_promoted_harness_never_lists_a_pulled_team_copy_as_personal(tmp_path: Path) -> None:
+    # #6628 FTFRc (#6608 follow-up, false credit): Bob's personal cursor copy is
+    # receipted; Ana promotes cursor to the team and pushes. After Bob pulls (no
+    # install yet) the stale receipt still lists the now-locked copy, so apm list showed
+    # one physical copy as both locked and personal. Team claims win: it lists once,
+    # locked, and nothing counts as personal.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    receipted = sorted(_receipt_digests(bob))
+    assert [p for p in receipted if p.startswith(".agents/skills/")], receipted
+    ana.home.joinpath(".cursor").mkdir(exist_ok=True)
+    assert ana.apm("targets", "add", "cursor").returncode == 0
+    promoted = ana.apm("install")
+    assert promoted.returncode == 0, _args(ana, promoted)
+    ana.commit_push("team adopts cursor")
+    bob.pull()
+
+    view = bob.apm("list", "-f", "json")
+
+    args = _args(bob, view)
+    assert view.returncode == 0, args
+    data = json.loads(view.stdout)
+    personal = [i for i in data["items"] if i.get("personal")]
+    assert personal == [], (personal, args)
+    assert data["summary"]["copies"]["personal"] == 0, (data["summary"], args)
+    cursor = [
+        i
+        for i in data["items"]
+        if i["kind"] == "skill" and i["name"] == "review" and ".agents/skills" in json.dumps(i)
+    ]
+    assert len(cursor) == 1, (cursor, args)
+
+
+def test_a_moved_monorepo_clone_still_retires_the_sibling_projects_personal_files(
+    tmp_path: Path,
+) -> None:
+    # #6683 FWN0- (data): Bob's clone holds two projects, each with personal cursor
+    # files. He moves the whole clone, installs only in "web", and then removes cursor
+    # in "api". Saving web's receipt keeps api's root identity, so api's
+    # `targets remove --local` still retires api's own personal files.
+    import copy
+
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    for name in ("web", "api"):
+        ana.write(f"{name}/packages/{name}-kit/SKILL.md", _SKILL.replace("review", name))
+        ana.write(
+            f"{name}/apm.yml",
+            f"name: {name}\nversion: 1.0.0\ntargets: [claude]\n"
+            f"dependencies:\n  apm:\n    - path: ./packages/{name}-kit\n",
+        )
+        project = copy.copy(ana)
+        project.project = ana.project / name
+        assert project.apm("install").returncode == 0
+    ana.commit_push("two projects")
+    bob = world.dev("bob", harness="cursor")
+    projects = {}
+    for name in ("web", "api"):
+        projects[name] = copy.copy(bob)
+        projects[name].project = bob.project / name
+        assert projects[name].apm("install").returncode == 0, name
+    api_files = sorted(p for p in _receipt_digests(bob) if p.startswith("api/"))
+    assert api_files, _receipt_digests(bob)
+    moved = bob.project.with_name("moved")
+    bob.project.rename(moved)
+    for name, dev in projects.items():
+        dev.project = moved / name
+    assert projects["web"].apm("install").returncode == 0
+
+    removed = projects["api"].apm("targets", "remove", "cursor", "--local")
+
+    args = _args(projects["api"], removed)
+    assert removed.returncode == 0, args
+    left = [p for p in api_files if (moved / p).exists()]
+    assert left == [], (left, args)
+
+
+def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #6836 FWc72 (#6628 item 5): with .git/apm a regular file, no aside name beside the
+    # record can be examined, so the search is bounded and never hangs; the install
+    # continues with the personal layer disabled under one [!], and nothing is moved.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    state_dir = bob.project / ".git" / "apm"
+    if state_dir.exists():
+        shutil.rmtree(state_dir)
+    state_dir.write_bytes(b"not a folder\n")
+    monkeypatch.setattr(driver, "TIMEOUT_SECONDS", 60.0)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert len(warned) == 1, (warned, args)
+    assert state_dir.read_bytes() == b"not a folder\n", args
+    # #6853 :59: the remedy names the obstructing .git/apm file, not its unreachable child.
+    command = shlex.split(warned[0].split("`")[1])
+    assert command[:2] == ["mv", str(state_dir)], (command, warned)
+    assert command[2] == f"{state_dir}.bak", (command, warned)
+    assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
