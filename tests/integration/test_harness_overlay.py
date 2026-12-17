@@ -1315,13 +1315,12 @@ def test_the_pre_write_cover_after_a_folder_swap_keeps_the_other_projects_file_e
     (repo / "b").rename(repo / "a")
     (repo / "swap").rename(repo / "b")
     q_now = repo / "a"
-    from types import SimpleNamespace
 
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
 
     with invocation_scope():  # Q's install: the cover is established, then grown
-        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert establish_exclude(q_now) is None
         assert cover_personal(q_now, [name, ".cursor/new.mdc"]) is None
 
     status = subprocess.run(
@@ -1352,13 +1351,12 @@ def test_the_pre_write_cover_after_a_folder_swap_excludes_the_other_projects_own
     (repo / "b").rename(repo / "a")
     (repo / "swap").rename(repo / "b")
     q_now = repo / "a"
-    from types import SimpleNamespace
 
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
 
     with invocation_scope():  # Q's install: the cover is established, then grown
-        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert establish_exclude(q_now) is None
         assert cover_personal(q_now, [name, ".cursor/new.mdc"]) is None
 
     status = subprocess.run(
@@ -1389,13 +1387,12 @@ def test_the_pre_write_cover_after_a_folder_swap_covers_the_other_projects_files
     (repo / "b").rename(repo / "a")
     (repo / "swap").rename(repo / "b")
     q_now = repo / "a"
-    from types import SimpleNamespace
 
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
 
     with invocation_scope():  # Q's install rewrites only its receipted file, then stops
-        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert establish_exclude(q_now) is None
         assert cover_personal(q_now, [name]) is None
 
     status = subprocess.run(
@@ -1429,13 +1426,12 @@ def test_the_pre_write_cover_after_a_folder_swap_covers_the_installing_projects_
     (repo / "b").rename(repo / "a")
     (repo / "swap").rename(repo / "b")
     q_now = repo / "a"
-    from types import SimpleNamespace
 
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
 
     with invocation_scope():  # Q's install rewrites only its receipted files, then stops
-        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert establish_exclude(q_now) is None
         assert cover_personal(q_now, [name, only_q]) is None
 
     status = subprocess.run(
@@ -1459,13 +1455,12 @@ def test_an_interrupted_install_then_a_checkout_move_keeps_the_covered_file_excl
     p_dir.mkdir()
     name, extra = ".cursor/x.mdc", ".cursor/extra.mdc"
     overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
-    from types import SimpleNamespace
 
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
 
     with invocation_scope():  # the first install covers and writes extra, then stops
-        assert establish_exclude(SimpleNamespace(project_root=p_dir)) is None
+        assert establish_exclude(p_dir) is None
         assert cover_personal(p_dir, [extra]) is None
         _written(p_dir, extra, "extra\n")
     (tmp_path / "new").mkdir()
@@ -1474,7 +1469,7 @@ def test_an_interrupted_install_then_a_checkout_move_keeps_the_covered_file_excl
     p_now = repo / "a"
 
     with invocation_scope():  # the next install covers its paths, then stops too
-        assert establish_exclude(SimpleNamespace(project_root=p_now)) is None
+        assert establish_exclude(p_now) is None
         assert cover_personal(p_now, [name, ".cursor/new.mdc"]) is None
 
     status = subprocess.run(
@@ -1806,6 +1801,13 @@ def _no_ci(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def _committed(warn, ctx) -> None:
+    """Run *warn*, then the personal steps a committed install publishes (#6840 I7)."""
+    warn(ctx)
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()
+
+
 def _warn_ctx(root: Path, lines: list[str]):
     from types import SimpleNamespace
 
@@ -1872,11 +1874,11 @@ def test_a_sibling_projects_install_keeps_the_warned_edit_of_another(
     overlay.save_receipt(b, {rel: _written(b, rel)})
     (a / rel).write_text("mine, edited\n", encoding="utf-8")
     state = repo / ".git" / "apm" / "harness-overlay.json"
-    warn_personal_at_risk(_warn_ctx(a, []))
+    _committed(warn_personal_at_risk, _warn_ctx(a, []))  # the record lands at commit (I7)
     recorded = json.loads(state.read_text(encoding="utf-8")).get("at_risk", {}).get("files", {})
     assert list(recorded) == [f"a/{rel}"], recorded
 
-    warn_personal_at_risk(_warn_ctx(b, []))
+    _committed(warn_personal_at_risk, _warn_ctx(b, []))
 
     after = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
     assert after == recorded

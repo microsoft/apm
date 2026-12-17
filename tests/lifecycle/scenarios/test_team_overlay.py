@@ -1873,6 +1873,23 @@ def _apm_without_git_answers(dev: Dev, failure: str, tmp_path: Path, *args: str)
         return dev.apm(*args)
     empty = tmp_path / "no-git-bin"
     empty.mkdir(exist_ok=True)
+    if failure == "check-ignore":  # git works; only `git check-ignore` cannot answer
+        import shutil
+
+        real = shutil.which("git", path=dev.env.get("PATH"))
+        wrapper = empty / "git"
+        wrapper.write_text(
+            f'#!/bin/sh\nfor a in "$@"; do [ "$a" = check-ignore ] && exit 128; done\n'
+            f'exec "{real}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        saved = dev.env.get("PATH")
+        dev.env["PATH"] = f"{empty}{os.pathsep}{saved or ''}"
+        try:
+            return dev.apm(*args)
+        finally:
+            dev.env["PATH"] = saved or ""
     saved = dev.env.get("PATH")
     dev.env["PATH"] = str(empty)
     try:
@@ -1882,6 +1899,29 @@ def _apm_without_git_answers(dev: Dev, failure: str, tmp_path: Path, *args: str)
             dev.env.pop("PATH", None)
         else:
             dev.env["PATH"] = saved
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX git wrapper stands in for check-ignore")
+def test_a_personal_write_git_check_ignore_cannot_vouch_for_is_withheld_and_named(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3f, negative control for (C) #1-#2 (QL): git itself works and only
+    # `git check-ignore` cannot answer, so the check-ignore reason names the withheld
+    # personal file (not the tracking reason), and the file is never written.
+    rel = _personal_rule_path(tmp_path)
+    world = TeamWorld(tmp_path / "team")
+    _rule_team(world, tracked_rule=None)
+    bob = world.dev("bob", harness="cursor")
+
+    result = _apm_without_git_answers(
+        bob, "check-ignore", tmp_path, "install", "--target", "cursor"
+    )
+
+    args = _args(bob, result)
+    assert not (bob.project / rel).exists(), args
+    named = [line for line in (result.stdout + result.stderr).splitlines() if rel in line]
+    assert len(named) == 1 and "git check-ignore works" in named[0], (named, args)
+    assert "git could not report" not in result.stdout + result.stderr, args
 
 
 @pytest.mark.parametrize("failure", ["no-git", "corrupt-index"])
