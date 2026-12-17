@@ -1,0 +1,381 @@
+"""Concurrent cache fills: two workers that miss one key compute it once (#5838).
+
+Scope record 7682123575 names the install-worker fill sites: the per-command
+path-security memo, the per-command memo fills used by parallel resolve
+(``memoized_per_invocation``) and the apm.yml parse cache read through
+``APMPackage.from_apm_yml``, plus the link verdict's one fill owner. Every
+cell here is controlled: the first fill is held until the second worker has
+reached the same key (the fill owner reports each joining worker), so no
+cell depends on a sleep or on thread scheduling.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from apm_cli.core.invocation_memo import invocation_scope, memoized_per_invocation
+from apm_cli.models import manifest_io
+from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+from apm_cli.utils import path_security
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-install-run-memos")]
+
+_BOUND = 10.0  # seconds; only a safety bound on a broken fill, never a schedule
+
+
+class _Hold:
+    """Holds the first fill until a second worker joins it or computes on its own."""
+
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.entered = 0
+        self.joined = 0
+        self.released = False
+
+    def note_join(self, _key: object = None) -> None:
+        with self.cond:
+            self.joined += 1
+            self.cond.notify_all()
+
+    def enter(self) -> int:
+        """Count one computation; the first one waits for :meth:`release`."""
+        with self.cond:
+            self.entered += 1
+            ordinal = self.entered
+            self.cond.notify_all()
+            if ordinal == 1:
+                assert self.cond.wait_for(lambda: self.released, _BOUND)
+        return ordinal
+
+    def wait_first_entered(self) -> None:
+        with self.cond:
+            assert self.cond.wait_for(lambda: self.entered >= 1, _BOUND)
+
+    def wait_second_arrived(self) -> None:
+        """The second worker is waiting on the held fill, or computed beside it."""
+        with self.cond:
+            assert self.cond.wait_for(lambda: self.joined >= 1 or self.entered >= 2, _BOUND), (
+                "the second worker neither joined the held fill nor computed"
+            )
+
+    def release(self) -> None:
+        with self.cond:
+            self.released = True
+            self.cond.notify_all()
+
+
+@contextmanager
+def _observed(hold: _Hold) -> Iterator[None]:
+    """Report every worker that joins a fill in flight to *hold*.
+
+    Before the fix there is no fill owner to report a join; the second worker
+    then computes beside the held one, which the hold counts instead.
+    """
+    try:
+        from apm_cli.core.single_flight import observe_joins
+    except ImportError:
+        observe_joins = None
+    if observe_joins is None:
+        yield
+        return
+    with observe_joins(hold.note_join):
+        yield
+
+
+def _run(target: Callable[[], object], results: dict, slot: str) -> threading.Thread:
+    def body() -> None:
+        try:
+            results[slot] = target()
+        except BaseException as exc:  # surfaced by the asserting thread
+            results[slot] = exc
+
+    thread = threading.Thread(target=body, daemon=True)
+    thread.start()
+    return thread
+
+
+def _held_pair(hold: _Hold, first: Callable[[], object], second: Callable[[], object]) -> dict:
+    """Run *first* until it holds its fill, then *second* on the same key, then release."""
+    results: dict = {}
+    with _observed(hold):
+        one = _run(first, results, "first")
+        hold.wait_first_entered()
+        two = _run(second, results, "second")
+        hold.wait_second_arrived()
+        hold.release()
+        one.join(_BOUND)
+        two.join(_BOUND)
+    assert not one.is_alive() and not two.is_alive()
+    for value in results.values():
+        if isinstance(value, BaseException):
+            raise value
+    return results
+
+
+# -- the per-command path-security memo -----------------------------------------
+
+
+def test_path_security_memo_computes_a_held_key_once_for_both_workers() -> None:
+    hold = _Hold()
+    sentinel = object()
+
+    def compute() -> object:
+        hold.enter()
+        return sentinel
+
+    def fill() -> object:
+        return path_security._per_command("test-held-fill", ("k",), compute)
+
+    with invocation_scope():
+        results = _held_pair(hold, fill, fill)
+    assert hold.entered == 1
+    assert results["first"] is sentinel and results["second"] is sentinel
+
+
+# -- the per-command memo fills used by parallel resolve ------------------------
+
+
+def test_invocation_memo_fill_computes_a_held_key_once_for_both_workers() -> None:
+    hold = _Hold()
+
+    @memoized_per_invocation("test-held-resolve-fill", keep=lambda _r: True)
+    def lookup(name: str) -> list[str]:
+        hold.enter()
+        return [name]
+
+    with invocation_scope():
+        results = _held_pair(hold, lambda: lookup("a"), lambda: lookup("a"))
+    assert hold.entered == 1
+    assert results["first"] is results["second"] == ["a"]
+
+
+def test_a_rejected_invocation_memo_result_is_still_retried_by_the_waiter() -> None:
+    """Rejected results keep their retry: the waiter recomputes, nothing is kept."""
+    hold = _Hold()
+
+    @memoized_per_invocation("test-held-rejected-fill", keep=lambda r: r != "transient")
+    def lookup(name: str) -> str:
+        return "transient" if hold.enter() == 1 else "settled"
+
+    with invocation_scope():
+        results = _held_pair(hold, lambda: lookup("a"), lambda: lookup("a"))
+        assert lookup("a") == "settled"
+    assert results == {"first": "transient", "second": "settled"}
+    assert hold.entered == 2
+
+
+def test_a_nested_invocation_memo_fill_on_the_same_key_completes() -> None:
+    """A fill that asks its own key again from inside the fill does not deadlock."""
+    depth = {"n": 0}
+
+    @memoized_per_invocation("test-nested-fill", keep=lambda _r: True)
+    def lookup(name: str) -> str:
+        depth["n"] += 1
+        if depth["n"] == 1:
+            return "outer:" + lookup(name)
+        return "inner"
+
+    results: dict = {}
+    with invocation_scope():
+        worker = _run(lambda: lookup("a"), results, "nested")
+        worker.join(_BOUND)
+        assert not worker.is_alive(), "a nested fill on the same key deadlocked"
+    assert results["nested"] == "outer:inner"
+
+
+# -- the apm.yml parse cache (APMPackage.from_apm_yml) --------------------------
+
+
+def _manifest(root: Path, version: str) -> Path:
+    path = root / "apm.yml"
+    path.write_text(f"name: held\nversion: {version}\n", encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def held_manifest_reads(monkeypatch: pytest.MonkeyPatch):
+    """Hold the first apm.yml read of one fill; later reads pass through."""
+    clear_apm_yml_cache()
+    hold = _Hold()
+    real = manifest_io.load_manifest
+    first = threading.Event()
+
+    def load(path):
+        data = real(path)  # read before the hold: the held fill has old bytes
+        if not first.is_set():
+            first.set()
+            hold.enter()
+        else:
+            with hold.cond:
+                hold.entered += 1
+                hold.cond.notify_all()
+        return data
+
+    monkeypatch.setattr(manifest_io, "load_manifest", load)
+    yield hold
+    clear_apm_yml_cache()
+
+
+def test_apm_yml_parse_is_computed_once_for_two_workers_on_a_held_key(
+    tmp_path: Path, held_manifest_reads: _Hold
+) -> None:
+    path = _manifest(tmp_path, "1.0.0")
+    hold = held_manifest_reads
+    results = _held_pair(
+        hold, lambda: APMPackage.from_apm_yml(path), lambda: APMPackage.from_apm_yml(path)
+    )
+    assert hold.entered == 1
+    assert results["first"] is results["second"]
+    assert APMPackage.from_apm_yml(path) is results["first"]
+
+
+def test_an_apm_yml_change_after_the_clear_is_read_fresh_while_an_old_fill_is_held(
+    tmp_path: Path, held_manifest_reads: _Hold
+) -> None:
+    """A fill in flight never serves a caller that arrives after the install-entry clear."""
+    path = _manifest(tmp_path, "1.0.0")
+    hold = held_manifest_reads
+    results: dict = {}
+    with _observed(hold):
+        old = _run(lambda: APMPackage.from_apm_yml(path), results, "old")
+        hold.wait_first_entered()
+        _manifest(tmp_path, "2.0.0")
+        clear_apm_yml_cache()  # the single clear owner at install entry (#5846)
+        later = _run(lambda: APMPackage.from_apm_yml(path), results, "later")
+        later.join(_BOUND)
+        assert not later.is_alive(), "a caller after the clear waited on the older fill"
+        hold.release()
+        old.join(_BOUND)
+    assert results["old"].version == "1.0.0"
+    assert results["later"].version == "2.0.0"
+    assert hold.joined == 0
+    assert APMPackage.from_apm_yml(path).version == "2.0.0"
+
+
+# -- the link verdict: one fill owner, judged identity confirmed ----------------
+
+
+@pytest.fixture
+def user_links(tmp_path: Path) -> tuple[Path, Path, Path]:
+    if not hasattr(os, "getuid"):
+        pytest.skip("link ownership is judged by uid")
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(first)
+    return link, first, second
+
+
+def _held_verdict(
+    monkeypatch: pytest.MonkeyPatch, collaborator: str, hold: _Hold, on_hold=None
+) -> None:
+    real = getattr(path_security, collaborator)
+
+    def judged(*args):
+        verdict = real(*args)
+        if hold.entered == 0 and on_hold is not None:
+            on_hold()  # the link changes while the first verdict is being judged
+        hold.enter()
+        return verdict
+
+    monkeypatch.setattr(path_security, collaborator, judged)
+
+
+def _link_memo(name: str) -> dict:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(name) or {}
+    return {k: v for k, v in memo.items() if isinstance(k, tuple) and k and isinstance(k[0], str)}
+
+
+def test_a_link_verdict_is_computed_once_for_two_workers(
+    monkeypatch: pytest.MonkeyPatch, user_links
+) -> None:
+    link, _, _ = user_links
+    hold = _Hold()
+    _held_verdict(monkeypatch, "_user_owned_link", hold)
+    with invocation_scope():
+        ask = lambda: path_security.user_owned_link(link)  # noqa: E731
+        results = _held_pair(hold, ask, ask)
+    assert hold.entered == 1
+    assert results == {"first": True, "second": True}
+
+
+def test_a_link_re_pointed_while_judged_is_refused_for_every_waiter_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, user_links
+) -> None:
+    link, _, second = user_links
+    hold = _Hold()
+
+    def re_point() -> None:
+        link.unlink()
+        link.symlink_to(second)
+
+    _held_verdict(monkeypatch, "_user_owned_link", hold, on_hold=re_point)
+    with invocation_scope():
+        ask = lambda: path_security.user_owned_link(link)  # noqa: E731
+        results = _held_pair(hold, ask, ask)
+        assert _link_memo("path-security-user-owned-link") == {}
+    assert hold.entered == 1
+    assert results == {"first": False, "second": False}
+
+
+def test_a_re_pointed_link_is_refused_where_a_true_verdict_means_refuse(
+    monkeypatch: pytest.MonkeyPatch, user_links
+) -> None:
+    """``_reaches_apm_or_package_source``: True refuses, so a mismatch answers True."""
+    link, _, second = user_links
+    hold = _Hold()
+
+    def re_point() -> None:
+        link.unlink()
+        link.symlink_to(second)
+
+    _held_verdict(monkeypatch, "_apm_or_package_source", hold, on_hold=re_point)
+    with invocation_scope():
+        ask = lambda: path_security._reaches_apm_or_package_source(str(link))  # noqa: E731
+        results = _held_pair(hold, ask, ask)
+        assert _link_memo("path-security-apm-source") == {}
+    assert hold.entered == 1
+    assert results == {"first": True, "second": True}
+
+
+def test_a_nested_link_fill_on_the_same_key_completes_and_other_keys_progress(
+    monkeypatch: pytest.MonkeyPatch, user_links, tmp_path: Path
+) -> None:
+    """The user-owned verdict asked from inside its own fill completes; another link is judged
+    while that fill is held."""
+    link, first, _ = user_links
+    other = tmp_path / "other"
+    other.symlink_to(first)
+    hold = _Hold()
+    real = path_security._user_owned_link
+    results: dict = {}
+    outer: list[Path] = []
+
+    def judged(candidate: Path) -> bool:
+        if Path(candidate) == link and not outer:
+            outer.append(link)
+            nested = path_security.user_owned_link(link)  # same key, same worker
+            hold.enter()
+            return nested and real(candidate)
+        return real(candidate)
+
+    monkeypatch.setattr(path_security, "_user_owned_link", judged)
+    with invocation_scope():
+        held = _run(lambda: path_security.user_owned_link(link), results, "held")
+        hold.wait_first_entered()
+        progressing = _run(lambda: path_security.user_owned_link(other), results, "other")
+        progressing.join(_BOUND)
+        assert not progressing.is_alive(), "a fill on another key waited on the held one"
+        hold.release()
+        held.join(_BOUND)
+        assert not held.is_alive(), "a nested fill on the same key deadlocked"
+    assert results == {"held": True, "other": True}
