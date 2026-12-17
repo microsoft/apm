@@ -907,6 +907,7 @@ def _release_graph(
             ref_name=dep_ref.reference,
         )
         _manifest(path, key.split("/")[1], deps[(key, dep_ref.reference)])
+        (path / "RELEASE").write_text(dep_ref.reference, encoding="ascii")  # the bytes fetched
         invalidate_apm_yml_cache_entry(path / "apm.yml")
         return path
 
@@ -1437,6 +1438,8 @@ def test_a_literal_first_reselection_with_a_lock_row_installs_the_literal(
 
     assert graph.is_valid(), graph.resolution_errors
     assert final["org/c"] == "v1.0.0"
+    with open(tmp_path / "apm_modules" / "org" / "c" / "RELEASE", encoding="ascii") as fh:
+        assert fh.read() == "v1.0.0"  # the materialized org/c is the literal's release
 
 
 def test_a_moved_tag_never_admits_a_pin_the_fetched_release_does_not_hold(tmp_path) -> None:
@@ -1459,3 +1462,5 @@ def test_a_moved_tag_never_admits_a_pin_the_fetched_release_does_not_hold(tmp_pa
     )
 
     assert not graph.is_valid()
+    with open(tmp_path / "apm_modules" / "org" / "x" / "RELEASE", encoding="ascii") as fh:
+        assert fh.read() == "v1.4.0"  # what was fetched (C), which the pin on D never holds
