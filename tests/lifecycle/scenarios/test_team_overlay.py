@@ -643,16 +643,10 @@ def test_an_install_never_writes_the_personal_file_a_gitignore_negation_keeps_st
     assert ".agents/" not in status, (status, args)
 
 
-@KnownFailure(
-    "#5955",
-    "9Zis: a CRLF personal skill member's receipt digest differs from its record's",
-    "the personal copy did not update",
-).mark()
 def test_apms_unchanged_personal_copy_with_a_crlf_member_updates(tmp_path: Path) -> None:
-    # #6608 9Zis (QL: strict known cell; the digest fix is the follow-up PR): a skill
-    # member deployed byte-for-byte with CRLF endings is receipted by its raw sha256
-    # while the deployment record holds the normalized hash, so the next install reads
-    # APM's own unchanged personal copy as edited and keeps it instead of updating it.
+    # #6608 9Zis: a skill member deployed byte-for-byte with CRLF endings must be
+    # receipted by the deployment record's own (CRLF-normalized) digest, so the next
+    # install reads APM's unchanged personal copy as unchanged and updates it.
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
     ana.write("packages/review/notes.md", "line one\r\nline two\r\n")
