@@ -1,0 +1,11 @@
+ae0feb73c sim S': 3bea03aa + #6956 + #6926 + #6957 + t5a step 7fe66a51 (not for landing) => VARIANT wiped AFTER RERUN RULE EXISTS True
+lo rc=0
+cd966c075 train-pretag: compose F2 _run_cleanup pure split 1b97cf6e (C901; L1c MATCH, PGM CLEAN) => VARIANT wiped AFTER RERUN RULE EXISTS False
+hi rc=1
+fef227d51 train-pretag: merge #6962 988d19e8 (rc 0, no hand edits) => VARIANT wiped AFTER RERUN RULE EXISTS True
+799f72592 train-pretag: compose #6342 via declared step R 091dd1a4 (L3207; #6342 x #6859; QL signed) => VARIANT wiped AFTER RERUN RULE EXISTS True
+5bf0b7eab train-pretag: merge #6930 7125478e (QL signed, tree-equal sync) => VARIANT wiped AFTER RERUN RULE EXISTS True
+9facd5d5f train-pretag: merge #6834 453f51ff (D2 cluster; QL signed) => VARIANT wiped AFTER RERUN RULE EXISTS False
+4325f296e train-pretag: merge #6342 536c4064 (Windows stat-fake test fix over f8ec71f8; QL signed) => VARIANT wiped AFTER RERUN RULE EXISTS False
+fab80d5f5 train-pretag: compose D2 cluster via declared step R_D2 913dedf5 (L3207; #6616 5e3e83d5 x wip; QL si => VARIANT wiped AFTER RERUN RULE EXISTS False
+FIRST BAD: fab80d5f5 train-pretag: compose D2 cluster via declared step R_D2 913dedf5 (L3207; #6616 5e3e83d5 x wip; QL signed); ledger carry (ledger_union v3, base p1 23778e82): tests/quality/promise-catalog.json
