@@ -623,33 +623,37 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
     claude.symlink_to(hop, target_is_directory=True)
     before = _tree(dotfiles)
     real_lstat = os.lstat
-    replaced = []
+    inodes = [real_lstat(hop).st_ino]
     deleting = []
-    fresh = tmp_path / "hop.new"
+
+    def replace_hop() -> None:
+        # The old link moves aside, never unlinked, so no later link can be handed a
+        # judged inode back (Linux reuses a freed inode at once): the new link at the
+        # hop is a chain the verdict has never seen, whatever the clock tick.
+        os.rename(hop, tmp_path / f"judged-hop-{len(inodes)}")
+        hop.symlink_to(dotfiles, target_is_directory=True)
+        inodes.append(real_lstat(hop).st_ino)
 
     def lstat(path, *args, **kwargs):
         # While the delete runs, every read of the hop is followed by a new link to the
-        # same target: no two reads see the same link, whatever reads it first. The new
-        # link is made before the old one goes, so it never reuses the old inode (Linux
-        # filesystems hand a freed inode straight back).
+        # same target: no two reads see the same link, whatever reads it first.
         result = real_lstat(path, *args, **kwargs)
         if deleting and os.fspath(path) == str(hop):
-            fresh.symlink_to(dotfiles, target_is_directory=True)
-            os.replace(fresh, hop)
-            replaced.append((result.st_ino, real_lstat(hop).st_ino))
+            replace_hop()
         return result
 
     monkeypatch.setattr(os, "lstat", lstat)
     with invocation_scope(), following_user_links([claude]):
         with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
             deleting.append(True)
+            replace_hop()  # after the scope judged it: the delete never reads that link
             if read_first:
                 os.lstat(hop)
             write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
         deleting.clear()
         memo = invocation_memo("path-security-followed-user-link") or {}
         assert not [key for key in memo if key[0] == str(claude)]
-    assert replaced and all(old != new for old, new in replaced), replaced
+    assert len(inodes) > 2 and len(set(inodes)) == len(inodes), inodes
     assert _tree(dotfiles) == before
 
 
