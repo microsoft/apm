@@ -6973,6 +6973,19 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/registry/client.py",
+        old="def redact_mcp_registry_url(url: str) -> str:\n",
+        new=(
+            "def _ask_registry_token() -> str:\n"
+            "    from ..utils import interactive\n\n"
+            '    return interactive.prompt("Registry token")\n\n\n'
+            "def redact_mcp_registry_url(url: str) -> str:\n"
+        ),
+        intent="An unlisted registry module prompts through interactive.prompt, past the owner.",
+    ),
+    MutationCase(
         guard_id="transport-platform-userinfo-redaction-owner",
         rule_id="transport-platform-userinfo-redaction-owner",
         path="src/apm_cli/core/plugin_manifest.py",

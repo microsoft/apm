@@ -46,7 +46,12 @@ _PROMPT_SITES = {
 }
 _BIN_ADMISSION = "src/apm_cli/install/deployment_plan.py"
 _STDOUT_PIN = ("src/apm_cli/core/json_envelope.py", "with pinned_stdout_terminal():")
-_PROMPT_CALL = re.compile(r"\b(Prompt\.ask|click\.prompt|input)\(")
+# A new prompt site: the direct calls, the utils/interactive.py askers (#6802), or a
+# bare import of those askers (#6928 review).
+_PROMPT_CALL = re.compile(
+    r"\b(Prompt\.ask|click\.prompt|input|interactive\.prompt|rich_prompt)\("
+    r"|from [.\w]*interactive import .*\b(prompt|rich_prompt)\b"
+)
 _GATE_CALLS = frozenset({"env_prompts_allowed", "_should_skip_env_prompts"})
 # Asked through utils/interactive.py since #6802: interactive.prompt and rich_prompt.
 _PROMPT_NAMES = frozenset({"ask", "prompt", "input", "rich_prompt"})
