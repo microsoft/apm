@@ -531,7 +531,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
             Ev(
                 "docs/src/content/docs/enterprise/security.md",
                 "Threat model",
-                "user-scope installs (`apm install -g`) are not governed by it",
+                "git remote, so `apm install -g` finds none",
             ),
             Ev(
                 "docs/src/content/docs/reference/cli/policy.md",
