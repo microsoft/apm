@@ -304,20 +304,14 @@ def _name_predicted_shared_keeps(logger, lockfile, plan, apm_dir, project_root) 
 
 def preview_personal_mcp(ctx, apm_package, logger, install_mcp: bool) -> None:
     """Name in a dry run the MCP servers its personal harnesses would not get (#6608 R9):
-    the read-only selection a real run makes (CI and --frozen detect nothing; an
-    unreadable record is named once and selects nothing), then the one emitter."""
+    the overlay owner's own selection, read-only under the preview seam (its mode, git,
+    unreadable-record, CI and --frozen rules), then the one emitter."""
     from types import SimpleNamespace
 
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.harness_overlay import (
-        PersonalChoice,
-        _run_split,
-        personal_choice,
-        personal_targets,
-    )
-    from apm_cli.install.overlay_state import in_git_checkout
+    from apm_cli.install.harness_overlay import select_personal_targets
     from apm_cli.install.overlay_withhold import name_personal_mcp
-    from apm_cli.lens.ci_scope import is_ci
+    from apm_cli.integration import write_seam
 
     view = SimpleNamespace(
         apm_package=apm_package,
@@ -325,23 +319,9 @@ def preview_personal_mcp(ctx, apm_package, logger, install_mcp: bool) -> None:
         install_mcp=install_mcp,
         target_override=ctx.target or ctx.runtime,
         scope=ctx.scope,
+        project_root=ctx.project_root,
+        frozen=ctx.frozen,
     )
-    split = _run_split(view)
-    if ctx.scope is InstallScope.USER or split is None or split.mode == "legacy":
-        return
-    if not in_git_checkout(ctx.project_root):
-        return
-    from apm_cli.install.overlay_state_file import name_unreadable, unreadable_state
-    from apm_cli.install.service import InstallService
-
-    if (unreadable := unreadable_state(ctx.project_root)) is not None:
-        name_unreadable(unreadable, logger.warning)  # named once; no personal selection
-        return
-    # CI and --frozen detect nothing; only a stated outside-team --target stays (T7).
-    detects = not (is_ci() or InstallService.frozen_disposition(ctx).replay)
-    choice = (
-        personal_choice(ctx.project_root, probe_untracked=False)
-        if detects
-        else PersonalChoice((), "")
-    )
-    name_personal_mcp(view, personal_targets(split, choice).harnesses)
+    with write_seam.previewing():
+        harnesses = select_personal_targets(view, user_scope=ctx.scope is InstallScope.USER)
+    name_personal_mcp(view, harnesses)
