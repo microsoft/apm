@@ -934,10 +934,19 @@ def _render_bundle_result(
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
             # The declared route loads a Claude plugin bundle natively; `apm install
             # <bundle>` registers no plugin (#6823). The lines below are pasted as is.
-            if fmt == BundleFormat.CLAUDE_PLUGIN:
+            if fmt == BundleFormat.CLAUDE_PLUGIN and share.name.endswith((".zip", ".tar.gz")):
+                # The declared route reads a folder, never an archive (#6823).
+                logger.info(
+                    f"Share with: extract {share_arg} with an archive tool, then declare "
+                    "the extracted folder that holds plugin.json under dependencies.apm "
+                    f"in the consumer's apm.yml; then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
+                )
+            elif fmt == BundleFormat.CLAUDE_PLUGIN:
+                from ..utils.yaml_io import yaml_flow_scalar
+
                 logger.info(
                     "Share with: declare the bundle in the consumer's apm.yml:\n"
-                    f"  dependencies:\n    apm:\n      - {share_arg}\n"
+                    f"  dependencies:\n    apm:\n      - {yaml_flow_scalar(share_arg)}\n"
                     f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
                 )
             elif fmt == BundleFormat.AGENT_PLUGIN:
