@@ -1419,6 +1419,45 @@ def test_a_moved_checkout_whose_projects_then_swap_keeps_each_projects_row_and_e
     assert {k: v.sha256 for k, v in overlay.load_receipt(alpha).items()} == {name: a_entry.sha256}
 
 
+def test_a_checkout_moved_to_its_parent_whose_projects_then_swap_keeps_each_row(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYJ1c): the checkout moves up into its parent folder
+    (wrapper/repo -> wrapper, by a temporary rename), so its recorded roots now sit
+    under the new checkout. alpha (a/) and beta (b/) then swap folders before either
+    saves: alpha's first save at b/ re-homes beta's row to a/ instead of overwriting it,
+    and both personal files stay excluded right after that save."""
+    old = _repo(tmp_path / "wrapper" / "repo")
+    a_dir, b_dir = old / "a", old / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    old.rename(tmp_path / "stage")
+    (tmp_path / "wrapper").rmdir()
+    (tmp_path / "stage").rename(tmp_path / "wrapper")
+    repo = tmp_path / "wrapper"
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    alpha, beta = repo / "b", repo / "a"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at b/
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/x.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+    assert {k: v.sha256 for k, v in overlay.load_receipt(beta).items()} == {name: b_entry.sha256}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(alpha).items()} == {name: a_entry.sha256}
+
+
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
