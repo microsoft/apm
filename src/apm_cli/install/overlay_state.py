@@ -97,11 +97,8 @@ _LS_FILES_ARGV_CHARS = 8000
 
 
 def _ls_files(project_root: Path, wanted: list[str]) -> set[str] | None:
-    """Every path ``git ls-files -z -- <wanted>`` lists, in argv-bounded batches.
-
-    ``None`` outside any repository; raises :class:`TrackingUnknownError` when any
-    batch fails, so a partial answer is never read as complete (FGRHM).
-    """
+    """Every path ``git ls-files -z -- <wanted>`` lists, in argv-bounded batches; ``None``
+    outside git. A failed batch raises :class:`TrackingUnknownError` (FGRHM)."""
     listed: set[str] = set()
     batch: list[str] = []
     size = 0
@@ -123,11 +120,9 @@ def _ls_files(project_root: Path, wanted: list[str]) -> set[str] | None:
 
 
 def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
-    """The subset of project-relative *paths* git tracks (one batched call).
-
-    Raises :class:`TrackingUnknownError` when git cannot answer: "unknown" is never
-    "nothing tracked" (#6608 8eWO), so no caller deletes or adopts on a failure.
-    """
+    """The subset of project-relative *paths* git tracks (one batched call). Raises
+    :class:`TrackingUnknownError` when git cannot answer: "unknown" is never "nothing
+    tracked" (#6608 8eWO), so no caller deletes or adopts on a failure."""
     wanted = sorted(set(paths))
     if not wanted:
         return frozenset()
@@ -293,7 +288,7 @@ def sync_exclude(
     return exclude
 
 
-def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
+def exclude_current(project_root: Path, files: Iterable[str], state: dict | None = None) -> bool:
     """Whether this worktree's block already holds exactly *files*: the check
     :func:`sync_exclude` makes before writing, read-only. A replay needs it (FWc55):
     present files with a removed block are stageable. ``True`` outside git."""
@@ -301,7 +296,7 @@ def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
     if located is None:
         return True
     try:
-        existing, updated, _previous = _rendered_exclude(project_root, files, located)
+        existing, updated, _previous = _rendered_exclude(project_root, files, located, state=state)
     except (OSError, ValueError):
         return False
     return updated == existing
@@ -333,8 +328,8 @@ class ReceiptEntry:
 class RetireResult:
     deleted: tuple[str, ...] = ()
     kept_edited: tuple[str, ...] = ()
-    kept_unknown: tuple[str, ...] = ()  # kept because git could not say what it tracks
-    unknown: str = ""
+    kept_unknown: tuple[str, ...] = ()  # kept: git cannot say what it tracks, or the
+    unknown: str = ""  # exclude block cannot be saved; *unknown* is the reason (FXQej)
     kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
     lock: bool = False  # kept because apm.lock.yaml cannot be read, not because of git
 
@@ -342,13 +337,9 @@ class RetireResult:
         """One kept line per file retirement kept for a reason other than an edit (#6608)."""
         from apm_cli.core.remediation import kept_note
 
-        why = (
-            self.unknown
-            if self.lock
-            else f"git could not say whether it is tracked ({self.unknown})"
-        )
-        return [kept_note(path, why) for path in self.kept_unknown] + [
-            kept_note(path, "its folder changed while APM checked it") for path in self.kept_moved
+        moved = "its folder changed while APM checked it"
+        return [kept_note(path, self.unknown) for path in self.kept_unknown] + [
+            kept_note(path, moved) for path in self.kept_moved
         ]
 
 
@@ -701,11 +692,13 @@ def personal_state_restored(project_root: Path):
     return restored(project_root)
 
 
-def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list[Path]:
+def _moved_worktrees(
+    project_root: Path, identity: list, worktree: Path, state: dict | None = None
+) -> list[Path]:
     """The worktree roots this checkout's own receipt was saved under before a move:
     a recorded root whose identity is this checkout's live one (FQ6YE). A copy or a
     second clone has another identity, so the original's block is never taken."""
-    data = _read_state(project_root).get("receipt")
+    data = (_read_state(project_root) if state is None else state).get("receipt")
     roots = data.get("roots") if isinstance(data, dict) else None
     if not isinstance(roots, dict) or not identity:
         return []
@@ -726,9 +719,10 @@ def _offset(project_root: Path) -> str:
     return project_root.resolve().relative_to(_worktree_root(project_root)).as_posix()
 
 
-def _receipt_files(project_root: Path) -> dict:
-    """Every project's receipt entries in this checkout, by worktree-relative path."""
-    data = _read_state(project_root).get("receipt")
+def _receipt_files(project_root: Path, state: dict | None = None) -> dict:
+    """Every project's receipt entries in this checkout, by worktree-relative path
+    (*state*: the state file a caller already read, never a second read)."""
+    data = (_read_state(project_root) if state is None else state).get("receipt")
     files = data.get("files") if isinstance(data, dict) else None
     return files if isinstance(files, dict) else {}
 
@@ -804,25 +798,28 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
 def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     """Remove personal files no longer wanted: only bytes APM recorded writing.
 
-    A missing file just leaves the receipt. An edited file is kept, named once
-    and stays excluded from git. Folders emptied by a removal are pruned up to
-    the project root. A git-tracked or lock-recorded path is the team's: it
-    leaves the receipt and is never deleted. A path reached through a linked folder is never read
-    or deleted, so nothing outside the project is touched.
+    A missing file leaves the receipt; an edited one is kept, named once and stays
+    excluded. Emptied folders are pruned up to the root. A lock-recorded path is the
+    team's: it leaves the receipt; a git-tracked one (force-added) keeps its claim
+    (#6886). Neither is deleted. Nothing behind a link is read or deleted, nor anything
+    when git cannot say what it tracks or the exclude block cannot be saved (FXQej): a
+    personal failure never half-applies.
     """
-    # Resolved once, before every check: the pinned open then refuses only a later swap.
-    project_root = Path(os.path.realpath(project_root))
+    from apm_cli.install.overlay_withhold import establish_exclude
+
+    project_root = Path(os.path.realpath(project_root))  # once: a later swap is refused
     receipt = load_receipt(project_root)
     wanted = set(keep)
+    held = tuple(sorted(name for name in receipt if name not in wanted))
     try:
-        tracked = tracked_paths(project_root, receipt) | lock_claimed(
-            project_root, receipt, strict=True
-        )
-    except (TrackingUnknownError, LockUnreadableError) as unknown:  # unknown: delete nothing
-        held = tuple(sorted(name for name in receipt if name not in wanted))
-        return RetireResult(
-            (), (), held, str(unknown), lock=isinstance(unknown, LockUnreadableError)
-        )
+        locked = lock_claimed(project_root, receipt, strict=True)
+        tracked = tracked_paths(project_root, receipt) | locked
+    except TrackingUnknownError as unknown:  # git cannot say what it tracks: delete nothing
+        return RetireResult((), (), held, f"git could not say whether it is tracked ({unknown})")
+    except LockUnreadableError as unknown:  # the lock cannot be read: delete nothing
+        return RetireResult((), (), held, str(unknown), lock=True)
+    if held and (refused := establish_exclude(project_root, remember=False)) is not None:
+        return RetireResult((), (), held, refused)
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
@@ -832,6 +829,8 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
     for name, entry in sorted(receipt.items()):
         if name in tracked:
+            if name not in locked:  # force-added: the claim stays, so it is never an orphan
+                remaining[name] = entry
             continue
         if name in wanted:
             remaining[name] = entry

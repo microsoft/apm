@@ -28,6 +28,15 @@ pytestmark = [
 
 # npm-installed runtimes: a stub npm "installs" them without a network.
 _NPM_RUNTIMES = ("copilot", "gemini")
+# The next action each setup script prints when its runtime cannot run. Copilot's
+# is one APM command (#6888): its raw npm remedy reinstalled the same broken build.
+_REMEDIES = {
+    "copilot": (
+        "Set up a Copilot CLI release that runs on this machine: "
+        "apm runtime setup copilot --version <version>"
+    ),
+    "gemini": "Reinstall it with 'npm install -g @google/gemini-cli'",
+}
 
 
 def _stub(directory: Path, name: str, body: str) -> None:
@@ -66,7 +75,9 @@ def test_setup_fails_when_the_installed_runtime_cannot_run(
     assert f"Successfully set up {runtime} runtime" not in output, output
     assert "[+]" not in output.split("version check failed", 1)[-1], output
     assert "version check failed" in output, output
-    assert "Reinstall" in output, output
+    assert _REMEDIES[runtime] in output, output
+    if runtime == "copilot":
+        assert "npm install" not in output.split("version check failed", 1)[-1], output
     link = re.search(r"Troubleshooting: (\S+)", output)
     assert link is not None, output
     url = urlparse(link.group(1))

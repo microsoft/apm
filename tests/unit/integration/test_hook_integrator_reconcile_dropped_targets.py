@@ -133,7 +133,7 @@ class TestReconcileDroppedTargetsNormalCleanup:
         first = integrator.reconcile_dropped_targets(tmp_path, ["codex"])
         assert first["files_removed"] >= 1
         second = integrator.reconcile_dropped_targets(tmp_path, ["codex"])
-        assert second == {"files_removed": 0, "errors": 0}
+        assert second == {"files_removed": 0, "errors": 0, "changed_paths": []}
 
 
 class TestReconcileDroppedTargetsCursor:
@@ -210,7 +210,14 @@ class TestReconcileDroppedTargetsCursor:
 
         stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["cursor"])
 
-        assert stats == {"files_removed": 1, "errors": 0}
+        assert stats == {
+            "files_removed": 1,
+            "errors": 0,
+            "changed_paths": [
+                (cursor_dir / "hooks.json").as_posix(),
+                (cursor_dir / "apm-hooks.json").as_posix(),
+            ],
+        }
         assert not (cursor_dir / "apm-hooks.json").exists(), (
             "dropped cursor target's ownership sidecar must be removed"
         )
@@ -246,7 +253,7 @@ class TestReconcileDroppedTargetsSidecarOnlyOrphan:
 
         stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])
 
-        assert stats == {"files_removed": 1, "errors": 0}
+        assert stats == {"files_removed": 1, "errors": 0, "changed_paths": [sidecar.as_posix()]}
         assert not sidecar.exists()
 
     def test_malformed_sidecar_only_orphan_fails_closed(self, tmp_path: Path, caplog) -> None:
@@ -320,7 +327,7 @@ class TestReconcileDroppedTargetsMalformedNative:
 
         stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])
 
-        assert stats == {"files_removed": 1, "errors": 0}
+        assert stats == {"files_removed": 1, "errors": 0, "changed_paths": [native.as_posix()]}
         assert not native.exists()
 
 

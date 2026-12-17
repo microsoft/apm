@@ -167,3 +167,13 @@ def _holds_pending_bytes(
     except OSError:
         return False
     return all(staged < size for size in sizes)
+
+
+def _absent_ancestors(path: Path) -> tuple[Path, ...]:
+    """Return the missing parents of *path*, deepest first."""
+    missing = []
+    parent = path.parent
+    while parent != parent.parent and not os.path.lexists(parent):
+        missing.append(parent)
+        parent = parent.parent
+    return tuple(missing)

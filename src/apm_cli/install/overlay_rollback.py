@@ -32,17 +32,21 @@ def personal_state_restored(project_root: Path) -> Iterator[None]:
         state = None
     files = [p for p in (state, located and located[0]) if p]
     before: dict[Path, bytes | None] = {}
+    pins: dict[Path, tuple] = {}
     for path in (p for p in files if not p.is_symlink() and not _linked_parent(p)):
         if path.exists() and not path.is_file():
             continue  # a FIFO or folder there is never ours to restore or remove
+        if (pin := _folder_chain(path)) is None:
+            continue
         data = path.read_bytes() if path.is_file() else None  # sealed-source-exempt: own state
-        before[path] = data
+        before[path], pins[path] = data, pin
     try:
         yield
     except BaseException:
         for path, data in before.items():
-            if _linked_parent(path):
-                continue  # linked since the snapshot: never written through
+            if _linked_parent(path) or not _chain_holds(pins[path]):
+                _name_refused(path)  # a folder swapped since the snapshot: never written through
+                continue
             if data is None:
                 path.unlink(missing_ok=True)
                 continue
@@ -58,6 +62,45 @@ def _linked_parent(path: Path) -> bool:
         return is_link_stat(os.lstat(path.parent))
     except OSError:
         return True
+
+
+def _folder_chain(path: Path) -> tuple | None:
+    """Each existing folder above *path*, as ``lstat`` sees it (links never followed):
+    (folder, dev, ino, kind). A ``.git`` swapped for a link after the snapshot changes it;
+    a folder the work creates later (``.git/apm``) is below the chain, never in it."""
+    chain = []
+    for folder in (path.parent, *path.parent.parents):
+        try:
+            status = os.lstat(folder)
+        except FileNotFoundError:
+            if chain:
+                return None
+            continue
+        except OSError:
+            return None
+        chain.append((folder, status.st_dev, status.st_ino, status.st_mode >> 12))
+    return tuple(chain)
+
+
+def _chain_holds(pin: tuple) -> bool:
+    for folder, dev, ino, kind in pin:
+        try:
+            status = os.lstat(folder)
+        except OSError:
+            return False
+        if (status.st_dev, status.st_ino, status.st_mode >> 12) != (dev, ino, kind):
+            return False
+    return True
+
+
+def _name_refused(path: Path) -> None:
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"Not restoring {path}: a folder above it changed since APM read it, "
+        "so it is never written through.",
+        symbol="warning",
+    )
 
 
 def _restore(path: Path, data: bytes) -> None:

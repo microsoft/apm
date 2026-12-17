@@ -359,6 +359,9 @@ def preflight_skill_materializations(
             )
         )
 
+    from apm_cli.install.overlay_shared_root import SharedRootVeto
+
+    veto = SharedRootVeto(ctx)  # before any write: a personal output never joins a team root
     for source, materialization in prepared:
         if materialization.package_info is None or not ctx.targets:
             continue
@@ -370,20 +373,25 @@ def preflight_skill_materializations(
             source.dep_ref, ctx, package_root=_selector_root(ctx, materialization.package_info)
         )
         plan = dependency_deployment_plan(ctx, source, materialization)
-        plans[materialization.dep_key] = plan
+        # Collisions are judged on the full plan, so a replaced team file is still refused.
+        check(materialization.package_info, plan, selection.skill_pairing)
+        plans[materialization.dep_key] = veto.narrow(
+            materialization.dep_key, plan, materialization.package_info
+        )
         pairings[materialization.dep_key] = selection.skill_pairing
         subsets[materialization.dep_key] = selection.skill_subset
-        check(materialization.package_info, plan, selection.skill_pairing)
 
     local_plan = None
     if ctx.root_has_local_primitives and ctx.targets:
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
         local_plan = local_deployment_plan(ctx, local)
         check(local, local_plan)
+        local_plan = veto.narrow(".", local_plan, local)
     from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
 
     if withhold_conflicting_personal(ctx, conflicts):
         return preflight_skill_materializations(ctx, prepared)
+    veto.name(ctx)
     conflicts = keep_edited_promoted(ctx, conflicts)
     unmanaged = [conflict for conflict in conflicts if not conflict.untrusted]
     if unmanaged:
@@ -740,11 +748,11 @@ def _integrate_materialization(
     if m.package_info is None or not ctx.targets:
         return deltas
 
+    from apm_cli.install.empty_team import native_run_targets
     from apm_cli.native_plugins.scopes import carried_native_row
 
-    carried = carried_native_row(
-        ctx.existing_lockfile, dep_key, dep_ref.target_subset, [t.name for t in ctx.targets]
-    )
+    run_targets = native_run_targets(ctx, (t.name for t in ctx.targets))
+    carried = carried_native_row(ctx.existing_lockfile, dep_key, dep_ref.target_subset, run_targets)
     if carried is not None:
         from apm_cli.claude_plugins.admission import refuse_disallowed_carried_native
 

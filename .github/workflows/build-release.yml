@@ -616,6 +616,14 @@ jobs:
           cp ./scripts/test-dependency-integration.sh /tmp/apm-isolated-test/ 2>/dev/null || true
           cp ./scripts/github-token-helper.sh /tmp/apm-isolated-test/ 2>/dev/null || true
 
+          # The darwin-x64 binary of npm "latest" @github/copilot (1.0.128)
+          # aborts at load (dyld: thread-local variables larger than 4GB).
+          # Pin release validation on Intel macOS to the CI Copilot CLI pin;
+          # setup still runs and its version check must report that version.
+          if [[ "$MACOS_BINARY" == *x86_64 ]]; then
+            echo "APM_RELEASE_VALIDATION_COPILOT_VERSION=$(tr -d '[:space:]' < .github/scripts/ci/copilot-cli-version)" >> "$GITHUB_ENV"
+          fi
+
           cd /tmp/apm-isolated-test
           chmod +x "./dist/$MACOS_BINARY/apm"
           ln -s "$(pwd)/dist/$MACOS_BINARY/apm" "$(pwd)/apm"

@@ -310,10 +310,14 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
 
     roots = _primitive_roots(harnesses)
-    if (refused := establish_exclude(ctx)) is not None:
+    if (refused := establish_exclude(ctx.project_root)) is not None:
         if getattr(ctx, "logger", None):
             ctx.logger.warning(f"Not writing your personal files: {refused}.")
         ctx.personal_exclude_refused = refused
+        try:  # git itself may be what cannot answer: an existing file is named by why
+            protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
+        except TrackingUnknownError as unknown:
+            protect_tracked_personal((), harnesses, unknown=str(unknown))
         protect_tracked_personal((), harnesses, refused=refused)
         ctx.personal_missing = frozenset()
         return tuple(harnesses)
@@ -339,8 +343,8 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
 
     if (error := unreadable_state(ctx.project_root)) is None:
         return False
-    if (logger := getattr(ctx, "logger", None)) is not None:
-        name_unreadable(error, logger.warning)
+    if (logger := getattr(ctx, "logger", None)) is not None:  # a silent preview holds, never shows
+        name_unreadable(error, logger.warning, shown=getattr(logger, "discards", False) is not True)
     else:
         name_unreadable(error)
     ctx.personal_exclude_refused = unreadable_line(error)
@@ -349,7 +353,7 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
     return True
 
 
-def establish_exclude(ctx) -> str | None:
+def establish_exclude(root: Path, *, remember: bool = True) -> str | None:
     """Prove this clone's exclude block can be written before any personal write (#6608
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
     line before its bytes are written. A missing file is created; an existing one is
@@ -361,9 +365,9 @@ def establish_exclude(ctx) -> str | None:
     )
     from apm_cli.utils.atomic_io import atomic_write_text
 
-    located = exclude_target(ctx.project_root)
+    located = exclude_target(root)
     if located is None:
-        if recognized_checkout(ctx.project_root):  # git could not locate it: withheld
+        if recognized_checkout(root):  # git could not locate it: withheld
             return (
                 f"git could not locate {EXCLUDE_DISPLAY} in this checkout, so git could "
                 "stage them; make git runnable here (on PATH, the checkout readable), then retry"
@@ -383,7 +387,8 @@ def establish_exclude(ctx) -> str | None:
             _probe_writable(exclude.parent)
     except (OSError, ValueError) as error:
         return exclude_failure(error)
-    _remember_cover(Path(ctx.project_root), located, text)
+    if remember:
+        _remember_cover(Path(root), located, text)
     return None
 
 
@@ -707,7 +712,8 @@ def personal_replay_refusal(
 
     cost: the cached ``.git`` walk; three state-file reads; one lstat per personal receipt
     row (its aged stat token proves the bytes; a hash only while it is unaged); one exclude
-    read when a receipt exists; with no saved choice, the config read, one stat per known
+    read when a receipt exists, judged on the state already read (t4b (B): three reads saved);
+    with no saved choice, the config read, one stat per known
     harness home and, when a harness folder no lock or receipt records is present, one
     batched git ls-files; nothing more.
     """
@@ -761,10 +767,10 @@ def _readable_replay_refusal(
 
     if warned_pending(project_root, receipt, state):
         return "personal edit warned"  # the full run names it replaced or clears it
-    return _receipt_refusal(project_root, receipt)
+    return _receipt_refusal(project_root, receipt, state)
 
 
-def _receipt_refusal(project_root: Path, receipt) -> str | None:
+def _receipt_refusal(project_root: Path, receipt, state: dict | None = None) -> str | None:
     """Why the receipted personal state on disk is not what a replay would leave: a
     receipted file is missing or edited, or its exclude block is not current (FWc55)."""
     from apm_cli.install.overlay_state import _bytes_held, exclude_current
@@ -777,7 +783,7 @@ def _receipt_refusal(project_root: Path, receipt) -> str | None:
         if not _bytes_held(project_root / path, entry, status):
             return "personal file edited"
 
-    if receipt and not exclude_current(project_root, receipt):
+    if receipt and not exclude_current(project_root, receipt, state=state):
         return "personal exclude block missing"  # present files a removed block exposes
     return None
 

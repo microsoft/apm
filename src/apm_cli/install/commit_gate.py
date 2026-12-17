@@ -915,9 +915,20 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
         dry_run=ctx.dry_run,
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
         projected_writes=_projected_config_writes(ctx, policy),
-        # This run's own personal files and the clone's receipted ones adoption proved.
-        personal_files=tuple({*ctx.personal_outputs, *ctx.personal_claimed}),
+        personal_files=_personal_exemptions(ctx, policy),
     )
+
+
+def _personal_exemptions(ctx: InstallContext, policy: Any) -> tuple[str, ...]:
+    """This run's own personal files and the clone's receipted ones adoption proved,
+    while each is still personal: a file git now tracks (force-added), the lock
+    records or a link reaches is the team's, so deny judges it (#6836 FYuqz)."""
+    if not judges_unmanaged_files(policy):
+        return ()
+    from apm_cli.install.overlay_state import personal_entries
+
+    claimed = personal_entries(ctx.project_root, dict.fromkeys(ctx.personal_claimed))
+    return tuple({*ctx.personal_outputs, *claimed})
 
 
 def _projected_config_writes(ctx: InstallContext, policy: Any) -> tuple[str, ...]:

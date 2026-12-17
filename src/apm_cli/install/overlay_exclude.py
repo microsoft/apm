@@ -146,6 +146,7 @@ def _rendered_exclude(
     located,
     rows: Mapping | None = None,
     keep: Iterable[str] = (),
+    state: dict | None = None,
 ) -> tuple[str, str, list]:
     """The exclude file's text now, its text with this worktree's block set to *files*,
     and the worktree roots this checkout was saved under before a move."""
@@ -164,18 +165,18 @@ def _rendered_exclude(
     identity = _root_identity(project_root)
     others = [
         path
-        for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
+        for path, entry in (_receipt_files(project_root, state) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
     if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
         from apm_cli.install.overlay_rehome import orphan_paths
 
-        others += orphan_paths(project_root, identity, offset)
+        others += orphan_paths(project_root, identity, offset, state)
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
     try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
         data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
         existing = data.decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = ""
-    previous = _moved_worktrees(project_root, identity, worktree)
+    previous = _moved_worktrees(project_root, identity, worktree, state)
     return existing, render_exclude(existing, worktree, rooted, previous, keep), previous

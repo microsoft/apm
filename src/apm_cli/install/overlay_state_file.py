@@ -64,14 +64,29 @@ def _obstruction(path: Path) -> Path:
     return path
 
 
+def _examinable(path: Path) -> bool:
+    """Whether the folder holding *path* can be searched (a name beside it probed)."""
+    try:
+        os.lstat(f"{os.fspath(path)}.bak")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def unreadable_remedy(error: OverlayStateUnreadable) -> str:
     """The fix for *error*: its own (a moved worktree's git repair), else move the
-    record aside, so the next run starts a new one."""
+    record aside, so the next run starts a new one; an unsearchable folder is
+    repaired first (#6865 overlay_state_file:59)."""
     if error.remedy:
         return error.remedy
     target = _obstruction(error.path)
     shown = shlex.quote(os.fspath(target))
     aside = _aside_name(target)
+    if aside is None and not _examinable(target):  # #6865 overlay_state_file:59
+        folder = shlex.quote(os.fspath(target.parent))
+        return f"APM cannot examine {folder}: restore your access with `chmod u+rwx {folder}`, then rerun"
     if aside is None:  # nothing beside it can be checked: no command is offered
         return f"move {shown} out of the way (APM found no free name beside it), then rerun"
     return f"move it aside with `mv {shown} {shlex.quote(aside)}`, then rerun"
@@ -92,22 +107,26 @@ def _warning(line: str) -> None:
 
 
 def name_unreadable(
-    error: OverlayStateUnreadable, warn: Callable[[str], None] | None = _warning
+    error: OverlayStateUnreadable,
+    warn: Callable[[str], None] | None = _warning,
+    *,
+    shown: bool = True,
 ) -> None:
     """Name *error* once per command through *warn* (``None``: the caller shows it).
 
     Once named, a read of the same file in this command sees no state; a write still
-    refuses, so the file keeps its bytes.
+    refuses, so the file keeps its bytes. A silent preview (*shown* False) only holds
+    the reads: the first caller that does show it still prints the line once.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_NAMED)
     key = os.fspath(error.path)
     if memo is not None:
-        if key in memo:
+        if memo.get(key) is True:
             return
-        memo[key] = True
-    if warn is not None:
+        memo[key] = shown or memo.get(key, False)
+    if warn is not None and shown:
         warn(unreadable_line(error))
 
 

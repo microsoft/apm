@@ -74,6 +74,8 @@ class InstallContext:
     personal_targets: tuple[str, ...] = ()
     # This clone's personal files the deployment session claimed from its overlay receipt.
     personal_claimed: frozenset[str] = frozenset()
+    # Personal harnesses already named as withheld on a team-read folder (once a run).
+    shared_root_named: set[str] = field(default_factory=set)
     # Overlay claims of harnesses promoted to the team this run, read before promotion.
     promoted_claims: dict[str, tuple] = field(default_factory=dict)
     # Kept edits of a promoted harness -> the digest of this run's render (#6608 8eW4).

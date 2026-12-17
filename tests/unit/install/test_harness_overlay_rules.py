@@ -643,12 +643,12 @@ def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_pat
 
     _hand_checkout(tmp_path)
     ctx = SimpleNamespace(project_root=tmp_path)
-    assert establish_exclude(ctx) is None
+    assert establish_exclude(ctx.project_root) is None
     exclude = tmp_path / ".git" / "info" / "exclude"
     assert exclude.is_file()
     exclude.write_bytes(b"# mine\r\n/keep\n")
     before = exclude.stat()
-    assert establish_exclude(ctx) is None
+    assert establish_exclude(ctx.project_root) is None
     after = exclude.stat()
     assert exclude.read_bytes() == b"# mine\r\n/keep\n"
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
@@ -706,6 +706,97 @@ def test_a_failed_personal_edit_never_restores_into_a_linked_info_folder(tmp_pat
     assert sorted(p.name for p in elsewhere.iterdir()) == ["exclude"]
 
 
+def test_a_failed_personal_edit_never_restores_through_a_git_folder_swapped_for_a_link(
+    tmp_path: Path,
+) -> None:
+    """#6865 review (overlay_rollback:58, security): .git renamed away and replaced by a
+    link to another checkout's metadata after the snapshot. Each ancestor of the
+    snapshotted files is pinned by its (dev, ino) without following links, so the
+    rollback refuses and writes nothing into the other folder."""
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    _hand_checkout(tmp_path)
+    info = tmp_path / ".git" / "info"
+    info.mkdir()
+    (info / "exclude").write_bytes(b"# before\n")
+    other = tmp_path.parent / f"{tmp_path.name}-other-git"
+    (other / "info").mkdir(parents=True)
+    (other / "info" / "exclude").write_bytes(b"# another checkout\n")
+
+    with pytest.raises(RuntimeError, match="edit failed"):
+        with personal_state_restored(tmp_path):
+            (tmp_path / ".git").rename(tmp_path / ".git-moved")
+            try:
+                (tmp_path / ".git").symlink_to(other, target_is_directory=True)
+            except OSError:
+                pytest.skip("this host cannot create a link")
+            raise RuntimeError("edit failed")
+
+    assert (other / "info" / "exclude").read_bytes() == b"# another checkout\n"
+    assert sorted(p.name for p in (other / "info").iterdir()) == ["exclude"]
+    assert not (other / "apm").exists()
+
+
+def test_a_failed_personal_edit_never_restores_through_a_git_folder_linked_before_it(
+    tmp_path: Path,
+) -> None:
+    """#6865 (QL, from #6862 overlay_state SEC): a .git that is ALREADY a link when the
+    snapshot is taken is refused too: no snapshot, so the rollback writes nothing into
+    the folder it points at (bytes and permissions untouched)."""
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    real = tmp_path.parent / f"{tmp_path.name}-real-git"
+    _hand_checkout(real)
+    (real / ".git" / "info").mkdir()
+    exclude = real / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"# foreign\n")
+    project = tmp_path / "project"
+    project.mkdir()
+    try:
+        (project / ".git").symlink_to(real / ".git", target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a link")
+
+    with pytest.raises(RuntimeError, match="edit failed"):
+        with personal_state_restored(project):
+            exclude.write_bytes(b"# edited elsewhere\n")
+            raise RuntimeError("edit failed")
+
+    assert exclude.read_bytes() == b"# edited elsewhere\n"
+    assert sorted(p.name for p in (real / ".git" / "info").iterdir()) == ["exclude"]
+
+
+def test_an_unsearchable_record_folder_names_an_access_repair_and_never_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6865 review (overlay_state_file:59): when .git/apm cannot be searched, every
+    backup-name probe fails; the remedy stops at the first such failure and names the
+    folder to repair, instead of probing sibling names forever (install hung)."""
+    import os
+
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_remedy
+
+    record = tmp_path / ".git" / "apm" / "harness-overlay.json"
+    real_lstat = os.lstat
+    probes = []
+
+    def _unsearchable(name, *args, **kwargs):
+        if os.fspath(name).startswith(f"{record}.bak"):
+            probes.append(name)
+            if len(probes) > 50:
+                raise RuntimeError("the backup name is probed without end")
+            raise PermissionError(13, "Permission denied", os.fspath(name))
+        return real_lstat(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", _unsearchable)
+
+    remedy = unreadable_remedy(OverlayStateUnreadable(record, "permission denied"))
+
+    assert len(probes) <= 2, probes  # the name probe, then the access check
+    assert "mv " not in remedy and str(record.parent) in remedy, remedy
+    assert "chmod" in remedy, remedy
+
+
 def test_a_folder_is_tracked_only_when_git_lists_a_file_under_it() -> None:
     """#6836 FWc7j: the tracked set is judged by folder membership built once; a folder
     holding a listed file is tracked, a look-alike sibling prefix never is."""
@@ -725,14 +816,13 @@ def test_a_checkout_whose_git_probe_fails_withholds_every_personal_write(tmp_pat
     """#6613 review FWBFr, #6608 security (QL): in a recognized checkout where git cannot
     locate the exclude file (rev-parse fails), the exclude block is never 'established':
     establish_exclude refuses, so the personal-write gate withholds every personal file."""
-    from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
 
     _hand_checkout(tmp_path)
     (tmp_path / ".git" / "HEAD").write_text("not a ref\n", encoding="utf-8")
 
-    refused = establish_exclude(SimpleNamespace(project_root=tmp_path))
+    refused = establish_exclude(tmp_path)
 
     assert refused is not None and ".git/info/exclude" in refused, refused
     assert not (tmp_path / ".git" / "info").exists()
@@ -740,9 +830,8 @@ def test_a_checkout_whose_git_probe_fails_withholds_every_personal_write(tmp_pat
 
 def test_outside_git_there_is_no_exclude_to_establish(tmp_path: Path) -> None:
     """Control: no checkout at all is no refusal (nothing to exclude, legacy behaviour)."""
-    from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
 
-    assert establish_exclude(SimpleNamespace(project_root=tmp_path)) is None
+    assert establish_exclude(tmp_path) is None
     assert not (tmp_path / ".git").exists()

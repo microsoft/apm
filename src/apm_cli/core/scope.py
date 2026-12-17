@@ -442,3 +442,76 @@ def warn_unsupported_user_scope(targets) -> str:
     if not skipped:
         return ""
     return "User scope does not deploy these primitives: " + "; ".join(skipped)
+
+
+# The unfinished-install marker in a workspace's apm_modules (#6383). It is written by
+# install/unfinished_marker.py; every reader asks workspace_marked() (#6649).
+UNFINISHED_MARKER = ".apm-install-unfinished"
+
+
+def apm_modules_linked(workspace: Path) -> bool:
+    """*workspace*'s ``apm_modules`` is a link (a shared store, or a loop): never written
+    through by the marker, and counted as marked (#6649). Raises when it cannot be probed."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    status = status_or_none(Path(os.path.abspath(workspace)) / "apm_modules")
+    return status is not None and is_link_stat(status)
+
+
+def manifest_referent_workspace(folder: Path) -> Path | None:
+    """The folder a linked ``apm.yml`` in *folder* names, else ``None`` (#6649).
+
+    An install run there marks that folder, not *folder*, so a reader through the link
+    checks it too. Cost: one lstat of the apm.yml; a realpath only for a link.
+    """
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    manifest = Path(os.path.abspath(folder)) / "apm.yml"
+    try:
+        status = status_or_none(manifest)
+    except OSError:
+        return None  # an apm.yml no command can read: the command reports it
+    if status is None or not is_link_stat(status):
+        return None
+    referent = Path(os.path.realpath(manifest)).parent
+    return None if referent == Path(os.path.realpath(manifest.parent)) else referent
+
+
+def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
+    """Whether an invocation may read the user workspace, from its raw arguments (#6649).
+
+    The gate's pre-check runs before anything is parsed, so this over-approximates
+    ``install.unfinished_install.candidate_workspaces``: ``-g``/``--global`` (or a short
+    cluster holding ``g``), ``--all``, and the commands that read it without ``-g``
+    (``list`` outside CI, ``lifecycle``, ``approve``, ``deny``, and ``compile``, whose
+    pre-compile scripts read the user apm.yml). A project-only command never probes
+    APM home.
+    """
+    if verb in ("lifecycle", "approve", "deny", "compile"):
+        return True
+    if verb == "list":
+        from apm_cli.lens.ci_scope import is_ci
+
+        if not is_ci():
+            return True
+    for arg in raw_args:  # past a "--" too: it may be an option's value (``--file --``)
+        if arg in ("--global", "--all") or (arg[:1] == "-" and arg[1:2] != "-" and "g" in arg):
+            return True
+    return False
+
+
+def workspace_marked(workspace: Path) -> bool:
+    """Whether an install of *workspace* may have left a journal: the one reader check
+    (#6383). Its marker is there, or its ``apm_modules`` is linked; only a missing marker
+    says no, a path that cannot be probed says yes. Cost: one lstat for a workspace with
+    no ``apm_modules``, two with one; no import of the marker or journal owners (#6649)."""
+    from apm_cli.utils.path_security import is_link_stat, status_or_none
+
+    modules = Path(os.path.abspath(workspace)) / "apm_modules"
+    try:
+        status = status_or_none(modules)
+        if status is None:
+            return False  # no apm_modules can hold no marker
+        return is_link_stat(status) or status_or_none(modules / UNFINISHED_MARKER) is not None
+    except OSError:
+        return True  # it cannot be ruled out: the reader stops on what it can read
