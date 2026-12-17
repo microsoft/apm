@@ -702,6 +702,34 @@ def test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with(
     assert verdict.reason in {"definition-changed", "apm-owned-reference"}, verdict
 
 
+@pytest.mark.parametrize("hidden", [True, False], ids=["hook-hidden-after-seal", "inert-control"])
+def test_a_native_plugin_is_typed_on_its_sealed_bytes_not_the_live_tree(
+    tmp_path: Path, hidden: bool
+) -> None:
+    """#6825 review (Fgqqm): the native type and reference checks judge the sealed
+    bytes the copy publishes. A hook removed from the live tree after the seal (the
+    published bytes still carry it) leaves the plugin gated, never admitted ungated;
+    a plugin with no executable surface is still admitted ungated."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    if hidden:
+        plugin = _superpowers_plugin(tmp_path / "superpowers")
+    else:
+        plugin = tmp_path / "inert"
+        (plugin / "skills" / "s").mkdir(parents=True)
+        (plugin / "skills" / "s" / "SKILL.md").write_text("# s\n", encoding="utf-8")
+    effective = materialize_exec_map(_ctx({}))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        if hidden:
+            shutil.rmtree(plugin / "hooks")  # the published (sealed) bytes keep the hook
+        verdict = admit_native_plugin(effective, (PKG,), plugin)
+    assert verdict.allowed is not hidden, verdict
+    assert (plugin / "hooks").exists() is False
+
+
 @pytest.mark.parametrize("edited", [True, False], ids=["edited-between-seals", "unchanged-control"])
 def test_the_first_seal_of_a_native_plugin_wins_for_the_command(
     tmp_path: Path, edited: bool
