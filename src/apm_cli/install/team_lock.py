@@ -69,14 +69,14 @@ def _kept_promoted_records(ctx: InstallContext, records: dict) -> dict:
     from posixpath import dirname
 
     from apm_cli.core.deployment_state import DeploymentLocator, DeploymentRecord, LocatorKind
-    from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.install.overlay_state import promoted_harness
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import team_split
 
     package = getattr(ctx, "apm_package", None)
     if package is None:
         return {}
-    team = split_declared_targets(package_target_selection(package), None).team
+    split = team_split(ctx)
+    team = split.team if split is not None else ()
     taken = {record.locator.value for record in records.values()}
     added: dict = {}
     for path in kept:
