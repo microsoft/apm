@@ -1089,20 +1089,25 @@ def write_yaml_text_atomic(
     content: str,
     *,
     tmp_suffix: str = ".tmp",
+    newline: str = "\n",
 ) -> None:
     """Atomically replace a YAML file with already-rendered text.
 
     The canonical atomic writer creates the replacement beside the target
     before moving it into place. If the write or replace fails, the original
     file remains untouched. Its deterministic LF policy keeps the on-disk
-    bytes identical on every OS.
+    bytes identical on every OS; ``newline="\r\n"`` instead keeps a user's
+    CRLF file in CRLF when an edit rewrites it in place.
     """
     from .atomic_io import atomic_write_text
 
     target = Path(path)
+    if newline == "\r\n":
+        content = content.replace("\r\n", "\n").replace("\n", "\r\n")
     atomic_write_text(
         target,
         content,
         temp_prefix=f".{target.name}.",
         temp_suffix=tmp_suffix,
+        normalize_line_endings=newline != "\r\n",
     )
