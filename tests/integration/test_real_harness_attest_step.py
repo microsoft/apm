@@ -51,7 +51,10 @@ def _probe_run(out: Path, harness: str, digest: str) -> None:
     (out / cell_id / "cell.json").write_text(json.dumps(cell), encoding="utf-8")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the attest job runs its bash on Linux")
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="the attest job runs its bash on Linux (macOS ships Bash 3.2, without mapfile)",
+)
 @pytest.mark.parametrize("uploads", [("claude",), ("claude", "copilot")])
 def test_the_attest_step_finds_records_however_many_jobs_uploaded(
     tmp_path: Path, uploads: tuple[str, ...]
