@@ -1,0 +1,19 @@
+{
+  "issue": 6880,
+  "pr": 6915,
+  "fixed_in": "Unreleased",
+  "summary": "With an org policy whose blocking compilation.target rule refuses a developer's personal harness (#5955 clause 8), two rough edges remained. When policy withheld every personal harness, apm install still prepared personal output protection: it created a missing .git/info/exclude, or a linked one added a second warning. When two personal harnesses were detected and policy refused one but allowed the other, the whole detected choice went unsaved, so on the next install the allowed harness's project folder counted as APM's own output, the harness became unstated and its unchanged personal files were removed. An all-withheld install now prepares nothing personal and names the withhold once, and the policy-admitted subset of the detected choice is saved.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_an_all_withheld_install_writes_nothing_personal_and_warns_once",
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_an_allowed_harness_detected_beside_a_refused_one_stays_deployed",
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_control_an_allowed_personal_harness_still_gets_its_exclude_block"
+  ],
+  "why_missed": "the clause 8 cells withheld a harness detected from the home folder, which stays a detection on every run, and always had at least one personal harness left or no exclude change to observe; no cell detected harnesses from untracked project folders that the first install fills, or checked the exclude file when every personal harness was withheld",
+  "negative_control": "#6862 200e8526 src: test_an_all_withheld_install_writes_nothing_personal_and_warns_once[missing] fails (.git/info/exclude created), [linked] fails (two [!] lines), and test_an_allowed_harness_detected_beside_a_refused_one_stays_deployed fails ('Removed 2 personal file(s) of opencode'); test_control_an_allowed_personal_harness_still_gets_its_exclude_block passes before and after"
+}
