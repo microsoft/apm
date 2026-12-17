@@ -160,7 +160,8 @@ def _swap_after_move(
         if not here:
             continue
         try:
-            status = os.stat(worktree if old == "." else worktree / old)
+            # lstat: a link left at the old folder is never swap proof (#6863 review).
+            status = os.lstat(worktree if old == "." else worktree / old)
         except OSError:
             continue
         for other in here:
