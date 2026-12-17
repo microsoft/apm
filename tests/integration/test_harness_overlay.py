@@ -446,6 +446,37 @@ def test_a_moved_worktree_re_keys_its_own_exclude_block_and_keeps_its_sibling(
     assert ignored.returncode == 1, exclude.read_text(encoding="utf-8")
 
 
+def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repair(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6608 C3h (QL, B2): a plain ``mv`` of a linked worktree leaves a ``.git`` file
+    whose Git directory no longer points back. APM must not make git's broken link
+    worse: no personal state, no exclude edit, and one [i] per command naming git's
+    own fix."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    project, linked = _main_and_linked(tmp_path)
+    overlay.save_receipt(linked, {".cursor/mine.mdc": _written(linked, ".cursor/mine.mdc")})
+    exclude = _exclude(project)
+    before = exclude.read_bytes()
+    moved = tmp_path / "moved"
+    os.rename(linked, moved)
+    capsys.readouterr()
+
+    with invocation_scope():
+        assert overlay.in_git_checkout(moved) is False
+        assert (
+            overlay.save_receipt(moved, {".cursor/x.mdc": _written(moved, ".cursor/x.mdc")}) is None
+        )
+        assert overlay.load_receipt(moved) == {}
+
+    assert exclude.read_bytes() == before
+    said = capsys.readouterr().out
+    assert said.count("git worktree repair") == 1, said
+    assert "git worktree move" in said, said
+    assert "[i]" in said, said
+
+
 def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
