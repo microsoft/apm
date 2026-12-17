@@ -150,13 +150,17 @@ def _receipts(home: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("shape", _SHAPES)
 def test_each_new_local_plugin_is_normalized_once(shape: str, plugin_runs) -> None:
-    """#5838: 14 new plugins cost 14 normalizations, not 28, and copy each skill tree once."""
-    result, counts, *_ = plugin_runs[shape]
+    """#5838: 14 new plugins cost 14 normalizations, not 28, and copy each skill file once."""
+    result, counts, sources, *_ = plugin_runs[shape]
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     calls = counts["calls"]
     assert calls.get("normalize_plugin_directory") == 14, calls
-    # One tree copy per plugin; main copies 28.
-    assert calls.get("copytree") == 14, calls
+    # No scratch tree copy into .apm/skills (main copies 28 trees, then 14).
+    assert calls.get("copytree", 0) == 0, calls
+    # One copy per skill file, from its source to the deploy root; one plugin.json
+    # copy per plugin into its staged manifest; one journal backup for the commit.
+    skill_files = sum(len(files) for files in sources.values())
+    assert calls.get("copyfile", 0) == skill_files + 14 + 1, (skill_files, calls)
 
 
 def test_link_resolver_inits_only_for_primitives_with_files(plugin_runs) -> None:

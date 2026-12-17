@@ -110,6 +110,10 @@ from scripts.architecture_linter.checks.install_harness_overlay import (
     GUARD_HARNESS_OVERLAY,
     check_harness_overlay_owner,
 )
+from scripts.architecture_linter.checks.install_journal_fs_safety import (
+    GUARD_JOURNAL_FS_SAFETY,
+    check_journal_fs_safety,
+)
 from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
     check_lifecycle_serialization_closed_world,
@@ -708,6 +712,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_MANIFEST_TEXT_READ,
         "Package manifests are read only through the sealed manifest readers.",
         check_manifest_text_read,
+    ),
+    _rule(
+        GUARD_JOURNAL_FS_SAFETY,
+        "The unfinished-install journal, marker and store touch disk only through path_security.",
+        check_journal_fs_safety,
     ),
     _rule(
         GUARD_PACKAGE_HASH_WRITER,
