@@ -534,21 +534,57 @@ def test_audit_suppresses_a_personal_file_only_when_git_ignores_it(
 def _failing_check_ignore(dev: Dev, tmp_path: Path) -> None:
     """Put a git on *dev*'s PATH whose ``check-ignore --stdin`` probe fails, as a broken
     or timed-out git would; every other git command runs the real git."""
+    _failing_git_subcommand(dev, tmp_path, "check-ignore")
+
+
+def _failing_git_subcommand(dev: Dev, tmp_path: Path, subcommand: str) -> None:
+    """Put a git on *dev*'s PATH whose *subcommand* fails (exit 128); every other git
+    command runs the real git."""
     import shutil
     import stat
 
     real = shutil.which("git")
-    shim = tmp_path / "failing-git"
+    shim = tmp_path / f"failing-git-{subcommand}"
     shim.mkdir()
     git = shim / "git"
     git.write_text(
         "#!/bin/sh\n"
-        'for arg in "$@"; do [ "$arg" = check-ignore ] && exit 128; done\n'
+        f'for arg in "$@"; do [ "$arg" = {subcommand} ] && exit 128; done\n'
         f'exec "{real}" "$@"\n',
         encoding="utf-8",
     )
     git.chmod(git.stat().st_mode | stat.S_IEXEC)
     dev.env["PATH"] = f"{shim}{os.pathsep}{dev.env['PATH']}"
+
+
+def test_unknown_tracking_never_lets_a_receipted_personal_file_be_overwritten(
+    tmp_path: Path,
+) -> None:
+    # #6608 (#6761 FT9Y9, QL, data): a receipt-proven personal file later force-added to
+    # git, then a run where git ls-files cannot answer: "managed" never outranks "cannot
+    # prove it is untracked". The changed source is not written over it; one [!] names it.
+    if os.name == "nt":
+        pytest.skip("the failing git is a POSIX shell script")
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    rel = ".agents/skills/review/SKILL.md"
+    personal = bob.project / rel
+    assert rel.lstrip("/") in {p.lstrip("/") for p in _receipt_digests(bob)}
+    bob.git("add", "-f", rel)
+    before = personal.read_bytes()
+    bob.write("packages/review/SKILL.md", _SKILL + "A newer line.\n")
+    _failing_git_subcommand(bob, tmp_path, "ls-files")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_bytes() == before, args
+    lines = (result.stdout + result.stderr).splitlines()
+    said = [ln for ln in lines if "[!]" in ln and rel in ln]
+    assert len(said) == 1 and "could not" in said[0], (said, args)
 
 
 @pytest.mark.parametrize("mode", ["negated", "unknown", "control"])
@@ -1863,6 +1899,107 @@ def test_an_exclude_block_apm_cannot_establish_withholds_every_personal_file(
         assert _receipt_digests(bob) == {}, args
 
 
+_UNREACHABLE_STATE = {
+    "linked-apm-folder": ".git/apm",
+    "fifo-exclude": "not a regular file",
+    "unsearchable-info": ".git/info/exclude",
+}
+
+
+@pytest.mark.parametrize("broken", sorted(_UNREACHABLE_STATE))
+def test_a_personal_state_path_apm_cannot_reach_disables_only_the_personal_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    # #6608 C3i (#5955 promise): a personal-layer failure while reaching its state (a
+    # linked .git/apm, a FIFO at .git/info/exclude, an unsearchable .git/info) disables
+    # only the personal layer under ONE [!]; the team's claude install continues.
+    # The FIFO run is bounded by the driver timeout, so a blocking read fails, never hangs.
+    if broken == "unsearchable-info" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("an unsearchable folder does not stop this user from reading")
+    if broken == "fifo-exclude" and not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs are POSIX")
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    git_dir = bob.project / bob.git("rev-parse", "--git-common-dir").stdout.strip()
+    info, state_dir = git_dir / "info", git_dir / "apm"
+    foreign = tmp_path / "foreign-apm"
+    if broken == "linked-apm-folder":
+        if state_dir.is_dir():
+            shutil.copytree(state_dir, foreign)
+            shutil.rmtree(state_dir)
+        else:
+            foreign.mkdir()
+        try:
+            state_dir.symlink_to(foreign, target_is_directory=True)
+        except OSError:
+            pytest.skip("this host cannot create a directory symlink")
+    elif broken == "fifo-exclude":
+        info.mkdir(exist_ok=True)
+        (info / "exclude").unlink(missing_ok=True)
+        os.mkfifo(info / "exclude")
+        monkeypatch.setattr(driver, "TIMEOUT_SECONDS", 60.0)
+    else:
+        info.mkdir(exist_ok=True)
+        info.chmod(0o000)
+    try:
+        result = bob.apm("install")  # cursor is detected as yours
+    finally:
+        if broken == "unsearchable-info":
+            info.chmod(0o755)
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert len(warned) == 1 and _UNREACHABLE_STATE[broken] in warned[0], (warned, args)
+    assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+    assert _receipt_digests(bob) == {}, args
+    assert not (foreign / "harness-overlay.json").exists(), args
+
+
+@pytest.mark.parametrize("worktree", ["moved-without-git", "healthy"])
+def test_a_worktree_moved_without_git_keeps_the_team_lock_and_withholds_personal_targets(
+    tmp_path: Path, worktree: str
+) -> None:
+    # #6608 C3i S2 (QL, J's real-binary finding): a plain `mv` of a linked worktree is
+    # still a git checkout whose tracking is unknown, never "no git": the team split
+    # applies, --target cursor stays personal and is withheld under ONE [!] naming
+    # `git worktree repair`; the lock and .gitattributes keep their bytes. Control: a
+    # healthy linked worktree deploys cursor as personal, lock unchanged.
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    linked = tmp_path / "linked"
+    bob.git("worktree", "add", "--quiet", str(linked))
+    if worktree == "moved-without-git":
+        os.rename(linked, tmp_path / "moved")
+        linked = tmp_path / "moved"
+    bob.project = linked
+    lock = (linked / "apm.lock.yaml").read_bytes()
+    attributes = linked / ".gitattributes"
+    before = attributes.read_bytes() if attributes.exists() else None
+
+    result = bob.apm("install", "--target", "cursor")
+
+    args = _args(bob, result)
+    lines = (result.stdout + result.stderr).splitlines()
+    repair = [ln for ln in lines if "git worktree repair" in ln]
+    assert result.returncode == 0, args
+    assert (linked / "apm.lock.yaml").read_bytes() == lock, args
+    assert (attributes.read_bytes() if attributes.exists() else None) == before, args
+    assert (linked / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    personal = linked / ".agents" / "skills" / "review" / "SKILL.md"
+    if worktree == "healthy":
+        assert repair == [] and personal.is_file(), (repair, args)
+        return
+    assert len(repair) == 1 and "[!]" in repair[0], (repair, args)
+    noted = [ln for ln in lines if "[!]" in ln or ("[i]" in ln and "worktree" in ln)]
+    assert noted == repair, (noted, args)
+    cursor_files = [p for p in (linked / ".cursor").rglob("*") if p.is_file()]
+    assert not personal.exists() and cursor_files == [], (cursor_files, args)
+
+
 # Kills the install at its first post-commit state write (the saved choice), after
 # the personal files are written and before the publish settles the exclude block.
 _CRASH_BEFORE_SETTLE = """
@@ -2102,9 +2239,10 @@ def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> 
     assert "Not writing" not in result.stdout + result.stderr, args
 
 
-def test_a_recorded_personal_rule_still_refreshes_when_git_cannot_say(tmp_path: Path) -> None:
-    # The control: APM's own recorded, unmodified personal rule is managed, so it still
-    # refreshes under --force in the unknown state.
+def test_a_recorded_personal_rule_is_kept_and_named_when_git_cannot_say(tmp_path: Path) -> None:
+    # Rule (e), QL (#6608 FT9Y9): APM's own recorded personal rule may have been force-added
+    # to git since, so in the unknown state it is kept and named once, never refreshed,
+    # even under --force ("managed" never outranks "cannot prove it is untracked").
     world = TeamWorld(tmp_path)
     ana = _rule_team(world, tracked_rule=None)
     bob = world.dev("bob", harness="cursor")
@@ -2126,7 +2264,13 @@ def test_a_recorded_personal_rule_still_refreshes_when_git_cannot_say(tmp_path: 
     )
 
     args = (_args(bob, first), _args(bob, result))
-    assert b"Also q." in (bob.project / rule_rel).read_bytes(), args
+    assert b"Also q." not in (bob.project / rule_rel).read_bytes(), args
+    lines = (result.stdout + result.stderr).splitlines()
+    said = [ln for ln in lines if "[!]" in ln and rule_rel in ln]
+    # Every line naming it is a refusal; git's tracking (and, on a git whose check-ignore
+    # also reads the broken index, its ignore probe) each name it once.
+    assert said and any("could not" in ln for ln in said), (said, args)
+    assert all(("Kept" in ln or "Not writing" in ln) for ln in said), (said, args)
 
 
 _SUB = "---\nname: foo-skill\ndescription: Foo\n---\nDo foo.\n"
