@@ -78,3 +78,23 @@ def test_human_output_is_not_machine_readable() -> None:
     from apm_cli.core.output_mode import detect_output_mode
 
     assert not detect_output_mode(("policy", "status", "--output", "table")).machine_readable
+
+
+@pytest.mark.parametrize(
+    ("argv", "machine"),
+    [
+        (("update", "-gf", "json"), True),
+        (("update", "-gfjson"), True),
+        (("policy", "status", "-vo", "json"), True),
+        (("update", "-gf", "text"), False),
+        (("update", "-g", "json"), False),
+        (("install", "--frozen", "json"), False),
+    ],
+)
+def test_grouped_short_flags_carry_the_format_value_as_click_parses_them(
+    argv: tuple[str, ...], machine: bool
+) -> None:
+    """#6912: Click reads ``-gf json`` as ``-g -f json``; the root detector must too."""
+    from apm_cli.core.output_mode import detect_output_mode
+
+    assert detect_output_mode(argv).machine_readable is machine

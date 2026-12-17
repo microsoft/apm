@@ -537,14 +537,24 @@ def test_an_unchanged_named_update_with_intact_copies_reports_no_restore(
 _IGNORED_SOURCE = "APM_POLICY_SOURCE does not apply to user-scope (-g) commands"
 
 
-@pytest.mark.parametrize("output_format", ["json", "text"])
+# Every Click spelling of a -g JSON update; "-gf json" groups the flags (#6912).
+_FORMAT_ARGV = {
+    "format-json": ("-g", "--format", "json"),
+    "format-equals-json": ("-g", "--format=json"),
+    "grouped-gf-json": ("-gf", "json"),
+    "text": ("-g", "--format", "text"),
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_FORMAT_ARGV))
 def test_the_user_scope_policy_notice_never_breaks_the_json_document(
-    tmp_path: Path, apm_binary_path: Path, output_format: str
+    tmp_path: Path, apm_binary_path: Path, spelling: str
 ) -> None:
     """#6659 Copilot (_helpers.py:734): with APM_POLICY_SOURCE set and no user policy
-    source, a -g update notes once that the variable does not apply. Under
-    --format json the note must stay off stdout, so stdout is still one JSON
-    document; the text run still shows it exactly once."""
+    source, a -g update notes once that the variable does not apply. Under every
+    Click spelling of JSON output, grouped short flags included (#6912), the note
+    stays off stdout, so stdout is still one JSON document; the text run still
+    shows it exactly once."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
     policy = isolated.work_root / "org-policy.yml"
     policy.write_text('name: org\nversion: "1.0"\n', encoding="utf-8")
@@ -553,13 +563,13 @@ def test_the_user_scope_policy_notice_never_breaks_the_json_document(
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
 
     result = runner.run(
-        ("update", "-g", "--dry-run", "--format", output_format),
+        ("update", *_FORMAT_ARGV[spelling], "--dry-run"),
         scenario_id="update-global-policy-notice",
         cwd=isolated.work_root,
         env=env,
     )
 
-    if output_format == "json":
+    if spelling != "text":
         _document(result)
         assert _IGNORED_SOURCE not in result.stdout, _evidence(result)
         assert result.stderr.count(_IGNORED_SOURCE) == 1, _evidence(result)
