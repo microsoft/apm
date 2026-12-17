@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
-from tests.fixtures.perf.count_budgets import flatten
+from tests.fixtures.perf.count_budgets import POOLED_CONNECTS, compare, flatten, load_budgets
 from tests.fixtures.perf.counters import run_counted
 
 pytestmark = [
@@ -64,23 +64,32 @@ def _update_counts(apm: list[str], runs: int, env_extra: dict[str, str] | None =
 
 
 def test_update_gives_identical_network_counts_on_five_fresh_worlds(apm_engine_command) -> None:
-    """QL cell: [update] five times in a row, identical git.* and http.* counts, no fallback."""
+    """QL cell: [update] five times in a row, identical work counts (git.* and
+    http.requests), no fallback, and connections within the row's budget."""
     seen = _update_counts(list(apm_engine_command), runs=5)
 
     assert [result.returncode for result, _, _ in seen] == [0] * 5, seen[-1][0].stderr[-2000:]
-    first = seen[0][1]
+    # http.connects is pool scheduling, not work (CI 68725bbf: 3 or 2 across runs):
+    # the budget comparator judges it on its band; the work must be identical.
+    work = [{k: v for k, v in network.items() if k != POOLED_CONNECTS} for _, network, _ in seen]
     differing = [
         {
-            k: (first.get(k), network.get(k))
-            for k in sorted({*first, *network})
-            if first.get(k) != network.get(k)
+            k: (work[0].get(k), run.get(k))
+            for k in sorted({*work[0], *run})
+            if work[0].get(k) != run.get(k)
         }
-        for _, network, _ in seen
+        for run in work
     ]
     fallbacks = [fallbacks for _, _, fallbacks in seen]
     assert differing == [{}] * 5, {"differing (run 1 vs run n)": differing, "fallbacks": fallbacks}
     assert fallbacks == [{}] * 5, fallbacks
-    assert first.get("git.ls-remote", 0) == 0, first
+    rows = load_budgets()["update"]
+    connects = [
+        [line for line in compare("update", network, rows)[0] if POOLED_CONNECTS in line]
+        for _, network, _ in seen
+    ]
+    assert connects == [[]] * 5, connects
+    assert work[0].get("git.ls-remote", 0) == 0, work[0]
 
 
 def test_a_forced_ref_listing_fallback_is_recorded_with_its_reason(apm_engine_command) -> None:
