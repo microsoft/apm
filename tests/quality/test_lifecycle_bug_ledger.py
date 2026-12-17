@@ -6,7 +6,7 @@ import ast
 import copy
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pytest
@@ -45,8 +45,10 @@ def _cites_issue(source: object) -> bool:
 
 
 # Families a forward law may belong to; another family needs a QL ruling first.
-# team.*: QL ruling on #6601 (#5955).
+# team.*: QL ruling on #6601 (#5955); each such law must be bounded by a
+# live strict known-failure cell (see the bounded-family test below).
 _FORWARD_FAMILIES = ("list.", "outcome.format_", "consent.", "team.")
+_BOUNDED_FORWARD_FAMILIES = ("team.",)
 
 
 def _forward_problems(rows: list[dict]) -> list[str]:
@@ -389,6 +391,182 @@ def test_ledger_not_applicable_needs_an_accepted_reason() -> None:
     assert _unledgered_fixes({"7001.fixed.md": bare}, []) == [
         "7001.fixed.md: no bug-ledger row has issue or pr 7001"
     ]
+
+
+def _is_known_failure(node: ast.AST | None) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "KnownFailure"
+    )
+
+
+def _known_failure_names(nodes: Iterable[ast.AST]) -> set[str]:
+    """Names bound to ``KnownFailure(...)`` by plain assignments among *nodes*."""
+    return {
+        target.id
+        for node in nodes
+        if isinstance(node, ast.Assign) and _is_known_failure(node.value)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+
+
+def _is_strict_mark(
+    node: ast.AST | None,
+    known: set[str],
+    helpers: dict[str, ast.FunctionDef],
+) -> bool:
+    """Whether *node* evaluates to a strict known-failure mark:
+    ``pytest.mark.xfail(strict=True)``, ``KnownFailure(...).mark()`` (always strict,
+    tests/lifecycle/known.py), ``NAME.mark()`` on a KnownFailure, or a call to a
+    helper whose every ``return`` is one of those."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr == "xfail":
+        return any(
+            k.arg == "strict" and isinstance(k.value, ast.Constant) and k.value.value is True
+            for k in node.keywords
+        )
+    if isinstance(func, ast.Attribute) and func.attr == "mark" and not node.args:
+        owner = func.value
+        return _is_known_failure(owner) or (isinstance(owner, ast.Name) and owner.id in known)
+    if isinstance(func, ast.Name) and func.id in helpers:
+        helper = helpers[func.id]
+        local = known | _known_failure_names(ast.walk(helper))
+        returns = [n for n in ast.walk(helper) if isinstance(n, ast.Return)]
+        return bool(returns) and all(_is_strict_mark(n.value, local, {}) for n in returns)
+    return False
+
+
+def _bounded_by_strict_known_failure(nodeid: str, source: str | None = None) -> bool:
+    path_text, _, test_name = nodeid.partition("::")
+    path = _REPOSITORY_ROOT / path_text
+    if source is None:
+        if not path.is_file():
+            return False
+        source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    known = _known_failure_names(tree.body)
+    test = functions.get(test_name.split("::")[-1])
+    if test is None or _skipped_module(tree.body):
+        return False
+    decorators = test.decorator_list
+    return not any(map(_is_unconditional_skip, decorators)) and any(
+        _is_strict_mark(decorator, known, functions) for decorator in decorators
+    )
+
+
+def _is_unconditional_skip(node: ast.AST) -> bool:
+    """``pytest.mark.skip``, ``pytest.mark.skip(...)`` or ``pytest.mark.skipif(True, ...)``:
+    a cell that never runs never turns loud, whatever other mark it carries."""
+    call = node if isinstance(node, ast.Call) else None
+    func = call.func if call is not None else node
+    if not isinstance(func, ast.Attribute):
+        return False
+    if func.attr == "skip":
+        return True
+    return (
+        func.attr == "skipif"
+        and call is not None
+        and bool(call.args)
+        and isinstance(call.args[0], ast.Constant)
+        and call.args[0].value is True
+    )
+
+
+def _skipped_module(body: list[ast.stmt]) -> bool:
+    """A module-wide ``pytestmark`` that skips unconditionally voids every cell."""
+    return any(
+        _is_unconditional_skip(node)
+        for statement in body
+        if isinstance(statement, ast.Assign | ast.AnnAssign)
+        and any(
+            isinstance(t, ast.Name) and t.id == "pytestmark"
+            for t in (
+                statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            )
+        )
+        and statement.value is not None
+        for node in ast.walk(statement.value)
+    )
+
+
+def test_every_bounded_forward_law_has_a_live_strict_known_failure() -> None:
+    """A team.* forward law is never unbound: a strict-xfail cell turns loud when it ships."""
+    ledger = _load_ledger()
+    laws = {
+        row["id"]
+        for row in ledger["property_catalog"]
+        if "forward" in row and row["id"].startswith(_BOUNDED_FORWARD_FAMILIES)
+    }
+    cells: dict[str, list[str]] = {}
+    for gap in ledger["known_gaps"]:
+        for law in gap["properties"]:
+            cells.setdefault(law, []).append(gap["bounded_by"])
+
+    unbound = sorted(
+        law for law in laws if not any(map(_bounded_by_strict_known_failure, cells.get(law, [])))
+    )
+    assert unbound == []
+    # Negative control: a cell without a strict xfail never bounds a law.
+    this_cell = "tests/quality/test_lifecycle_bug_ledger.py::" + (
+        test_every_bounded_forward_law_has_a_live_strict_known_failure.__name__
+    )
+    assert not _bounded_by_strict_known_failure(this_cell)
+
+
+_HELPER_CELL = """
+import pytest
+from tests.lifecycle.known import KnownFailure
+
+_MODULE_KNOWN = KnownFailure("#1", "r", "m")
+
+
+def _breaks(m):
+    known = KnownFailure("#1", "r", m)
+    {ret}
+
+
+@{decorator}
+def test_cell():
+    pass
+"""
+
+
+@pytest.mark.parametrize(
+    ("ret", "decorator", "bounded"),
+    [
+        ("return known.mark()", '_breaks("m")', True),
+        ("return KnownFailure('#1', 'r', m).mark()", '_breaks("m")', True),
+        ("return pytest.mark.xfail(strict=True)", '_breaks("m")', True),
+        ("return known.mark()", "_MODULE_KNOWN.mark()", True),
+        ("return pytest.mark.skip(reason=m)", '_breaks("m")', False),
+        ("return pytest.mark.xfail(reason=m)", '_breaks("m")', False),
+        ("return lambda f: f", '_breaks("m")', False),
+        ("pass", '_breaks("m")', False),
+        ("return known.mark()", "pytest.mark.skip", False),
+        ("return known.mark()", '_breaks("m")\n@pytest.mark.skip(reason="x")', False),
+        ("return known.mark()", "_MODULE_KNOWN.mark()\n@pytest.mark.skip", False),
+        ("return known.mark()", '_breaks("m")\n@pytest.mark.skipif(True, reason="x")', False),
+        ("return known.mark()", '_breaks("m")\n@pytest.mark.skipif(False, reason="x")', True),
+    ],
+)
+def test_a_helper_bounds_a_law_only_when_every_return_is_a_strict_mark(
+    ret: str, decorator: str, bounded: bool
+) -> None:
+    """A helper that builds a KnownFailure but returns a skip or no-op never bounds."""
+    source = _HELPER_CELL.format(ret=ret, decorator=decorator)
+    assert _bounded_by_strict_known_failure("cell.py::test_cell", source) is bounded
+
+
+def test_a_module_wide_skip_voids_every_strict_mark() -> None:
+    source = _HELPER_CELL.format(ret="return known.mark()", decorator='_breaks("m")')
+    assert _bounded_by_strict_known_failure("cell.py::test_cell", source)
+    skipped = source + '\npytestmark = [pytest.mark.integration, pytest.mark.skip(reason="x")]\n'
+    assert not _bounded_by_strict_known_failure("cell.py::test_cell", skipped)
 
 
 # -- A bug row names the cell that models its class (Regent standing hold) ----------

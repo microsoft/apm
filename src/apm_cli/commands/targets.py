@@ -125,7 +125,7 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
         return  # delegate to sub-command
 
     from apm_cli.constants import APM_YML_FILENAME
-    from apm_cli.core.errors import AmbiguousHarnessError, NoHarnessError
+    from apm_cli.core.errors import NoHarnessError
     from apm_cli.core.target_detection import (
         CANONICAL_DEPLOY_DIRS,
         CANONICAL_SIGNAL,
@@ -141,10 +141,8 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
     # auto-detected, so they are excluded from the apm targets table and
     # visible only in JSON output with --all (convergence item 13).
 
-    # Try to resolve targets using the v2 algorithm.
-    # On ambiguous-harness, show all detected signals (the user ran
-    # ``apm targets`` precisely to see what's there).
-    # On no-harness error, report empty active list.
+    # Resolve targets with the install algorithm; several detected harnesses
+    # resolve to their union. On no-harness error, report an empty active list.
     manifest_source: str | None = None
     try:
         # Same precedence as install: apm.yml targets win over detected signals (#3792),
@@ -156,9 +154,6 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
             active = resolved.targets
             if resolved.source in (APM_YML_FILENAME, RECORDED_TARGETS_SOURCE):
                 manifest_source = resolved.source
-    except AmbiguousHarnessError:
-        signals = detect_signals(project_root)
-        active = sorted({s.target for s in signals})
     except (NoHarnessError, click.UsageError):
         active = []
     except click.ClickException as exc:

@@ -32,12 +32,6 @@ class NoHarnessError(TargetResolutionError):
     pass
 
 
-class AmbiguousHarnessError(TargetResolutionError):
-    """Multiple distinct harness signals detected -- user must disambiguate."""
-
-    pass
-
-
 class UnknownTargetError(TargetResolutionError):
     """A target token is not in the canonical set."""
 
@@ -93,30 +87,6 @@ def render_no_harness_error(project_root: Path | None = None) -> str:
         "\n"
         "  targets:\n"
         "    - claude"
-    )
-
-
-def render_ambiguous_error(project_root: Path | None, detected: list[str]) -> str:
-    """Render the 3-section error for 'multiple harnesses detected'."""
-    detected_csv = ", ".join(detected)
-    # Both remedies name the whole detected set, so either one converges.
-    declared = "\n".join(f"    - {target}" for target in detected)
-    return (
-        f"Multiple harnesses detected: {detected_csv}\n"
-        "\n"
-        f"APM found signals for {detected_csv} but cannot decide which\n"
-        "to deploy to. Pin your targets explicitly.\n"
-        "\n"
-        "Fix with one of:\n"
-        "\n"
-        f"  apm install --target {','.join(detected)}\n"
-        f"  apm install --target {','.join(detected)} --dry-run   # preview first\n"
-        "  apm targets                            # see all detected harnesses\n"
-        "\n"
-        "Or declare in apm.yml:\n"
-        "\n"
-        "  targets:\n"
-        f"{declared}"
     )
 
 

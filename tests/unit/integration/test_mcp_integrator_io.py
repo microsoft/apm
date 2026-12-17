@@ -789,9 +789,8 @@ class TestGateProjectScopedRuntimes:
         )
         assert result == ["copilot"]
 
-    def test_no_targets_with_ambiguous_signals_fails_closed(self, tmp_path):
-        # >=2 signals + no flag + no targets: -> AmbiguousHarnessError.
-        # Strict v2 contract: gate writes nothing, surfaces red [x].
+    def test_no_targets_with_several_signals_writes_for_each(self, tmp_path):
+        # >=2 root signals + no flag + no targets: their union (#5955 T3).
         _make_signal_dir(tmp_path, "copilot")
         _make_signal_dir(tmp_path, "claude")
         result = self._gate(
@@ -801,7 +800,7 @@ class TestGateProjectScopedRuntimes:
             apm_config={},
             explicit_target=None,
         )
-        assert result == []
+        assert sorted(result) == ["claude", "copilot"]
 
     # -- explicit_target CLI flag overrides config -------------------------
 

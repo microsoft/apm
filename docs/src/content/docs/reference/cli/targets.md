@@ -189,7 +189,10 @@ apm targets --json --all
 ## Detection signals
 
 Auto-detection walks the project root for these markers. The first
-match per target is enough to activate it.
+match per target is enough to activate it. When markers for several targets
+are present, APM deploys to each of them and names the markers it found, for
+example `Targets: claude, cursor  (source: auto-detect from claude (.claude/), cursor (.cursor/))`.
+Harnesses installed only in your home directory never add a team target.
 
 | Target | Signal(s) APM looks for | Deploy directory |
 |--------|-------------------------|------------------|

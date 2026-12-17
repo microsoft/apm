@@ -32,27 +32,16 @@ $ apm audit --ci
 [>] Diffing scratch vs working tree...
 [+] No drift detected
 $ apm install --frozen
-[exit 2]
+[exit 0]
 --- stdout
 [>] Installing dependencies from apm.yml...
-[!] Install interrupted after <DUR>.
+[i] Targets: claude, copilot  (source: auto-detect from claude (.claude/), copilot (.github/instructions/))
+  [+] acme/bot-kit #v1.1.0 @<SHA8> (cached)
+  |-- (files unchanged)
+  [+] acme/live-kit #main @<SHA8> (cached)
+  |-- (files unchanged)
+[i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
+
+[i] No changes -- install state already up to date in <DUR>.
+[i] Deployed files verified against apm.lock.yaml.
 --- stderr
-Usage: apm install [OPTIONS] [PACKAGES]...
-Try 'apm install --help' for help.
-
-Error: Multiple harnesses detected: claude, copilot
-
-APM found signals for claude, copilot but cannot decide which
-to deploy to. Pin your targets explicitly.
-
-Fix with one of:
-
-  apm install --target claude,copilot
-  apm install --target claude,copilot --dry-run   # preview first
-  apm targets                            # see all detected harnesses
-
-Or declare in apm.yml:
-
-  targets:
-    - claude
-    - copilot

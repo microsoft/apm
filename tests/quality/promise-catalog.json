@@ -9,7 +9,8 @@
     "P-PERF": "Performance promises: deterministic per-journey count budgets (git spawns, HTTP, hashing, files written, path calls, lockfile reads) in tests/perf/count_budgets.json (P-PERF-<id>).",
     "P-SEC": "Supply-chain promises of the shipped Python package: declared dependency floors exclude releases with published advisories (P-SEC-<id>).",
     "P-SPEC": "OpenAPM publication promises stated in the specification prose outside req anchors (P-SPEC-<id>).",
-    "req": "OpenAPM spec requirement ids as written in CONFORMANCE.json (req-xx-NNN)."
+    "req": "OpenAPM spec requirement ids as written in CONFORMANCE.json (req-xx-NNN).",
+    "P-TEAM": "Team adoption promises T1..T13 for mixed-harness teams (Refs #5955): P-TEAM-T<n>."
   },
   "promises": {
     "P-COMPAT-audit-ci-refuses-unknown-fields": "#5549 s13 decision 1 (ruling D1) and s7: apm audit --ci exits 1 naming every non-x- field this APM does not know, whatever the apm_version stamp; x- keys never count; plain apm audit warns and evaluates",
@@ -464,7 +465,29 @@
     "req-tg-017": "spec openapm-v0.1 8.5.9 (MUST, consumer)",
     "req-tg-018": "spec openapm-v0.1 8.5.10 (MUST, consumer)",
     "P-LAW-team.upgrade_is_silent": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Upgrading APM on a shared project without apm.yml targets: is silent: the team set is the committed lock's harnesses plus git-tracked harness markers, so no team harness is demoted to personal and nothing is deleted.",
-    "P-OWN-inferred-team-harness-set": "architecture owner (install-deployment.json): Inferred team harness set without apm.yml targets: the committed lock's harness rows plus git-tracked harness markers; every other detected harness is personal"
+    "P-OWN-inferred-team-harness-set": "architecture owner (install-deployment.json): Inferred team harness set without apm.yml targets: the committed lock's harness rows plus git-tracked harness markers; every other detected harness is personal",
+    "P-LAW-team.committed_files_path_independent": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Every clone of a team project, at any path and from the team repository or a fork, commits byte-identical files with no absolute path or path-derived name, and its first install registers the committed plugin marketplace so the first session loads it.",
+    "P-LAW-team.first_install_in_your_harness": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): On a fresh clone, `apm install` deploys the team's packages into your own harness, with no flags and no edits to shared files.",
+    "P-LAW-team.first_run_names_each_target": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A teammate's first install names each target with its source (team or yours), deploys their own harness as personal files ignored only in their clone, says what it withheld from a team-committed file and the fix, and leaves the lockfile, apm.yml and git status untouched.",
+    "P-LAW-team.many_harnesses_never_block": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Having several harnesses never causes an ambiguity error.",
+    "P-LAW-team.personal_config_stays_personal": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Personal settings (your harness, config, profiles) never change shared files or the team's rendered files, and CI never reads them.",
+    "P-LAW-team.personal_files_kept_out_of_staging": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Personal harness files are kept out of ordinary git staging, and APM verifies that after every install.",
+    "P-LAW-team.same_state_from_any_clone": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Any developer's clone + install reaches the same lockfile and team files as the author's.",
+    "P-LAW-team.team_harness_set_is_explicit": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): With targets: declared, the team is apm.yml `targets:`. With it absent, the team is the harnesses recorded in the committed lock plus git-tracked root folders. Either way a personal harness never enters the lock.",
+    "P-LAW-team.upgrade_is_seamless": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Upgrading APM on a team project asks nothing, changes no committed byte, leaves git status clean and prints at most one information line once per clone; a harness a developer adds later never enters the lockfile.",
+    "P-TEAM-T1": "Your install never rewrites the team lockfile; only a change to the team's intent (apm.yml, or an explicit team command) does.",
+    "P-TEAM-T10": "Any developer's clone + install reaches the same lockfile and team files as the author's.",
+    "P-TEAM-T11": "`apm init` treats committed harness folders as the team's and never records a harness without asking.",
+    "P-TEAM-T12": "Committed team files are verified in CI; a drift fails with the file named.",
+    "P-TEAM-T13": "Upgrading a project asks nothing and changes no file; personal harnesses never enter the lock.",
+    "P-TEAM-T2": "On a fresh clone, `apm install` deploys the team's packages into your own harness, with no flags and no edits to shared files.",
+    "P-TEAM-T3": "Having several harnesses never causes an ambiguity error.",
+    "P-TEAM-T4": "With targets: declared, the team is apm.yml `targets:`. With it absent, the team is the harnesses recorded in the committed lock plus git-tracked root folders. Either way a personal harness never enters the lock.",
+    "P-TEAM-T5": "Personal harness files are kept out of ordinary git staging, and APM verifies that after every install.",
+    "P-TEAM-T6": "Every install names each target it deployed, reused or withheld, and why (team, yours, flag).",
+    "P-TEAM-T7": "CI is deterministic: it needs no harness or git state, never prompts, never writes the lockfile, and judges only the team set.",
+    "P-TEAM-T8": "Personal settings (your harness, config, profiles) never change shared files or the team's rendered files, and CI never reads them.",
+    "P-TEAM-T9": "Removing your harness deletes only files whose bytes still match what APM wrote; edited files are kept and named."
   },
   "schema_version": 1
 }

@@ -136,11 +136,14 @@ def run(
     scope: str = "project",
     entry_point: Sequence[str] | None = None,
     preload: str | None = None,
+    terminal_stdin: bool = False,
 ) -> CommandResult:
     """Run *argv* in *world* and pass the result to every output hook.
 
     *preload* is Python run in the engine child before APM starts (an earlier
     release's rule, a fault); it always runs the engine, never the binary.
+    *terminal_stdin* gives the command a pseudo-terminal nobody types into (POSIX),
+    so a prompt blocks until the timeout instead of reading end-of-file.
     """
     args = command_args(argv, scope=scope)
     if scope == "user":
@@ -154,7 +157,11 @@ def run(
         env = world.env if entry_point is not None else driver_env(world.env)
     runner = ApmLifecycleRunner(entry_point or driver_command(), timeout_seconds=TIMEOUT_SECONDS)
     result = runner.run(
-        args, cwd=command_cwd(world, scope), env=env, scenario_id=f"lifecycle-{args[0]}"
+        args,
+        cwd=command_cwd(world, scope),
+        env=env,
+        scenario_id=f"lifecycle-{args[0]}",
+        terminal_stdin=terminal_stdin,
     )
     for hook in tuple(OUTPUT_HOOKS):
         hook(args, result, scope)

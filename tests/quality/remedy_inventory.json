@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 877,
+  "unmapped_ceiling": 874,
   "ceiling_history": [
     {
       "from": 848,
@@ -2976,25 +2976,6 @@
     {
       "id": "src/apm_cli/core/deprecations.py::<module> | apm update --yes",
       "command": "apm update --yes",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm install --target {...}",
-      "command": "apm install --target {...}",
-      "placeholders": [
-        "{...}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm install --target {...} --dry-run",
-      "command": "apm install --target {...} --dry-run",
-      "placeholders": [
-        "{...}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm targets",
-      "command": "apm targets",
       "placeholders": []
     },
     {

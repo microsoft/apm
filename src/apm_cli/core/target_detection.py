@@ -760,7 +760,7 @@ class ResolvedTargets:
     """Result of target resolution -- the single source of truth."""
 
     targets: list[str]  # sorted canonical target names
-    source: str  # '--target flag' | 'apm.yml' | 'auto-detect from <csv>'
+    source: str  # '--target flag' | 'apm.yml' | 'auto-detect from <evidence>'
     auto_create: bool  # always True after resolution (three-guard collapse)
 
 
@@ -1479,12 +1479,7 @@ def resolve_targets(
     value originated from a configured default rather than the CLI, so the
     provenance line does not misattribute a config default to ``--target``.
     """
-    from apm_cli.core.errors import (
-        AmbiguousHarnessError,
-        NoHarnessError,
-        render_ambiguous_error,
-        render_no_harness_error,
-    )
+    from apm_cli.core.errors import NoHarnessError, render_no_harness_error
 
     # Priority 1: --target flag
     if flag is not None:
@@ -1523,13 +1518,22 @@ def resolve_targets(
             auto_create=True,
         )
 
-    if len(target_set) >= 2:
-        raise AmbiguousHarnessError(render_ambiguous_error(project_root, target_set))
+    if len(target_set) == 1:
+        return ResolvedTargets(
+            targets=target_set,
+            source=f"auto-detect from {', '.join(signal_sources)}",
+            auto_create=True,
+        )
 
-    # Exactly 1 target detected
+    # Several root harnesses: deploy to each and name its evidence, never stop
+    # on ambiguity (#5955 T3). Only root markers count (SIGNAL_WHITELIST).
+    evidence = {
+        target: ", ".join(sorted(s.source for s in signals if s.target == target))
+        for target in target_set
+    }
     return ResolvedTargets(
         targets=target_set,
-        source=f"auto-detect from {', '.join(signal_sources)}",
+        source="auto-detect from " + ", ".join(f"{t} ({evidence[t]})" for t in target_set),
         auto_create=True,
     )
 

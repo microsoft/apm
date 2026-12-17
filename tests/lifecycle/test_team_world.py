@@ -7,6 +7,8 @@ each oracle is shown both passing on a sound state and failing on a broken one.
 from __future__ import annotations
 
 import re
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -187,6 +189,123 @@ def test_harness_receives_negative_control(tmp_path: Path) -> None:
         oracles.harness_receives(bob, "grok-bot", ["review"], args="install")
     bob.write("agent-data/workflows/review/SKILL.md", "read\n")
     oracles.harness_receives(bob, "grok-bot", ["review"], args="install")
+
+
+def test_archive_team_only_negative_control(tmp_path: Path) -> None:
+    sound = tmp_path / "web-1.0.0.tar.gz"
+    with tarfile.open(sound, "w:gz") as bundle:
+        for name in ("web-1.0.0/apm.yml", "web-1.0.0/.claude/skills/r/SKILL.md"):
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n", encoding="utf-8")
+            bundle.add(path, arcname=name)
+    entries = oracles.archive_entries(sound)
+    assert entries == ["web-1.0.0/.claude/skills/r/SKILL.md", "web-1.0.0/apm.yml"]
+    oracles.archive_team_only(entries, personal=["cursor"], team=["claude"], args="pack")
+    leaked = tmp_path / "leaked.zip"
+    with zipfile.ZipFile(leaked, "w") as bundle:
+        bundle.writestr(".cursor/rules/mine.mdc", "x\n")
+        bundle.writestr("web/.agents/skills/r/SKILL.md", "x\n")
+    with pytest.raises(
+        AssertionError,
+        match=r"archive\.team_only:\n  archive holds \.cursor/rules/mine\.mdc\n"
+        r"  archive holds web/\.agents/skills/r/SKILL\.md\n",
+    ):
+        oracles.archive_team_only(
+            oracles.archive_entries(leaked), personal=["cursor"], team=["claude"], args="pack"
+        )
+    # A folder the team's harness also deploys to is team output, not a leak.
+    oracles.archive_team_only(
+        [".agents/skills/r/SKILL.md"], personal=["cursor"], team=["codex"], args="pack"
+    )
+
+
+def _symlink(link: Path, target: str) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target)
+    except OSError as error:  # Windows without the symlink privilege
+        pytest.skip(f"symlinks unavailable: {error}")
+
+
+def test_archive_team_only_sees_links(tmp_path: Path) -> None:
+    """Negative control: a personal output shipped as a link is still caught."""
+    source = tmp_path / "src"
+    rule = source / "rule.mdc"
+    rule.parent.mkdir()
+    rule.write_text("x\n", encoding="utf-8")
+    _symlink(source / "linked.mdc", "rule.mdc")
+    tarred = tmp_path / "links.tar"
+    with tarfile.open(tarred, "w") as bundle:
+        bundle.add(rule, arcname="web/apm.yml")
+        bundle.add(source / "linked.mdc", arcname="web/.cursor/rules/linked.mdc")
+        hard = tarfile.TarInfo("web/.cursor/rules/hard.mdc")
+        hard.type, hard.linkname = tarfile.LNKTYPE, "web/apm.yml"
+        bundle.addfile(hard)
+    with pytest.raises(
+        AssertionError,
+        match=r"archive\.team_only:\n  archive holds web/\.cursor/rules/hard\.mdc\n"
+        r"  archive holds web/\.cursor/rules/linked\.mdc\n",
+    ):
+        oracles.archive_team_only(
+            oracles.archive_entries(tarred), personal=["cursor"], team=["claude"], args="pack"
+        )
+    folder = tmp_path / "bundle"
+    _symlink(folder / ".cursor" / "skills" / "review", str(source))
+    _symlink(folder / ".cursor" / "rules" / "gone.mdc", "missing.mdc")
+    assert oracles.archive_entries(folder) == [
+        ".cursor/rules/gone.mdc",
+        ".cursor/skills/review",
+    ]
+    with pytest.raises(AssertionError, match=r"archive holds \.cursor/skills/review"):
+        oracles.archive_team_only(
+            oracles.archive_entries(folder), personal=["cursor"], team=["claude"], args="pack"
+        )
+
+
+def test_snapshot_records_links_without_following_them(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="cursor")
+    ana.write("skills/review/SKILL.md", "review\n")
+    before = ana.snapshot()
+    _symlink(ana.project / ".cursor" / "skills" / "review", "../../skills/review")
+    _symlink(ana.project / ".cursor" / "rules" / "gone.mdc", "missing.mdc")
+    after = ana.snapshot()
+    assert oracles.changed(before, after) == [".cursor/rules/gone.mdc", ".cursor/skills/review"]
+    assert after[".cursor/skills/review"] == "symlink:../../skills/review"
+    assert (ana.project / "skills/review/SKILL.md").read_bytes() == b"review\n"
+
+
+def test_shared_files_untouched_negative_control() -> None:
+    team = {"AGENTS.md": "a", ".mcp.json": "m", ".claude/skills/r/SKILL.md": "s"}
+    oracles.shared_files_untouched(
+        team, {**team, ".cursor/rules/r.mdc": "c"}, who="ben", args="install"
+    )
+    with pytest.raises(
+        AssertionError,
+        match=r"shared\.files_untouched:\n  ben rewrote AGENTS\.md\n  ben removed \.mcp\.json\n",
+    ):
+        after = {key: value for key, value in team.items() if key != ".mcp.json"}
+        oracles.shared_files_untouched(team, {**after, "AGENTS.md": "b"}, who="ben", args="x")
+    with pytest.raises(AssertionError, match=r"  ben wrote \.mcp\.json\n"):
+        oracles.shared_files_untouched({}, {".mcp.json": "m"}, who="ben", args="x")
+
+
+def test_committed_files_path_independent_negative_control(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write("apm.yml", "name: team\n")
+    ana.commit_push("init")
+    bob = world.dev("bob", harness="claude")
+    oracles.committed_files_path_independent([ana, bob], args="clone")
+    bob.write("apm.yml", f"name: team\nroot: {bob.project}\n")
+    bob.git("commit", "--quiet", "-am", "an absolute path")
+    with pytest.raises(
+        AssertionError,
+        match=r"team\.committed_files_path_independent:\n  apm\.yml differs between ana and bob\n"
+        r"  bob: apm\.yml holds bob's checkout path ",
+    ):
+        oracles.committed_files_path_independent([ana, bob], args="clone")
 
 
 def test_a_base_world_lends_its_packages_and_services(tmp_path: Path, lifecycle_world) -> None:

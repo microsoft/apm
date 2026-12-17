@@ -1773,8 +1773,7 @@ class MCPIntegrator:
             "fallback to copilot" greenfield default);
           - no flag, no ``targets:``, and no harness-signal directory ->
             :class:`NoHarnessError` (red ``[x]``, write nothing);
-          - multiple ambiguous signals with no disambiguation ->
-            :class:`AmbiguousHarnessError` (same fail-closed shape).
+          - several harness signals resolve to their union (#5955 T3).
 
         ``explicit_target`` accepts ``str``, ``list[str]``, or a CSV
         string (``"claude,copilot"``) -- the latter is produced by
@@ -1907,16 +1906,13 @@ class MCPIntegrator:
                     RUNTIME_TO_CANONICAL_TARGET.get(target, target)
                     for target in expand_all("install")
                 ]
-        from apm_cli.core.errors import (
-            AmbiguousHarnessError,
-            NoHarnessError,
-        )
+        from apm_cli.core.errors import NoHarnessError
         from apm_cli.core.target_detection import resolve_targets
 
         root = project_root or Path.cwd()
         try:
             resolved = resolve_targets(root, flag=flag, yaml_targets=yaml_targets)
-        except (NoHarnessError, AmbiguousHarnessError) as exc:
+        except NoHarnessError as exc:
             _rich_error(
                 "Skipping all MCP config writes -- could not resolve active targets.",
                 symbol="error",
