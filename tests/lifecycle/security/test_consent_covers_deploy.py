@@ -1,0 +1,152 @@
+"""CONSENT-COVERS-DEPLOY (I11) on real installs from a local git world (rock R4).
+
+PROMISE: P-INV-I11 -- after any install, every executable on disk was disclosed
+for the package that ships it and is approved for it (source:
+tests/lifecycle/consent_law.py; docs enterprise/security.md "executables").
+
+Each cell replays through ``tests/lifecycle/rows.py`` (``check_cross_cutting``
+judges I1-I11 after every step), so the law, not a per-bug assertion, decides.
+The seeds are the late-found disclosure escapes of #6940; the controls hold the
+law to the shapes that must stay green:
+
+* ``forged-receipt`` (seed 12): a plain package ships a
+  ``.apm/.plugin-skill-sources.json`` that maps its skill to a harmless folder;
+  the deploy route still ships ``.apm/skills/review/bin/tool``.
+* ``symlinked-apm-skills`` (seed 13): ``.apm/skills`` is a link to the real
+  skills folder; the deploy route follows it.
+* ``plain-skill-bin`` (control): the same bin with no receipt and no link.
+
+The gate is off in every cell (no ``executables`` block, ``--trust-bin``): the
+bin deploys in every cell, so only disclosure tells the seeds from the control.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.lifecycle import consent_law
+from tests.lifecycle.rows import Row, RowReplay
+from tests.lifecycle.world import World
+from tests.lifecycle.world.contract import PackageRef
+from tests.lifecycle.world.services import ORG
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-INV-I11"),
+]
+
+_NAME = "p-skillbin"
+_SKILL = "---\nname: review\ndescription: review\n---\n"
+_TOOL = "#!/bin/sh\necho p-skillbin-tool\n"
+
+
+def _skill(folder: Path) -> None:
+    (folder / "bin").mkdir(parents=True)
+    (folder / "SKILL.md").write_text(_SKILL, encoding="utf-8")
+    (folder / "bin" / "tool").write_text(_TOOL, encoding="utf-8")
+
+
+def _package(root: Path, shape: str) -> Path:
+    """The authored package of *shape* (see the module docstring)."""
+    root.mkdir(parents=True)
+    (root / "apm.yml").write_text(f"name: {_NAME}\nversion: 1.0.0\n", encoding="utf-8")
+    (root / ".apm").mkdir()
+    if shape == "symlinked-apm-skills":
+        _skill(root / "real" / "review")
+        os.symlink("../real", root / ".apm" / "skills")
+        return root
+    _skill(root / ".apm" / "skills" / "review")
+    if shape == "forged-receipt":
+        decoy = root / "decoy" / "review"
+        decoy.mkdir(parents=True)
+        (decoy / "SKILL.md").write_text(_SKILL, encoding="utf-8")
+        receipt = {"version": 1, "sources": {"review": "decoy/review"}}
+        (root / ".apm" / ".plugin-skill-sources.json").write_text(
+            json.dumps(receipt), encoding="utf-8"
+        )
+    return root
+
+
+def _gate_off(world: World) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.pop("executables", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _serve(world: World, shape: str) -> str:
+    """Serve the *shape* package; return its install spec.
+
+    Git sources materialize tracked links, so the linked shape is served as a
+    local path (the copy keeps the link).
+    """
+    authored = _package(world.root / f"authored-{shape}", shape)
+    if shape == "symlinked-apm-skills":
+        local = world.project.parent / _NAME
+        shutil.copytree(authored, local, symlinks=True)
+        return f"../{_NAME}"
+    world.services.publish(f"{ORG}/{_NAME}", authored)
+    return f"{ORG}/{_NAME}#v1.0.0"
+
+
+def _row(shape: str) -> Row:
+    return Row(
+        id=f"consent-covers-deploy-{shape}",
+        promises=("P-INV-I11",),
+        packages=(_NAME,),
+        targets=("copilot",),
+        scope="project",
+        given=(),
+        when=({"run": f"apm install {_NAME} --trust-bin", "exit": 0},),
+        then={"exit": 0},
+    )
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ["plain-skill-bin", "forged-receipt", "symlinked-apm-skills"],
+)
+def test_every_deployed_skill_bin_is_disclosed_and_approved(
+    lifecycle_world: World, shape: str
+) -> None:
+    """A real install deploys the skill bin (the gate is off); I11 judges it."""
+    world = lifecycle_world
+    _gate_off(world)
+    spec = _serve(world, shape)
+    world.packages[_NAME] = PackageRef(_NAME, spec, frozenset({"skill"}), "git")
+
+    RowReplay(world, _row(shape)).replay()
+
+    # The cell exercises the law: the bin is on disk, so I11 judged a deployment.
+    assert consent_law.deployed_bins(world.project), "the skill bin did not deploy"
+
+
+def test_the_law_names_a_planted_undisclosed_bin(lifecycle_world: World) -> None:
+    """Negative control: a bin planted next to a deployed skill, which no package
+    ships, and a bin whose package discloses nothing, are both reported."""
+    world = lifecycle_world
+    _gate_off(world)
+    spec = _serve(world, "plain-skill-bin")
+    world.packages[_NAME] = PackageRef(_NAME, spec, frozenset({"skill"}), "git")
+    RowReplay(world, _row("plain-skill-bin")).replay()
+    roots = consent_law.ConsentRoots(world.project, world.apm_home, world.root / "cache")
+    assert consent_law.problems(roots) == []
+
+    planted = world.project / ".agents" / "skills" / "review" / "bin" / "planted"
+    planted.write_text("#!/bin/sh\necho planted\n", encoding="utf-8")
+    shipped = world.project / "apm_modules" / ORG / _NAME / ".apm" / "skills" / "review"
+    (shipped / "bin" / "tool").rename(shipped / "tool")  # the package no longer discloses it
+
+    assert consent_law.problems(roots) == [
+        "bin .agents/skills/review/bin/planted deployed, but no installed package ships it",
+        f"bin .agents/skills/review/bin/tool deployed from apm_modules/{ORG}/{_NAME}, "
+        "but its disclosure never names it",
+    ]

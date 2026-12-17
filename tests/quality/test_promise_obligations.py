@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tests.lifecycle import oracles, receipts
+from tests.lifecycle import consent_law, oracles, receipts
 from tests.lifecycle.obligations import (
     OBLIGATIONS_PATH,
     PROMISE_PREFIX,
@@ -90,6 +90,8 @@ _APPROVED_APPLY = {
         "mcp-install",
         "approve-deny",
     ],
+    # Consent covers deploy (R4): every op that deploys executables.
+    "I11": ["install", "update", "bundle-install", "mcp-install"],
 }
 # 107 less the 12 user-scope org-deny cells (user scope is not governed by org
 # policy, #4087) plus the user-scope undeclare|plugin|deny cell.
@@ -126,7 +128,7 @@ def test_universe_is_the_approved_apply_table_plus_the_gate_cells() -> None:
         law: sorted(ops) for law, ops in _APPROVED_APPLY.items()
     }
     pairs = [key for key in catalog.obligations if key.startswith(PROMISE_PREFIX)]
-    assert len(pairs) == 119  # 106 + Law C on its 13 ops
+    assert len(pairs) == 123  # 106 + Law C on its 13 ops + I11 on its 4 ops
     assert len(catalog.obligations) - len(pairs) == _APPROVED_GATE_CELLS
     required, baseline = set(catalog.required), set(catalog.baseline)
     assert not required & baseline, sorted(required & baseline)
@@ -188,8 +190,9 @@ def _earn_install_receipts(tmp_path: Path) -> list[receipts.Receipt]:
     """One successful and one refused install through the oracle, on a still world."""
     state = LifecycleStateSnapshot.capture(tmp_path)
     artifacts = ArtifactSnapshotSet.capture({"project": tmp_path})
+    consent = consent_law.ConsentRoots(tmp_path, tmp_path / "apm-home", tmp_path / "cache")
     observation = oracles.Observation(
-        state, artifacts, frozenset(), tmp_path, None, frozenset({"absent"})
+        state, artifacts, frozenset(), tmp_path, None, frozenset({"absent"}), consent=consent
     )
     start = len(receipts.earned())
     # A converged install repeated as a no-op, then a refused one.
