@@ -56,7 +56,6 @@ steps:
     run: [apm update --yes acme/live-kit]
     exit: 0
     env: {CI: "true"}
-    chdir: ../project
     files: [apm.lock.yaml, apm_modules/]
     key_lines:
       - "[i] Targets: none, the team commits no harness files  (source: apm.yml targets: [])"
@@ -67,7 +66,7 @@ steps:
       apm.yml and every harness folder stay. This runner clone is discarded.
   # Steps 5-7: a hosted update bot (CI=true, no harness) bumps and commits.
   - n: 5
-    run: [git clone -q . ../bot]
+    run: [git clone -q ../project ../bot]
     exit: 0
     chdir: ../bot
     cold_cache: true

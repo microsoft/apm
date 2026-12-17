@@ -4676,7 +4676,7 @@ journeys:
     - O6
     - O9
   - n: 5
-    cmd: 'git clone -q . ../bot'
+    cmd: 'git clone -q ../project ../bot'
     kind: shell
     exit: 0
     key_lines: []
