@@ -124,8 +124,8 @@ def verify_sha256(data: bytes, expected_digest: str) -> str:
 
 
 def _safe_extract(tar: tarfile.TarFile, dest_root: Path) -> None:
-    """Extract *tar* into *dest_root* with the shared archive limits."""
-    safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError)
+    """Extract *tar* into *dest_root*; in-archive links install as copies (#3110)."""
+    safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError, materialize_links=True)
 
 
 def extract_tarball(
@@ -148,8 +148,8 @@ def extract_tarball(
 
 
 def _safe_extract_zip(zf: zipfile.ZipFile, dest_root: Path) -> None:
-    """Extract *zf* into *dest_root* with shared zip safety gates."""
-    safe_extract_zip(zf, dest_root, error_type=UnsafeTarballError)
+    """Extract *zf* into *dest_root*; in-archive links install as copies (#3110)."""
+    safe_extract_zip(zf, dest_root, error_type=UnsafeTarballError, materialize_links=True)
 
 
 def extract_zip(

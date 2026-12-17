@@ -8,6 +8,7 @@ path-traversal, and decompression-bomb guards.
 from __future__ import annotations
 
 import contextlib
+import functools
 import gzip
 import io
 import os
@@ -394,6 +395,112 @@ def _is_vcs_member(name: str) -> bool:
     return has_vcs_metadata_part(name)
 
 
+# A link's stored target is a path; anything longer than PATH_MAX is refused.
+_MAX_LINK_TEXT = 4096
+_PlanItem = tuple[Path, str, Callable[[], "IO[bytes] | None"], int]
+
+
+def _tree_path(name: str) -> str:
+    return "/".join(part for part in name.split("/") if part not in ("", "."))
+
+
+def _bounded_link_text(stream: IO[bytes] | None, error_type: type[_ErrorT]) -> bytes:
+    if stream is None:
+        return b""
+    with stream:
+        text = stream.read(_MAX_LINK_TEXT + 1)
+    if len(text) > _MAX_LINK_TEXT:
+        _raise(error_type, f"Refusing link target longer than {_MAX_LINK_TEXT} bytes")
+    return text
+
+
+class _LinkTable:
+    """Archive members as a Git tree, so links materialize as a git install does (#3110).
+
+    Links resolve against this member table through the one resolver Git
+    installs use (``git_sparse.plan_member_links``), never the filesystem,
+    and become copies of their in-archive targets: no link is ever written.
+    """
+
+    def __init__(self) -> None:
+        self.modes: dict[str, str] = {}
+        self.sources: dict[str, tuple[Callable[[], IO[bytes] | None], int]] = {}
+        self.links: dict[str, Callable[[], bytes]] = {}
+
+    def file(self, name: str, opener: Callable[[], IO[bytes] | None], size: int, mode: int) -> None:
+        path = _tree_path(name)
+        self.modes[path] = "100755" if mode & 0o111 else "100644"
+        self.sources[path] = (opener, size)
+
+    def directory(self, name: str) -> None:
+        self.modes[_tree_path(name)] = "040000"
+
+    def link(self, name: str, read: Callable[[], bytes]) -> None:
+        path = _tree_path(name)
+        self.modes[path] = "120000"
+        self.links[path] = read
+
+    def expand(
+        self,
+        dest_root: Path,
+        claims: _MemberClaims,
+        dirs: list[Path],
+        plan: list[_PlanItem],
+        limits: tuple[int, int, int, int],
+        *,
+        error_type: type[_ErrorT],
+        describe: Callable[[str], str] | None,
+    ) -> None:
+        """Add each link's copies to *plan*, charged to the limits before any write.
+
+        *limits* is (entries so far, entry limit, declared bytes so far, size limit).
+        """
+        if not self.links:
+            return
+        from .git_sparse import LinkMemberError, plan_member_links
+
+        try:
+            plans = plan_member_links(self.modes, list(self.links), lambda p: self.links[p]())
+        except LinkMemberError as exc:
+            shown = describe(exc.member) if describe else "Refusing to extract symlink"
+            _raise(error_type, f"{shown}: {exc.reason}")
+        entries, max_entries, declared, max_bytes = limits
+        for writes in plans.values():
+            entries += len(writes) - 1
+            if entries > max_entries:
+                _raise(
+                    error_type,
+                    f"Archive has more than {max_entries} entries once its links are "
+                    f"expanded (limit {max_entries})",
+                )
+            for write in writes:
+                target = _archive_member_target(write.dest, dest_root, error_type=error_type)
+                claims.claim(write.dest, is_dir=write.source is None, error_type=error_type)
+                if write.source is None:
+                    dirs.append(target)
+                    continue
+                opener, size = self.sources[write.source]
+                declared += size
+                if declared > max_bytes:
+                    _raise(
+                        error_type,
+                        "Archive uncompressed size exceeds size limit once its links are "
+                        f"expanded: {max_bytes // (1024 * 1024)} MB",
+                    )
+                mode = 0o100755 if write.mode == "100755" else 0o100644
+                plan.append((target, write.dest, opener, mode))
+
+
+def _hard_link_text(name: str, target: str) -> bytes:
+    """A tar hard link as the relative link text that reaches the same member."""
+    import posixpath
+
+    if target.startswith("/") or PureWindowsPath(target).drive:
+        return os.fsencode(target)
+    parent = posixpath.dirname(_tree_path(name)) or "."
+    return os.fsencode(posixpath.relpath(_tree_path(target) or ".", parent))
+
+
 def safe_extract_tar(
     tar: tarfile.TarFile,
     dest_root: Path,
@@ -401,29 +508,34 @@ def safe_extract_tar(
     max_entries: int | None = None,
     max_uncompressed: int | None = None,
     error_type: type[_ErrorT] = ValueError,
+    materialize_links: bool = False,
 ) -> list[str]:
     """Safely stream-extract *tar* under *dest_root* with the shared archive limits.
 
     Applies the same limits as :func:`safe_extract_zip`: an entry-count cap,
     a streamed uncompressed-size cap, and refusal of links, special files,
     absolute or traversing paths and duplicate entries. Every entry is
-    validated before the first file is written. Returns the names of the
-    regular files written.
+    validated before the first file is written. With ``materialize_links``,
+    symbolic and hard links are written as copies of their in-archive
+    targets, as :func:`safe_extract_zip` does. Returns the names written.
     """
     entry_limit = MAX_ZIP_ENTRIES if max_entries is None else max_entries
     size_limit = _MAX_UNCOMPRESSED_BYTES if max_uncompressed is None else max_uncompressed
     claims = _MemberClaims()
+    table = _LinkTable()
     declared_total = 0
+    count = 0
     dirs: list[Path] = []
-    plan: list[tuple[Path, str, Callable[[], IO[bytes] | None], int]] = []
+    plan: list[_PlanItem] = []
     # Advancing a compressed tar to the next header decompresses the current
     # member's data, so the declared sizes are capped before each advance.
     for count, member in enumerate(_bounded_members(tar, error_type), start=1):
         if count > entry_limit:
             _raise(error_type, f"Archive has more than {entry_limit} entries (limit {entry_limit})")
-        if member.issym() or member.islnk():
+        linked = member.issym() or member.islnk()
+        if linked and not materialize_links:
             _raise(error_type, f"Symlinks and hard links are not supported: {member.name!r}")
-        if not (member.isdir() or member.isreg()):
+        if not (linked or member.isdir() or member.isreg()):
             _raise(error_type, f"Refusing to extract special file: {member.name!r}")
         # A negative size would move the next header read backward, forever.
         if member.size < 0:
@@ -439,11 +551,22 @@ def safe_extract_tar(
         target = _archive_member_target(member.name, dest_root, error_type=error_type)
         if target is None:
             continue
+        if linked:
+            text = os.fsencode(member.linkname)
+            if member.islnk():
+                text = _hard_link_text(member.name, member.linkname)
+            table.link(member.name, lambda t=text: t)
+            continue
         claims.claim(member.name, is_dir=member.isdir(), error_type=error_type)
         if member.isdir():
+            table.directory(member.name)
             dirs.append(target)
             continue
-        plan.append((target, member.name, lambda m=member: tar.extractfile(m), member.mode))
+        opener = functools.partial(tar.extractfile, member)
+        table.file(member.name, opener, member.size, member.mode)
+        plan.append((target, member.name, opener, member.mode))
+    limits = (count, entry_limit, declared_total, size_limit)
+    table.expand(dest_root, claims, dirs, plan, limits, error_type=error_type, describe=None)
     dest_root.mkdir(parents=True, exist_ok=True)
     for directory in dirs:
         directory.mkdir(parents=True, exist_ok=True)
@@ -501,6 +624,7 @@ def safe_extract_zip(
     member_name_transform: Callable[[str], str | None] | None = None,
     describe_link: Callable[[str], str] | None = None,
     skip_link: Callable[[str], bool] | None = None,
+    materialize_links: bool = False,
 ) -> list[str]:
     """Safely stream-extract *zf* under *dest_root* with the shared archive limits.
 
@@ -512,7 +636,11 @@ def safe_extract_zip(
     link is ever created. ``member_name_transform`` can strip or
     reject names before validation; the returned list contains the
     transformed member names that were written. ``describe_link`` words the
-    link refusal from the member's transformed name.
+    link refusal from the member's transformed name. With
+    ``materialize_links`` a link member is instead written as a copy of its
+    in-archive target, resolved as a git install resolves it (#3110); a link
+    that escapes, is broken or loops refuses the archive before any write,
+    and the copies count toward both limits.
     """
     max_entries = MAX_ZIP_ENTRIES if max_entries is None else max_entries
     max_uncompressed = _MAX_UNCOMPRESSED_BYTES if max_uncompressed is None else max_uncompressed
@@ -521,8 +649,10 @@ def safe_extract_zip(
         _raise(error_type, f"ZIP archive has {len(members)} entries (limit {max_entries})")
 
     claims = _MemberClaims()
+    table = _LinkTable()
+    declared = 0
     dirs: list[Path] = []
-    plan: list[tuple[Path, str, Callable[[], IO[bytes] | None], int]] = []
+    plan: list[_PlanItem] = []
     for info in members:
         unix_mode = (info.external_attr >> 16) & 0xFFFF
         file_type = unix_mode & _ZIP_FILE_TYPE_MASK
@@ -532,8 +662,11 @@ def safe_extract_zip(
                 # A left-out link still passes every name check; it is never written.
                 _archive_member_target(skipped, dest_root, error_type=error_type)
                 continue
-            _raise(error_type, _link_refusal(info.filename, member_name_transform, describe_link))
-        if file_type not in _ZIP_ALLOWED_FILE_TYPES:
+            if not materialize_links:
+                _raise(
+                    error_type, _link_refusal(info.filename, member_name_transform, describe_link)
+                )
+        elif file_type not in _ZIP_ALLOWED_FILE_TYPES:
             _raise(error_type, f"Refusing to extract special file: {info.filename!r}")
         # zipfile cuts a name at its first NUL; judge the name the archive stores.
         stored = info.orig_filename
@@ -547,11 +680,22 @@ def safe_extract_zip(
         target = _archive_member_target(member_name, dest_root, error_type=error_type)
         if target is None:
             continue
+        opener = functools.partial(zf.open, info, "r")
+        if file_type == _ZIP_SYMLINK:
+            table.link(member_name, lambda o=opener: _bounded_link_text(o(), error_type))
+            continue
         claims.claim(member_name, is_dir=info.is_dir(), error_type=error_type)
         if info.is_dir():
+            table.directory(member_name)
             dirs.append(target)
             continue
-        plan.append((target, member_name, lambda i=info: zf.open(i, "r"), unix_mode))
+        declared += info.file_size
+        table.file(member_name, opener, info.file_size, unix_mode)
+        plan.append((target, member_name, opener, unix_mode))
+    limits = (len(members), max_entries, declared, max_uncompressed)
+    table.expand(
+        dest_root, claims, dirs, plan, limits, error_type=error_type, describe=describe_link
+    )
     dest_root.mkdir(parents=True, exist_ok=True)
     for directory in dirs:
         directory.mkdir(parents=True, exist_ok=True)

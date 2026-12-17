@@ -424,10 +424,12 @@ class DownloadDelegate:
     ) -> None:
         """Extract an Artifactory VCS archive with shared ZIP safety guards.
 
-        A link member refuses the archive; its package-relative path is named
-        in the error and appended to *refused_links* (#3110). With *subdir*,
-        only links inside that subtree or on its path refuse; any other link
-        is not part of the selected package and is not written.
+        A link member is written as a copy of its in-archive target, resolved
+        as a git install resolves it, and never as a link (#3110). A link that
+        escapes, is broken or loops refuses the archive; its package-relative
+        path is named in the error and appended to *refused_links*. With
+        *subdir*, only links inside that subtree or on its path are resolved;
+        any other link is not part of the selected package and is not written.
         """
 
         def describe_link(member: str) -> str:
@@ -435,10 +437,7 @@ class DownloadDelegate:
             member = printable_ascii_text(member)
             if refused_links is not None:
                 refused_links.append(member)
-            return (
-                f"archive member '{member}' is a symbolic link; "
-                "APM does not install symbolic links from proxy archives"
-            )
+            return f"archive member '{member}' is a symbolic link APM cannot install"
 
         names = zf.namelist()
         if not names:
@@ -465,6 +464,7 @@ class DownloadDelegate:
             member_name_transform=strip_root,
             describe_link=describe_link,
             skip_link=link_outside_subtree(subdir) if subdir else None,
+            materialize_links=True,
         )
 
     def download_artifactory_archive(

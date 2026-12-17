@@ -299,6 +299,48 @@ class _LinkResolver:
             ) from None
 
 
+class LinkMemberError(Exception):
+    """An archive link member that cannot be materialized, and why (#3110)."""
+
+    def __init__(self, member: str, reason: str) -> None:
+        super().__init__(reason)
+        self.member = member
+        self.reason = reason
+
+
+def plan_member_links(
+    modes: dict[str, str],
+    links: list[str],
+    read_link: Callable[[str], bytes],
+) -> dict[str, list[_LinkWrite]]:
+    """Plan archive link members with the resolver Git installs use (#3110).
+
+    *modes* maps each archive member path to its Git mode (``100644``,
+    ``100755``, ``120000`` or ``040000``); parent directories are implied as
+    Git trees list them. *read_link* returns a link member's stored target.
+    Every link in *links* resolves against this member table only, never the
+    filesystem, with the POSIX semantics of :func:`materialize_tracked_symlinks`.
+    The first link (by path) that escapes, is broken, loops or expands too
+    far raises :class:`LinkMemberError` with the resolver's reason, before
+    anything is written.
+    """
+    entries: dict[str, _TreeEntry] = {}
+    for path in modes:
+        parts = path.split("/")
+        for depth in range(1, len(parts)):
+            entries.setdefault("/".join(parts[:depth]), _TreeEntry(_TREE_MODE, "tree", ""))
+    for path, mode in modes.items():
+        entries[path] = _TreeEntry(mode, "tree" if mode == _TREE_MODE else "blob", path)
+    resolver = _LinkResolver(entries, lambda oids: {oid: read_link(oid) for oid in oids})
+    plans: dict[str, list[_LinkWrite]] = {}
+    for link in sorted(links):
+        try:
+            plans[link] = resolver.plan(link)
+        except (PathTraversalError, RuntimeError) as exc:
+            raise LinkMemberError(link, str(exc)) from None
+    return plans
+
+
 def _plan_tracked_symlinks(
     git_exe: str,
     repo_dir: Path,

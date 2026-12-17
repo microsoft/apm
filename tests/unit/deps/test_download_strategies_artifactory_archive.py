@@ -371,10 +371,12 @@ class TestDownloadArtifactoryArchive:
                 d.download_artifactory_archive(
                     "art.example.com", "apm", "owner", "repo", "main", tmp_path / "pkg"
                 )
+        # The member's name is refused before its link is resolved, and is
+        # shown escaped, so it cannot forge an output line.
         lines = str(refused.value).split("\n")
-        assert len(lines) == 2
-        assert "archive member 'a?[+] Installed?[2K' is a symbolic link" in lines[0]
-        assert lines[1].startswith("  Ask the package author to replace 'a?[+] Installed?[2K'")
+        assert len(lines) == 1
+        assert "\x1b" not in lines[0]
+        assert "Refusing to extract entry with a colon or control character: " in lines[0]
 
     def test_valid_archive_replaces_the_existing_target(self, tmp_path: Path) -> None:
         target = tmp_path / "pkg"

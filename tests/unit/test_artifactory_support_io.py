@@ -294,7 +294,8 @@ class TestArtifactoryArchiveDownload:
             link = zipfile.ZipInfo("repo-main/link")
             link.create_system = 3
             link.external_attr = 0o120777 << 16
-            zf.writestr(link, "apm.yml")
+            # Links install as copies now (#3110); one that escapes still refuses.
+            zf.writestr(link, "../../outside")
         return buf.getvalue()
 
     @pytest.mark.parametrize(
@@ -304,8 +305,9 @@ class TestArtifactoryArchiveDownload:
                 "symlink",
                 "Unsafe zip archive from https://art.example.com/artifactory/github/owner/"
                 "repo/archive/refs/heads/main.zip: "
-                "archive member 'link' is a symbolic link; APM does not install symbolic links "
-                "from proxy archives",
+                "archive member 'link' is a symbolic link APM cannot install: Symlink 'link' "
+                "targets '../../outside', which resolves outside the repository's "
+                "checked-out commit.",
                 id="unsafe-member",
             ),
             pytest.param(
@@ -353,16 +355,18 @@ class TestArtifactoryArchiveDownload:
                 [None, "symlink"],
                 "Archive error: Unsafe zip archive from https://art.example.com/artifactory/"
                 "github/owner/repo/-/archive/main/repo-main.zip: "
-                "archive member 'link' is a symbolic link; APM does not install symbolic links "
-                "from proxy archives",
+                "archive member 'link' is a symbolic link APM cannot install: Symlink 'link' "
+                "targets '../../outside', which resolves outside the repository's "
+                "checked-out commit.",
                 id="404-then-rejection",
             ),
             pytest.param(
                 ["symlink", b"<!DOCTYPE html><html></html>"],
                 "Archive error: Unsafe zip archive from https://art.example.com/artifactory/"
                 "github/owner/repo/archive/refs/heads/main.zip: "
-                "archive member 'link' is a symbolic link; APM does not install symbolic links "
-                "from proxy archives",
+                "archive member 'link' is a symbolic link APM cannot install: Symlink 'link' "
+                "targets '../../outside', which resolves outside the repository's "
+                "checked-out commit.",
                 id="first-rejection-wins",
             ),
         ],

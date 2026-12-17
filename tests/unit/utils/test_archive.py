@@ -779,3 +779,65 @@ def test_a_left_out_link_still_passes_the_name_checks(tmp_path: Path, link: str)
             skip_link=archive_mod.link_outside_subtree("pkg/sub"),
         )
     assert not (tmp_path / "out").exists()
+
+
+def _linked_zip(files: dict[str, bytes], links: dict[str, str]) -> zipfile.ZipFile:
+    import stat
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+        for name, target in links.items():
+            member = zipfile.ZipInfo(name)
+            member.create_system = 3
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(member, target)
+    return zipfile.ZipFile(io.BytesIO(buf.getvalue()))
+
+
+def test_link_bomb_counts_expanded_bytes_and_fails_closed(tmp_path: Path) -> None:
+    """#3110 / req-sc-004: ten links to one 1 MB file are 11 MB of content."""
+    zf = _linked_zip({"big.bin": b"x" * (1 << 20)}, {f"l{i}": "big.bin" for i in range(10)})
+    with pytest.raises(ArchiveError, match="size limit once its links are expanded"):
+        archive_mod.safe_extract_zip(
+            zf,
+            tmp_path / "out",
+            error_type=ArchiveError,
+            materialize_links=True,
+            max_uncompressed=5 << 20,
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_directory_link_fan_out_counts_expanded_entries(tmp_path: Path) -> None:
+    files = {f"d/f{i}.md": b"x" for i in range(20)}
+    zf = _linked_zip(files, {f"l{i}": "d" for i in range(10)})
+    with pytest.raises(ArchiveError, match="entries once its links are expanded"):
+        archive_mod.safe_extract_zip(
+            zf, tmp_path / "out", error_type=ArchiveError, materialize_links=True, max_entries=100
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_link_free_archive_extracts_the_same_with_materialization(tmp_path: Path) -> None:
+    """Negative control: materialization changes nothing for an archive without links."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    data = _zip_bytes({"apm.yml": b"name: x\n", "a/b.md": b"b\n", "a/c/d.md": b"d\n"})
+    roots = []
+    for flag in (False, True):
+        root = tmp_path / str(flag)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            archive_mod.safe_extract_zip(zf, root, error_type=ArchiveError, materialize_links=flag)
+        roots.append(root)
+    assert compute_package_hash(roots[0]) == compute_package_hash(roots[1])
+    assert sorted(p.relative_to(roots[0]) for p in roots[0].rglob("*")) == sorted(
+        p.relative_to(roots[1]) for p in roots[1].rglob("*")
+    )
+
+
+def test_bundle_extraction_still_refuses_links(tmp_path: Path) -> None:
+    zf = _linked_zip({"CLAUDE.md": b"# a\n"}, {"AGENTS.md": "CLAUDE.md"})
+    with pytest.raises(ArchiveError, match="Refusing to extract symlink"):
+        archive_mod.safe_extract_zip(zf, tmp_path / "out", error_type=ArchiveError)
