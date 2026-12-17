@@ -902,7 +902,8 @@ def test_a_pin_is_declared_not_installed_until_a_plain_install(
     declared targets. A pin is not an install: --frozen and audit --ci refuse it plainly,
     naming apm install. After one plain install both pass and the lock stays still."""
     onboarding = _onboarding(tmp_path, apm_binary_path)
-    env = onboarding.isolated.subprocess_env()
+    # Outside CI (a runner sets CI): the plain install is the remedy that works there.
+    env = {k: v for k, v in onboarding.isolated.subprocess_env().items() if k != "CI"}
     onboarding.run(_APPLY, "pin")
     lock_path = onboarding.root / "apm.lock.yaml"
     assert LockFile.read(lock_path).manifest_targets == declared_target_names(onboarding.root)
@@ -912,6 +913,9 @@ def test_a_pin_is_declared_not_installed_until_a_plain_install(
         output = refused.stdout + refused.stderr
         assert refused.returncode != 0, output
         assert "apm install" in output and "Traceback" not in output, output
+        if args[0] == "audit":  # J15 step 18 is the CI side (--no-frozen)
+            sentence = "Run 'apm install' to install the dependencies apm.yml declares."
+            assert sentence in " ".join(output.split()), output
         # The pin's fingerprint is never read as an install or integrity verdict (#6550).
         assert "is a pin init --discover --apply wrote, not installed" in " ".join(
             output.split()
