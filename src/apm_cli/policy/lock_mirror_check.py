@@ -17,7 +17,12 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING
 
-from ..core.remediation import LOCK_MIRROR_REWRITE, LOCK_MIRROR_REWRITE_FROZEN
+from ..core.remediation import (
+    LOCK_MIRROR_REWRITE,
+    LOCK_MIRROR_REWRITE_FROZEN,
+    LOCK_MIRROR_REWRITE_FROZEN_GLOBAL,
+    LOCK_MIRROR_REWRITE_GLOBAL,
+)
 from .models import CheckResult
 
 if TYPE_CHECKING:
@@ -62,8 +67,12 @@ def _disagreements(lock: LockFile) -> list[str]:
     return details
 
 
-def check_lock_mirror(lock: LockFile) -> CheckResult:
-    """Fail when the legacy hash mirror disagrees with the deployments ledger."""
+def check_lock_mirror(lock: LockFile, *, user_scope: bool = False) -> CheckResult:
+    """Fail when the legacy hash mirror disagrees with the deployments ledger.
+
+    *user_scope* is the audit's resolved scope (an audit run in APM_HOME): the remedy
+    then rewrites the user installation (``--global``), never a project there.
+    """
     details = _disagreements(lock) if getattr(lock, "_deployments_present", False) else []
     if not details:
         return CheckResult(
@@ -75,7 +84,12 @@ def check_lock_mirror(lock: LockFile) -> CheckResult:
 
     # Under CI a plain install resolves frozen and leaves the mirror as it is, so
     # the frozen context names --no-frozen and the commit (the install owner's rule).
-    remedy = LOCK_MIRROR_REWRITE_FROZEN if ci_selects_frozen() else LOCK_MIRROR_REWRITE
+    if user_scope:  # the user lockfile is never committed: no commit step
+        remedy = (
+            LOCK_MIRROR_REWRITE_FROZEN_GLOBAL if ci_selects_frozen() else LOCK_MIRROR_REWRITE_GLOBAL
+        )
+    else:
+        remedy = LOCK_MIRROR_REWRITE_FROZEN if ci_selects_frozen() else LOCK_MIRROR_REWRITE
     return CheckResult(
         name=CHECK_NAME,
         passed=False,

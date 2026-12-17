@@ -1881,7 +1881,9 @@ def run_baseline_checks(
         return result
 
     # Check 3: Canonical deployment owner references; 3b: the legacy hash mirror agrees (#6609)
-    if _run(_check_deployment_ledger_owners(lock)) or _run(check_lock_mirror(lock)):
+    if _run(_check_deployment_ledger_owners(lock)) or _run(
+        check_lock_mirror(lock, user_scope=user_scope)
+    ):
         return result
 
     claim_targets = resolve_claim_targets(
