@@ -75,8 +75,8 @@ def _kept_promoted_records(ctx: InstallContext, records: dict) -> dict:
     package = getattr(ctx, "apm_package", None)
     if package is None:
         return {}
-    split = team_split(ctx)
-    team = split.team if split is not None else ()
+    run_split = team_split(ctx)
+    team = run_split.team if run_split is not None else ()
     taken = {record.locator.value for record in records.values()}
     added: dict = {}
     for path in kept:
