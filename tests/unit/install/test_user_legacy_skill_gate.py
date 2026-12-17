@@ -173,3 +173,104 @@ def test_an_unreadable_legacy_file_keeps_and_names_its_folder(tmp_path: Path) ->
     assert allowed == []
     assert kept == {".config/opencode/skills/demo": "APM could not read it (Permission denied)"}
     assert unreadable.read_text(encoding="utf-8") == "# demo\n"
+
+
+def test_a_linked_legacy_folder_is_walked_once_per_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6453 cost: the cleanup phase and the migration both ask about one folder; it is
+    judged by one lstat walk and named once per command."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install import skill_path_migration
+
+    elsewhere = tmp_path / "dotfiles" / "demo"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "SKILL.md").write_text("# demo\n", encoding="utf-8")
+    folder = tmp_path / ".config" / "opencode" / "skills" / "demo"
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(elsewhere, target_is_directory=True)
+    calls: list[str] = []
+    real = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: calls.append(str(p)) or real(p, *a, **k))
+
+    with invocation_scope():
+        first = skill_path_migration.linked_user_legacy_folders(tmp_path, [_LEGACY])
+        walked = len(calls)
+        second = skill_path_migration.linked_user_legacy_folders(tmp_path, [_LEGACY])
+
+    reason = f"it is a link to {elsewhere}"
+    assert first == second == {".config/opencode/skills/demo": reason}
+    assert 0 < walked <= len(folder.relative_to(tmp_path).parts)
+    assert len(calls) == walked, "the second caller walked the folder again"
+    said = " ".join(capsys.readouterr().out.split())
+    assert said.count(f"Kept {folder}: {reason}.") == 1
+    assert (elsewhere / "SKILL.md").read_text(encoding="utf-8") == "# demo\n"
+
+
+def _link(link: Path, target: Path, kind: str) -> None:
+    if kind == "symlink":
+        link.symlink_to(target, target_is_directory=True)
+        return
+    if os.name != "nt":
+        pytest.skip("junctions exist on Windows only")
+    import _winapi
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+@pytest.mark.parametrize("claim", ["posix", "mixed-separators"])
+def test_the_cleanup_keeps_every_stale_claim_in_a_linked_legacy_folder(
+    tmp_path: Path, capsys, kind: str, claim: str
+) -> None:
+    """#6453: the -g stale-file cleanup never deletes through a linked legacy folder,
+    whatever separator a claim is spelled with (a Windows claim may mix them), and the
+    kept claim keeps its lock entry. Negative control: an unlinked folder is not kept."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.phases.cleanup import _keep_linked_user_legacy
+
+    elsewhere = tmp_path / "dotfiles" / "demo"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "SKILL.md").write_text("# demo\n", encoding="utf-8")
+    folder = tmp_path / ".config" / "opencode" / "skills" / "demo"
+    folder.parent.mkdir(parents=True)
+    _link(folder, elsewhere, kind)
+    plain = tmp_path / ".config" / "opencode" / "skills" / "other"
+    plain.mkdir()
+    (plain / "SKILL.md").write_text("# other\n", encoding="utf-8")
+    linked_claim = _LEGACY if claim == "posix" else _LEGACY.replace("demo/", "demo\\")
+    plain_claim = ".config/opencode/skills/other/SKILL.md"
+    ctx = SimpleNamespace(project_root=tmp_path, package_cleanup_retained={})
+    prev = SimpleNamespace(
+        deployed_file_hashes={linked_claim: "sha256:aa", plain_claim: "sha256:bb"}
+    )
+    deployed: list[str] = []
+
+    with invocation_scope():
+        kept = _keep_linked_user_legacy(ctx, {linked_claim, plain_claim}, deployed, prev, "demo")
+
+    assert kept == {linked_claim}
+    assert deployed == [linked_claim]
+    assert ctx.package_cleanup_retained == {"demo": {linked_claim: "sha256:aa"}}
+    said = " ".join(capsys.readouterr().out.split())
+    assert said.count(f"Kept {folder}: it is a link to {elsewhere}.") == 1
+    assert (elsewhere / "SKILL.md").read_text(encoding="utf-8") == "# demo\n"
+
+
+def test_the_kept_line_names_a_windows_link_target_without_its_long_path_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows' readlink returns ``\\\\?\\C:\\...`` for a symlink or junction; the kept
+    line names the target as the user wrote it (#6453, Windows gate run 49495225674)."""
+    from apm_cli.install import skill_path_migration
+
+    folder = tmp_path / ".config" / "opencode" / "skills" / "demo"
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setattr(os, "readlink", lambda _path: "\\\\?\\C:\\dotfiles\\demo")
+
+    reason = skill_path_migration._link_reason(tmp_path, folder)
+
+    assert reason == "it is a link to C:\\dotfiles\\demo"

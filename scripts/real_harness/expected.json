@@ -87,6 +87,10 @@
     "copilot-upgrade-fork-warm-project": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token; verified on the first main nightly): #5749 J29: a later session in the fork clone loads v2"},
     "copilot-upgrade-edit-project": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token; verified on the first main nightly): #5749 J29: a local edit of the deployed skill description: skill names unchanged, edited content loaded"},
     "copilot-upgrade-rollback-frozen-project": {"verdict": "REFUSED", "note": "#5749 J29: the previous apm.yml and apm.lock.yaml restored; apm install (frozen under CI) exits 1 and writes nothing"},
-    "copilot-upgrade-rollback-project": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token; verified on the first main nightly): #5749 J29: the edit moved aside per the printed hint, apm install --no-frozen; the session loads v1 only, the moved-aside edit and NOTES.md keep their bytes"}
+    "copilot-upgrade-rollback-project": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token; verified on the first main nightly): #5749 J29: the edit moved aside per the printed hint, apm install --no-frozen; the session loads v1 only, the moved-aside edit and NOTES.md keep their bytes"},
+    "claude-packed-user": {"verdict": "PARTIAL", "issue": 6823, "note": "#5752 finding (first run 49908851174, Claude 2.1.323 and 2.1.326): apm install -g --target claude <packed bundle> takes the local-bundle route, so the skill and hook deploy loose and the MCP server is wired with ${CLAUDE_PLUGIN_ROOT} unresolved: hook and skill load, the MCP server never starts and the plugin is not listed. The unpacked source at user scope and the packed bundle at project scope both LOAD"},
+    "claude-packed-project": {"verdict": "LOADS", "note": "#5752: the probe plugin packed with apm pack (claude-plugin), then installed"},
+    "copilot-packed-user": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token): #5752: packed with apm pack (agent-plugin), then installed"},
+    "copilot-packed-project": {"verdict": "LOADS", "note": "PREDICTED (a Copilot session needs the main-only token): #5752: packed with apm pack (claude-plugin), then installed"}
   }
 }

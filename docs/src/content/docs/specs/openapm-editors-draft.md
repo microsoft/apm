@@ -31,7 +31,8 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
 | 0.1.94 | #6608 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-tg-001 (revised in place); one new consumer statement in Section 8.4; consistent with proposed 0.1.89 req-mf-030 | Proposed, not adopted; amendment-ahead in APM |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
-| 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
+| 0.1.97 | #3703 ([scope record](https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195)) | Normative addition, non-breaking (Section 9.2: a new optional policy layer and an optional `required` field) | One new governance MUST (ID allocated at adoption); [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) applies to the admin leaf, text unchanged | Proposed, not adopted |
+| 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 
 ## Amendment text
@@ -746,7 +747,28 @@ count, schema or conformance fixture. The `comma-and` case of
 `tests/fixtures/spec-conformance/resolution/semver-dialect.json` stays as
 it is.
 
-### 0.1.99 (deprecation): singular `target:` is removed at OpenAPM 1.0.0
+### 0.1.97: machine (admin) policy file
+
+Add to Section 6.1, after the explicit-source requirements:
+
+> A conforming **governance** implementation that supports a machine
+> policy file MUST read it from one fixed, administrator-owned path per
+> operating system and apply it to user-scope and project operations as
+> the base of the policy chain: every other source composes on top of it
+> under the tighten-only merge of [req-pl-006](/apm/specs/openapm-v01/#req-pl-006).
+> It MUST refuse the file, and stop the operation, when the file is a
+> link, is writable by a non-administrator, or cannot be read or parsed,
+> and MUST open it without following links. The file is a local leaf:
+> per [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) its `extends:` MUST
+> name only a local file, and any other reference MUST be rejected at
+> parse time, before any fetch. When the file sets `required: true`, a
+> policy that cannot be resolved MUST fail closed with one error naming
+> the file, and every bypass of policy enforcement MUST be refused.
+
+The file is optional: with no file at the path, behaviour is unchanged.
+No existing requirement text, schema or conformance fixture changes.
+
+### 0.1.99 (deprecation): singular `target:` is deprecated in 1.0.0 and removed no earlier than 2.0.0
 
 For issue #6298 (scope record
 https://github.com/microsoft/apm/issues/6298#issuecomment-7712989407).
@@ -755,41 +777,43 @@ favor of `targets:` (amendment 0.1.61). Its migration window under
 Section 9.5 opened on 2026-11-19, and the text says that "no removal is
 scheduled". This entry schedules the removal:
 
-- `target:` stays deprecated in every OpenAPM 1.0.0 release candidate.
-  Release-candidate manifest resources published from rc.2 on admit
-  `target:` and annotate it with the JSON Schema `deprecated: true`
-  keyword; the published `manifest-1.0.0-rc.1.schema.json` keeps its
-  bytes. A reader of a release candidate keeps reading `target:` as
-  Section 4.2.1 states.
-- OpenAPM 1.0.0 is planned to remove `target:` from the manifest. The
-  normative removal text lands as its own amendment at the cut. That
-  amendment states the rule as a consumer-class requirement; scopes
-  rejection to manifests evaluated under the 1.0.0 contract (root, packed
-  and published manifests); states how a locked dependency manifest that
-  still sets `target:` is handled (rejected with a diagnostic naming the
-  dependency, its resolved revision and the `targets:` replacement, or
-  read under the release-candidate rule) so that every consumer reaches
-  the same resolved graph and lock state; never reads a set `target:` as
-  no target restriction; and reconciles the
+- `target:` is deprecated in OpenAPM 1.0.0: it stays deprecated in every
+  1.0.0 release candidate and in 1.0.0 final, and a 1.0.0 reader keeps
+  reading `target:` as Section 4.2.1 states. Release-candidate manifest
+  resources published from rc.2 on admit `target:` and annotate it with
+  the JSON Schema `deprecated: true` keyword; the published
+  `manifest-1.0.0-rc.1.schema.json` keeps its bytes.
+- `target:` is removed no earlier than OpenAPM 2.0.0: Section 9.1 keeps
+  every 1.x minor strictly additive, and Section 9.2 lists removing a
+  field as a breaking change. The removal also waits for the later of
+  2027-02-17 (90 days after the Section 9.5 window opened on 2026-11-19)
+  and 90 days after OpenAPM 1.0.0 is published. Under Section 9.5 the
+  announcement goes in the revision history of the minor before the
+  removing release, so OpenAPM 1.0.0's Appendix D carries it and each
+  later 1.x minor keeps it, and at least 90 days must elapse between that
+  announcement and the removal. The normative removal text lands as its
+  own amendment in the removing release. That amendment states the rule as
+  a consumer-class requirement; scopes rejection to manifests evaluated
+  under that release's contract (root, packed and published manifests);
+  states how a locked dependency manifest that still sets `target:` is
+  handled (rejected with a diagnostic naming the dependency, its resolved
+  revision and the `targets:` replacement, or read under the 1.0.0 rule)
+  so that every consumer reaches the same resolved graph and lock state;
+  never reads a set `target:` as no target restriction; and reconciles the
   [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) unknown-key
   preservation.
-- Publication of the first OpenAPM 1.0.0 release candidate that carries
-  this entry is the Section 9.5 removal announcement. Removal takes
-  effect no earlier than the later of 2027-02-17 (90 days after the
-  window opened on 2026-11-19) and 90 days after that release candidate
-  is published. If no published release candidate carries this entry,
-  1.0.0 does not remove `target:`, and removal moves to a later major.
 - The removal is conditional on the reference implementation having
   emitted the deprecation warning in at least two shipped minor releases
-  before 1.0.0, as the #6299 deprecation rule requires. Informative: the
-  APM CLI plans to ship OpenAPM 1.0.0 with APM CLI 1.0.0.
+  before the removing release, as the #6299 deprecation rule requires.
+  Informative: the APM CLI already warns that `target:` "will be removed
+  in v0.43.0 or later (not before 2027-02-17)".
 - The legacy aliases in Section 4.2.1 are unchanged by this entry.
 
 Class: deprecation notice (Section 9.5). No v0.1 byte, requirement ID,
-keyword or statement count changes. The removal takes effect only at the 1.0.0
-major, where it revises the `target:` clauses of
-[req-mf-005](/apm/specs/openapm-v01/#req-mf-005) and
-[req-tg-008](/apm/specs/openapm-v01/#req-tg-008).
+keyword or statement count changes. OpenAPM 1.0.0 keeps the `target:`
+clauses of [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) and
+[req-tg-008](/apm/specs/openapm-v01/#req-tg-008); the removal revises them
+only in the removing release.
 
 ### 0.1.100 (proposed): Section 9.6 schema identity
 
@@ -1081,49 +1105,33 @@ adopted in 1.0.0".
     (amendment 0.1.100, not adopted in 1.0.0)."
   - Closing sentence: "Otherwise, unknown keys warn and never fail
     parsing."
-- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for panel
-  #4660). OpenAPM 1.0.0 is not cut until that panel adopts or withdraws
-  0.1.93. If it is withdrawn, the deviation reads: "APM admits a local
-  path anchored on its declaring manifest even when the path escapes the
-  project root through `..`, which OpenAPM 1.0.0 refuses (amendment
-  0.1.93, not adopted in 1.0.0). Unanchored user-scope input,
-  registry-declared paths and remote, symlink and destination escapes are
-  refused." If it is adopted, the partial ends only when APM meets every
-  clause (a) to (h) and a passing cell evidences each one. Each
-  conformance gap still open at the cut is listed as: "APM does not yet
-  meet req-mf-016 as amended by 0.1.93:" followed by the open items among
-  these:
-  - a same-repository child falls back to the declarer's symbolic ref when
-    no full commit is available, including after a ref-refresh error
-    (clause (e)(2));
-  - the refusal diagnostic can include resolved filesystem locations
-    (clause (e));
-  - an absolute `anchored_local_path` is recorded without install-output
-    disclosure (clause (h));
-  - it classifies a declarer by a source-string heuristic that treats an
-    unrecognised source as local, not by its Section 7.1 kind (clause
-    (e)(4)), until PR #6781 lands;
-  - a refused entry is skipped and the install exits zero (clause (e)),
-    until PR #6781 lands.
+- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, adopted for
+  OpenAPM 1.0.0 final by maintainer decision of 2026-12-16, without a
+  Section 9.3 panel). The partial ends only when APM meets every clause
+  (a) to (h) and a passing cell evidences each one. PR #6781 (landed)
+  closed clause (e)(4) (a declarer whose Section 7.1 kind is unknown fails
+  closed), the clause (e) diagnostic and its non-zero exit on a refused
+  local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
+  disclosure, so they carry no deviation text. Each conformance gap still
+  open at the cut is listed as: "APM does not yet meet req-mf-016 as
+  amended by 0.1.93:" followed by the open items among these:
+  - a frozen install does not compare a parent-pinned same-repository
+    child's locked commit with its parent's (clause (e)(2)), until PR
+    #6818 lands.
 
-  The last two items carry no deviation text once PR #6781 (signed, not
-  yet landed) lands: it makes a refused local path fail the install with a
-  non-zero exit, and a declarer whose Section 7.1 kind is unknown fail
-  closed instead of being treated as local. Per the Regent's ruling, the
-  non-zero exit closes before the final cut in any case.
-
-  Each evidence gap still open at the cut is listed as: "No passing cell
-  yet evidences req-mf-016 as amended by 0.1.93 for:" followed by the open
-  items among these:
+  Each evidence gap still open at the cut is listed as:
+  "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
+  followed by the open items among these:
   - marketplace classification through marketplace resolution (clause
     (e)(3));
   - frozen anchor recompute (clause (h)).
 
-If the 0.1.99 removal amendment lands at the 1.0.0 cut, the editor
-recomputes the req-mf-005 and req-tg-008 texts against the revised rows
-and drops every clause about singular `target:`. A req-mf-005 text that
-then states nothing APM does differently is dropped, and the row carries
-no deviation.
+OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published), so the req-mf-005 and
+req-tg-008 texts keep their clauses about singular `target:` at the 1.0.0
+cut. At the release that removes it, the editor recomputes both texts
+against the revised rows and drops every clause about singular `target:`;
+a req-mf-005 text that then states nothing APM does differently is
+dropped, and the row carries no deviation.
 
 Dispositions assume every amendment listed in a row is adopted at the
 cut. If one is withdrawn, the editor recomputes that row as if the
@@ -1136,9 +1144,9 @@ Seed totals:
 
 | Disposition | Rows |
 |---|---:|
-| carried unchanged | 136 |
+| carried unchanged | 135 |
 | to settle | 0 |
-| revised | 7 |
+| revised | 8 |
 | revised; to settle | 0 |
 | carried; verdict note | 3 |
 | held for its Section 9.3 panel | 3 |
@@ -1152,8 +1160,8 @@ Seed totals:
 | [req-mf-002](/apm/specs/openapm-v01/#req-mf-002) | MUST | 4.1 | producer | - | - | carried unchanged |
 | [req-mf-003](/apm/specs/openapm-v01/#req-mf-003) | MUST | 4.1 | producer | - | - | carried unchanged |
 | [req-mf-004](/apm/specs/openapm-v01/#req-mf-004) | SHOULD | 4.1 | producer | - | - | carried unchanged |
-| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | MUST | 4.2.1 | producer | 0.1.87 (verdict only); 0.1.99 (deprecation; text change scheduled for 1.0.0, none in rc.2) | - | carried; verdict note |
-| [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) | MUST | 4.1 | consumer | 0.1.99 (deprecation; reconciled at the cut, no text change in rc.2) | 0.1.46 (adopted) | carried unchanged |
+| [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | MUST | 4.2.1 | producer | 0.1.87 (verdict only); 0.1.99 (deprecation; text change no earlier than 2.0.0 and not before the later of 2027-02-17 and 90 days after 1.0.0, none in 1.0.0) | - | carried; verdict note |
+| [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) | MUST | 4.1 | consumer | 0.1.99 (deprecation; reconciled in the removing release, no text change in 1.0.0) | 0.1.46 (adopted) | carried unchanged |
 | [req-mf-007](/apm/specs/openapm-v01/#req-mf-007) | MUST | 4.3.1 | consumer | - | - | carried unchanged |
 | [req-mf-008](/apm/specs/openapm-v01/#req-mf-008) | MUST | 4.3.3 | consumer | - | - | carried unchanged |
 | [req-mf-009](/apm/specs/openapm-v01/#req-mf-009) | MUST | 4.3.4 | consumer | - | - | carried unchanged |
@@ -1257,10 +1265,10 @@ Seed totals:
 | [req-tg-005](/apm/specs/openapm-v01/#req-tg-005) | MUST | 8.5 | consumer | - | 0.1.56 (adopted), 0.1.80 (adopted) | carried unchanged |
 | [req-tg-006](/apm/specs/openapm-v01/#req-tg-006) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-007](/apm/specs/openapm-v01/#req-tg-007) | MUST | 8.5 | consumer | - | - | carried unchanged |
-| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised; 0.1.99 (deprecation; text change scheduled for 1.0.0, none in rc.2) | - | revised |
+| [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) | MUST | 8.5.3 | consumer | 0.1.87 (verdict only); 0.1.89 pending registry entry (PR #6613): revised; 0.1.99 (deprecation; text change no earlier than 2.0.0 and not before the later of 2027-02-17 and 90 days after 1.0.0, none in 1.0.0) | - | revised |
 | [req-tg-009](/apm/specs/openapm-v01/#req-tg-009) | MUST | 8.5.1 | consumer | - | - | carried unchanged |
 | [req-tg-010](/apm/specs/openapm-v01/#req-tg-010) | MUST | 8.5.4 | consumer | - | - | carried unchanged |
-| [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | - | - | carried unchanged |
+| [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) | MUST | 8.5.5 | consumer | 0.1.89 pending registry entry (PR #6613): back-reference (reconciliation, PR #6805) | - | revised |
 | [req-tg-012](/apm/specs/openapm-v01/#req-tg-012) | MUST | 8.5.6 | consumer | - | - | carried unchanged |
 | [req-tg-013](/apm/specs/openapm-v01/#req-tg-013) | MUST | 8.5.7 | consumer | - | 0.1.74 (adopted) | carried unchanged |
 | [req-tg-014](/apm/specs/openapm-v01/#req-tg-014) | MUST | 8.5.8 | consumer | - | - | carried unchanged |
@@ -1305,6 +1313,264 @@ Seed totals:
 | [req-sid-001](#req-sid-001) (new) | MUST | 9.6 | consumer, governance | 0.1.100: new | - | new |
 | [req-sid-002](#req-sid-002) (new) | MUST | 9.6 | consumer, governance | 0.1.100: new | - | new |
 | [req-sid-003](#req-sid-003) (new) | SHOULD | 9.6 | consumer, governance | 0.1.100: new | - | new |
+
+### 0.1.89 adoption path (ruling R-6613)
+
+Release blocker (INT ruling R-6613, 15 Dec): no tag ships #6613's
+`targets: []` acceptance unless the cut adopting 0.1.89 is on main or the
+release notes state the deviation; until adoption, CONFORMANCE marks
+req-tg-008 PARTIAL with an amendment-ahead note, and conformance cells pin
+`targets: []` accepted in project and dependency manifests and every other
+empty declaration (null or empty-string `targets:`, empty singular
+`target:`, and `targets: []` at user scope) rejected. The deviation is
+stated below. This entry records what adoption still needs, the registry
+row the editor applies at adoption, and the v0.1 text that 0.1.89 must
+reconcile beyond what its own entry revises.
+
+**Panel status.** The #6615 scope record
+(https://github.com/microsoft/apm/issues/6615#issuecomment-7741143966)
+asks for the spec-guardian advisory panel and keeps ratification out of
+scope; it does not ask for the Section 9.3 panel and public comment. The
+panel ran on PR #6613 for two rounds and recommended fold-and-ship at 7.5
+(https://github.com/microsoft/apm/pull/6613#issuecomment-7742058914), and
+the signer's dispositions follow it
+(https://github.com/microsoft/apm/pull/6613#issuecomment-7742087918). So
+no ledger row is held for 0.1.89: req-mf-030 is new, and req-tg-008,
+req-lk-020, req-lk-021, req-na-002 and req-tg-011 are revised.
+
+**Still needed for adoption.**
+
+1. PR #6613 lands. The 0.1.89 registry row and amendment text land with
+   it, and each ledger cell "0.1.89 pending registry entry (PR #6613)"
+   flips to "0.1.89".
+2. The editor adopts 0.1.89 at the rc.2 cut, with the reconciliation below
+   folded into its text.
+3. The cut publishes `manifest-1.0.0-rc.2.schema.json` with the
+   constraints of `manifest-v0.1.89.schema.json` (the 0.1.48 contract
+   without `minItems` on the `targets` list; a null `targets:` value still
+   fails) and records the sha256 of its bytes in
+   `tests/spec_conformance/published_schema_digests.json`, where PR #6613
+   pins `manifest-v0.1.89.schema.json`. The two resources accept and
+   reject the same instances; only their `$id`, `title`, `description` and
+   `$comment` annotations differ, plus the `deprecated: true` annotation on
+   `target` that amendment 0.1.99 requires of release-candidate manifest
+   resources from rc.2 on (an annotation only; it changes no validation
+   outcome). `manifest-v0.1.89.schema.json`,
+   `manifest-1.0.0-rc.1.schema.json` and the v0.1, 0.1.41 and 0.1.48
+   manifest resources keep their IDs and bytes, and all but
+   `manifest-v0.1.89.schema.json` still reject `targets: []`. The lockfile
+   resources and `lockfile_version` are unchanged.
+4. The requirements manifest gains req-mf-030, and CONFORMANCE drops its
+   amendment-ahead note for 0.1.89.
+5. INT confirms on #6299, at the cut, that ruling R-6613 (stated in the
+   first paragraph of this entry; an internal INT ruling with no public
+   comment of its own) is discharged by items 1 to 4, 6 and 7.
+6. The editor rules on the req-mf-027 question below and records the
+   ruling on #6299; the ruled text replaces the paragraph that begins
+   "Open for the editor before adoption".
+7. The editor checks the APM release that the cut names against the two
+   duties that reconciliation item 2 adds beyond the PR #6613 tests: the
+   read-only req-na-002 drift check on the roots that a preserved
+   `native_plugin` record names, and the req-tg-011 and req-tg-013
+   handling of a schema-bearing Agent Plugins v1 dependency of an empty
+   team. If that release lacks the drift check, the editor deletes the
+   drift-check sentence from the req-na-002 back-reference, replaces "as
+   are req-na-003, req-na-004 and Section 10.18" with "as are req-na-003
+   and req-na-004", replaces the Section 10.18 checked bullet with "-
+   Section 10.18: activation still derives only from the lockfile and
+   clause (f) adds no activation path; its Residual gains the sentence
+   below;", and adds to the Section 10.18 Residual: "For a project
+   manifest that declares an empty `targets:` list, a committed plugin
+   root that a preserved `native_plugin` record names is not checked
+   against its root digest until clause (d) of req-mf-030 or req-lk-024
+   removes the record." If its schema-bearing handling differs, the
+   release notes state the difference as a deviation.
+
+Items 1 to 7 are one gate. For R-6613 the adopting cut is on main only
+when all seven are done; until then 0.1.89 is not adopted, and every tag
+that ships #6613 states the deviation below. If 0.1.89 is withdrawn
+instead, req-mf-030 is retired and never reassigned, the "0.1.89 pending
+registry entry (PR #6613)" cells are removed at the cut, and the deviation
+applies to any tag that still ships #6613.
+
+**Registry row at adoption** (replaces the proposed 0.1.89 row; the editor
+fills the date):
+
+| Amendment | Issue | Class | Requirements affected | Status |
+|--------|-------|-------|--------------------------|--------|
+| 0.1.89 | #6615 (epic #6609) | Substantive, not behavior-neutral (Section 9.2) | req-mf-030 (new); [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (revised in place); back-references in [req-lk-020](/apm/specs/openapm-v01/#req-lk-020), [req-lk-021](/apm/specs/openapm-v01/#req-lk-021), [req-na-002](/apm/specs/openapm-v01/#req-na-002) and [req-tg-011](/apm/specs/openapm-v01/#req-tg-011); Section 8.4 lead sentence (revised in place; adding `targets:` is verdict-neutral) | Adopted by the editor at the rc.2 cut, YYYY-MM-DD; advisory panels PR #6613 (amendment) and PR #6805 (adoption reconciliation) |
+
+With 0.1.89 alone the statement count is 154 (149 MUST, 5 SHOULD). With
+0.1.100 also adopted at the cut it is 157 (151 MUST, 6 SHOULD), and the
+editor sets it at every count site: Section 1.3, the Appendix C total, the
+Appendix D statement-count note and the requirements manifest.
+
+**Reconciliation, folded into the 0.1.89 text at adoption.** 0.1.89
+already revises the three places in v0.1 that reject an empty list: the
+Section 4.2 `targets` row ("non-empty list"), req-tg-008 ("a null or empty
+`targets:` value ... MUST be rejected") and Appendix A, which selects
+`manifest-v0.1.89.schema.json` in place of the resources whose `targets`
+list carries `minItems: 1`. Four passages still conflict with `targets:
+[]`:
+
+1. Section 8.4, opening sentence: "When the user has not specified a
+   target via `--target` or in the manifest's `target:` field, the
+   consumer auto-detects from filesystem signals." Read literally, a
+   manifest that declares `targets: []` names nothing under `target:`, so
+   the consumer would auto-detect a team target, which req-mf-030 clause
+   (a) forbids. At adoption the sentence reads: "When the user has not
+   specified a target via `--target` or in the manifest's `targets:` or
+   `target:` field, the consumer auto-detects from filesystem signals. A
+   declared empty `targets:` list is specified: auto-detection selects no
+   team target for it (req-mf-030 clause (a)), and a harness detected in
+   the developer's environment is personal output under clause (e)."
+   Adding `targets:` is a verdict-neutral repair for every manifest, since
+   Section 4.2.1 already treats a declared `targets:` list as specified.
+   The same repair applies to the phrase "via the manifest's `target:`
+   field" in req-tg-001, folded into the 0.1.94 revision of req-tg-001. If
+   0.1.94 is not adopted at the rc.2 cut, the repair is folded into the
+   0.1.89 text instead, and the registry row's "Requirements affected"
+   cell adds "[req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (revised in
+   place; adding `targets:` is verdict-neutral)".
+2. req-mf-030 clause (f), as proposed, lets a consumer natively activate a
+   plugin at project scope for an empty team if it keeps a local
+   deployment record outside version control. That record is an ownership
+   file, which [req-na-004](/apm/specs/openapm-v01/#req-na-004) forbids
+   ("MUST NOT create a receipt, ledger, or other ownership file for native
+   activation"), and the activation entries go into the project settings
+   file that [req-na-003](/apm/specs/openapm-v01/#req-na-003) names, a
+   tracked file that clause (e) does not admit. At adoption clause (f)
+   reads: "(f) It MUST NOT natively activate a plugin at project scope
+   under [Section
+   8.5.11](/apm/specs/openapm-v01/#8511-native-plugin-activation-profile):
+   it MUST NOT deploy a plugin root under the project profile root,
+   generate or change the project marketplace file, or write a
+   project-scope activation entry, except removal under clause (d) or
+   [req-lk-024](/apm/specs/openapm-v01/#req-lk-024). Notwithstanding
+   req-na-004, a `native_plugin` record that clause (c) preserves adds
+   nothing to the set of plugins activated at project scope, the next
+   lockfile requires nothing because of it, and the consumer removes the
+   plugin root, marketplace entry and activation entries that it names
+   only under clause (d) or req-lk-024. A plugin's content for a harness
+   the developer selects is personal output under clause (e). For a
+   schema-bearing Agent Plugins v1 dependency,
+   [req-tg-011](/apm/specs/openapm-v01/#req-tg-011) governs that output:
+   the consumer registers the dependency under
+   [req-tg-013](/apm/specs/openapm-v01/#req-tg-013) only where the
+   registration writes solely to paths that clause (e) admits, and
+   otherwise skips its deployment with the req-tg-011 diagnostic." The
+   [req-na-002](/apm/specs/openapm-v01/#req-na-002) back-reference then
+   reads: "For a project manifest that declares an empty `targets:` list,
+   clause (f) of req-mf-030 forbids project-scope native activation, and
+   clause (c) preserves a prior `native_plugin` record byte for byte; the
+   deployed plugin roots and the generated marketplace file that such a
+   record names stay project files under this requirement. Until clause
+   (d) of req-mf-030 or req-lk-024 removes the record, the consumer MUST
+   apply the root-digest drift check of this requirement to the plugin
+   roots it names, without writing to them, and MUST report a mismatch
+   with the drift diagnostic this requirement defines." The req-na-002
+   lockfile-only derivation, its ignore-file prohibition and its
+   requirements-manifest note are unchanged, as are req-na-003, req-na-004
+   and Section 10.18. In the 0.1.89 Appendix D row, "(f) Project-scope
+   native activation needs a local root-digest record with the req-na-002
+   drift check." reads "(f) Nothing is natively activated at project
+   scope; a plugin's content for a developer-selected harness is personal
+   output under (e)." Shipped APM conforms to the activation prohibition:
+   with an empty team no harness evaluates a native plugin row, and a
+   personal target never receives a native plugin or a merged-settings
+   declaration (PR #6613). Gate item 7 checks the drift-check and
+   schema-bearing sentences against the release that the cut names.
+   Because clause (f) of proposed 0.1.94 (PR #6608) reads "native
+   activation for a personal target follows 0.1.89 clause (f)", adopting
+   0.1.94 forbids project-scope native activation for the personal targets
+   of any team, not only an empty one. The 0.1.94 entry records that
+   effect, and it was accepted by the #6608 scope owner, INT, 16 Dec. The
+   req-na-002 back-reference then adds "or a personal target under
+   amendment 0.1.94".
+3. req-tg-008 term (a), "the project's currently active targets", names no
+   target for an empty team. The effective target intersection would then
+   be empty for the personal output that clause (e) permits, and a
+   dependency's package-side restriction would not reach it. At adoption
+   the 0.1.89 text of req-tg-008 adds: "For a project manifest that
+   declares an empty `targets:` list, term (a) is the set of harnesses the
+   developer selects under clause (e) of req-mf-030." When 0.1.94 is
+   adopted, term (a) also includes the personal targets that 0.1.94 admits
+   beside any team target set, and the 0.1.94 entry (PR #6608) states
+   this.
+4. req-tg-011 says that when "an earlier operation registered the
+   dependency but the current effective target intersection no longer
+   selects that native lifecycle, the consumer MUST retire the
+   dependency's consumer-owned catalog, activation, and ownership
+   entries". For a project that changes to `targets: []`, clause (c) of
+   req-mf-030 instead preserves that state unchanged until the clause (d)
+   migration or removal of the owning dependency, as shipped APM does (a
+   prior native row is carried until the migration, PR #6613). At adoption
+   req-tg-011 gains: "For a project manifest that declares an empty
+   `targets:` list, the consumer retires a registration that an earlier
+   operation made for a team target only under clause (d) of
+   req-mf-030 or [req-lk-024](/apm/specs/openapm-v01/#req-lk-024); until then clause (c)
+   of req-mf-030 preserves it, and the retirement duty above does not
+   apply to it."
+
+Checked and not in conflict:
+
+- the Section 4.2.1 `all` and `minimal` meanings: clause (a) excludes
+  both;
+- the req-tg-001 `minimal` fallback: it is a MAY, clause (a)'s MUST NOT
+  governs, and proposed 0.1.94 (PR #6608) revises req-tg-001;
+- the Section 8.5.8 user-scope MCP precedence ("a non-empty user-scope
+  manifest restriction"): clause (g) rejects a user-scope empty list;
+- the req-tg-008 filter on "a non-empty set": an empty dependency list
+  adds no restriction, as 0.1.89 states;
+- the Section 5.2 harness output fields: req-mf-030 clause (b) omits an
+  empty one, as req-lk-011 omits an unset one, and the lockfile schemas
+  require only `lockfile_version` and `dependencies`;
+- req-na-003 and req-na-004: under clause (f) as reconciled above, no
+  project-scope activation entry, deployed plugin root, marketplace file
+  or ownership record is written for an empty team. A `native_plugin`
+  record that clause (c) preserves stays in the next lockfile, but clause
+  (f) states, notwithstanding req-na-004, that it activates nothing and
+  that the next lockfile requires nothing because of it. Its plugin root,
+  marketplace entry and activation entries are removed only under clause
+  (d) or req-lk-024, and the lockfile written by that removal no longer
+  holds the record;
+- req-tg-011 and req-tg-013: for new output, clause (f) as reconciled
+  above makes req-tg-011 govern a schema-bearing Agent Plugins v1
+  dependency of an empty team, and it admits a req-tg-013 registration
+  only where that registration writes solely to paths that clause (e)
+  admits, so no registration writes a tracked settings file for an empty
+  team; the req-tg-011 retirement duty for a prior registration is
+  reconciled in item 4 above;
+- Section 10.18: activation still derives only from the lockfile, clause
+  (f) adds no activation path, and the req-na-002 back-reference keeps the
+  root-digest drift check on the committed roots that a preserved record
+  names, so its Residual still holds;
+- the `subset_pairings` "non-empty list": it is per-edge lock state, not
+  the manifest field.
+
+Open for the editor before adoption (gate item 6): req-mf-027 clause (c)
+lets a consumer remove a shared MCP entry when no active target that
+writes the file selects the server. With an empty team no team target is
+active, and clause (b) of req-mf-030 classes `mcp_configs` as resolution
+state, so its clause (c) does not preserve prior team MCP entries. In
+req-mf-027 an active target is a member of the team target set of Section
+4.2.1. A harness the developer selects under clause (e) is never one,
+since personal output writes no tracked file. The suggested ruling is that
+clause (c) of req-mf-030 also preserves the team MCP entries that a prior
+run wrote, until the clause (d) migration, so req-mf-027 clause (c)
+removes none of them before that migration.
+
+**Release-notes deviation (R-6613 fallback).** A tag that ships #6613
+before the adopting cut is on main states: "This release implements
+proposed OpenAPM amendment 0.1.89 (req-mf-030, `targets: []`) ahead of its
+adoption. OpenAPM v0.1 and its published manifest schemas (v0.1, 0.1.41,
+0.1.48 and 1.0.0-rc.1) still reject an empty `targets:` list; only the
+proposed `manifest-v0.1.89.schema.json` admits it. Other OpenAPM v0.1
+consumers refuse such a manifest before target-scoped deployment, and APM
+releases before the one that ships #6613 refuse it before any write. The
+refusal also applies to a dependency that declares `targets: []`: such a
+consumer refuses every project that depends on it." The release PR names
+that release's version at cut time.
 
 ## OpenAPM 1.0.0-rc.1 notes
 

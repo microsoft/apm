@@ -281,6 +281,14 @@ def _run_cleanup(
             orphan_only_files = [
                 path for path in decision.removed_files[_orphan_key] if path not in kept_scripts
             ]
+            orphan_only_files = _keep_linked_orphan_legacy(
+                ctx,
+                user_scope,
+                _orphan_key,
+                _orphan_dep,
+                orphan_only_files,
+                orphan_cleanup_retained,
+            )
             if not orphan_only_files:
                 continue
             _orphan_result = remove_stale_deployed_files(
@@ -400,6 +408,10 @@ def _run_cleanup(
 
             if not stale:
                 continue
+            if user_scope:
+                stale -= _keep_linked_user_legacy(ctx, stale, new_deployed, prev_dep, dep_key)
+                if not stale:
+                    continue
 
             cleanup_result = remove_stale_deployed_files(
                 stale,
@@ -441,6 +453,58 @@ def _run_cleanup(
                 logger.stale_cleanup(dep_key, cleanup_result)
         if frozen_retained and logger:
             logger.frozen_stale_kept(sorted(frozen_retained))
+
+
+def _keep_linked_user_legacy(
+    ctx: InstallContext, stale: set[str], new_deployed: list[str], prev_dep, dep_key: str
+) -> set[str]:
+    """Keep stale -g paths in a legacy skill folder a link reaches (#6453).
+
+    The user-scope reach of legacy retirement never deletes through a link: the
+    folder is named once with its target (install/skill_path_migration.py owns the
+    check and the line), and its paths keep their lock claim.
+    """
+    kept = linked_user_legacy_paths(ctx, stale)
+    if kept:
+        new_deployed.extend(path for path in sorted(kept) if path not in new_deployed)
+        ctx.package_cleanup_retained[dep_key] = ctx.package_cleanup_retained.get(dep_key, {}) | {
+            path: prev_dep.deployed_file_hashes.get(path) for path in kept
+        }
+    return kept
+
+
+def linked_user_legacy_paths(ctx: InstallContext, paths: set[str]) -> set[str]:
+    """The -g *paths* in a legacy skill folder a link reaches: the one verdict (#6453)."""
+    from apm_cli.install.skill_path_migration import linked_user_legacy_folders
+    from apm_cli.integration.skill_layout import legacy_skill_roots, legacy_skill_split
+
+    roots = legacy_skill_roots(user_scope=True)
+    linked = linked_user_legacy_folders(ctx.project_root, paths)
+    return {
+        path
+        for path in paths
+        if legacy_skill_split(path, roots) is not None
+        # The verdict keys folders by their POSIX spelling; a claim keeps its own.
+        and any(
+            (posix := path.replace("\\", "/")) == folder or posix.startswith(f"{folder}/")
+            for folder in linked
+        )
+    }
+
+
+def _keep_linked_orphan_legacy(
+    ctx: InstallContext, user_scope: bool, key: str, dep, files: list[str], retained: dict
+) -> list[str]:
+    """An orphan's -g files in a linked legacy folder stay, claimed in *retained* (#6453).
+
+    Returns the files orphan cleanup may still remove.
+    """
+    kept = linked_user_legacy_paths(ctx, set(files)) if user_scope and files else set()
+    if kept:
+        retained.setdefault(key, {}).update(
+            {path: dep.deployed_file_hashes.get(path) for path in kept}
+        )
+    return [path for path in files if path not in kept]
 
 
 def _retain_frozen_stale(

@@ -1291,9 +1291,8 @@ def _strip_extended_prefix(p: Path) -> Path:
     both paths share the same physical root (#886).
     """
     s = str(p)
-    if s.startswith("\\\\?\\"):
-        return Path(s[4:])
-    return p
+    stripped = strip_extended_prefix_text(s)
+    return p if stripped == s else Path(stripped)
 
 
 def _is_symlink_loop(exc: BaseException) -> bool:

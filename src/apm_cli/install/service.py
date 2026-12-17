@@ -326,7 +326,7 @@ class InstallService:
         runner = self._build_script_runner(request)
         event = self._build_event("pre-install", request)
 
-        with marketplace_scope:
+        with marketplace_scope, runner.hold_pre_install(request):
             reject_manifest_before_write(  # before scripts
                 request.apm_package, request.logger, scope=request.scope
             )

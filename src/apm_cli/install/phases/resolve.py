@@ -669,7 +669,7 @@ def _resolve_dependencies(
                         if _locked_dep
                         else "?"
                     )
-                    _new = dep_ref.reference or "HEAD"
+                    _new = credential_rendering.display_ref(dep_ref.reference) or "HEAD"
                     logger.verbose_detail(
                         f"  [!] Spec drift: {dep_ref.get_unique_key()} "
                         f"{_old} -> {_new}, re-resolving"
