@@ -318,6 +318,6 @@ def _report_preserved_native_drift(ctx: InstallContext, previous_owned: object) 
         if not (root / own.record.name).exists():
             ctx.logger.warning(
                 f"Native plugin '{own.record.name}' is recorded in apm.lock.yaml but its root "
-                "is missing; with targets: [] nothing redeploys it. Run 'apm targets remove' "
-                "to finish the migration, or declare the team harness again."
+                "is missing; with targets: [] nothing redeploys it. Declare its harness under "
+                "targets: in apm.yml again to restore it."
             )

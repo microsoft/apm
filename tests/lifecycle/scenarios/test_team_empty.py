@@ -815,6 +815,10 @@ def test_a_hand_edit_never_recreates_a_deleted_native_plugin(tmp_path: Path) -> 
     assert not root.exists(), f"an empty team recreated the native plugin root: {args}"
     enabled = json.loads(settings.read_text(encoding="utf-8")).get("enabledPlugins", {})
     assert not any(key.startswith("p-native@") for key in enabled), f"re-activated: {args}"
+    output = result.stdout + result.stderr
+    assert "p-native" in output, f"the missing native root was not named: {args}"
+    # A bare `apm targets remove` exits 2 under targets: [], so it is no remedy here.
+    assert "apm targets remove" not in output, f"a remedy that cannot run: {args}"
 
 
 @pytest.mark.parametrize("state", ["malformed", "linked"])
