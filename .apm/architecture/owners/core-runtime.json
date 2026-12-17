@@ -236,6 +236,13 @@
       "owner": "models/openapm_schema_id.py (SCHEMA_BASE, SchemaVersion, parse_version, parse_schema_id); used by models/manifest_contract.py; policy/parser.py adopts it after #6656",
       "selectors": ["src/apm_cli/models/openapm_schema_id.py"],
       "guards": ["registry-delegation-openapm-schema-id-grammar"]
+    },
+    {
+      "id": "concurrent-cache-fill",
+      "decision": "Concurrent cache fills: when install workers miss one key of a named fill site (the per-command path-security memo, the per-command memo fills used by parallel resolve, the apm.yml parse cache) a cacheable result is computed once per cache generation, and a link verdict is kept or shared only after its identity is re-checked (#5838)",
+      "owner": "core/single_flight.py (SingleFlight.fill); used by core/invocation_memo.py (fill_per_invocation, memoized_per_invocation), models/apm_package.py (APMPackage.from_apm_yml) and utils/path_security.py (_link_verdict, the one link verdict fill)",
+      "selectors": ["src/apm_cli/core/single_flight.py"],
+      "guards": ["registry-delegation-link-verdict-fill-owner"]
     }
   ]
 }

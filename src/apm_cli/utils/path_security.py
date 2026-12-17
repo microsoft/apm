@@ -113,21 +113,21 @@ def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
     return True
 
 
-def _per_command(name: str, key: object, compute):
-    """*compute()* once per *key* per command (an invocation memo), else every call.
+def _link_verdict(name: str, text: str, key: tuple, compute, *, refused: bool) -> bool:
+    """The one fill of a link verdict judged under *key*, the :func:`_link_identity` of *text*.
 
-    A ``-g`` install asks about the same few harness links for every file it
-    writes, so each link's chain is walked once per command, not once per file
-    (cost: O(links) syscalls, not O(files)). Nothing outlives the command.
+    Concurrent workers asking about one link share one judgement. The verdict
+    is kept, and handed to the workers that waited on it, only when a second
+    identity read after judging still equals *key*; otherwise the caller and
+    every waiter get *refused* (the refusing answer of this check) and nothing
+    is kept. Cost: one extra lstat, readlink and stat per judged link.
     """
-    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.invocation_memo import fill_per_invocation
 
-    memo = invocation_memo(name)
-    if memo is None:
-        return compute()
-    if key not in memo:
-        memo[key] = compute()
-    return memo[key]
+    def confirm(_verdict: bool) -> tuple[bool, bool]:
+        return _link_identity(text) == key, refused
+
+    return fill_per_invocation(name, key, compute, confirm=confirm)
 
 
 def user_owned_link(link: Path) -> bool:
@@ -139,10 +139,13 @@ def user_owned_link(link: Path) -> bool:
     a directory or a regular file; anything foreign or special is refused.
     Judged once per link per command.
     """
-    key = _link_identity(os.path.abspath(link))
+    text = os.path.abspath(link)
+    key = _link_identity(text)
     if key is None:
         return _user_owned_link(link)
-    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+    return _link_verdict(
+        "path-security-user-owned-link", text, key, lambda: _user_owned_link(link), refused=False
+    )
 
 
 def _link_identity(text: str) -> tuple | None:
@@ -266,7 +269,7 @@ def followed_user_link(link: Path) -> bool:
 
     if key is None:
         return verdict()
-    return _per_command("path-security-followed-user-link", key, verdict)
+    return _link_verdict("path-security-followed-user-link", text, key, verdict, refused=False)
 
 
 def owned_link_target(link: Path) -> Path | None:
@@ -293,7 +296,9 @@ def _reaches_apm_or_package_source(link: str) -> bool:
     key = _link_identity(link)
     if key is None:
         return _apm_or_package_source(link)
-    return _per_command("path-security-apm-source", key, lambda: _apm_or_package_source(link))
+    return _link_verdict(
+        "path-security-apm-source", link, key, lambda: _apm_or_package_source(link), refused=True
+    )
 
 
 def _apm_or_package_source(link: str) -> bool:
@@ -635,29 +640,24 @@ def _judged_link(text: str, roots: tuple[str, ...]) -> tuple[bool, tuple | None]
     else:
 
         def verdict() -> bool:
-            return _user_owned_link_keyed(link, key)
+            return _user_owned_link(link)
 
         name = "path-security-user-owned-link"
     if key is None:
         return verdict(), None
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    memo = invocation_memo(name)
-    if memo is not None and key in memo:
-        return memo[key], key
-    allowed = verdict()
-    if _link_identity(text) != key:
-        # The link changed while it was judged: that verdict is not about *key*.
-        return False, key
-    if memo is not None:
-        memo[key] = allowed
-    return allowed, key
+    return _link_verdict(name, text, key, verdict, refused=False), key
 
 
 def _user_owned_link_keyed(link: Path, key: tuple | None) -> bool:
     if key is None:
         return _user_owned_link(link)
-    return _per_command("path-security-user-owned-link", key, lambda: _user_owned_link(link))
+    return _link_verdict(
+        "path-security-user-owned-link",
+        os.path.abspath(link),
+        key,
+        lambda: _user_owned_link(link),
+        refused=False,
+    )
 
 
 def _opened_is(fd: int, key: tuple) -> bool:

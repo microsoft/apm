@@ -11,6 +11,7 @@ cell depends on a sleep or on thread scheduling.
 
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 from collections.abc import Callable, Iterator
@@ -89,9 +90,11 @@ def _observed(hold: _Hold) -> Iterator[None]:
 
 
 def _run(target: Callable[[], object], results: dict, slot: str) -> threading.Thread:
+    context = contextvars.copy_context()  # the caller's user-link roots
+
     def body() -> None:
         try:
-            results[slot] = target()
+            results[slot] = context.run(target)
         except BaseException as exc:  # surfaced by the asserting thread
             results[slot] = exc
 
@@ -100,7 +103,12 @@ def _run(target: Callable[[], object], results: dict, slot: str) -> threading.Th
     return thread
 
 
-def _held_pair(hold: _Hold, first: Callable[[], object], second: Callable[[], object]) -> dict:
+def _held_pair(
+    hold: _Hold,
+    first: Callable[[], object],
+    second: Callable[[], object],
+    before_release: Callable[[], None] | None = None,
+) -> dict:
     """Run *first* until it holds its fill, then *second* on the same key, then release."""
     results: dict = {}
     with _observed(hold):
@@ -108,6 +116,8 @@ def _held_pair(hold: _Hold, first: Callable[[], object], second: Callable[[], ob
         hold.wait_first_entered()
         two = _run(second, results, "second")
         hold.wait_second_arrived()
+        if before_release is not None:
+            before_release()
         hold.release()
         one.join(_BOUND)
         two.join(_BOUND)
@@ -121,21 +131,24 @@ def _held_pair(hold: _Hold, first: Callable[[], object], second: Callable[[], ob
 # -- the per-command path-security memo -----------------------------------------
 
 
-def test_path_security_memo_computes_a_held_key_once_for_both_workers() -> None:
+def test_path_security_memo_computes_a_held_key_once_for_both_workers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The walk's followed-link verdict: two workers asking about one link judge it once."""
+    if not hasattr(os, "getuid"):
+        pytest.skip("link ownership is judged by uid")
+    root, target = tmp_path / "root", tmp_path / "target"
+    root.mkdir()
+    target.mkdir()
+    link = root / "link"
+    link.symlink_to(target)
     hold = _Hold()
-    sentinel = object()
-
-    def compute() -> object:
-        hold.enter()
-        return sentinel
-
-    def fill() -> object:
-        return path_security._per_command("test-held-fill", ("k",), compute)
-
-    with invocation_scope():
-        results = _held_pair(hold, fill, fill)
+    _held_verdict(monkeypatch, "_user_owned_link", hold)
+    with invocation_scope(), path_security.following_user_links([root]):
+        ask = lambda: path_security.followed_user_link(link)  # noqa: E731
+        results = _held_pair(hold, ask, ask)
     assert hold.entered == 1
-    assert results["first"] is sentinel and results["second"] is sentinel
+    assert results == {"first": True, "second": True}
 
 
 # -- the per-command memo fills used by parallel resolve ------------------------
@@ -273,15 +286,11 @@ def user_links(tmp_path: Path) -> tuple[Path, Path, Path]:
     return link, first, second
 
 
-def _held_verdict(
-    monkeypatch: pytest.MonkeyPatch, collaborator: str, hold: _Hold, on_hold=None
-) -> None:
+def _held_verdict(monkeypatch: pytest.MonkeyPatch, collaborator: str, hold: _Hold) -> None:
     real = getattr(path_security, collaborator)
 
     def judged(*args):
         verdict = real(*args)
-        if hold.entered == 0 and on_hold is not None:
-            on_hold()  # the link changes while the first verdict is being judged
         hold.enter()
         return verdict
 
@@ -308,40 +317,40 @@ def test_a_link_verdict_is_computed_once_for_two_workers(
     assert results == {"first": True, "second": True}
 
 
-def test_a_link_re_pointed_while_judged_is_refused_for_every_waiter_and_not_kept(
+def test_a_link_verdict_is_rechecked_before_reuse_and_every_waiter_gets_the_refusal(
     monkeypatch: pytest.MonkeyPatch, user_links
 ) -> None:
     link, _, second = user_links
     hold = _Hold()
 
-    def re_point() -> None:
+    def change_link() -> None:
         link.unlink()
         link.symlink_to(second)
 
-    _held_verdict(monkeypatch, "_user_owned_link", hold, on_hold=re_point)
+    _held_verdict(monkeypatch, "_user_owned_link", hold)
     with invocation_scope():
         ask = lambda: path_security.user_owned_link(link)  # noqa: E731
-        results = _held_pair(hold, ask, ask)
+        results = _held_pair(hold, ask, ask, before_release=change_link)
         assert _link_memo("path-security-user-owned-link") == {}
     assert hold.entered == 1
     assert results == {"first": False, "second": False}
 
 
-def test_a_re_pointed_link_is_refused_where_a_true_verdict_means_refuse(
+def test_a_link_verdict_recheck_answers_refuse_where_true_means_refuse(
     monkeypatch: pytest.MonkeyPatch, user_links
 ) -> None:
-    """``_reaches_apm_or_package_source``: True refuses, so a mismatch answers True."""
+    """``_reaches_apm_or_package_source``: True refuses, so a failed recheck answers True."""
     link, _, second = user_links
     hold = _Hold()
 
-    def re_point() -> None:
+    def change_link() -> None:
         link.unlink()
         link.symlink_to(second)
 
-    _held_verdict(monkeypatch, "_apm_or_package_source", hold, on_hold=re_point)
+    _held_verdict(monkeypatch, "_apm_or_package_source", hold)
     with invocation_scope():
         ask = lambda: path_security._reaches_apm_or_package_source(str(link))  # noqa: E731
-        results = _held_pair(hold, ask, ask)
+        results = _held_pair(hold, ask, ask, before_release=change_link)
         assert _link_memo("path-security-apm-source") == {}
     assert hold.entered == 1
     assert results == {"first": True, "second": True}

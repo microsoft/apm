@@ -5157,6 +5157,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The apm list state owner loses its single evidence -> state judgment.",
     ),
     MutationCase(
+        guard_id="registry-delegation-link-verdict-fill-owner",
+        rule_id="registry_delegation.link_verdict_fill_owner",
+        path="src/apm_cli/utils/path_security.py",
+        old="    text = os.path.abspath(link)\n    key = _link_identity(text)\n",
+        new=(
+            "    text = os.path.abspath(link)\n    key = _link_identity(text)\n"
+            '    _ = invocation_memo("path-security-user-owned-link")\n'
+        ),
+        intent="A link verdict memo is read beside its one fill owner, skipping the re-check.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/install/target_filter.py",
