@@ -1,0 +1,88 @@
+WORK=/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.3M3aSJcEkc
+=== S8.0 NGC origin install (cold HOME h0) to produce the NGC-made lockfile
+[+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
+[+] apm.lock.yaml: recorded sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "warn"}
+exit=0
+registry listening on 127.0.0.1:54099
+=== S8.1 local registry pid=53563 on 127.0.0.1:54099; push NGC artifact BY DIGEST from h0 cache (no cosign .sig tag, like oras cp -r)
+  PUT blob sha256:08ff535e7016... -> 201
+  PUT blob sha256:d0a18f6bfdb0... -> 201
+  PUT manifest sha256:00a7cce11baa -> 201 sha256:00a7cce11baa...
+  PUT manifest 0.1.0 -> 201 sha256:00a7cce11baa...
+  pushed 6 requests; cosign tag sha256-00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81.sig NOT copied
+    mirror tags: {"name": "nvidia/skills/openfold3-nim", "tags": ["0.1.0"]}
+    NGC    tags: (0.1.0 + sha256-00a7cce1...sig per earlier probe)
+=== S8(a) install from the local registry BY THE SAME DIGEST, fresh project pA, cold HOME hA, allowlist 127.0.0.1 only
+[i] tag 0.1.0 -> sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
+[i] referrers API: none; cosign tag-scheme .sig: none
+[+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
+[+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
+[+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
+[+] apm.lock.yaml: recorded sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://127.0.0.1:54099/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "warn"}
+RESULT {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "evidence": {"cosign_tag_sig": "none", "oms": {"scheme": "openssf-model-signing", "signer": "subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001", "subject_sha256": "01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782", "tlog_entries": 0}, "referrers": "no
+real 8.28
+exit=0
+--- lockfile compare (NGC p0 vs local pA)
+    repo_url=nvcr.io/nvidia/skills/openfold3-nim resolved_url=oci://nvcr.io/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 resolved_hash=sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 content_hash=sha256:bcf51d512fd44bc4ae8b07509ed47fc1c5cbb4fa927eb4ca1c24395d95d1e504
+    repo_url=127.0.0.1:54099/nvidia/skills/openfold3-nim resolved_url=oci://127.0.0.1:54099/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 resolved_hash=sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 content_hash=sha256:bcf51d512fd44bc4ae8b07509ed47fc1c5cbb4fa927eb4ca1c24395d95d1e504
+--- deployed tree identical? 9164542eace35e58 vs 9164542eace35e58
+=== S8(b) --frozen replay of the NGC-made lockfile through a MIRROR MAP in user config ($HOME/.apm/oci-mirrors.json), apm.yml/lock untouched; allowlist 127.0.0.1 only (nvcr.io unreachable by policy)
+    config: {"mirrors": {"nvcr.io": {"endpoints": ["http://127.0.0.1:54099"], "fallback_to_origin": false}}}
+[i] mirror map (/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.3M3aSJcEkc/hB/.apm/oci-mirrors.json): nvcr.io -> ['http://127.0.0.1:54099'] fallback_to_origin=False
+[*] --frozen: installing locked sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81; tag '9.9.9' in the ref is NOT consulted
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
+[+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
+[+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
+[i] mirror-fetch: sha256:00a7cce11baa... served by ['127.0.0.1:54099'] for origin nvcr.io; ledger receipt written, lockfile identity unchanged
+[+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
+[+] lockfile unchanged (--frozen)
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity": "warn"}
+RESULT {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "evidence": {"cosign_tag_sig": "skipped (frozen/offline)", "oms": {"scheme": "openssf-model-signing", "signer": "subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001", "subject_sha256": "01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782", "tlog_entries": 
+real 8.68
+exit=0
+--- lockfile byte-identical to NGC-made one? YES
+--- ledger
+{"digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "kind": "mirror-fetch", "origin": "nvcr.io", "served_by": ["127.0.0.1:54099"], "when": "2026-12-17T20:57:33Z"}
+=== S8(b-neg) mirror serves TAMPERED layer bytes (one byte flipped in the mirror's blob store), frozen, cold HOME hC
+[i] mirror map (/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.3M3aSJcEkc/hC/.apm/oci-mirrors.json): nvcr.io -> ['http://127.0.0.1:54099'] fallback_to_origin=False
+[*] --frozen: installing locked sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81; tag '9.9.9' in the ref is NOT consulted
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
+[x] digest-mismatch: layer from 127.0.0.1:54099 expected sha256:d0a18f6bfdb0150be1173609ab88362ecdcc2bca62f65f8c73bfda0bd7ccf402 got sha256:188460c1aacd88058ea7cf01eb5801b060b24fed47870fe4f5a62007322f5a9a (nothing written)
+DEP {"code": "digest-mismatch", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity": "block"}
+RESULT {"code": "digest-mismatch", "detail": "layer from 127.0.0.1:54099 expected sha256:d0a18f6bfdb0150be1173609ab88362ecdcc2bca62f65f8c73bfda0bd7ccf402 got sha256:188460c1aacd88058ea7cf01eb5801b060b24fed47870fe4f5a62007322f5a9a", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": ["GET 127.0.0.1/v2/nvidia/skills/openfold3-nim/manifests/sha256:00a7cce
+real 5.72
+exit=1
+--- pC after
+    ./apm.lock.yaml
+=== S8(b-fallback) mirror DOWN (closed port) with fallback_to_origin=true: falls back to nvcr.io, same digest, cold HOME hD
+[i] mirror map (/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.3M3aSJcEkc/hD/.apm/oci-mirrors.json): nvcr.io -> ['http://127.0.0.1:9'] fallback_to_origin=True
+[*] --frozen: installing locked sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81; tag '9.9.9' in the ref is NOT consulted
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
+[i] manifest sha256:00a7cce11baa... not served by 127.0.0.1:9 (network); trying next source
+[i] config sha256:08ff535e7016... not served by 127.0.0.1:9 (network); trying next source
+[i] layer sha256:d0a18f6bfdb0... not served by 127.0.0.1:9 (network); trying next source
+[+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
+[+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
+[+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
+[+] lockfile unchanged (--frozen)
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity": "warn"}
+real 6.91
+exit=0
+=== registry stopped: pid 53563 alive? no; port 54099 answering? 000
+--- registry request log (count by method)
+  12 "GET 
+   2 "HEAD 
+   2 "POST 
+   4 "PUT 
+WORK=/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.3M3aSJcEkc

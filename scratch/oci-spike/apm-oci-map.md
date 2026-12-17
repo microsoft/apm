@@ -1,6 +1,7 @@
 # APM x OCI: code map, prior art, UX proposal (Deliverable 1)
 
-Author: [OCI] Expert, Package Managers and APM Install. 17 Dec 2026, 22:05 CET.
+Author: [OCI] Expert, Package Managers and APM Install. 17 Dec 2026, 21:50 CET; rev 2 22:00 CET
+(C.4-C.7 rewritten per VP rulings: pilot codes verbatim, fail-closed withdrawal, mirrors).
 Repo state: microsoft/apm main at db36bd5b (worktree danielmeppiel-ideal-couscous, read only).
 Live artifact: nvcr.io/nvidia/skills/openfold3-nim:0.1.0 ->
 sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 (pulled anonymously 21:36).
@@ -160,7 +161,7 @@ Inferences are marked [inference]. Everything else is read from code, spec or th
 - core/deployment_ledger.py:417-435 receipts (owner/hash), :923-956 bundle receipts +
   trusted baselines. PLUG for "local override with an audit record": a ledger receipt
   {digest, outcome code overridden, who (git user), when, reason} written by
-  `apm install --allow-unverified <ref> --reason "..."`, surfaced by `apm audit`. No
+  `apm install --allow <code> --reason "..."` (C.5), surfaced by `apm audit`. No
   lockfile or apm.yml field. [inference: needs a ledger record kind, internal schema only]
 
 ### A.9 Outcome / exit codes today
@@ -265,7 +266,7 @@ dependencies:
 ```
 Same shape as docker/helm/ORAS references and APS `resolvedRef`. The tag is a human label;
 the digest is the identity; if both are present the digest wins and the tag is only checked
-(warning if the tag now points elsewhere, see C.4 `tag-moved`). A reference without a digest
+(warning if the tag now points elsewhere, see C.4 `tag-moved`; mirrors: C.7). A reference without a digest
 is rejected in apm.yml (#879 out of scope: mutable refs).
 
 ### C.2 Adding it (CLI resolves the tag once, writes the pinned form)
@@ -276,7 +277,7 @@ $ apm install oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0
 [+] Digest verified: manifest, config, 1 layer, 12 files
 [+] Signature verified: OpenSSF Model Signing, signer "NVIDIA Agent Skills Signing 001",
     root "NVIDIA Agent Capabilities CA" (trusted by policy)
-[!] Withdrawal status: unknown (registry publishes no status for this digest)
+[!] unknown: withdrawal status unknown (registry publishes no status for this digest); policy on_unknown=warn
 [+] Deployed skill openfold3-nim -> .agents/skills/openfold3-nim, .claude/skills/openfold3-nim
 [+] apm.yml: added oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce1...6a81
 [+] apm.lock.yaml: recorded sha256:00a7cce1...6a81
@@ -290,51 +291,84 @@ $ apm install --frozen
 [+] 0 network requests
 ```
 
-### C.4 Failures (all fail closed, nothing written to apm_modules, targets, apm.yml or lock)
-```
-[x] openfold3-nim: digest-mismatch: layer sha256:d0a18f6b... got sha256:5c1e... (nothing written)
-[x] openfold3-nim: signature-missing: no signature found (referrers: none; tag .sig: none; in-payload: none)
-[x] openfold3-nim: signature-invalid: OMS DSSE signature does not verify
-[x] openfold3-nim: signer-untrusted: chain ends at "X CA", policy trusts [NVIDIA Agent Capabilities CA]
-[x] openfold3-nim: withdrawn: publisher withdrew sha256:00a7... (status referrer, 2027-01-10)
-[!] openfold3-nim: tag-moved: tag 0.1.0 now -> sha256:9b1f...; installing locked sha256:00a7...
-[!] openfold3-nim: override-applied: signer-untrusted overridden by dan (reason: "pilot") (audit receipt r-41)
-```
-Closed outcome enum (machine readable, in `--format json` as `{"code": ..., "ref": ...,
-"digest": ...}`; exit code 1 for any [x]):
+### C.4 Outcome codes, severity, exit codes (rev 2, 22:00: VP rulings applied)
+The five cncf/toc#2377 pilot codes are used VERBATIM (issuecomment-7816997544): `verified`,
+`withdrawn`, `unknown`, `missing-evidence`, `override-recorded`. APM-specific codes cover the
+rest. Every dependency emits ONE JSON object `{"code","severity","digest","ref"}` (`--format
+json`), plus the [x]/[!]/[+] line.
 
-| code | meaning | default |
-|---|---|---|
-| verified | digest + files + signature + policy OK | proceed |
-| digest-mismatch | manifest/config/layer/file bytes != expected digest or size | block |
-| media-type-rejected | artifactType/config/layer media type not in the accepted profile, or artifactType <-> payload.kind mismatch | block |
-| profile-invalid | Package Config invalid, missing/extra/duplicate files, exec bit mismatch | block |
-| unsafe-archive | traversal, absolute path, link, device, duplicate entry | block |
-| limit-exceeded | size/entry/decompression limits | block |
-| signature-missing | no evidence in referrers, tag scheme or payload (thread: "missing-evidence") | block when policy requires signatures, else warn |
-| signature-invalid | evidence present, cryptographic check fails | block |
-| signer-untrusted | valid signature, chain/identity not in policy trust roots | block |
-| signature-unverifiable | evidence present but unverifiable by this client (e.g. keyed cosign .sig, no public key) | treated as missing |
-| withdrawn | signed status says withdrawn | block fresh; frozen: warn, policy may block |
-| status-unknown | no status source answered | warn (policy may block) |
-| tag-moved | tag now resolves elsewhere than the pinned digest | warn |
-| override-applied | a local override waived one code; audit receipt written | warn |
-| not-found / auth-required / network / throttled / tls | registry transport (reuse AuthOutcomeKind) | block |
+| code | pilot? | meaning | severity (default policy) |
+|---|---|---|---|
+| verified | yes | digest + files + signature + status clear | ok |
+| withdrawn | yes | signed status record says withdrawn; pinned and --frozen do NOT bypass | block |
+| unknown | yes | no trustworthy status: source unreachable / none published (soft) or a record that is stale, rolled back, badly signed or for another digest (hard) | soft: policy `on_unknown: warn` (default) or `block`; hard: block always |
+| missing-evidence | yes | no verifiable signature evidence the policy accepts; `signature-unverifiable` (e.g. keyed cosign .sig without a published key) maps here | block (if policy requires signatures) |
+| override-recorded | yes | a local `--allow <code> --reason` waived one code; ledger receipt written | warn |
+| deprecated | no | signed status says deprecated (soft state) | warn |
+| tag-moved | no | tag now points elsewhere than the pinned digest; digest wins | warn |
+| digest-mismatch | no | any manifest/config/layer/file bytes or size != expected (cache, origin or mirror) | block |
+| media-type-rejected / profile-invalid / unsafe-archive / limit-exceeded | no | APS profile, inventory, archive safety, resource limits | block |
+| signature-invalid / signer-untrusted | no | evidence present but fails crypto / chain not to a policy trust root | block |
+| not-found / auth-required / network / throttled / tls | no | transport (AuthOutcomeKind, core/auth_outcome.py:96-106) | block |
+
+Exit codes (proposal; npm/cargo/uv all use 1 for "install failed"):
+
+| exit | when |
+|---|---|
+| 0 | every dependency `ok` or `warn` (policy-warn exits 0) |
+| 1 | at least one dependency `block` (nothing written for the whole install) |
+| 2 | usage / manifest syntax error before any resolution (click convention) |
+
+The per-dependency `code` is the contract for tooling; the exit code only says "blocked or
+not", so CI gates read the JSON, not the exit code, to tell `withdrawn` from `digest-mismatch`.
 
 ### C.5 Local override (gap 2)
-`apm install --allow <code> --reason "<text>" <ref>` waives exactly one non-integrity code
-(signature-missing, signer-untrusted, status-unknown, withdrawn) for exactly one digest;
-never digest-mismatch/unsafe-archive. Writes a ledger receipt (A.8), printed by
-`apm audit` and in JSON as override-applied. Policy key can forbid overrides org-wide.
+`apm install --allow <code> --reason "<text>"` waives exactly one of {withdrawn, unknown,
+missing-evidence, signer-untrusted} for the digests in this install; never digest-mismatch,
+unsafe-archive or any integrity code. It writes a ledger receipt `{kind: override, code,
+digest, ref, who, when, why}` (A.8, core/deployment_ledger.py), readable by `apm audit`; the
+outcome is `override-recorded`. A second client without the override still fails closed
+(prototype C4). Org policy can forbid overrides.
 
-### C.6 Withdrawal (gap 1)
-Query `GET /v2/<name>/referrers/<digest>?artifactType=<status type>` (1 request, cacheable
-with a TTL); a status artifact must be signed by the same trust root. Semantics copy PEP 592 /
-cargo yank / OpenAPM 7.9: refuse for fresh resolution; warn on frozen replay; policy
-`refuse_withdrawn: block|warn|off`. Today NGC publishes no status (VP H1 F6), so the
-observable outcome on the live artifact is status-unknown.
+### C.6 Withdrawal (gap 1) (rev 2: VP ruling, thread pilot check 1)
+- Semantics are NOT PEP 592 / cargo yank. A `withdrawn` digest fails closed even when pinned,
+  `--frozen` included. `deprecated` is the soft state (warn, install). Only `--allow withdrawn
+  --reason` proceeds, and it leaves a ledger receipt.
+- Record: signed, digest-keyed `{subject, status: active|deprecated|withdrawn, sequence,
+  issued_at}`, served as an OCI referrer of the digest (type to be agreed in the thread) or by a
+  policy-named status endpoint. Signed by a STATUS authority (registry operator) pinned in
+  policy, distinct from the publisher root, so a compromised publisher key cannot clear its
+  own withdrawal (Eshaan, 7814177255).
+- Freshness: `issued_at` older than policy max-age (default 24 h) -> `unknown` (hard).
+  Rollback: the client keeps a per-digest high-water `sequence` in its cache; a lower sequence
+  -> `withdrawn` if the high-water status was withdrawn, else `unknown` (hard). Hard unknown
+  never installs (pilot check 5).
+- Unreachable / none published -> `unknown` (soft), policy `on_unknown: warn|block` decides
+  (pilot check 2). On the live NGC artifact today the outcome is `unknown` (nothing published).
+- Status is checked FIRST, keyed by digest only: a withdrawn digest costs 0 blob downloads.
+- OpenAPM home: 7.9 (reserved, :3213) already sketches `refuse_yanked: block|warn|off`; the
+  pilot replaces the yank semantics with the fail-closed one above.
 
-cost (live artifact, cold, measured by VP H1 F5): 4 required requests (token, manifest,
-config, layer), +1 referrers, ~23 KB, ~2.3 s sequential; warm --frozen: 0 requests.
-Faster design: fetch config and layer in parallel (3 round trips instead of 4), cache the
-token per registry+scope, skip the tag-scheme .sig probe unless policy names a cosign key.
+### C.7 Mirrors and second registries (rev 2, prototype S8)
+- Identity = `resolved_hash` (manifest digest). `repo_url` / `resolved_url` = the canonical
+  origin written in apm.yml (provenance of the first resolution). Mirrors are TRANSPORT config:
+  a user/policy mirror map `{origin_host: {endpoints: [...], fallback_to_origin: bool}}`
+  (same model as containerd hosts.toml, cargo source replacement, npm registry=), never an
+  apm.yml or lockfile edit. A `--frozen` replay through a mirror leaves apm.lock.yaml
+  byte-identical (S8(b)); each mirror use writes a ledger receipt `{kind: mirror-fetch,
+  origin, served_by, digest, when}`.
+- Any source is acceptable because the digest is the identity; a source that serves bytes
+  with the wrong digest is a hard `digest-mismatch` (fail closed), not a reason to try the
+  next source (S8(b-neg)). Unreachable mirrors fall through to the next source / origin when
+  `fallback_to_origin: true` (S8(b-fallback)).
+- Installing from a different registry by WRITING it in apm.yml (S8(a)) is a different
+  dependency ref with the same content: same resolved_hash and content_hash, different
+  repo_url. APM can detect that duplicate by resolved_hash. Signatures that travel inside the
+  payload (OMS) survive the copy; the cosign tag-scheme .sig does not (S8(a): "none").
+
+cost (prototype, measured 17 Dec, nice -n 19 on a shared host): cold NGC install 10 requests
+(~23 KB), minimum 6 (skip tag HEAD when pinned, preemptive token, skip .sig probe unless
+policy names a cosign key); warm --frozen 0 requests; status check 1 request (0 when a fresh
+record is cached); a withdrawn digest blocks after 0 blob downloads. Mirror fallback in the
+prototype retries a dead mirror per blob (3 x connect); faster: mark a source dead for the
+rest of the run.

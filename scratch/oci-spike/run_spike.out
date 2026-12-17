@@ -1,51 +1,29 @@
-WORK=/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.ZEN0hxcoD6
+WORK=/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.0OysFrejaM
 === S1 cold install by tag+digest (HOME h1, project p1)
 [i] tag 0.1.0 -> sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
+[i] referrers API: none; cosign tag-scheme .sig: present, unverifiable (no publisher key)
 [+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
 [+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
-[i] referrers API: none; cosign tag-scheme .sig: present, unverifiable (no publisher key)
-[!] status-unknown: registry publishes no withdrawal status for this digest
 [+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
-[+] deployed openfold3-nim -> .github/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
 [+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
 [+] apm.lock.yaml: recorded sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
-RESULT {"code": "verified", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "evidence": {"cosign_tag_sig": "present, unverifiable (no publisher key)", "oms": {"scheme": "openssf-model-signing", "signer": "subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001", "subject_sha256": "01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782", "tlog_entries": 0}, "referrers": "none"}, "http_log": ["HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 401", "GET nvcr.io/token 200", "HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:00a7cce11ba 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/blobs/sha256:08ff535e70168f0 307", "GET layers.nvcr.io/registry/docker/registry/v2/blobs/sha256/08/08ff535e70168f0 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/blobs/sha256:d0a18f6bfdb0150 307", "GET layers.nvcr.io/registry/docker/registry/v2/blobs/sha256/d0/d0a18f6bfdb0150 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/referrers/sha256:00a7cce11ba 200", "HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256-00a7cce11ba 200"], "http_requests": 10, "lock": {"content_hash": "sha256:bcf51d512fd44bc4ae8b07509ed47fc1c5cbb4fa927eb4ca1c24395d95d1e504", "deployed_files": [".github/skills/openfold3-nim/", ".claude/skills/openfold3-nim/"], "package_type": "claude_skill", "repo_url": "nvcr.io/nvidia/skills/openfold3-nim", "resolved_hash": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "resolved_ref": "0.1.0", "resolved_url": "oci://nvcr.io/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "source": "oci", "version": "0.1.0"}, "skill": "openfold3-nim", "timings_ms": {"config": 790.3, "deploy": 210.4, "layer": 771.4, "lock": 1.6, "manifest": 736.7, "referrers": 1492.2, "resolve": 2215.2, "signature": 580.5, "verify-files": 2.2}, "total_ms": 6800.7, "warnings": ["status-unknown"]}
-real 10.24
-user 0.42
-sys 0.27
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "warn"}
+RESULT {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "evidence": {"cosign_tag_sig": "present, unverifiable (no publisher key)", "oms": {"scheme": "openssf-model-signing", "signer": "subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001", "subject_sha256": "01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782", "tlog_entries": 0}, 
+real 9.17
 exit=0
---- p1 tree
+--- p1 tree (depth 3)
+    ./.agents
+    ./.agents/skills
+    ./.agents/skills/openfold3-nim
     ./.claude
     ./.claude/skills
     ./.claude/skills/openfold3-nim
-    ./.claude/skills/openfold3-nim/BENCHMARK.md
-    ./.claude/skills/openfold3-nim/SKILL.md
-    ./.claude/skills/openfold3-nim/config
-    ./.claude/skills/openfold3-nim/evals
-    ./.claude/skills/openfold3-nim/references
-    ./.claude/skills/openfold3-nim/skill-card.md
-    ./.claude/skills/openfold3-nim/skill.oms.sig
-    ./.github
-    ./.github/skills
-    ./.github/skills/openfold3-nim
-    ./.github/skills/openfold3-nim/BENCHMARK.md
-    ./.github/skills/openfold3-nim/SKILL.md
-    ./.github/skills/openfold3-nim/config
-    ./.github/skills/openfold3-nim/evals
-    ./.github/skills/openfold3-nim/references
-    ./.github/skills/openfold3-nim/skill-card.md
-    ./.github/skills/openfold3-nim/skill.oms.sig
     ./apm.lock.yaml
     ./apm_modules
     ./apm_modules/oci
     ./apm_modules/oci/openfold3-nim
-    ./apm_modules/oci/openfold3-nim/BENCHMARK.md
-    ./apm_modules/oci/openfold3-nim/SKILL.md
-    ./apm_modules/oci/openfold3-nim/config
-    ./apm_modules/oci/openfold3-nim/evals
-    ./apm_modules/oci/openfold3-nim/references
-    ./apm_modules/oci/openfold3-nim/skill-card.md
-    ./apm_modules/oci/openfold3-nim/skill.oms.sig
 --- p1 lockfile
 {
   "lockfile_version": "2",
@@ -60,7 +38,7 @@ exit=0
       "content_hash": "sha256:bcf51d512fd44bc4ae8b07509ed47fc1c5cbb4fa927eb4ca1c24395d95d1e504",
       "package_type": "claude_skill",
       "deployed_files": [
-        ".github/skills/openfold3-nim/",
+        ".agents/skills/openfold3-nim/",
         ".claude/skills/openfold3-nim/"
       ]
     }
@@ -68,77 +46,177 @@ exit=0
 }
 === S2 frozen, tag MOVED (ref says :9.9.9, a tag that does not exist), warm cache h1
 [*] --frozen: installing locked sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81; tag '9.9.9' in the ref is NOT consulted
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
 [+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
 [+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
-[i] referrers API: skipped (frozen/offline); cosign tag-scheme .sig: skipped (frozen/offline)
-[!] status-unknown: registry publishes no withdrawal status for this digest
 [+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
-[+] deployed openfold3-nim -> .github/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
 [+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
 [+] lockfile unchanged (--frozen)
-RESULT {"code": "verified", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "evidence": {"cosign_tag_sig": "skipped (frozen/offline)", "oms": {"scheme": "openssf-model-signing", "signer": "subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001", "subject_sha256": "01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782", "tlog_entries": 0}, "referrers": "skipped (frozen/offline)"}, "http_log": [], "http_requests": 0, "lock": {"content_hash": "sha256:bcf51d512fd44bc4ae8b07509ed47fc1c5cbb4fa927eb4ca1c24395d95d1e504", "deployed_files": [".github/skills/openfold3-nim/", ".claude/skills/openfold3-nim/"], "package_type": "claude_skill", "repo_url": "nvcr.io/nvidia/skills/openfold3-nim", "resolved_hash": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "resolved_ref": "9.9.9", "resolved_url": "oci://nvcr.io/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "source": "oci", "version": "0.1.0"}, "skill": "openfold3-nim", "timings_ms": {"config": 1.8, "deploy": 265.2, "layer": 0.3, "lock": 0.1, "manifest": 5.4, "referrers": 0.0, "resolve": 14.0, "signature": 250.7, "verify-files": 2.2}, "total_ms": 540.0, "warnings": ["status-unknown"]}
-real 1.04
-user 0.13
-sys 0.13
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity": "warn"}
+RESULT {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "evidence": {"cosign_tag_sig": "skipped (frozen/offline)", "oms": {"scheme": "openssf-model-signing", "signer": "subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001", "subject_sha256": "01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782", "tlog_entries": 0}, "referrers": "sk
+real 0.98
 exit=0
 === S3 frozen, tag 9.9.9, COLD cache h2, project p2 = copy of p1 lockfile only
 [*] --frozen: installing locked sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81; tag '9.9.9' in the ref is NOT consulted
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
 [+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
 [+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
-[i] referrers API: skipped (frozen/offline); cosign tag-scheme .sig: skipped (frozen/offline)
-[!] status-unknown: registry publishes no withdrawal status for this digest
 [+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
-[+] deployed openfold3-nim -> .github/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
 [+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
 [+] lockfile unchanged (--frozen)
-RESULT {"code": "verified", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "evidence": {"cosign_tag_sig": "skipped (frozen/offline)", "oms": {"scheme": "openssf-model-signing", "signer": "subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001", "subject_sha256": "01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782", "tlog_entries": 0}, "referrers": "skipped (frozen/offline)"}, "http_log": ["GET nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:00a7cce11ba 401", "GET nvcr.io/token 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:00a7cce11ba 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/blobs/sha256:08ff535e70168f0 307", "GET layers.nvcr.io/registry/docker/registry/v2/blobs/sha256/08/08ff535e70168f0 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/blobs/sha256:d0a18f6bfdb0150 307", "GET layers.nvcr.io/registry/docker/registry/v2/blobs/sha256/d0/d0a18f6bfdb0150 200"], "http_requests": 7, "lock": {"content_hash": "sha256:bcf51d512fd44bc4ae8b07509ed47fc1c5cbb4fa927eb4ca1c24395d95d1e504", "deployed_files": [".github/skills/openfold3-nim/", ".claude/skills/openfold3-nim/"], "package_type": "claude_skill", "repo_url": "nvcr.io/nvidia/skills/openfold3-nim", "resolved_hash": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "resolved_ref": "9.9.9", "resolved_url": "oci://nvcr.io/nvidia/skills/openfold3-nim@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "source": "oci", "version": "0.1.0"}, "skill": "openfold3-nim", "timings_ms": {"config": 726.5, "deploy": 68.5, "layer": 795.3, "lock": 0.1, "manifest": 2146.4, "referrers": 0.0, "resolve": 22.6, "signature": 215.1, "verify-files": 1.1}, "total_ms": 3975.9, "warnings": ["status-unknown"]}
-real 5.40
-user 0.40
-sys 0.25
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity": "warn"}
+RESULT {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "evidence": {"cosign_tag_sig": "skipped (frozen/offline)", "oms": {"scheme": "openssf-model-signing", "signer": "subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001", "subject_sha256": "01f6bc18bd29ff0fbd2f992710ea9d149f86d5da9c4be79bf05bd6b243132782", "tlog_entries": 0}, "referrers": "sk
+real 5.45
 exit=0
---- p2 tree (top)
-    ./.claude/skills/openfold3-nim/SKILL.md
-    ./.github/skills/openfold3-nim/SKILL.md
-    ./apm.lock.yaml
-    ./apm_modules/oci/openfold3-nim/SKILL.md
-=== S4 TAMPER: flip one byte of the cached layer blob in h1, frozen install into p3 (lock only)
+=== S4 TAMPER: flip one byte of the cached layer blob in a COPY of h1 (h1t), frozen --offline into p3 (lock only)
 --- p3 before
     ./apm.lock.yaml
 [*] --frozen: installing locked sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81; tag '9.9.9' in the ref is NOT consulted
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
 [x] digest-mismatch: cache entry sha256:d0a18f6bfdb0150be1173609ab88362ecdcc2bca62f65f8c73bfda0bd7ccf402 is corrupt (evicted); got sha256:3183567a7b2d3fd795f17ad6831a66611ca1f4b58c68cf4c57aab4f6b3634f31 (nothing written)
-RESULT {"code": "digest-mismatch", "detail": "cache entry sha256:d0a18f6bfdb0150be1173609ab88362ecdcc2bca62f65f8c73bfda0bd7ccf402 is corrupt (evicted); got sha256:3183567a7b2d3fd795f17ad6831a66611ca1f4b58c68cf4c57aab4f6b3634f31", "http_log": [], "http_requests": 0, "timings_ms": {"config": 0.3, "manifest": 0.2, "resolve": 8.2}, "total_ms": 8.9}
-real 0.19
-user 0.08
-sys 0.04
+DEP {"code": "digest-mismatch", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity": "block"}
+RESULT {"code": "digest-mismatch", "detail": "cache entry sha256:d0a18f6bfdb0150be1173609ab88362ecdcc2bca62f65f8c73bfda0bd7ccf402 is corrupt (evicted); got sha256:3183567a7b2d3fd795f17ad6831a66611ca1f4b58c68cf4c57aab4f6b3634f31", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": [], "http_requests": 0, "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity":
+real 0.68
 exit=1
 --- p3 after
     ./apm.lock.yaml
-=== S5 UNTRUSTED ROOT: a different self-signed P-384 root pinned (fresh project p4, warm cache h2)
+=== S5 UNTRUSTED ROOT: a different self-signed P-384 root pinned (fresh project p4, warm cache h2, offline)
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
 [+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
-[x] signer-untrusted: chain does not end at pinned root: glgts17lgfr6_0j0mcrjh0000gn/T/tmp.ZEN0hxcoD6/h2/.cache/apm-oci/work/tmpcdd2vnpt/leaf.pem: verification failed: 19 (self signed certificate in certificate chain) (nothing written)
-RESULT {"code": "signer-untrusted", "detail": "chain does not end at pinned root: glgts17lgfr6_0j0mcrjh0000gn/T/tmp.ZEN0hxcoD6/h2/.cache/apm-oci/work/tmpcdd2vnpt/leaf.pem: verification failed: 19 (self signed certificate in certificate chain)", "http_log": [], "http_requests": 0, "timings_ms": {"con
+[x] signer-untrusted: chain does not end at pinned root: glgts17lgfr6_0j0mcrjh0000gn/T/tmp.0OysFrejaM/h2/.cache/apm-oci/work/tmp0pc7rdzu/leaf.pem: verification failed: 19 (self signed certificate in certificate chain) (nothing written)
+DEP {"code": "signer-untrusted", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": 
+RESULT {"code": "signer-untrusted", "detail": "chain does not end at pinned root: glgts17lgfr6_0j0mcrjh0000gn/T/tmp.0OysFrejaM/h2/.cache/apm-oci/work/tmp0pc7rdzu/leaf.pem: verification failed: 19 (self signed certificate in certificate chain)", "digest": "sha2
 exit=1
 --- p4 after
     (empty: 0 entries)
-=== S6 WRONG PIN: tag 0.1.0 with a digest the tag does not point to (tag-moved warns, pinned digest wins, registry has no such manifest) (fresh project p5, h2)
+=== S6 WRONG PIN :0.1.0@sha256:1111... (tag-moved warns, pinned digest wins, registry has no such manifest), p5, h2
 [i] tag 0.1.0 -> sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
 [!] tag-moved: tag 0.1.0 now -> sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81; the pinned digest wins: installing sha256:1111111111111111111111111111111111111111111111111111111111111111
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
+[i] manifest sha256:111111111111... not served by nvcr.io (not-found); trying next source
 [x] not-found: GET https://nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:1111111111111111111111111111111111111111111111111111111111111111 -> 404 (nothing written)
-RESULT {"code": "not-found", "detail": "GET https://nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:1111111111111111111111111111111111111111111111111111111111111111 -> 404", "http_log": ["HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 401", "GET nvcr.io/token 200", "HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:11111111111 404"], "http_requests": 4, "timings_ms": {"resolve": 2164.4}, "total_ms": 2849.1}
-real 2.97
-user 0.09
-sys 0.04
+DEP {"code": "not-found", "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:1111111111111111111111111111111111111111111111111111111111111111", "severity": "block"}
+RESULT {"code": "not-found", "detail": "GET https://nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:1111111111111111111111111111111111111111111111111111111111111111 -> 404", "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111", "http_log": ["HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 401", "GET nvcr.io/token 200", "HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/man
+real 3.42
 exit=1
 --- p5 after
     (empty: 0 entries)
-=== S7 NETWORK ALLOWLIST: same ref, allowlist only nvcr.io (CDN layers.nvcr.io refused), cold HOME h3
+=== S7 NETWORK ALLOWLIST without the CDN host layers.nvcr.io, cold HOME h3
 [i] tag 0.1.0 -> sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
+[i] referrers API: none; cosign tag-scheme .sig: present, unverifiable (no publisher key)
+[i] config sha256:08ff535e7016... not served by nvcr.io (network); trying next source
 [x] network: host 'layers.nvcr.io' not in allowlist ['nvcr.io'] (nothing written)
-RESULT {"code": "network", "detail": "host 'layers.nvcr.io' not in allowlist ['nvcr.io']", "http_log": ["HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 401", "GET nvcr.io/token 200", "HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:00a7cce11ba 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/blobs/sha256:08ff535e70168f0 307"], "http_requests": 5, "timings_ms": {"manifest": 726.7, "resolve": 2509.0}, "total_ms": 3906.0}
-real 4.84
-user 0.36
-sys 0.15
+DEP {"code": "network", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "block"}
+RESULT {"code": "network", "detail": "host 'layers.nvcr.io' not in allowlist ['nvcr.io']", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": ["HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 401", "GET nvcr.io/token 200", "HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 200", "GET nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/sha256:00a7cce11ba
+real 7.41
 exit=1
 --- p6 after
     (empty: 0 entries)
-WORK=/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.ZEN0hxcoD6
+
+################ PILOT CHECKS (cncf/toc#2377 issuecomment-7816997544) with a local fake status source
+    record withdrawn: {"subject":"sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81","status":"withdrawn","sequence":3,"issued_at":"2026-12-17T20:59:22Z","authority":"registry-operator"}
+    record stale_clear: {"subject":"sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81","status":"active","sequence":1,"issued_at":"2026-12-01T00:00:00Z","authority":"registry-operator"}
+    record fresh_old_seq_clear: {"subject":"sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81","status":"active","sequence":2,"issued_at":"2026-12-17T20:59:22Z","authority":"registry-operator"}
+    record deprecated: {"subject":"sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81","status":"deprecated","sequence":1,"issued_at":"2026-12-17T20:59:22Z","authority":"registry-operator"}
+=== C1 withdrawn, digest PINNED, fresh project c1 (offline, warm cache copy hc1)
+[x] withdrawn: sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (signed status seq 3 issued_at 2026-12-17T20:59:22Z); pinned and --frozen do not bypass this (nothing written)
+DEP {"code": "withdrawn", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "block"}
+RESULT {"code": "withdrawn", "detail": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (signed status seq 3 issued_at 2026-12-17T20:59:22Z); pinned and --frozen do not bypass this", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": [], "http_requests": 0, "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b
+real 2.10
+exit=1
+--- c1 after
+    (empty: 0 entries)
+=== C1-frozen withdrawn under --frozen in project c1f holding a lockfile + previously deployed skill (p1 copy)
+[*] --frozen: installing locked sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81; tag '9.9.9' in the ref is NOT consulted
+[x] withdrawn: sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (signed status seq 3 issued_at 2026-12-17T20:59:22Z); pinned and --frozen do not bypass this (nothing written)
+DEP {"code": "withdrawn", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity": "block"}
+RESULT {"code": "withdrawn", "detail": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (signed status seq 3 issued_at 2026-12-17T20:59:22Z); pinned and --frozen do not bypass this", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": [], "http_requests": 0, "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:9.9.9", "severity": "block", 
+real 0.30
+exit=1
+--- c1f content fingerprint before=9364797548c7db41 after=9364797548c7db41
+=== C2 status source UNREACHABLE (http://127.0.0.1:9 closed port), policy on_unknown=block
+[x] unknown: withdrawal status unknown (status source unreachable: [Errno 61] Connection refused); policy on_unknown=block (nothing written)
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "block"}
+RESULT {"code": "unknown", "detail": "withdrawal status unknown (status source unreachable: [Errno 61] Connection refused); policy on_unknown=block", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": ["GET 127.0.0.1/status/sha256:00a7cce11baaea7b0153285d5 0"], "http_requests": 1, "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aa
+real 0.48
+exit=1
+--- c2b after
+    (empty: 0 entries)
+=== C2 same, policy on_unknown=warn (installs, outcome code stays unknown, never clear)
+[!] unknown: withdrawal status unknown (status source unreachable: [Errno 61] Connection refused); policy on_unknown=warn
+[+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
+[+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
+[+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
+[+] apm.lock.yaml: recorded sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570a
+real 0.67
+exit=0
+=== C3 evidence missing: policy requires a manifest-level (referrers) signature; NGC has none, .sig is keyed+unverifiable (network, cold HOME hc3)
+[i] tag 0.1.0 -> sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+[!] unknown: withdrawal status unknown (no status source configured (registry publishes none)); policy on_unknown=warn
+[i] referrers API: none; cosign tag-scheme .sig: present, unverifiable (no publisher key)
+[x] missing-evidence: no verifiable manifest signature (referrers: none; tag .sig: present, unverifiable (no publisher key)); layer NOT downloaded or unpacked (nothing written)
+DEP {"code": "missing-evidence", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "block"}
+RESULT {"code": "missing-evidence", "detail": "no verifiable manifest signature (referrers: none; tag .sig: present, unverifiable (no publisher key)); layer NOT downloaded or unpacked", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": ["HEAD nvcr.io/v2/nvidia/skills/openfold3-nim/manifests/0.1.0 401", "GET nvcr.io/token 200", "HEAD nvcr.io/v2/nvidia/skills/openfold3-nim
+real 5.56
+exit=1
+--- c3 after
+    (empty: 0 entries)
+--- hc3 cache (no layer blob = not downloaded, not unpacked)
+    00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+=== C4 override: withdrawn + --allow withdrawn --reason, client A (project c4)
+[!] withdrawn: sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (signed status seq 3 issued_at 2026-12-17T20:59:22Z); pinned and --frozen do not bypass this -> OVERRIDDEN locally (--allow withdrawn)
+[+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
+[+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
+[+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
+[!] override-recorded: withdrawn for sha256:00a7cce11baa... by dan@contoso at 2026-12-17T20:59:40Z why 'pilot: pinned for reproduction of run 42' (apm_modules/.apm-ledger/receipts.jsonl)
+[+] apm.lock.yaml: recorded sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+DEP {"code": "override-recorded", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "warn"}
+real 0.72
+exit=0
+--- c4 ledger receipt
+{"code": "withdrawn", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "kind": "override", "ref": "nvcr.io/nvidia/skills/openfold3-nim", "when": "2026-12-17T20:59:40Z", "who": "dan@contoso", "why": "pilot: pinned for reproduction of run 42"}
+=== C4 second client B (project c4b, own HOME), same digest, NO override
+[x] withdrawn: sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (signed status seq 3 issued_at 2026-12-17T20:59:22Z); pinned and --frozen do not bypass this (nothing written)
+DEP {"code": "withdrawn", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "block"}
+RESULT {"code": "withdrawn", "detail": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (signed status seq 3 issued_at 2026-12-17T20:59:22Z); pinned and --frozen do not bypass this", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": [], "http_requests": 0, "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b
+real 0.37
+exit=1
+--- c4b after
+    (empty: 0 entries)
+=== C5a stale CLEAR record (issued 2026-12-01, max-age 24h) for the withdrawn digest, fresh client, on_unknown=warn
+[x] unknown: withdrawal status unknown (stale status record: issued_at 2026-12-01T00:00:00Z is 1457981s old > max-age 86400s); untrusted status record: never install (nothing written)
+DEP {"code": "unknown", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "block"}
+RESULT {"code": "unknown", "detail": "withdrawal status unknown (stale status record: issued_at 2026-12-01T00:00:00Z is 1457981s old > max-age 86400s); untrusted status record: never install", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": [], "http_requests": 0, "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b
+real 0.37
+exit=1
+--- c5a after
+    (empty: 0 entries)
+=== C5b rollback: client hc6 first sees withdrawn seq 3 (blocked), then is served a FRESH clear record with seq 2
+[x] withdrawn: sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (signed status seq 3 issued_at 2026-12-17T20:59:22Z); pinned and --frozen do not bypass this (nothing written)
+exit=1
+[x] withdrawn: sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (rollback: served sequence 2 < seen 3 (last seen: withdrawn)); pinned and --frozen do not bypass this (nothing written)
+DEP {"code": "withdrawn", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "severity": "block"}
+RESULT {"code": "withdrawn", "detail": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 is withdrawn (rollback: served sequence 2 < seen 3 (last seen: withdrawn)); pinned and --frozen do not bypass this", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "http_log": [], "http_requests": 0, "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce
+real 0.24
+exit=1
+--- c5b after
+    (empty: 0 entries)
+=== C6 deprecated (soft state): installs with a warning
+[!] deprecated: signed status seq 1 issued_at 2026-12-17T20:59:22Z; installing (soft state)
+[+] digests verified: manifest, config, 1 layer, 12 files (in memory, nothing on disk)
+[+] signature verified: OpenSSF Model Signing, subject= /C=US/O=NVIDIA Corporation/CN=NVIDIA Agent Skills Signing 001 -> pinned root (tlog entries: 0)
+[+] deployed openfold3-nim -> apm_modules/oci/openfold3-nim/
+[+] deployed openfold3-nim -> .agents/skills/openfold3-nim/
+[+] deployed openfold3-nim -> .claude/skills/openfold3-nim/
+[+] apm.lock.yaml: recorded sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81
+DEP {"code": "verified", "digest": "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81", "ref": "oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0@sha256:00a7cce11baaea7b0153285d570
+exit=0
+WORK=/var/folders/1d/s61glgts17lgfr6_0j0mcrjh0000gn/T/tmp.0OysFrejaM
