@@ -14,7 +14,8 @@
     "tests/unit/security/test_trust_fingerprint.py::test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once",
     "tests/unit/security/test_trust_fingerprint.py::test_a_changed_seal_re_walks_the_plugin_in_the_same_pass",
     "tests/unit/security/test_trust_fingerprint.py::test_a_plugin_walk_is_reused_only_inside_one_read_only_pass",
+    "tests/unit/security/test_trust_fingerprint.py::test_the_install_admission_path_never_reuses_a_walk_from_an_audit_pass",
     "tests/integration/test_perf_count_budgets.py::test_native_journey_stays_within_its_count_budget"
   ],
-  "negative_control": "tests/unit/security/test_trust_fingerprint.py::test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once was red on base d317a1e9 (3 walks for 3 consumers, assert 3 == 1); dropping the seal from the memo key turns test_a_changed_seal_re_walks_the_plugin_in_the_same_pass red (the earlier verdict without hooks is served)"
+  "negative_control": "tests/unit/security/test_trust_fingerprint.py::test_locked_decision_consumers_in_one_audit_pass_walk_a_plugin_once was red on base d317a1e9 (3 walks for 3 consumers, assert 3 == 1); dropping the seal from the memo key turns test_a_changed_seal_re_walks_the_plugin_in_the_same_pass red (the earlier verdict without hooks is served); leaking the pass token (no reset) or sharing one token across passes turns test_the_install_admission_path_never_reuses_a_walk_from_an_audit_pass red (2 == 4 and 1 == 2 walks)"
 }

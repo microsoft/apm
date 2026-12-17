@@ -756,3 +756,56 @@ def test_a_plugin_walk_is_reused_only_inside_one_read_only_pass(tmp_path, monkey
             (plugin / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
             assert "bin" in native_plugin_exec_types(plugin)
     assert len(walked) == 5, walked
+
+
+def test_the_install_admission_path_never_reuses_a_walk_from_an_audit_pass(
+    tmp_path, monkeypatch
+) -> None:
+    """PERF-EXEC-TYPE-MEMO (QL security ack): the walk memo lives only inside
+    run_baseline_checks' read-only pass. The install admission path that decides
+    what deploys (current_exec_decision, whole plugin, sealed as install seals it)
+    walks on every call with no pass token, after any number of audit passes, and
+    every audit pass gets a fresh token (no cross-pass reuse)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.exec_gate import current_exec_decision
+    from apm_cli.policy import ci_checks
+    from apm_cli.policy.models import CheckResult
+    from apm_cli.security import trust, trust_fingerprint
+    from apm_cli.security.trust import native_plugin_exec_types
+
+    plugin = tmp_path / "plugin"
+    _sealed_native_plugin(plugin)
+    (plugin / "hooks").mkdir()
+    walked = _count_exec_type_walks(monkeypatch)
+    tokens: list[object | None] = []
+    walk = trust._walk_native_plugin_exec_types
+
+    def observed(root):
+        tokens.append(trust_fingerprint._READ_ONLY_PASS.get())
+        return walk(root)
+
+    monkeypatch.setattr(trust, "_walk_native_plugin_exec_types", observed)
+    monkeypatch.setattr(trust, "package_exec_decision", lambda *_a, **_k: ("deployed", ()))
+
+    def consumers(*_args, **_kwargs):
+        native_plugin_exec_types(plugin)
+        native_plugin_exec_types(plugin)
+        return CheckResult(name="lockfile-exists", passed=False, message="stop")
+
+    monkeypatch.setattr(ci_checks, "_check_lockfile_exists", consumers)
+    project = tmp_path / "project"
+    project.mkdir()
+    info = SimpleNamespace(install_path=str(plugin), dependency_ref=None, package=None)
+    with invocation_scope():
+        trust_fingerprint.seal_native_plugin(plugin)
+        ci_checks.run_baseline_checks(project)
+        ci_checks.run_baseline_checks(project)
+        assert len(walked) == 2, walked  # one walk per pass, none shared across passes
+        for _ in range(2):
+            assert current_exec_decision(lambda: None, info, "kit", whole=True)[0] == "deployed"
+
+    assert len(walked) == 4, walked  # every install admission call walked
+    assert tokens[0] is not None and tokens[1] is not None and tokens[0] is not tokens[1]
+    assert tokens[2:] == [None, None], tokens
