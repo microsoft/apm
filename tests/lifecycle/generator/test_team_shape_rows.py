@@ -14,8 +14,9 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.generator import team_shape as ts
-from tests.lifecycle.generator.team_shape_exec import execute
+from tests.lifecycle.generator.team_shape_exec import execute, policy_refuses
 from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.team_world import TeamWorld
 
 pytestmark = [
     pytest.mark.e2e,
@@ -38,7 +39,7 @@ _ESCAPED = (
 
 def _smoke() -> frozenset[str]:
     rows = ts.rows()
-    chosen = {row.id for row in rows if dict(row.cell) in _ESCAPED}
+    chosen = {row.id for row in rows if any(e.items() <= row.cell.items() for e in _ESCAPED)}
     for team in ts.TEAM_SHAPES:
         chosen.add(next(row.id for row in rows if row.cell["TEAM"] == team))
     return frozenset(chosen)
@@ -48,14 +49,45 @@ SMOKE = _smoke()
 # A failed lockfile commit leaves uninstall's deletions and apm.yml edit, names no
 # converging remedy and still prints a completion line (QL ruling on #6966: prune,
 # which names 'apm prune', is designed partial progress and passes).
-KNOWN: dict[str, KnownFailure] = {
-    "TS|TEAM=explicit|OP=uninstall|NAMED=none|FAULT=lock-write": KnownFailure(
-        "#6966",
-        "a failed uninstall lockfile commit names no remedy and prints Uninstall complete",
-        r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
-        r"names no remedy)|exit 1 but printed '\[\*\] Uninstall complete",
-    )
+_UNINSTALL_LOCK_COMMIT = KnownFailure(
+    "#6966",
+    "a failed uninstall lockfile commit names no remedy and prints Uninstall complete",
+    r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
+    r"names no remedy)|exit 1 but printed '\[\*\] Uninstall complete",
+)
+# A declared targets: [] passes enforce, and allow is never judged once enforce is set
+# (policy_checks._check_compilation_target).
+_TARGET_POLICY = KnownFailure(
+    "#6968",
+    "compilation.target passes a declared [] under enforce and skips allow under enforce",
+    r"POLICY=enforce(-and-allow)? with TEAM=\S+ exited 0, not refused",
+)
+
+
+# A personal-layer state write that fails after the lockfile commit (the state folder
+# cannot be created on a first install, or its receipt cannot be rewritten by
+# uninstall or prune) fails the command and keeps its writes.
+_PERSONAL_SAVE_AFTER_COMMIT = KnownFailure(
+    "#6982",
+    "a personal-layer save failure after the lockfile commit fails the command, keeps writes",
+    r"failed_command_preserves_state: |personal_failure_never_aborts_team: ",
+)
+_PERSONAL_AFTER_COMMIT_CELLS = {
+    ("install", "personal-init"),
+    ("uninstall", "personal-save"),
+    ("prune", "personal-save"),
 }
+
+
+def _known(row: ts.TsRow) -> KnownFailure | None:
+    cell = row.cell
+    if (cell["OP"], cell["FAULT"]) == ("uninstall", "lock-write"):
+        return _UNINSTALL_LOCK_COMMIT
+    if (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS:
+        return _PERSONAL_SAVE_AFTER_COMMIT
+    if policy_refuses(row):
+        return _TARGET_POLICY
+    return None
 
 
 def _params():
@@ -64,15 +96,17 @@ def _params():
         if pattern and not (re.search(pattern, row.key) or re.search(pattern, row.id)):
             continue
         marks = [pytest.mark.lifecycle_smoke] if row.id in SMOKE else []
-        if row.key in KNOWN:
-            marks.append(KNOWN[row.key].mark())
+        known = _known(row)
+        if known is not None:
+            marks.append(known.mark())
         yield pytest.param(row, id=row.id, marks=marks)
 
 
 @pytest.mark.parametrize("row", _params())
 def test_team_shape_row(tmp_path: Path, row: ts.TsRow) -> None:
-    outcome = execute(tmp_path, row)
+    outcome = execute(TeamWorld(tmp_path), tmp_path, row)
     assert outcome.asserted, row.key
+    assert outcome.exit_code in (0, 1, 2), outcome.evidence  # I8, before the law lines
     if outcome.problems:
         lines = [f"{row.key}:", *(f"  {line}" for line in outcome.problems)]
         raise AssertionError("\n".join([*lines, f"args={outcome.evidence}"]))

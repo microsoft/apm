@@ -1,7 +1,7 @@
 """Family TS: the team-shape axis as a mixed-strength covering array (#5955, R2).
 
 apm.yml declares the team set four ways, and the declaration owner branches on
-each (``BRANCHES`` cites the line; ``test_team_shape_array.py`` re-reads it):
+each (``BRANCHES`` cites the branch; ``test_team_shape_array.py`` re-reads it):
 
 - ``explicit``    ``targets: [<member>]``, a non-empty team set;
 - ``empty``       ``targets: []``, a team that commits no harness files;
@@ -15,7 +15,11 @@ the R2 criterion asks) plus two named triples on split authorities:
   the lockfile commit that can fail after it (``deps/lockfile.py``) are two
   owners; a failed commit must put back exactly the declaration the op wrote;
 - TS2 OP x NAMED x FAULT: a removal that retires a member's files announces
-  them (``commands/targets.py``) separately from the commit that lands them.
+  them (``commands/targets.py``) separately from the commit that lands them;
+- TS3 TEAM x OP x POLICY: the policy checker (``policy/policy_checks.py``)
+  judges the team set the declaration owner reads, per op (QL ruling, #6968:
+  a declared ``[]`` fails ``compilation.target.enforce``, an undeclared
+  selection passes, a personal harness is judged by ``allow`` only).
 
 A requirement no full row can satisfy is excluded by a named constraint. The
 array is deterministic (fixed factor and value order, greedy, ties by order)
@@ -49,13 +53,21 @@ TS_FACTORS: Mapping[str, tuple[str, ...]] = {
     # The harness a targets op names: a team member (the edit is a no-op for add,
     # a removal for remove) or an outsider (an addition, or a no-op removal).
     "NAMED": ("none", "member", "outsider"),
-    # lock-write: the lockfile commit fails (ENOSPC on its atomic rename).
-    "FAULT": ("none", "lock-write"),
+    # lock-write: the lockfile commit fails (ENOSPC on its atomic rename);
+    # personal-init and personal-save install the outsider in the developer's home as a
+    # personal harness. personal-init: the state folder .git/apm is absent and cannot
+    # be created; personal-save: a deployed file is user-edited and the existing
+    # .git/apm (receipt, warned-edit record) refuses every write.
+    "FAULT": ("none", "lock-write", "personal-init", "personal-save"),
+    # The org policy's compilation.target: none, allow: [<member>], enforce: <member>,
+    # or enforce: <member> with allow: [<outsider>] (allow is still judged under enforce).
+    "POLICY": ("none", "allow-list", "enforce", "enforce-and-allow"),
 }
 TS_ORDER = tuple(TS_FACTORS)
 TS_TRIPLES: Mapping[str, tuple[str, str, str]] = {
     "TS1": ("TEAM", "OP", "FAULT"),
     "TS2": ("OP", "NAMED", "FAULT"),
+    "TS3": ("TEAM", "OP", "POLICY"),
 }
 
 
@@ -67,21 +79,21 @@ class Branch:
     text: str
 
 
-# The source lines that partition each value (main db36bd5b line numbers in the
-# docstring of each entry's use; the self-test re-finds the text, not the number).
+# The source lines that partition each value, cited by symbol and by the line's
+# text (never a line number); the self-test re-finds the text.
 BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
-    # manifest_targets.py:295 -- no key at all: spelling None.
+    # ManifestTargetDeclaration.spelling -- no key at all: spelling None.
     ("TEAM", "omitted"): (
         Branch("src/apm_cli/models/manifest_targets.py", "return keys[-1] if keys else None"),
     ),
-    # manifest_targets.py:303 -- a plural list; an empty one folds to no selection.
+    # ManifestTargetDeclaration._parsed -- a plural list; an empty one folds to None.
     ("TEAM", "empty"): (
         Branch(
             "src/apm_cli/models/manifest_targets.py",
             "return (list(parsed) or None), list(parsed)",
         ),
     ),
-    # manifest_targets.py:304 + team_targets.py:39, :80 -- the legacy singular key is
+    # ManifestTargetDeclaration._parsed, team_targets._declared and _write -- the legacy key is
     # read by its own parser, spelled by the rewrite owner and always migrated on edit.
     ("TEAM", "legacy-null"): (
         Branch(
@@ -94,16 +106,42 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
             'if targets != current or declaration.spelling != "targets":',
         ),
     ),
-    # team_targets.py:76 -- an edit that leaves no harness (main: refused).
+    # team_targets._write -- an edit that leaves no harness (main: refused).
     ("TEAM", "explicit"): (Branch("src/apm_cli/core/team_targets.py", "if not targets"),),
-    # team_targets.py:122 -- a named harness is kept or dropped, and reported unchanged.
+    # team_targets.remove_team_target -- a named harness is kept or dropped, or unchanged.
     ("NAMED", "member"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in current if n not in removed]"),
     ),
     ("NAMED", "outsider"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in removed if n not in current]"),
     ),
-    # deps/lockfile.py:1757 -- the lockfile lands by one atomic rename.
+    # policy_checks._check_compilation_target -- no restriction; an
+    # empty selection; the enforced target must be selected; each selected one allowed.
+    ("POLICY", "allow-list"): (
+        Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
+        Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
+    ),
+    ("POLICY", "enforce"): (
+        Branch(
+            "src/apm_cli/policy/policy_checks.py",
+            "missing = [name for name in required if name not in target_list]",
+        ),
+        Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
+    ),
+    # journal_modes.py private_dir (mkdir .git/apm) -- the state folder is created.
+    ("FAULT", "personal-init"): (
+        Branch("src/apm_cli/install/journal_modes.py", "def private_dir("),
+    ),
+    # overlay_state_file.py _write_state (atomic_write_text into .git/apm) -- the
+    # personal layer's record and receipt saves (#6608 C3i, #6938).
+    ("FAULT", "personal-save"): (
+        Branch("src/apm_cli/install/overlay_state_file.py", "atomic_write_text(path, text)"),
+    ),
+    # policy_checks._check_compilation_target -- with enforce set, allow is skipped.
+    ("POLICY", "enforce-and-allow"): (
+        Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
+    ),
+    # LockFile.write -- the lockfile lands by one atomic rename.
     ("FAULT", "lock-write"): (
         Branch("src/apm_cli/deps/lockfile.py", "atomic_write_text(path, serialized"),
     ),
@@ -124,6 +162,12 @@ class Constraint:
     reason: str
 
 
+def _admits(cell: Mapping[str, str]) -> bool:
+    if cell["FAULT"] in ("personal-init", "personal-save"):
+        return cell["POLICY"] == "none"
+    return cell["FAULT"] == "none" or cell["POLICY"] in ("none", "allow-list")
+
+
 CONSTRAINTS: tuple[Constraint, ...] = (
     Constraint(
         "TSC1-only-a-targets-op-names-a-harness",
@@ -138,6 +182,27 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         lambda c: c["TEAM"] == "explicit" or c["NAMED"] != "member",
         "an empty list, an omitted key and a null legacy key declare no harness, so no "
         "named harness can be a member",
+    ),
+    Constraint(
+        "TSC3-a-fault-runs-under-a-policy-that-admits-the-install",
+        ("FAULT", "POLICY"),
+        _admits,
+        "an enforce policy may refuse the install before the faulted write (#6968), and an "
+        "allow-list naming only the member refuses the personal outsider harness a personal "
+        "fault installs, so the fault would be unobservable",
+    ),
+    Constraint(
+        "TSC4-the-state-folder-is-first-made-by-a-first-install",
+        ("FAULT", "OP"),
+        lambda c: c["FAULT"] != "personal-init" or c["OP"] == "install",
+        "only a first install creates .git/apm; removing it before another op deletes the "
+        "personal receipt the op reads, a state no APM command leaves",
+    ),
+    Constraint(
+        "TSC5-a-first-install-names-no-harness",
+        ("FAULT", "NAMED"),
+        lambda c: c["FAULT"] != "personal-init" or c["NAMED"] == "none",
+        "personal-init is a first install (TSC4), which takes no harness argument",
     ),
 )
 
