@@ -44,9 +44,18 @@ from apm_cli.integration.target_locators import (
     _encode_copilot_app_locator,
     _encode_cowork_locator,
 )
+from apm_cli.integration.user_root_paths import (  # the user-root owner (#6824)
+    _PI_DOCS,
+    USER_ROOT_VARIABLES,
+    _default_user_dir,
+    configured_user_root,
+    resolve_user_root,
+)
 from apm_cli.integration.user_root_paths import (
-    OPENCODE_ROOTS_EVIDENCE,
-    xdg_user_root,
+    USER_ROOT_ENV_VARS as USER_ROOT_ENV_VARS,
+)
+from apm_cli.integration.user_root_paths import (
+    UserRootVariable as UserRootVariable,
 )
 from apm_cli.integration.user_root_paths import (
     resolve_configured_root as _resolve_configured_root,
@@ -75,140 +84,6 @@ and :meth:`InstructionIntegrator._render_instruction` dispatches on this same
 set.  Adding a new rule format means: add it here, set ``output_compare=True``
 on the mapping, and add a ``_convert_to_*`` branch in ``_render_instruction``.
 """
-
-
-@dataclass(frozen=True)
-class UserRootVariable:
-    """Environment variable that selects a harness's user-scope home directory."""
-
-    env_var: str
-    default_dir: str
-    """Home-relative default root used when the variable is unset or blank."""
-
-    tool_label: str
-    evidence_url: str
-    """Official documentation of the variable."""
-
-    verbatim: bool = False
-    """Use a nonblank value untrimmed, as the harness's own resolver does."""
-
-    xdg_subdir: str = ""
-    """For an XDG base variable, the root is ``<value>/<xdg_subdir>`` (``xdg_user_root``)."""
-
-
-_PI_DOCS = (
-    "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
-    "packages/coding-agent/docs/"
-)
-
-USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
-    "claude": UserRootVariable(
-        env_var="CLAUDE_CONFIG_DIR",
-        default_dir=".claude",
-        tool_label="Claude Code",
-        evidence_url="https://code.claude.com/docs/en/env-vars",
-    ),
-    "hermes": UserRootVariable(
-        env_var="HERMES_HOME",
-        default_dir=".hermes",
-        tool_label="Hermes Agent",
-        evidence_url="https://hermes-agent.nousresearch.com/docs/reference/environment-variables",
-    ),
-    "codex": UserRootVariable(
-        env_var="CODEX_HOME",
-        default_dir=".codex",
-        tool_label="Codex CLI",
-        evidence_url="https://developers.openai.com/codex/config-advanced",
-        verbatim=True,
-    ),
-    "pi": UserRootVariable(
-        env_var="PI_CODING_AGENT_DIR",
-        default_dir=".pi/agent",
-        tool_label="Pi coding agent",
-        evidence_url=_PI_DOCS + "configuration.md",
-        verbatim=True,  # getAgentDir() does not trim (Pi 1.6.0 config.ts)
-    ),
-    "opencode": UserRootVariable(
-        env_var="XDG_CONFIG_HOME",
-        default_dir=".config/opencode",
-        tool_label="OpenCode",
-        evidence_url=OPENCODE_ROOTS_EVIDENCE,
-        xdg_subdir="opencode",
-    ),
-    "copilot": UserRootVariable(
-        env_var="COPILOT_HOME",
-        default_dir=".copilot",
-        tool_label="GitHub Copilot CLI",
-        evidence_url=(
-            "https://docs.github.com/en/copilot/reference/copilot-cli-reference/"
-            "cli-config-dir-reference"
-        ),
-    ),
-}
-"""Canonical owner of harness user-root variables (``harness-user-root-resolution``).
-
-Each value of a variable is a separate profile of the same runtime, and all
-of them share one user lockfile. Read these variables only through
-:func:`configured_user_root` and :func:`resolve_user_root`.
-"""
-
-USER_ROOT_ENV_VARS: dict[str, str] = {
-    name: variable.env_var for name, variable in USER_ROOT_VARIABLES.items()
-}
-"""Targets whose user-scope root an environment variable selects, by variable name."""
-
-
-def _default_user_dir(target: str) -> str:
-    """Return *target*'s home-relative default user root.
-
-    Targets without a user-root variable (OpenClaw's ``.openclaw``) use
-    their profile's documented ``user_root_dir``.
-    """
-    variable = USER_ROOT_VARIABLES.get(target)
-    if variable is not None:
-        return variable.default_dir
-    root_dir = KNOWN_TARGETS[target].user_root_dir
-    if root_dir is None:
-        raise KeyError(f"target '{target}' has no static user root")
-    return root_dir
-
-
-def configured_user_root(target: str) -> Path | None:
-    """Return the absolute root *target*'s user-root variable selects, or ``None``.
-
-    An unset or blank variable, or a target without a variable, returns
-    ``None`` (the harness default applies).
-    ``~`` is expanded; the path is not resolved, so callers can reject a
-    symlinked location before normalizing. A relative value raises
-    :class:`PathTraversalError` instead of resolving against the working
-    directory, for every variable.
-    """
-    import os
-
-    variable = USER_ROOT_VARIABLES.get(target)
-    if variable is None:
-        return None
-    raw = os.environ.get(variable.env_var, "")
-    if not raw.strip():
-        return None
-    if variable.xdg_subdir:
-        return xdg_user_root(raw, variable.xdg_subdir, variable.default_dir)
-    expanded = Path(raw if variable.verbatim else raw.strip()).expanduser()
-    if not expanded.is_absolute():
-        raise PathTraversalError(
-            f"{variable.env_var} is set to a non-absolute path; cannot locate the "
-            f"{variable.tool_label} configuration directory. {variable.env_var} must be "
-            f"an absolute path; set one or unset it to use ~/{variable.default_dir}."
-        )
-    return expanded
-
-
-def resolve_user_root(target: str) -> Path:
-    """Return *target*'s user-scope home: the configured root, else ``~/<default>``."""
-    configured = configured_user_root(target)
-    if configured is not None:
-        return configured
-    return Path.home() / _default_user_dir(target)
 
 
 def user_root_is_default(target: str) -> bool:
