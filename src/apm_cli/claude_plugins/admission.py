@@ -84,6 +84,8 @@ class ClaudeNativePlugin:
     parked_status: str | None = None
     # Parked, but its previously deployed copy stays as the lock records it (#6825).
     held: bool = False
+    # Kept without --trust-bin: the registrar writes nothing, bin/ included (#6825).
+    keep_only: bool = False
 
 
 def has_loose_route(plugin: ClaudeNativePlugin, *, user_scope: bool) -> bool:
@@ -618,8 +620,7 @@ def plan_native_claude_plugin(
     admit: Callable[[], Any],
     skip_bin: bool,
     policy: Any = None,
-    deployed_fingerprint: str | None = None,
-    deployed_exact: Callable[[], bool] | None = None,
+    deployed: Any = None,
     bin_denied: str | None = None,
     transitive: bool = False,
 ) -> ClaudeNativePlugin | None:
@@ -633,12 +634,12 @@ def plan_native_claude_plugin(
     parks the whole plugin under ``enforcement: block`` (Claude cannot enable
     part of a plugin). *bin_denied* names the org ``bin_deploy`` rule that
     blocks this package's ``bin/``; *skip_bin* is the ``--trust-bin`` posture
-    for this run. Either parks a plugin that ships ``bin/``. *deployed_fingerprint*
-    is the copy the previous lock deployed, given only under the run's default
-    posture: a non-interactive run writes no ``bin/`` without ``--trust-bin``
-    (OpenAPM req-sc-014), so a changed source keeps that copy as deployed;
-    *deployed_exact* says whether that copy equals the source on this machine, the
-    only case in which keeping an unchanged plugin stages nothing.
+    for this run. Either parks a plugin that ships ``bin/``. *deployed* is the copy
+    the previous lock deployed (``native_plugins.carry.DeployedCopy``), given only
+    under the run's default posture: a non-interactive run writes no ``bin/``
+    without ``--trust-bin`` (OpenAPM req-sc-014), so a changed source keeps that
+    copy as deployed unless a deny refuses the copy itself, and an unchanged one is
+    kept only when keeping it stages nothing (``keep_only`` for the registrar).
 
     A plugin Claude cannot load intact is parked, never projected loose: the
     install continues and the warning names the package and the next step.
@@ -709,8 +710,10 @@ def plan_native_claude_plugin(
     if (
         ships_bin
         and skip_bin
-        and deployed_fingerprint not in (None, fingerprint)
+        and deployed is not None
+        and deployed.fingerprint != fingerprint
         and _bin_consent_refusal(verdict)
+        and not deployed.denied()  # the copy kept enabled must pass deny too (#6825)
     ):
         # A pin approves the plugin, never this run's bin/ opt-in (#6825 review, QL A').
         # Only a refusal about consent holds: a deny or a revoked pin parks (req-sc-009).
@@ -736,10 +739,9 @@ def plan_native_claude_plugin(
         ships_bin
         and skip_bin
         and not (
-            deployed_fingerprint
+            deployed is not None
             and getattr(verdict, "pin", None)
-            and deployed_exact is not None
-            and deployed_exact()  # keeping it re-stages nothing, bin/ included (#6825)
+            and deployed.exact()  # keeping it re-stages nothing, bin/ included (#6825)
         )
     ):
         # Only an approved copy already deployed byte for byte stays: nothing is written.
@@ -754,6 +756,7 @@ def plan_native_claude_plugin(
         approved_pin=getattr(verdict, "pin", None) if parked is None else None,
         harnesses=harnesses,
         parked_status=None if parked is None else verdict.exec_status,
+        keep_only=parked is None and ships_bin and skip_bin,
     )
 
 

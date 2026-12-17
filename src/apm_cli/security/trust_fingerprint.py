@@ -274,7 +274,14 @@ def seal_native_plugin(plugin_root: Path) -> None:
         path = plugin_root / relative
         if path.is_symlink() or not path.is_file():
             continue  # never followed: the native admission refuses a linked plugin
-        data = path.read_bytes()
+        try:
+            data = path.read_bytes()
+        except OSError:
+            # A member gone or unreadable mid-seal: nothing partial is bound, and the
+            # admission refuses the plugin as unverifiable (#6825 review).
+            if snapshots is not None:
+                snapshots[_snapshot_key(plugin_root)] = None
+            return
         files.update({str(path): data, str(path.resolve()): data})
         sealed[str(relative)] = hashlib.sha256(data).hexdigest()
     bind_files(files)

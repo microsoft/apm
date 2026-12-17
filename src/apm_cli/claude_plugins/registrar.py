@@ -429,6 +429,7 @@ def reconcile_native_plugins(
                 _machine_hash,
                 approved_pin=None if plan is None else plan.approved_pin,
                 pin_of=pin_native_claude_source,
+                keep_only=plan is not None and plan.keep_only,
             )
             if deployment.changed:
                 changed += 1

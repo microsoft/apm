@@ -155,6 +155,43 @@ def parked_kept_values_after_writes(ctx: InstallContext) -> frozenset[str]:
     return frozenset(value for value in remaining if spellings.alias(value, root) is None)
 
 
+def _deployed_copy(ctx: Any, package_name: str, package_info: Any, allow: Any) -> Any:
+    """The intact copy the previous lock deployed for *package_name*, else ``None``.
+
+    Its deny check judges the deployed root itself (#6825 review): a hold keeps that
+    copy enabled, so a deny that only its content triggers (hooks the new source
+    dropped) must park it. cost: one whole-plugin verdict on the deployed root, asked
+    only when a changed source would otherwise be held.
+    """
+    import copy
+
+    from apm_cli.native_plugins.carry import (
+        DeployedCopy,
+        deployed_matches_source,
+        deployed_native_fingerprint,
+    )
+    from apm_cli.security.trust import REASON_DENIED
+
+    from .exec_gate import native_plugin_verdict
+
+    fingerprint = deployed_native_fingerprint(ctx, package_name)
+    if fingerprint is None:
+        return None
+    record = ctx.existing_lockfile.dependencies[package_name].native_plugin
+
+    def denied() -> bool:
+        deployed = copy.copy(package_info)
+        deployed.install_path = Path(ctx.project_root).absolute() / record.root
+        verdict = native_plugin_verdict(package_name, deployed, allow, ctx=ctx)
+        return verdict is not None and verdict.reason == REASON_DENIED
+
+    return DeployedCopy(
+        fingerprint,
+        exact=lambda: deployed_matches_source(ctx, package_name, package_info.install_path),
+        denied=denied,
+    )
+
+
 def keep_loose_for_parked_native(
     plan: PackageDeploymentPlan,
     ctx: InstallContext | None,
@@ -338,7 +375,6 @@ def prepare_package_deployment(  # noqa: PLR0913
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
-    from apm_cli.native_plugins.carry import deployed_matches_source, deployed_native_fingerprint
     from apm_cli.utils.env_prompt import stdout_is_interactive
 
     selection = resolve_effective_package_targets(
@@ -451,14 +487,11 @@ def prepare_package_deployment(  # noqa: PLR0913
             skip_bin=native_skip_bin,
             policy=org_policy,
             # Only a copy still deployed intact is kept without --trust-bin (req-sc-014).
-            deployed_fingerprint=deployed_native_fingerprint(ctx, package_name)
+            deployed=_deployed_copy(ctx, package_name, package_info, allow_executables)
             if native_skip_bin
             and trust_bin is None
             and (Path(package_info.install_path) / "bin").exists()
             else None,
-            deployed_exact=lambda: deployed_matches_source(
-                ctx, package_name, package_info.install_path
-            ),
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
         )

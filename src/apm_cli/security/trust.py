@@ -844,8 +844,9 @@ def _sealed_classification(plugin_root: Path) -> tuple[tuple[str, ...], str | No
     """``(exec types, APM-owned reference, why unverifiable)`` judged on the sealed bytes
     the copy publishes (:func:`~.trust_fingerprint.sealed_view`, #6825 review).
 
-    A member the seal cannot verify fails closed: the plugin counts as gated and
-    the admission refuses it as changed.
+    A member the seal cannot verify fails closed: the plugin counts as declaring
+    hooks and MCP servers (so a transitive one needs trust even with the gate off)
+    and the admission refuses it as changed (#6825 review).
     """
     from apm_cli.utils.sealed_files import SealedImageChangedError
 
@@ -855,7 +856,8 @@ def _sealed_classification(plugin_root: Path) -> tuple[tuple[str, ...], str | No
         with sealed_view(plugin_root) as judged:
             return native_plugin_exec_types(judged), apm_owned_reference(judged), None
     except (SealedImageChangedError, OSError) as exc:
-        return (EXEC_TYPE_HOOKS,), None, str(exc) or "a sealed member could not be verified"
+        why = str(exc) or "a sealed member could not be verified"
+        return (EXEC_TYPE_HOOKS, EXEC_TYPE_MCP), None, why
 
 
 def admit_native_plugin(

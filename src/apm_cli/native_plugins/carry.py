@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import NATIVE_PLUGIN_UPDATE_HELD, kept_note
@@ -119,3 +121,18 @@ def deployed_matches_source(ctx: Any, dep_key: str, source: Any) -> bool:
         return compute_native_plugin_hash(deployed) == compute_native_plugin_hash(Path(source))
     except (OSError, ValueError):
         return False
+
+
+@dataclass(frozen=True)
+class DeployedCopy:
+    """The copy the previous lock deployed, as admission may keep it (#6825 review).
+
+    *fingerprint* is its lock digest, given only while the deployed root still carries
+    it. *exact* answers whether keeping it stages nothing (it equals the source on
+    this machine). *denied* answers whether a deny or org policy now refuses the
+    deployed copy itself: holding it would keep that copy enabled.
+    """
+
+    fingerprint: str
+    exact: Callable[[], bool]
+    denied: Callable[[], bool]
