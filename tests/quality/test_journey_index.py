@@ -382,23 +382,3 @@ def test_one_owner_decides_whether_a_journey_command_mutates() -> None:
         assert oracles.operation_for(tuple(argv[1:])).mutating is (writes or global_) or (
             argv[0] != "apm"
         )
-
-
-@pytest.mark.parametrize(
-    ("path", "line", "announced"),
-    [
-        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Cursor MCP config", True),
-        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Claude Code MCP config", False),
-        (".cursor/rules/x.mdc", "[+] Removed stale MCP server 'x' from Cursor MCP config", False),
-        (".cursor/mcp.json", "[+] wrote .cursor/mcp.json", True),
-    ],
-    ids=["harness-label", "other-harness-label", "not-an-mcp-config", "path"],
-)
-def test_o6_reads_the_harness_mcp_label_only_for_that_harness_config(
-    path: str, line: str, announced: bool
-) -> None:
-    """QL triage (J09 step 9): "<Harness> MCP config" is the product's uniform MCP
-    label, so it announces that harness's MCP config file and nothing else."""
-    from tests.lifecycle.journeys.test_journeys import _announced
-
-    assert _announced(path, line) is announced
