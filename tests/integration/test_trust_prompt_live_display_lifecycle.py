@@ -125,7 +125,7 @@ def _install_answering(
 
 
 def _answering(
-    binary: Path,
+    binary: Path | tuple[str, ...],
     args: tuple[str, ...],
     cwd: Path,
     env: dict[str, str],
@@ -141,8 +141,9 @@ def _answering(
     """
     steps = ((answer, before_answer), *then)
     controller, worker = pty.openpty()
+    command = (str(binary),) if isinstance(binary, Path) else tuple(binary)
     proc = subprocess.Popen(
-        (str(binary), *args),
+        (*command, *args),
         cwd=cwd,
         env=env,
         stdin=worker,
@@ -298,9 +299,12 @@ def test_an_approved_hook_changed_while_a_later_question_is_open_never_deploys(
     parked = (
         "Parked hook file '.apm/hooks/guard.json' (acme/hooky): definition changed since approval"
     )
+    lock = {row["repo_url"]: row for row in load_yaml(project / "apm.lock.yaml")["dependencies"]}
     if swapped:
         assert _deployed_hook_commands(project) == ["echo guard-hookz"], text
         assert parked in text
+        # The lock never records the parked hook's package as deployed.
+        assert lock["acme/hooky"].get("exec_status") != "deployed", lock["acme/hooky"]
     else:
         assert _deployed_hook_commands(project) == ["echo guard", "echo guard-hookz"], text
         assert parked not in text
@@ -414,6 +418,19 @@ def test_a_dropped_hook_keeps_the_skill_files_it_shares(
 _SWAP_SITE = Path(__file__).resolve().parents[1] / "utils" / "write_phase_swap"
 
 
+def _with_write_phase_swap(env: dict[str, str], tmp_path: Path, **swap: str) -> dict[str, str]:
+    """*env* whose engine child runs the test-only swap site (a frozen binary loads none).
+
+    The swap cells run on ``apm_engine_command``, the installed shipped entrypoint,
+    because a ``sitecustomize`` reaches only a Python child; every cell without a
+    swap still runs on the packaged binary.
+    """
+    from tests.utils.apm_launcher import preloaded_env
+
+    preamble = f"import runpy\nrunpy.run_path({str(_SWAP_SITE / 'sitecustomize.py')!r})\n"
+    return preloaded_env({**env, **swap}, preamble, tmp_path / "swap-preload")
+
+
 def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
     """The test-only swap site patches nothing unless a cell sets APM_TEST_SWAP_TARGET."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("APM_TEST_SWAP")}
@@ -429,7 +446,7 @@ def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
 
 
 def test_a_hook_changed_after_its_last_check_never_deploys(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
 ) -> None:
     """The bytes a hook deploys are the bytes its pin was checked against (#6802).
 
@@ -439,11 +456,11 @@ def test_a_hook_changed_after_its_last_check_never_deploys(
     project, env, _ = _world(tmp_path)
     hook = project / "apm_modules" / "acme" / "hooky" / ".apm" / "hooks" / "guard.json"
     swapped = _HOOK.replace("echo guard", "echo swapped")
-    env["PYTHONPATH"] = str(_SWAP_SITE)
-    env["APM_TEST_SWAP_TARGET"] = str(hook)
-    env["APM_TEST_SWAP_BYTES"] = swapped
+    env = _with_write_phase_swap(
+        env, tmp_path, APM_TEST_SWAP_TARGET=str(hook), APM_TEST_SWAP_BYTES=swapped
+    )
 
-    run = _install_answering(apm_binary_path, project, env, b"y\n")
+    run = _answering(apm_engine_command, ("install",), project, env, b"y\n", (_QUESTION,), _HOLD_S)
 
     text = run.output.decode("utf-8", "replace")
     assert run.code == 0, text
@@ -480,11 +497,12 @@ _AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
     [
         "unchanged-control",
         "during-later-question",
+        "apm-reference-during-later-question",
         "after-check",
     ],
 )
 def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
-    tmp_path: Path, apm_binary_path: Path, timing: str
+    tmp_path: Path, apm_binary_path: Path, apm_engine_command: tuple[str, ...], timing: str
 ) -> None:
     """A native Agent Plugin copy carries exactly the bytes approved with its plugin pin (#6802)."""
     project, env, _ = _agent_plugin_world(tmp_path)
@@ -493,15 +511,27 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
     def swap() -> None:
         source.write_bytes(_AP_SWAPPED.encode("ascii"))
 
+    def swap_to_apm_reference() -> None:
+        # Any refusing verdict counts, not only a changed definition (#6802).
+        source.write_bytes(_HOOK.replace("echo guard", "bash .apm/run.sh").encode("ascii"))
+
+    command: Path | tuple[str, ...] = apm_binary_path
     if timing == "after-check":
-        env["PYTHONPATH"] = str(_SWAP_SITE)
-        env["APM_TEST_SWAP_TARGET"] = str(source)
-        env["APM_TEST_SWAP_BYTES"] = _AP_SWAPPED
-        env["APM_TEST_SWAP_PHASE"] = "deploy_plugin"
-    later = swap if timing == "during-later-question" else None
+        env = _with_write_phase_swap(
+            env,
+            tmp_path,
+            APM_TEST_SWAP_TARGET=str(source),
+            APM_TEST_SWAP_BYTES=_AP_SWAPPED,
+            APM_TEST_SWAP_PHASE="deploy_plugin",
+        )
+        command = apm_engine_command
+    later = {
+        "during-later-question": swap,
+        "apm-reference-during-later-question": swap_to_apm_reference,
+    }.get(timing)
 
     run = _answering(
-        apm_binary_path,
+        command,
         ("install",),
         project,
         env,
@@ -521,6 +551,10 @@ def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
         # Changed before it was queued: parked by name, nothing published.
         assert not deployed.exists(), text
         assert re.search(r"Parked native plugin \S*ap-hook: content changed since approval", text)
+    elif timing == "apm-reference-during-later-question":
+        assert not deployed.exists(), text
+        parked = r"Parked native plugin \S*ap-hook: hooks/hooks\.json references '\.apm/run\.sh'"
+        assert re.search(parked, text), text
     else:
         # Changed as the copy starts: the copy is made from the bytes judged.
         assert source.read_bytes() == _AP_SWAPPED.encode("ascii"), text  # the swap landed

@@ -26,6 +26,9 @@
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned[during-later-question]",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned[after-check]",
     "tests/unit/security/test_trust_admission.py::test_a_sealed_hook_bundle_is_every_member_its_pin_binds",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned[apm-reference-during-later-question]",
+    "tests/unit/security/test_trust_fingerprint.py::test_sealing_reads_module_metadata_only_inside_the_package",
+    "tests/unit/security/test_trust_fingerprint.py::test_binding_never_replaces_an_image_seal_digest",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_admits_a_native_claude_plugin_in_the_same_run[project-yes]",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_admits_a_native_claude_plugin_in_the_same_run[user-yes]"
   ],
