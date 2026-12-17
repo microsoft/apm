@@ -1,6 +1,9 @@
 {
   "issue": 5838,
-  "pr": 6828,
+  "pr": [
+    6828,
+    7002
+  ],
   "fixed_in": "Unreleased",
   "summary": "A local multi-plugin `apm install -g` normalized each plugin by copying its whole skills/ tree into a scratch .apm/skills mirror under apm_modules, then deployed from the receipt's sources: every skill file was written twice. Normalization now writes only the manifest and the skill receipt; the deploy copies each file once, and readers that disclose or count skills (skill bin/ executables, deps counts) follow the receipt through one owner.",
   "failure_modes": [
