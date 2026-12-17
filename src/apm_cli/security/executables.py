@@ -944,15 +944,19 @@ def _record_prompt_approval(
 ) -> None:
     """Record an approval pinned to the definitions *listed* to the user (#3902).
 
-    ``--trust-all`` lists nothing, so it pins the definitions as they are now.
+    ``--trust-all`` lists nothing, so it pins the definitions as they are now. A
+    native plugin is approved only by its whole-plugin pin: without a usable one the
+    stored approval is left as it was, never a content-blind grant (#6825 review).
     """
     from .trust import record_pins
 
+    shown = [] if decl.install_path is None else (_prompt_pins(decl) if listed is None else listed)
+    pins = [pin for pin in shown if pin.fingerprint is not None]
+    if decl.native_plugin and not any(pin.exec_type == PLUGIN_GRANT_KEY for pin in pins):
+        return
     if decl.install_path is None:
         result[decl.package_key] = {t: True for t in decl.exec_types}
         return
-    shown = _prompt_pins(decl) if listed is None else listed
-    pins = [pin for pin in shown if pin.fingerprint is not None]
     record_pins(result, _strip_version(decl.package_key), decl.exec_types, pins)
 
 
