@@ -9,6 +9,7 @@ tests/lifecycle/journeys/test_journeys.py.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -144,6 +145,30 @@ def test_restored_puts_the_world_back_byte_and_tree_equal(tmp_path: Path) -> Non
     # Receipts bind a root's inode (J03): surviving entries keep theirs.
     assert {p: p.stat().st_ino for p in inodes} == inodes
     assert sorted(p.name for p in tmp_path.iterdir()) == ["world"], "no snapshot is left"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_restored_never_changes_a_file_outside_the_world_through_a_link(tmp_path: Path) -> None:
+    """QL on #6896 (clone.py:79): the snapshot cleanup never relaxes permissions through a
+    link, so a no-op probe keeps a live executable outside the world at its mode, and a
+    dangling link in the world completes cleanly."""
+    from tests.lifecycle.world.clone import restored
+
+    tool = tmp_path / "outside" / "tool"
+    tool.parent.mkdir()
+    tool.write_bytes(b"#!/bin/sh\n")
+    tool.chmod(0o755)
+    root = tmp_path / "world"
+    (root / "home" / "bin").mkdir(parents=True)
+    (root / "home" / "bin" / "tool").symlink_to(tool)  # absolute, outside the world
+    (root / "home" / "bin" / "gone").symlink_to(tmp_path / "missing")  # dangling
+    before = _tree(root)
+
+    with restored(root):
+        pass
+
+    assert stat.S_IMODE(tool.stat().st_mode) == 0o755
+    assert _tree(root) == before
 
 
 def _cli_world(tmp_path: Path):
