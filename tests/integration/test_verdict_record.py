@@ -1029,6 +1029,25 @@ def test_a_claude_install_path_through_a_linked_dotdot_never_records(
     assert capsys.readouterr().out == ""
 
 
+def test_a_claude_config_dir_reached_through_a_linked_ancestor_never_records(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot on a35219c1 (red at 2a3e9f69: replay True): CLAUDE_CONFIG_DIR under a
+    linked ancestor (~/profiles -> a byte-identical copy) is refused by the registry
+    owner (user_config_crosses_link), so the record never stands in for it."""
+    real = project.parent / "user" / "profiles.real" / "claude"
+    _claude_registered(project)
+    shutil.copytree(project.parent / "user" / ".claude", real)
+    (real / "plugins" / "installed_plugins.json").unlink()  # J's layout: no Claude session
+    (project.parent / "user" / "profiles").symlink_to(real.parent)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(project.parent / "user" / "profiles" / "claude"))
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
 def test_claude_rewriting_an_unrelated_entry_keeps_the_hit(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

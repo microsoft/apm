@@ -72,7 +72,14 @@ def _key_claude_rows(digest: Any, rows: list[tuple[str, str]], root: str) -> Non
     digest.put("claude-plugins", plugins.encode("utf-8", "surrogateescape"))
     # Folder trust gates the registration check (claude_marketplaces.claude_trusts); it
     # lives under CLAUDE_CONFIG_DIR when set, which the user surfaces do not cover.
-    digest.file("claude-trust", _trust_file())
+    trust = _trust_file()
+    from pathlib import Path
+
+    from apm_cli.utils.path_security import user_config_crosses_link
+
+    if user_config_crosses_link(Path(trust), Path(trust).parent):  # claude_trusts' own check
+        raise ValueError("linked claude trust file")
+    digest.file("claude-trust", trust)
     known = _registry(os.path.join(plugins, _KNOWN))
     installed = _installed(os.path.join(plugins, _INSTALLED))
     for name, marketplace in rows:
@@ -112,16 +119,17 @@ def _claude_rows(native_rows: list[dict]) -> list[tuple[str, str]]:
 
 
 def _installed(path: str) -> dict:
-    """``plugins`` of Claude's install registry; a file Claude never wrote is empty."""
-    import stat
+    """``plugins`` of Claude's install registry; a file Claude never wrote is empty.
 
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return {}  # ENOENT only: no Claude session yet; any other errno raises (a miss)
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError("claude installed plugins")  # a link or a special file
-    installed = _registry(path).get("plugins")
+    One no-follow open decides: ENOENT only is "absent" (no Claude session yet); a
+    link (ELOOP), a special file or any other errno raises, so the hit misses.
+    """
+    from apm_cli.install.verdict_core import read_nofollow
+
+    data = read_nofollow(path)
+    if data is None:
+        return {}
+    installed = _parsed(data).get("plugins")
     if not isinstance(installed, dict):
         raise ValueError("claude installed plugins")
     return installed
@@ -163,13 +171,18 @@ def _trust_file() -> str:
 def _plugins_dir() -> str:
     """Claude's plugins directory, from the user-root owner, no link in it. The owner is
     a leaf module: the target registry costs a hit more than the whole replay (#6824)."""
+    from pathlib import Path
+
     from apm_cli.integration.user_root_paths import resolve_user_root
+    from apm_cli.utils.path_security import user_config_crosses_link
 
     root = os.path.abspath(resolve_user_root("claude"))
     plugins = os.path.join(root, "plugins")
-    if os.path.islink(root) or os.path.islink(plugins):
-        # The registry owner refuses the same (native_plugins/claude_marketplaces._registry).
-        raise ValueError("linked claude plugins directory")
+    for name in (_KNOWN, _INSTALLED):
+        # The registry owner's own refusal (claude_marketplaces._registry): a registry
+        # that is, or is reached through, a link; under HOME every component counts.
+        if user_config_crosses_link(Path(plugins, name), Path(root)):
+            raise ValueError("linked claude registry")
     return plugins
 
 
@@ -179,6 +192,10 @@ def _registry(path: str) -> dict:
     data = read_nofollow(path)
     if data is None:
         raise ValueError("claude registry")
+    return _parsed(data)
+
+
+def _parsed(data: bytes) -> dict:
     try:
         value = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
