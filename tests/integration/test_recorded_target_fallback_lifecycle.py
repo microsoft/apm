@@ -69,10 +69,10 @@ def test_clean_checkout_installs_to_the_recorded_targets(
     assert project.lock.read_bytes() == lock
     converged = project.tree()
 
-    # The deployed dirs are now two harnesses: a rerun in the SAME checkout is
-    # today's ambiguous-harness exit 2, by design (bots start from a fresh clone).
+    # The deployed dirs are now two harnesses: a rerun in the SAME checkout deploys
+    # to their union (#6607 T3, never an ambiguity stop), which is the recorded set.
     again = project.run("install")
-    assert again.returncode == 2, evidence(again)
+    assert again.returncode == 0, evidence(again)
     assert "recorded in apm.lock.yaml" not in collapsed(again.stdout + again.stderr)
     assert not changed(converged, project.tree())
 
@@ -117,16 +117,23 @@ def test_mcp_integrator_uses_the_recorded_targets(tmp_path: Path, apm_binary_pat
     assert "foo" in config["mcpServers"], config
 
 
-def test_ambiguous_harness_keeps_exit_two(tmp_path: Path, apm_binary_path: Path) -> None:
+def test_several_detected_harnesses_deploy_their_union(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6607 T3 (QL rule (e); was test_ambiguous_harness_keeps_exit_two): two detected
+    harnesses deploy to their union, never an exit-2 stop; detection still wins over
+    the recorded fallback. Outside git no file can be staged, so nothing is personal."""
     project = _clean_checkout(tmp_path, apm_binary_path)
     (project.root / ".claude").mkdir()
     (project.root / ".cursor").mkdir()
-    before = project.tree()
 
     result = project.run("install")
-    assert result.returncode == 2, evidence(result)
-    assert "recorded in apm.lock.yaml" not in collapsed(result.stdout + result.stderr)
-    assert not changed(before, project.tree())
+    output = collapsed(result.stdout + result.stderr)
+    assert result.returncode == 0, evidence(result)
+    assert "recorded in apm.lock.yaml" not in output, evidence(result)
+    assert "Targets: claude, cursor (source: auto-detect from" in output, evidence(result)
+    assert "yours" not in output, evidence(result)
+    assert {"claude", "cursor"} <= {row["target"] for row in project.data()["deployments"]}
 
 
 def test_unknown_recorded_target_keeps_exit_two(tmp_path: Path, apm_binary_path: Path) -> None:

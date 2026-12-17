@@ -150,15 +150,15 @@ def test_s02b_copilot_instructions_file_deploys_copilot(tmp_path):
     )
 
 
-def test_s03_ambiguous_multi_signals_error(tmp_path):
-    """S3: .claude/ + .cursor/ both present must error with ambiguity guidance."""
+def test_s03_several_signals_deploy_to_their_union(tmp_path):
+    """S3 (#6607 T3, QL rule (e); was test_s03_ambiguous_multi_signals_error): .claude/
+    + .cursor/ deploy to both and name each harness's markers, never an ambiguity stop."""
     project = _setup(tmp_path, "s03_ambiguous_multi")
     result = _invoke(["install"], project)
-    assert result.exit_code == 2, result.output
-    out_lower = result.output.lower()
-    assert "multiple harnesses" in out_lower or "ambiguous" in out_lower
-    assert "claude" in out_lower and "cursor" in out_lower
-    _assert_error_three_sections(result.output)
+    assert result.exit_code == 0, result.output
+    assert_provenance(result.output, targets=["claude", "cursor"], source="auto-detect from")
+    assert "claude (.claude/)" in result.output and "cursor (.cursor/)" in result.output
+    assert "yours" not in result.output  # outside git nothing is personal
 
 
 def test_s04_greenfield_explicit_target_creates_dir(tmp_path):
@@ -495,11 +495,10 @@ def test_s22_gemini_md_only_creates_gemini_dir(tmp_path):
     ("scenario", "argv"),
     [
         ("s02_github_dir_only", ["install"]),
-        ("s03_ambiguous_multi", ["install"]),
         ("s09_unknown_target", ["install", "--target", "unknown"]),
         ("s05c_apm_yml_both", ["install"]),
     ],
-    ids=["no_harness", "ambiguous", "unknown_target", "schema_mutex"],
+    ids=["no_harness", "unknown_target", "schema_mutex"],
 )
 def test_s23_error_renderer_three_sections(tmp_path, scenario, argv):
     """S23: every target-resolution error has the 3-section unified format."""

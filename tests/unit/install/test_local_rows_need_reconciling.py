@@ -31,7 +31,7 @@ def _lockfile() -> LockFile:
         (None, None, "claude", (), True),
         (None, None, None, (".claude",), True),
         (None, None, None, (), False),
-        (None, None, None, (".claude", ".cursor"), False),
+        (None, None, None, (".claude", ".cursor"), True),  # #6607 T3: their union
     ],
     ids=[
         "target-flag",

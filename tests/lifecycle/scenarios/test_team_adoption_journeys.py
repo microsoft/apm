@@ -88,7 +88,6 @@ def _with_personal_target(world: TeamWorld, name: str, harness: str) -> tuple[De
     return dev, evidence
 
 
-@_breaks("T1", r"ben changed apm\.lock\.yaml")
 def test_t1_a_one_off_target_install_never_rewrites_the_team_lockfile(tmp_path: Path) -> None:
     """T1: your install never rewrites the team lockfile; only a change to team intent does."""
     world = TeamWorld(tmp_path)
@@ -134,15 +133,6 @@ def test_t3_several_harnesses_never_cause_an_ambiguity_error(tmp_path: Path) -> 
         oracles.harness_receives(chen, harness, ["review"], args=(output[-1500:],))
 
 
-_UNTRACKED_IS_PERSONAL = KnownFailure(
-    "#5955",
-    "team inference (seat M): with a committed lock only git-tracked root folders are team",
-    r"T3: an untracked root harness entered the team lock",
-    kind="deferred-design",
-)
-
-
-@_UNTRACKED_IS_PERSONAL.mark()
 def test_t3_an_untracked_root_harness_stays_out_of_the_team_lock(tmp_path: Path) -> None:
     """T3 under the team record: the union deploys to an untracked .cursor/, but with a
     committed lock that folder is personal and never recorded in apm.lock.yaml."""
@@ -206,6 +196,31 @@ def test_t3_an_untracked_cursor_folder_is_personal_under_a_committed_lock(
     assert ".cursor" not in bob.git("ls-files").stdout, evidence
 
 
+def test_t3_two_tracked_harnesses_and_one_untracked_lock_only_the_tracked(
+    tmp_path: Path,
+) -> None:
+    """QL control (#6607 rule (e), INT's B rule): with no lock, tracked root harness
+    folders deploy as team and an untracked one as personal, so a first install records
+    only the two tracked harnesses (no untracked folder ever becomes team, the T8 leak)."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write(*_MARKERS["claude"])
+    ana.write(".kiro/steering/team.md", "Kiro team steering.\n")
+    ana.commit_push("the team's claude and kiro markers are tracked")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    (ana.project / ".cursor").mkdir()  # untracked
+
+    evidence = _installed(ana, "install")
+
+    assert _recorded_targets(world.lock_bytes(ana)) == {"claude", "kiro"}, evidence
+    assert "cursor yours, untracked project folder" in evidence[3], evidence
+
+
 @_breaks("T4", r"T4: recorded team targets moved")
 def test_t4_a_personal_harness_never_enters_the_team_harness_set(tmp_path: Path) -> None:
     """T4: with targets: absent the team set is the committed lock's harnesses plus
@@ -221,7 +236,6 @@ def test_t4_a_personal_harness_never_enters_the_team_harness_set(tmp_path: Path)
     assert (ben.project / "apm.yml").read_bytes() == (ana.project / "apm.yml").read_bytes()
 
 
-@_breaks("T5", r"ben: \?\? \.claude/")
 def test_t5_personal_harness_files_are_kept_out_of_git_staging(tmp_path: Path) -> None:
     """T5: a personal harness's files are not stageable by an ordinary `git add -A`."""
     world = TeamWorld(tmp_path)
