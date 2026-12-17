@@ -60,6 +60,9 @@ from pathlib import Path
 ENV = "APM_LIFECYCLE_LAW_A"
 _SKIPPED_TOP = frozenset({".git", "apm_modules", ".apm-local"})
 _OWN_FILES = frozenset({"apm.lock.yaml", "apm.lock", "apm.yml"})
+# Contract exemption: APM's own bookkeeping sidecars, by name, in any harness root
+# (the hook sidecar a local-bundle install parks or retires; #6999 fallout, H1).
+_SIDECARS = frozenset({"apm-hooks.json"})
 # Shared configs several writers merge into: judged per entry (step 2), not as files.
 _MERGED_CONFIGS = frozenset(
     {
@@ -438,7 +441,11 @@ def owner(state: Ownership, path: str) -> str:
             return "dual"
         return "personal" if _same(data, state.personal[path]) else "user"
     if path in state.team:
-        return "team" if _same(data, state.team[path]) else "user"
+        if _same(data, state.team[path]):
+            return "team"
+        # The lock's hash disagrees but this machine's receipt proves APM wrote these
+        # bytes: the LOCK row was edited, not the file (#6999 fallout, integrity rows).
+        return "team" if path in state.applied and _same(data, state.applied[path]) else "user"
     if any(path == d or path.startswith(d + "/") for d in state.team_dirs):
         return "team"
     if path in state.applied:
@@ -505,7 +512,7 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
     found: list[str] = []
     for path, data in before.files.items():
         name = path.rsplit("/", 1)[-1]
-        if path in _OWN_FILES or name in _MERGED_CONFIGS:
+        if path in _OWN_FILES or name in _MERGED_CONFIGS or name in _SIDECARS:
             continue
         later = after.files.get(path)
         if later == data:
