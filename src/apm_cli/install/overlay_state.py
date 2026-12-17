@@ -256,11 +256,14 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
     return common / "info" / "exclude", top
 
 
-def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path | None:
+def sync_exclude(
+    project_root: Path, files: Iterable[str], located=None, rows: Mapping | None = None
+) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
-    the worktree root. The file is rewritten only when its bytes change.
+    the worktree root. The file is rewritten only when its bytes change. Other
+    projects' lines come from *rows*, the receipt about to be saved, if given.
     """
     located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
@@ -272,9 +275,13 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
     identity = _root_identity(project_root)
     others = [
         path
-        for path, entry in _receipt_files(project_root).items()
+        for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
+    if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
+        from apm_cli.install.overlay_rehome import orphan_paths
+
+        others += orphan_paths(project_root, identity, offset)
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
     try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
         data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
@@ -606,8 +613,8 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
         # folders each keep their own (#6608).
         identity = _root_identity(project_root)
         recorded = _recorded_offset(project_root, data["roots"], identity)
-        if recorded is None:
-            return {}
+        from apm_cli.install.overlay_rehome import owned_rows
+
         return {
             _entry_name(path, entry): ReceiptEntry(
                 str(entry["harness"]),
@@ -617,8 +624,7 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
                 tuple(int(part) for part in entry.get("stamp", ())),
                 int(entry.get("verified_at", 0)),
             )
-            for path, entry in data["files"].items()
-            if _owned_by(entry, identity, recorded)
+            for path, entry in owned_rows(data, identity, recorded).items()
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -791,46 +797,26 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
-    # Replace only this project's entries: another project's stay, even at this offset.
-    previous = _receipt_files(project_root)
-    merged = {
-        path: entry
-        for path, entry in previous.items()
-        if not _owned_by(entry, identity, offset if recorded is None else recorded)
-    }
-    from apm_cli.install.overlay_rehome import rehome_displaced  # a swapped sibling
+    # Replace only this project's entries; one that swapped folders with it is re-homed.
+    from apm_cli.install.overlay_rehome import receipt_payload, rehome_displaced
 
-    roots, merged = rehome_displaced(project_root, roots, merged, identity, offset)
-    unchanged = merged.copy()
-    for name, entry in files.items():
-        unchanged[prefix + name] = _receipt_row(
-            _settled_token(entry, previous.get(prefix + name), refresh=False), offset, identity
-        )
-    refresh = unchanged != previous  # the receipt is written anyway: settle racy tokens
-    for name, entry in files.items():
-        entry = _settled_token(entry, previous.get(prefix + name), refresh=refresh)
-        merged[prefix + name] = _receipt_row(entry, offset, identity)
-    roots = {root: ident for root, ident in roots.items() if ident != identity}
-    if files:
-        # An empty receipt claims no root: another identity's root at this folder (a
-        # reused inode) keeps its receipt, never overwritten by an empty save.
-        roots[project_root.resolve().as_posix()] = identity
-    live = {entry.get("project", ".") for entry in merged.values()}
-    owners = [entry.get("root") for entry in merged.values()]  # a moved sibling's too
-    payload = {
-        # A project whose receipt is empty leaves the map; the others keep theirs.
-        "roots": {
-            root: ident
-            for root, ident in sorted(roots.items())
-            if root == project_root.resolve().as_posix()
-            or _root_offset(project_root, root) in live
-            or ident in owners
-        },
-        "files": dict(sorted(merged.items())),
-    }
+    orphans = data.get("orphans") if isinstance(data, dict) else None
+    previous, roots, orphans = rehome_displaced(
+        project_root,
+        _receipt_files(project_root),
+        roots,
+        identity,
+        recorded,
+        offset,
+        orphans,
+        writing=bool(files),
+    )
+    merged, payload = receipt_payload(
+        project_root, files, previous, roots, identity, recorded, offset, prefix, orphans
+    )
     # The ignore block first: a receipt is never published beside personal files git
     # could stage; if the exclude write fails, nothing is published (FERjR).
-    sync_exclude(project_root, files)
+    sync_exclude(project_root, files, rows=merged)
     return _write_state(project_root, "receipt", payload)
 
 
@@ -856,6 +842,9 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     deleted: list[str] = []
     edited: list[str] = []
     moved: list[str] = []
+    from apm_cli.install.overlay_rehome import keep_orphaned
+
+    wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
     for name, entry in sorted(receipt.items()):
         if name in tracked:
             continue
