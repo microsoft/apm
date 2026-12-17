@@ -3164,7 +3164,8 @@ def test_a_withheld_harness_keeps_its_unedited_file_and_ledger_row(tmp_path: Pat
 def test_a_personal_file_the_overlay_retires_leaves_no_team_ledger_row(tmp_path: Path) -> None:
     # #5955 clause 8 (QL, CI shard 3 file-delete): with no policy, a personal-only skill
     # the package drops is deleted and leaves no team-ledger row after ONE install, as a
-    # fresh install would (red at 81618f9d: team cleanup skipped every receipted path).
+    # fresh install would. A guard: the red-first case is CI shard 3's
+    # test_incremental_deploy_differential[file-delete|file-rename] (red at 81618f9d).
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
     ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
@@ -3192,11 +3193,15 @@ def test_a_personal_file_the_overlay_retires_leaves_no_team_ledger_row(tmp_path:
     assert solo not in _receipted(bob, "cursor"), args
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a read-only folder stands in for a refused exclude")
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="a read-only folder stands in for a refused exclude (root ignores the mode)",
+)
 def test_a_late_exclude_refusal_keeps_a_shared_root_personal_orphan(tmp_path: Path) -> None:
     # #5955 clause 8 (Copilot on #6862, overlay_policy:79): when a later personal write
     # cannot update the exclude block, the overlay retires nothing this run, so team
     # cleanup keeps a dropped shared-root personal skill too (one predicate for both).
+    # A guard: it passes before that fold too, as the refusal here is taken up front.
     world = TeamWorld(tmp_path)
     ana = _team_project(world)
     ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
