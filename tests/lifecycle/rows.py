@@ -36,6 +36,7 @@ import yaml
 
 from apm_cli.deps.lockfile import LockFile
 from tests.lifecycle import driver
+from tests.lifecycle.consent_law import ConsentRoots
 from tests.lifecycle.model.expected import expected_deployed, expected_exit
 from tests.lifecycle.model.state import ModelState
 from tests.lifecycle.obligations import promise_ids
@@ -228,6 +229,7 @@ class RowReplay:
             lock=LockFile.read(project / "apm.lock.yaml"),
             managed_paths=frozenset(managed),
             apm_home=apm_home_snapshot(self.world.apm_home),
+            consent=ConsentRoots(project, self.world.apm_home, cache_root),
         )
 
     def _run(

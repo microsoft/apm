@@ -3,7 +3,7 @@
   "families": {
     "P-COMPAT": "Lockfile compatibility promises of #5549: P-COMPAT-<id>.",
     "P-DOC": "Documented-surface promises: the reference docs and guides describe the shipped CLI (P-DOC-<id>).",
-    "P-INV": "Cross-cutting lifecycle invariants I1..I10 (P-INV-I<n>).",
+    "P-INV": "Cross-cutting lifecycle invariants I1..I11 (P-INV-I<n>).",
     "P-LAW": "Lifecycle laws: every property_catalog id in tests/fixtures/lifecycle_bug_ledger/, verbatim (P-LAW-<id>).",
     "P-OWN": "Registered architecture owners in .apm/architecture/owners/*.json (P-OWN-<owner id>).",
     "P-PERF": "Performance promises: deterministic per-journey count budgets (git spawns, HTTP, hashing, files written, path calls, lockfile reads) in tests/perf/count_budgets.json (P-PERF-<id>).",
@@ -50,6 +50,7 @@
     "P-INV-C": "cross-cutting lifecycle law C: a refusal writes nothing, at any exit code",
     "P-INV-I1": "cross-cutting lifecycle invariant I1: lock-deployed consistency",
     "P-INV-I10": "cross-cutting lifecycle invariant I10: no removal through a link (removing a link itself is allowed)",
+    "P-INV-I11": "cross-cutting lifecycle invariant I11: consent covers deploy (every executable an install leaves on disk is disclosed and approved)",
     "P-INV-I2": "cross-cutting lifecycle invariant I2: idempotence",
     "P-INV-I3": "cross-cutting lifecycle invariant I3: frozen/audit agreement",
     "P-INV-I4": "cross-cutting lifecycle invariant I4: gate monotonicity",
