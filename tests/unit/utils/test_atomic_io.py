@@ -498,3 +498,83 @@ def test_publish_target_refuses_a_root_link_to_a_non_regular_file(tmp_path, kind
     with following_user_links([root]), pytest.raises(OSError, match="Refusing to replace"):
         atomic_write_text(link, "{}\n")
     assert link.is_symlink() and os.readlink(link) == str(target)
+
+
+def test_a_save_between_the_rename_and_the_check_is_never_credited_to_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (atomic_io.py:338): a same-size save that lands right after the rename,
+    with its mtime set back, keeps device, inode, mtime and size; only the bytes this
+    write put there prove the file is still its own, so `written` is never called."""
+    import os
+
+    target = tmp_path / "apm.yml"
+    target.write_text("name: old\n", encoding="utf-8")
+    real_replace = os.replace
+
+    def replace_then_the_user_saves(source, destination, *args, **kwargs):
+        real_replace(source, destination, *args, **kwargs)
+        before = os.stat(destination)
+        with open(destination, "r+b") as handle:  # same inode, same size
+            handle.write(b"N")
+        os.utime(destination, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    monkeypatch.setattr(os, "replace", replace_then_the_user_saves)
+    credited: list[os.stat_result] = []
+
+    atomic_write_text(target, "name: new\n", written=credited.append)
+
+    assert target.read_bytes() == b"Name: new\n"
+    assert credited == []
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="POSIX FIFO")
+def test_a_fifo_swapped_in_after_the_rename_is_never_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (atomic_io.py:355; red at 81580c26: it read the FIFO): a FIFO or
+    device swapped in for the published file right after the rename is rejected on its
+    descriptor's status before any byte is read, so a stream can never fill memory while
+    the lifecycle lock is held, and the write is not credited."""
+    import os
+    import stat as stat_mod
+
+    target = tmp_path / "apm.yml"
+    real_replace, real_read = os.replace, os.read
+    swapped: list[bool] = []
+    reads: list[int] = []
+
+    def replace_then_a_fifo(source, destination, *args, **kwargs):
+        real_replace(source, destination, *args, **kwargs)
+        os.unlink(destination)
+        os.mkfifo(destination)
+        swapped.append(True)
+
+    def counting_read(fd, n):
+        if swapped:
+            reads.append(n)
+        return real_read(fd, n)
+
+    monkeypatch.setattr(os, "replace", replace_then_a_fifo)
+    monkeypatch.setattr(os, "read", counting_read)
+    credited: list[os.stat_result] = []
+
+    atomic_write_text(target, "name: new\n", written=credited.append)
+
+    assert stat_mod.S_ISFIFO(os.lstat(target).st_mode)
+    assert reads == [], "the swapped-in FIFO was read"
+    assert credited == []
+
+
+def test_a_write_left_alone_is_credited_to_the_write(tmp_path: Path) -> None:
+    """#6649 review (atomic_io.py:338) control: the file this write published, untouched,
+    is reported with its identity."""
+    import os
+
+    target = tmp_path / "apm.yml"
+    credited: list[os.stat_result] = []
+
+    atomic_write_text(target, "name: new\n", written=credited.append)
+
+    assert len(credited) == 1
+    assert credited[0].st_ino == os.stat(target).st_ino
