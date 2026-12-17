@@ -422,12 +422,14 @@ def _resolve_targets_by_scope(
     if _skip_v2:
         return targets
 
-    from apm_cli.install.team_split import inferred_resolution
+    from apm_cli.install.team_split import inferred_resolution, untracked_only_resolution
 
     # An inferred team with nothing chosen resolves from the team set, never detection:
-    # an untracked folder is this developer's, not the team's (#6616 targets:437).
+    # an untracked folder is this developer's, not the team's (#6616 targets:437, :213).
     _inferred = _v2_flag is None and _v2_yaml is None and ctx.target_override is None
-    _resolved = inferred_resolution(ctx) if _inferred else None
+    _resolved = None
+    if _inferred:
+        _resolved = inferred_resolution(ctx) or untracked_only_resolution(ctx)
     try:
         if _resolved is None:
             _resolved = _resolve_targets_v2(

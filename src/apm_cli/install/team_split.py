@@ -214,6 +214,22 @@ def inferred_resolution(ctx):
     return ResolvedTargets(targets=sorted(split.team), source=split.source, auto_create=True)
 
 
+def untracked_only_resolution(ctx):
+    """An inferred run with an empty team and no personal harness, in a checkout whose
+    harness folders detection would find: those folders are untracked, never the team's,
+    so nothing deploys as the team's and the lock records no harness row (INT #6616 (2)),
+    never detection's set. ``None`` otherwise (with no signal, "No harness detected" stands).
+    """
+    from apm_cli.core.target_detection import ResolvedTargets, detect_signals
+
+    split = team_split(ctx)
+    if split is None or split.mode != "inferred" or split.team:
+        return None
+    if getattr(ctx, "personal_targets", ()) or not detect_signals(ctx.project_root):
+        return None
+    return ResolvedTargets(targets=[], source=split.source, auto_create=True)
+
+
 def announce_inferred_team(ctx) -> None:
     """Print the one ``[i]`` line about the inferred team, once per clone.
 
