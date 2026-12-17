@@ -3313,6 +3313,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A user-scope parked MCP notice prints an approve command that cannot work there.",
     ),
     MutationCase(
+        guard_id="install-deployment-approved-bytes",
+        rule_id="install-deployment-approved-bytes",
+        path="src/apm_cli/security/trust.py",
+        old="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=True)\n",
+        new="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=False)\n",
+        intent="The write-time hook admission judges the disk again, not the sealed bytes.",
+    ),
+    MutationCase(
         guard_id="install-deployment-audit-replay",
         rule_id="install-deployment-audit-replay",
         path="src/apm_cli/install/audit_replay.py",

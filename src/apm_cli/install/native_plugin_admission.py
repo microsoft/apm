@@ -194,10 +194,13 @@ def _saved_plugin_verdict(ctx: InstallContext | None, package_name: str, package
     from pathlib import Path
 
     from apm_cli.install.plan_admission import native_plugin_verdict
+    from apm_cli.install.template import effective_allow_map
     from apm_cli.security.executables import materialize_exec_map
     from apm_cli.security.trust_fingerprint import seal_native_plugin
 
-    allow = getattr(ctx, "exec_allow_map", None) or materialize_exec_map(ctx.exec_trust_ctx)
+    allow = effective_allow_map(ctx)
+    if allow is None:  # a context that carries the trust context but not its map
+        allow = materialize_exec_map(ctx.exec_trust_ctx)
     # Judged, recorded and copied from one read of the plugin (#6802).
     seal_native_plugin(Path(package_info.install_path))
     return native_plugin_verdict(package_name, package_info, allow, ctx=ctx)

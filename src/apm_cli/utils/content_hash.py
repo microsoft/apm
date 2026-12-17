@@ -463,9 +463,11 @@ def _hash_native_files(root: Path, files: list[Path], *, include_mode: bool = Tr
         path = root / relative
         mode = b"x" if path.stat().st_mode & stat.S_IXUSR else b"-"
         # A plugin sealed for its write is hashed on the bytes that are copied (#6802).
-        data = verified_bytes(path)
-        data = path.read_bytes() if data is None else data
-        hasher.update(_frame_entry(relative, data, mode if include_mode else b""))
+        sealed = verified_bytes(path)
+        if sealed is not None:
+            hasher.update(_frame_entry(relative, sealed, mode if include_mode else b""))
+            continue
+        hasher.update(_frame_entry(relative, path.read_bytes(), mode if include_mode else b""))
     return f"sha256:{hasher.hexdigest()}"
 
 
