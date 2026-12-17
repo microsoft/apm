@@ -9,6 +9,7 @@ lives in the clone's overlay state, through its one owner (``overlay_state_file`
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 _RENDERED = "rendered"  # overlay state: the revision each package's personal files hold
@@ -21,33 +22,66 @@ def package_revision(dep) -> str:
 
 
 def note_rendered(project_root: Path, dependencies) -> None:
-    """Record the revision each locked package's personal files were rendered at by a
-    committed run, so a replay never serves another revision's personal bytes (#6616).
-    Written only when it changes (the state owner's rule). cost: one state write, on
-    committed runs with personal targets only."""
-    from apm_cli.install.overlay_state_file import _write_state
-
-    rows = sorted([str(key), package_revision(dep)] for key, dep in dependencies.items())
-    _write_state(project_root, _RENDERED, rows)
+    """Record every one of *dependencies* as rendered at its locked revision."""
+    _save(project_root, {str(key): package_revision(dep) for key, dep in dependencies.items()})
 
 
-def rendered_revision(project_root: Path, key: str) -> str | None:
-    """The revision this clone's personal files for package *key* were rendered at."""
-    from apm_cli.install.overlay_state_file import _read_state
-
-    rows = _read_state(project_root).get(_RENDERED)
-    pairs = (row for row in rows if isinstance(row, list) and len(row) == 2) if rows else ()
-    return next((str(rev) for name, rev in pairs if name == key), None)
-
-
-def note_committed_revisions(project_root: Path) -> None:
-    """Note the committed lock's revisions; an unreadable lock notes nothing, so a
-    later replay against another revision still declines."""
+def note_committed_revisions(project_root: Path, *, deployed: frozenset[str]) -> None:
+    """Advance the note for the packages this committed run *deployed* (#6616): an
+    untouched package keeps the revision its personal files still hold (a named
+    install never renders another package), and a package gone from the lock loses
+    its note. An unreadable lock notes nothing, so a later replay still declines.
+    cost: one lock read and, when the note changes, one state write, on committed runs
+    with personal targets only."""
     from apm_cli.deps.lockfile import LockFile
 
     try:
         lock = LockFile.read(project_root / "apm.lock.yaml")
     except (OSError, ValueError):
         return
-    if lock is not None:
-        note_rendered(project_root, lock.dependencies)
+    if lock is None:
+        return
+    held = _rendered(project_root)
+    table = {
+        str(key): package_revision(dep) if key in deployed else held.get(str(key))
+        for key, dep in lock.dependencies.items()
+    }
+    _save(project_root, {key: rev for key, rev in table.items() if rev is not None})
+
+
+def rendered_revision(project_root: Path, key: str) -> str | None:
+    """The revision this clone's personal files for package *key* were rendered at."""
+    return _rendered(project_root).get(key)
+
+
+_MEMO = "overlay-rendered-revisions"
+
+
+def _rendered(project_root: Path) -> dict[str, str]:
+    """The note as a map, read once per command (the replay asks once per package).
+    cost: one state read per command; O(1) per lookup."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state_file import _read_state
+
+    memo = invocation_memo(_MEMO)
+    key = os.fspath(project_root)
+    if memo is not None and key in memo:
+        return memo[key]
+    rows = _read_state(project_root).get(_RENDERED)
+    pairs = [row for row in rows if isinstance(row, list) and len(row) == 2] if rows else []
+    table = {str(name): str(rev) for name, rev in pairs}
+    if memo is not None:
+        memo[key] = table
+    return table
+
+
+def _save(project_root: Path, table: dict[str, str]) -> None:
+    """Write the note through the state owner (only when it changes) and drop the
+    command's memo of it, so a later lookup in the same command reads the new note."""
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state_file import _write_state
+
+    _write_state(project_root, _RENDERED, sorted([name, rev] for name, rev in table.items()))
+    memo = invocation_memo(_MEMO)
+    if memo is not None:
+        memo.pop(os.fspath(project_root), None)

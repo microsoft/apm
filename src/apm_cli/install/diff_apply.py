@@ -149,7 +149,6 @@ def _within(root: Path, rel: str, prefixes: tuple[str, ...] | None = None) -> Pa
 
 def _package_records(lock: Any, targets: Any, deploy: Any, root: Any = None) -> dict[str, dict]:
     """Each dependency's package-bound render record; it must equal the lock's hashes."""
-    from apm_cli.cache.deploy_store import record_matches
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.diff_apply_personal import personal_record
     from apm_cli.version import get_version
@@ -166,9 +165,8 @@ def _package_records(lock: Any, targets: Any, deploy: Any, root: Any = None) -> 
             get_version(),
             InstallScope.PROJECT,
         )
-        if not record_matches(record, getattr(dep, "deployed_file_hashes", None) or {}):
-            record = personal_record(root, dep, targets, deploy)  # an overlay's key (#6616)
-        records[key] = record
+        # The owner judges the team record; a clone with personal harnesses proves them.
+        records[key] = personal_record(root, dep, targets, deploy, record)
     return records
 
 
