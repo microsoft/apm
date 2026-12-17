@@ -152,9 +152,11 @@ def pending_mcp_rows(lockfile: LockFile, *, fingerprinted: bool = True) -> dict[
 
     A refused deselection keeps the runtime's fingerprint as its claim (#4864);
     an earlier reader ignores such a row. ``fingerprinted=False`` returns the
-    other rows outside the claims instead: they carry no fingerprint, so nothing
-    explains them.
+    other rows outside the claims instead: they carry no usable fingerprint (none,
+    or one the canonical MCP validator rejects), so nothing explains them.
     """
+    from apm_cli.core.deployment_ledger import _is_mcp_entry_hash
+
     pending: dict[str, set[str]] = {}
     if not lockfile._mcp_target_servers_present:
         return pending
@@ -164,7 +166,7 @@ def pending_mcp_rows(lockfile: LockFile, *, fingerprinted: bool = True) -> dict[
             locator.kind is LocatorKind.URI
             and locator.target == "mcp"
             and locator.runtime is not None
-            and (record.content_hash is not None) is fingerprinted
+            and _is_mcp_entry_hash(record.content_hash) is fingerprinted
             and locator.value not in (lockfile.mcp_target_servers.get(locator.runtime) or ())
         ):
             pending.setdefault(locator.runtime, set()).add(locator.value)
