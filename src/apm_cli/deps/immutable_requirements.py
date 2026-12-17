@@ -419,9 +419,14 @@ class ImmutableRequirements:
         locked = self._locked_choice(key, ranges)
         if locked is not None or self._frozen:
             return locked
-        self._release_list(key, ranges[0].dependency)
-        releases = self._tier(key, ranges)
         literals = self._live_literals(key)
+        # The tag listing comes from any seen edge to the identity: a literal alone can
+        # be the excluding edge when no range is seen yet (differential oracle finding).
+        source = (ranges or literals or [None])[0]
+        if source is None:
+            self._no_release(key, ranges)
+        self._release_list(key, source.dependency)
+        releases = self._tier(key, ranges)
         # The highest admitted release, scanning from the top (req-rs-014: an equal-
         # precedence build-metadata tie goes to the bytewise-highest full tag).
         # The newest range is checked first: it is the one most likely to exclude, so a
@@ -442,7 +447,7 @@ class ImmutableRequirements:
         version, tag, sha = picked
         higher = [v for v, *_ in releases if v > version and any(_admits(r, v) for r in ranges)]
         bounding = [r for r in ranges if higher and not _admits(r, min(higher))]
-        forcing = (bounding or ranges)[0]
+        forcing = (bounding or ranges or literals)[0]  # a literal-only re-selection
         from apm_cli.deps.git_semver_resolver import GitSemverResolver
 
         return RangePick(

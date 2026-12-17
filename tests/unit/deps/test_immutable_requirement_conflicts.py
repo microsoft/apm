@@ -867,6 +867,12 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
 
     refs = Mock()
     refs.list_remote_refs = listing
+    # A tag resolves to its harness commit; a full commit resolves to itself.
+    refs.resolve_git_reference = lambda dep: Mock(
+        resolved_commit=dep.reference
+        if len(dep.reference or "") == 40
+        else _sha(dep.get_unique_key(), dep.reference)
+    )
 
     passes = []
     fetched: dict[str, str] = {}
