@@ -15,6 +15,7 @@ from typing import Any
 from apm_cli.core.remediation import (
     CLAUDE_PLUGIN_BIN_UNTRUSTED,
     NATIVE_PLUGIN_CARRIED_DISALLOWED,
+    kept_note,
 )
 from apm_cli.core.scope import is_user_scope
 from apm_cli.deps.plugin_parser import (
@@ -78,6 +79,8 @@ class ClaudeNativePlugin:
     harnesses: frozenset[str] = frozenset({CLAUDE})
     # Admitted as an Agent Plugin (always native), not a Claude-format plugin.
     agent_plugin: bool = False
+    # Parked, but its previously deployed copy stays as the lock records it (#6825).
+    held: bool = False
 
 
 def has_loose_route(plugin: ClaudeNativePlugin, *, user_scope: bool) -> bool:
@@ -612,7 +615,7 @@ def plan_native_claude_plugin(
     admit: Callable[[], Any],
     skip_bin: bool,
     policy: Any = None,
-    bin_trusted_by_pin: bool = False,
+    deployed_fingerprint: str | None = None,
     bin_denied: str | None = None,
     transitive: bool = False,
 ) -> ClaudeNativePlugin | None:
@@ -626,7 +629,10 @@ def plan_native_claude_plugin(
     parks the whole plugin under ``enforcement: block`` (Claude cannot enable
     part of a plugin). *bin_denied* names the org ``bin_deploy`` rule that
     blocks this package's ``bin/``; *skip_bin* is the ``--trust-bin`` posture
-    for this run. Either parks a plugin that ships ``bin/``.
+    for this run. Either parks a plugin that ships ``bin/``. *deployed_fingerprint*
+    is the copy the previous lock deployed, given only under the run's default
+    posture: a non-interactive run writes no ``bin/`` without ``--trust-bin``
+    (OpenAPM req-sc-014), so a changed source keeps that copy as deployed.
 
     A plugin Claude cannot load intact is parked, never projected loose: the
     install continues and the warning names the package and the next step.
@@ -681,6 +687,24 @@ def plan_native_claude_plugin(
             fingerprint,
         )
     warning = None if violation is None else f"Native plugin {package_name}: {violation}"
+    bin_step = (
+        CLAUDE_PLUGIN_BIN_UNTRUSTED
+        if user_scope
+        else CLAUDE_PLUGIN_BIN_UNTRUSTED.with_command("apm install --trust-bin")
+    ).sentence()
+    if ships_bin and skip_bin and deployed_fingerprint not in (None, fingerprint):
+        # A pin approves the plugin, never this run's bin/ opt-in (#6825 review, QL A').
+        why = "a non-interactive install writes its changed bin/ only with --trust-bin"
+        note = kept_note(f"the deployed copy of native plugin '{name}'", why, bin_step)
+        return ClaudeNativePlugin(
+            package_name,
+            name,
+            root.resolve(),
+            fingerprint,
+            parked=note,
+            harnesses=harnesses,
+            held=True,
+        )
     parked = None
     verdict = admit()
     if verdict is not None and not verdict.allowed:
@@ -689,19 +713,9 @@ def plan_native_claude_plugin(
         parked = parked_plugin_message(
             package_name, str(verdict.reason), verdict.detail, user_scope=user_scope
         )
-    elif ships_bin and skip_bin and not (bin_trusted_by_pin and getattr(verdict, "pin", None)):
-        # An approved whole-plugin pin matching the sealed bytes is the user's trust in
-        # this bin/: the run's default posture never parks it, --no-trust-bin does (#6825).
-        return park(
-            "its bin/ executables are not trusted in this run",
-            (
-                CLAUDE_PLUGIN_BIN_UNTRUSTED
-                if user_scope
-                else CLAUDE_PLUGIN_BIN_UNTRUSTED.with_command("apm install --trust-bin")
-            ).sentence(),
-            name,
-            fingerprint,
-        )
+    elif ships_bin and skip_bin and not (deployed_fingerprint and getattr(verdict, "pin", None)):
+        # Only an approved copy already deployed byte for byte stays: nothing is written.
+        return park("its bin/ executables are not trusted in this run", bin_step, name, fingerprint)
     return ClaudeNativePlugin(
         package_name,
         name,
@@ -751,6 +765,14 @@ def queue_native_claude(
         native_keys.add(package_name)
     if plugin.warning and diagnostics is not None:
         diagnostics.warn(plugin.warning, package=package_name)
+    if plugin.parked and plugin.held:
+        # Deployed nothing: the lock keeps the previous row and records whole (#6825).
+        carried = getattr(ctx, "native_carried_keys", None)
+        if carried is not None:
+            carried.add(package_name)
+        if diagnostics is not None:
+            diagnostics.warn(plugin.parked, package=package_name)
+        return
     if plugin.parked:
         from dataclasses import replace
 

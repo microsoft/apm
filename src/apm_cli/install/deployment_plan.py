@@ -338,6 +338,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.native_plugins.carry import deployed_native_fingerprint
     from apm_cli.utils.env_prompt import stdout_is_interactive
 
     selection = resolve_effective_package_targets(
@@ -442,7 +443,9 @@ def prepare_package_deployment(  # noqa: PLR0913
                 0
             ],
             policy=org_policy,
-            bin_trusted_by_pin=trust_bin is None,
+            deployed_fingerprint=None
+            if trust_bin is not None
+            else deployed_native_fingerprint(ctx, package_name),
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
         )
