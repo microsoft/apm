@@ -49,6 +49,8 @@ _BASE: dict[str, object] = {
     "docs/deep/b.md": b"b\n",
     "bin/run.sh": ("x", b"#!/bin/sh\necho run\n"),
 }
+# Which transport carries a real hard-link member: zip is n/a (no such type).
+HARD_LINK_CONTAINERS = {"git": None, "zip": None, "tar.gz": "LNKTYPE"}
 SHAPES: dict[str, dict[str, object]] = {
     "file-link": {"AGENTS.md": ("->", "CLAUDE.md")},
     "dir-link": {"guide": ("->", "docs")},
@@ -178,6 +180,13 @@ def test_every_transport_lands_the_same_package(
         "zip": _extract(tmp_path / "zip", by_zip),
         "tar.gz": _extract(tmp_path / "tar", by_tar),
     }
+    # A hard link exists only in tar.gz: zip has no hard-link type and git
+    # none either, so their columns carry the same root-relative link.
+    hard = any(isinstance(v, tuple) and v[0] == "=>" for v in SHAPES[shape].values())
+    assert HARD_LINK_CONTAINERS["zip"] is None and HARD_LINK_CONTAINERS["git"] is None
+    if hard:
+        with tarfile.open(fileobj=io.BytesIO(tarred)) as archive:
+            assert any(member.islnk() for member in archive.getmembers())
 
     assert transport_parity(outcomes) == []
     expected = {"escape", "absolute", "broken", "loop", "hard-link-escape"}

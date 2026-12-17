@@ -955,3 +955,29 @@ def test_a_link_target_cannot_forge_an_output_line(tmp_path: Path) -> None:
     message = str(refused.value)
     assert "\x1b" not in message and "\n" not in message
     assert "targets '?[2K?[+] Installed'" in message
+
+
+def test_a_left_out_link_with_a_nul_in_its_stored_name_is_refused(tmp_path: Path) -> None:
+    """zipfile cuts a name at NUL; a link outside the subtree is judged by its stored name."""
+    import stat
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("pkg/sub/apm.yml", b"name: sub\n")
+        member = zipfile.ZipInfo("other/aliasXsuffix")
+        member.create_system = 3
+        member.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(member, "apm.yml")
+    data = buf.getvalue().replace(b"other/aliasXsuffix", b"other/alias\x00suffix")
+    with (
+        zipfile.ZipFile(io.BytesIO(data)) as zf,
+        pytest.raises(ArchiveError, match="null byte"),
+    ):
+        archive_mod.safe_extract_zip(
+            zf,
+            tmp_path / "out",
+            error_type=ArchiveError,
+            skip_link=archive_mod.link_outside_subtree("pkg/sub"),
+            materialize_links=True,
+        )
+    assert not (tmp_path / "out").exists()

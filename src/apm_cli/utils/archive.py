@@ -674,6 +674,11 @@ def safe_extract_zip(
     for info in members:
         unix_mode = (info.external_attr >> 16) & 0xFFFF
         file_type = unix_mode & _ZIP_FILE_TYPE_MASK
+        # zipfile cuts a name at its first NUL; judge the name the archive
+        # stores, for every entry, left-out links included.
+        stored = info.orig_filename
+        if "\x00" in stored:
+            _raise(error_type, f"Refusing to extract entry with a null byte: {stored!r}")
         if file_type == _ZIP_SYMLINK:
             skipped = _skipped_link(info.filename, member_name_transform, skip_link)
             if skipped is not None:
@@ -695,10 +700,6 @@ def safe_extract_zip(
                 )
         elif file_type not in _ZIP_ALLOWED_FILE_TYPES:
             _raise(error_type, f"Refusing to extract special file: {info.filename!r}")
-        # zipfile cuts a name at its first NUL; judge the name the archive stores.
-        stored = info.orig_filename
-        if "\x00" in stored:
-            _raise(error_type, f"Refusing to extract entry with a null byte: {stored!r}")
         member_name = info.filename
         if member_name_transform is not None:
             member_name = member_name_transform(member_name)

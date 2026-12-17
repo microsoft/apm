@@ -378,7 +378,6 @@ class ArtifactoryOrchestrator:
             target_path,
             scheme=scheme,
             fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
-            skill_subset=dep_ref.skill_subset,
         )
         self._progress(progress_obj, progress_task_id, completed=70)
 

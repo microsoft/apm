@@ -108,43 +108,17 @@ def _close_git_file_transports(transports: dict[object, object]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _skill_folders(names: list[str], skills: list[str] | None, link: str) -> list[str]:
-    """Package-relative folders holding a selected skill's SKILL.md, without *link* (#3110)."""
-    if not skills or not names:
-        return []
-    root = names[0] if names[0].endswith("/") else ""
-    folders = []
-    for name in names:
-        rel = name[len(root) :] if name.startswith(root) else name
-        folder, _, leaf = rel.rpartition("/")
-        if leaf == "SKILL.md" and folder.rpartition("/")[2] in skills:
-            if not (link == folder or link.startswith(f"{folder}/")):
-                folders.append(printable_ascii_text(folder))
-    return sorted(folders)
-
-
-def _refused_link_hint(member: str, owner: str, repo: str, folders: list[str] | None = None) -> str:
-    """The one action a user can take on a proxy archive's link member (#3110).
-
-    A ``skills:`` subset still downloads the whole package; installing each
-    selected skill by its folder (``path:``) leaves out links outside it.
-    """
+def _refused_link_hint(member: str, owner: str, repo: str) -> str:
+    """The one action a user can take on a proxy archive's link member (#3110)."""
     from .artifactory_orchestrator import ArtifactoryRouter
 
-    by_path = "".join(
-        f"\n  Install the skill by its folder instead, which leaves out links outside it: "
-        f"path: {folder}"
-        for folder in folders or ()
-    )
     fix = f"Ask the package author to replace '{member}' with a regular file in {owner}/{repo}"
     if ArtifactoryRouter.is_registry_only():
         return (
-            f"{by_path}\n  {fix}. "
-            "A direct git install is not available because PROXY_REGISTRY_ONLY is set."
+            f"\n  {fix}. A direct git install is not available because PROXY_REGISTRY_ONLY is set."
         )
     return (
-        f"{by_path}\n  {fix}, "
-        "or install this dependency without PROXY_REGISTRY_URL if your policy allows."
+        f"\n  {fix}, or install this dependency without PROXY_REGISTRY_URL if your policy allows."
     )
 
 
@@ -479,7 +453,6 @@ class DownloadDelegate:
         *,
         fold_case: bool = False,
         subdir: str | None = None,
-        skill_subset: list[str] | None = None,
     ) -> None:
         """Download and extract a zip archive from Artifactory VCS proxy.
 
@@ -490,7 +463,6 @@ class DownloadDelegate:
         replaces it only once fully written, so a refused archive leaves
         *target_path* as it was (#3110). *subdir* names the subtree a
         subdirectory dependency selects; links outside it do not refuse.
-        *skill_subset* lets a link refusal name each selected skill's folder.
 
         Raises RuntimeError on failure.
         """
@@ -516,7 +488,6 @@ class DownloadDelegate:
         archive_error = None
         refused_links: list[str] = []
         refused_link = None
-        names: list[str] = []
         for url in attempts:
             _debug(f"Trying Artifactory archive: {url}")
             resp = None
@@ -542,7 +513,6 @@ class DownloadDelegate:
                             zipfile.ZipFile(archive_path) as zf,
                             staged_directory(target_path) as payload,
                         ):
-                            names = names or zf.namelist()
                             self._extract_artifactory_zip(zf, payload, url, refused_links, subdir)
                     _debug(f"Extracted Artifactory archive to {target_path}")
                     return
@@ -570,13 +540,7 @@ class DownloadDelegate:
                     _close_response(resp, "artifactory archive")
 
         detail = f"Archive error: {archive_error}" if archive_error else f"Last error: {last_error}"
-        hint = (
-            _refused_link_hint(
-                refused_link, owner, repo, _skill_folders(names, skill_subset, refused_link)
-            )
-            if refused_link
-            else ""
-        )
+        hint = _refused_link_hint(refused_link, owner, repo) if refused_link else ""
         raise RuntimeError(
             f"Failed to download package {owner}/{repo}#{ref} from Artifactory "
             f"({host}/{prefix}). {detail}{'' if archive_error else attempts.miss_hint()}{hint}"

@@ -124,8 +124,7 @@ Archives from `PROXY_REGISTRY_URL` or a registry (`zip` or `tar.gz`, tar
 hard links included) follow the same rule: a link that stays inside the
 archive installs as a copy, and an absolute, escaping, broken or looping link
 fails the install. Copies count toward the archive size and entry limits. A
-`path:` dependency resolves only the links inside that subdirectory; for a
-`skills:` subset the error names the skill folder to install with `path:`.
+`path:` dependency resolves only the links inside that subdirectory.
 Bundles (`apm install ./bundle`) still refuse links.
 
 ### Line endings in dependency checkouts
