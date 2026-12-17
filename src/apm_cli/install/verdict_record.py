@@ -240,7 +240,18 @@ _KILL_VALUES = frozenset({"0", "false", "no", "off"})
 # W3d A2 (allowlist): a full install attests only when every warning-or-error
 # line it printed is a notice the attested hit re-judges and prints live.
 _WARNING_LINE = re.compile(r"^\s*\[[!x]\]")
-_LIVE_NOTICES = (re.compile(r"^\s*\[!\] Parked MCP server '"),)
+
+
+def _empty_policy_notice() -> re.Pattern[str]:
+    """The exact empty-policy banner (core/command_logger.EMPTY_POLICY_BANNER), whole
+    line only: a hit re-runs the policy gate and prints its outcome live (#6616, QL)."""
+    from apm_cli.core.command_logger import EMPTY_POLICY_BANNER
+
+    head, _, tail = EMPTY_POLICY_BANNER.partition("{src}")
+    return re.compile(rf"^\s*\[!\] {re.escape(head)}.+{re.escape(tail)}\s*$")
+
+
+_LIVE_NOTICES = (re.compile(r"^\s*\[!\] Parked MCP server '"), _empty_policy_notice())
 _ELAPSED = "\x00elapsed\x00"
 _ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
 _CLOCK_RE = re.compile(

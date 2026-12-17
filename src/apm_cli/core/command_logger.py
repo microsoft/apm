@@ -71,6 +71,11 @@ def format_policy_age(age_seconds: int) -> str:
     return f"{minutes}m" if minutes < 60 else f"{minutes // 60}h"
 
 
+# The one empty-policy banner: a hit re-runs the policy gate and prints it live, so the
+# verdict record treats it as a live notice (install/verdict_record._LIVE_NOTICES).
+EMPTY_POLICY_BANNER = "Org policy at {src} is present but empty; no enforcement applied"
+
+
 @dataclass
 class _ValidationOutcome:
     """Result of package validation before install."""
@@ -1038,10 +1043,7 @@ class InstallLogger(CommandLogger):
 
         if outcome == "empty":
             src = source or "this project"
-            _rich_warning(
-                f"Org policy at {src} is present but empty; no enforcement applied",
-                symbol="warning",
-            )
+            _rich_warning(EMPTY_POLICY_BANNER.format(src=src), symbol="warning")
             return
 
         if outcome == "malformed":
