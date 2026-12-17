@@ -179,6 +179,19 @@ def _block(*lines: str) -> bytes:
         ),
         # #6934: rows with no identity map.
         (_state({}, record=_record(roots=False)), _state({}, record=None), (), "A7"),
+        # #6938: the record turns unreadable and the exclude block is cleared; the
+        # personal file stays, so its line must too.
+        (
+            _state(
+                {_PERSONAL: _MINE},
+                personal={_PERSONAL: _sha(_MINE)},
+                exclude=_block(f"/{_PERSONAL}"),
+                record=_record(),
+            ),
+            _state({_PERSONAL: _MINE}, exclude=_block(), record=b"{not json"),
+            (),
+            "A8 dropped the exclude line of personal",
+        ),
     ],
     ids=[
         "hand-authored-root",
@@ -196,6 +209,7 @@ def _block(*lines: str) -> bytes:
         "mcp-other-key-ambiguous",
         "record-row-no-hash",
         "record-no-roots",
+        "exclude-cleared-record-unreadable",
     ],
 )
 def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) -> None:
@@ -255,6 +269,17 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
             _state({}, record=_record({**_ROW, "sha256": "b" * 64})),
             (),
         ),
+        # A personal retire drops the file, its record row and its exclude line.
+        (
+            _state(
+                {_PERSONAL: _MINE},
+                personal={_PERSONAL: _sha(_MINE)},
+                exclude=_block(f"/{_PERSONAL}"),
+                record=_record(),
+            ),
+            _state({}, exclude=_block(), record=None),
+            (),
+        ),
         # An entry a write record names is APM's to retire.
         (
             _state({}, mcp={"registered": _ENTRY, "mine": _ENTRY}, writes=["registered"]),
@@ -278,6 +303,7 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "gitignore-append",
         "personal-unclaimed-excluded",
         "record-well-formed",
+        "personal-retired-with-its-line",
         "mcp-write-recorded",
         "mcp-one-claimed-key",
     ],

@@ -34,7 +34,10 @@ The law, judged after every lifecycle command (``tests/lifecycle/driver.py``):
   (#6655: a separately added entry at the server's other key);
 - A7: a personal receipt record with a malformed row is evidence no command can
   read, so no command rewrites it: it may claim every candidate, never none
-  (#6934). The row format is the law's own copy of the record's schema.
+  (#6934). The row format is the law's own copy of the record's schema;
+- A8: a personal file that stays with its bytes keeps its line in APM's exclude
+  block while its record still claims it or cannot be read (#6938): a cleared
+  block would let the user stage a personal file.
 
 Other shared merged configs (hooks, settings) are not judged by file here.
 """
@@ -262,6 +265,16 @@ def malformed(record: bytes | None) -> bool:
         if isinstance(o, dict) and isinstance(o.get("path"), str)
     ]
     return not all(map(_row_ok, usable))
+
+
+def unreadable(record: bytes | None) -> bool:
+    """Whether a personal receipt record exists but cannot be decoded at all (A8)."""
+    if record is None:
+        return False
+    try:
+        return not isinstance(json.loads(record), dict) or malformed(record)
+    except ValueError:
+        return True
 
 
 def _personal(project: Path) -> dict[str, str]:
@@ -511,6 +524,12 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
             continue
         verb = "removed" if (config, key) not in after.mcp else "rewrote"
         found.append(f"A6 {verb} the user's MCP entry {key!r} in {config}")
+    still = set(after.personal) | (set(before.personal) if unreadable(after.record) else set())
+    lost = _excluded(before.exclude) - _excluded(after.exclude)
+    for path in sorted(before.personal):
+        data = before.files.get(path)
+        if _spelled(path) in lost and path in still and after.files.get(path) == data:
+            found.append(f"A8 dropped the exclude line of personal {path}")
     if malformed(before.record) and after.record != before.record:
         found.append("A7 rewrote a personal receipt record holding a malformed row")
     if before.manifest is not None and after.manifest is not None:
