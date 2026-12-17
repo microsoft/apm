@@ -1,0 +1,6 @@
+{
+  "id": "audit.lock_integrity_detects_tamper",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "apm audit --ci fails on any edit to a recorded lockfile hash, including a legacy mirror that disagrees with the deployments ledger, and names the file and both hashes."
+}

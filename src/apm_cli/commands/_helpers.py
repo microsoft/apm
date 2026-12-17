@@ -731,6 +731,7 @@ def explicit_policy_option(command):
         from ..policy.selected_source import bind_selected_policy_source
 
         bind_selected_policy_source(user_scope=bool(kwargs.get("global_")))
+        note_ignored_policy_variable(user_scope=bool(kwargs.get("global_")))
         click.get_current_context().with_resource(explicit_policy_scope(policy_source))
         return command(*args, **kwargs)
 
@@ -752,6 +753,22 @@ def exit_if_policy_bypass_refused(no_policy: bool) -> None:
     if refusal is not None:
         _rich_error(refusal, symbol="error")
         sys.exit(1)
+
+
+def note_ignored_policy_variable(*, user_scope: bool) -> None:
+    """Say once that APM_POLICY_SOURCE does not govern this ``-g`` command (#3703)."""
+    from ..policy.admin_source import refuse_disabled_under_required_admin
+    from ..policy.discovery import policy_disabled_by_env
+    from ..policy.selected_source import ignored_variable_notice
+
+    # The switch is read through its owner first: a refused bypass leaves policy on.
+    refused = refuse_disabled_under_required_admin(no_policy=False) is not None
+    disabled = not refused and policy_disabled_by_env()
+    notice = None if disabled else ignored_variable_notice(user_scope=user_scope)
+    if notice is not None:
+        from ..utils.console import _rich_info
+
+        _rich_info(notice, symbol="info")
 
 
 def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool = False) -> None:
