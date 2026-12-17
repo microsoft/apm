@@ -35,7 +35,9 @@ are serial, drop every ``GIT_*`` variable, and run as an unprivileged user when
 started as root (``--user``, default ``nobody``), so root-only file access
 never turns a cell green.
 
-A row's ``status`` is ``blocking``, ``dry-run`` or ``pending-law:<A|B|C|R2|R4>``.
+A row's ``status`` is ``blocking``, ``dry-run``, ``reference-only`` (never
+replayed; its notes say why no law cell can reach it) or
+``pending-law:<A|B|C|R2|R4>``.
 A pending row waits for its law: its ``cells`` and ``oracle_ref`` are filled in
 by the law's owner, it is skipped unless ``--include-pending``, and it never
 fails the run. A ``dry-run`` row runs an existing hand-written cell
@@ -72,6 +74,8 @@ DEFAULT_SEEDS = REPO / "tests" / "fixtures" / "seed_replay" / "seeds.json"
 PROBE = Path(__file__).resolve().with_name("seed_replay_probe.py")
 _FIELDS = ("id", "summary", "seed_class", "law", "status", "pre_fix", "fix")
 _STATUSES = ("blocking", "dry-run")
+# Kept for reading only, never replayed: the notes say why no law cell can reach it.
+_REFERENCE = "reference-only"
 _LAWS = ("A", "B", "C", "R2", "R4", "oracle", "remedy")
 _OVERLAYS = ("src", "tests")
 # Session plugins the probe blocks: bookkeeping keyed to the oracle tree's own
@@ -277,8 +281,10 @@ def _row_problem(row: dict) -> str | None:
         return f"misses {', '.join(missing)}"
     status = row["status"]
     pending = status.startswith("pending-law:") and status.split(":", 1)[1] in _LAWS
-    if status not in _STATUSES and not pending:
-        return f"status {status!r} is not blocking, dry-run or pending-law:<law>"
+    if status not in _STATUSES and not pending and status != _REFERENCE:
+        return f"status {status!r} is not blocking, dry-run, reference-only or pending-law:<law>"
+    if status == _REFERENCE and not str(row.get("notes", "")).strip():
+        return "a reference-only row names why it cannot be replayed (notes)"
     if row["law"] not in _LAWS:
         return f"law {row['law']!r} is not one of {', '.join(_LAWS)}"
     cells = row.get("cells") or []
@@ -432,7 +438,13 @@ def run_variant(
     script = f"cd {shlex.quote(str(tree))} && {shlex.join(sync)} && {shlex.join(run)}"
     done = subprocess.run(
         _as_user(["sh", "-c", script], user),
-        env={**env, "SEED_REPLAY_REPORT": str(report), "SEED_REPLAY_BLOCK": _BLOCKED},
+        env={
+            **env,
+            "SEED_REPLAY_REPORT": str(report),
+            "SEED_REPLAY_BLOCK": _BLOCKED,
+            # Binary-driven worlds (requires_apm_binary) run this tree's own install.
+            "APM_BINARY_PATH": str(tree / ".venv" / "bin" / "apm"),
+        },
         capture_output=True,
         text=True,
     )
@@ -500,7 +512,9 @@ def select(seeds: list[Seed], only: list[str] | None, *, include_pending: bool) 
     for seed in seeds:
         if only and seed.id not in only:
             continue
-        if not seed.cells:
+        if seed.status == _REFERENCE:
+            print(f"{seed.id}: REFERENCE ONLY ({seed.notes})")
+        elif not seed.cells:
             print(f"{seed.id}: NO CELL YET ({seed.status})")
         elif not only and not seed.counted and not include_pending:
             print(f"{seed.id}: SKIPPED ({seed.status})")

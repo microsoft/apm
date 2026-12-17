@@ -1,5 +1,5 @@
 {
-  "schema": "see scripts/seed_replay.py: id, summary, seed_class, law, status (blocking | dry-run | pending-law:<law>), pre_fix, fix, oracle_ref, cells (the NEW law/oracle cells), fires (the declared check: text its failure must carry), overlay (src | tests), plant (tests overlay: the planted-defect patch), oracle_paths (tests overlay: the old oracle's paths), runxfail (true: replay with --runxfail), reference_cells (the seed's original cell, read-only), carrier, notes",
+  "schema": "see scripts/seed_replay.py: id, summary, seed_class, law, status (blocking | dry-run | reference-only | pending-law:<law>), pre_fix, fix, oracle_ref, cells (the NEW law/oracle cells), fires (the declared check: text its failure must carry), overlay (src | tests), plant (tests overlay: the planted-defect patch), oracle_paths (tests overlay: the old oracle's paths), runxfail (true: replay with --runxfail), reference_cells (the seed's original cell, read-only), carrier, notes",
   "seeds": [
     {
       "id": "01-mcp-other-key",
@@ -7,14 +7,18 @@
       "seed_class": "data-loss",
       "law": "A",
       "pre_fix": "a48d656e8287f5904b78252b2fad27d359ab2354",
-      "fix": "52bccb910c0897bb3931a5517a4f1ea105e32a35",
+      "fix": "8d11ddce9b1055bde79699697344111aca1925c1",
       "reference_cells": [
         "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key"
       ],
-      "notes": "#6655; alternate fix 8d11ddce; params [project|user]",
+      "notes": "#6655; alternate fix 8d11ddce; params [project|user]; replay fix = 8d11ddce (the src fix; 52bccb91 is the test-only commit on top, src-identical); Law A cell by B2 (law_a.JudgedRunner around the #4899 world)",
       "status": "pending-law:A",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "cells": [
+        "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_mcp_row_never_removes_the_users_entry_at_the_servers_other_key[project-copy]",
+        "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_mcp_row_never_removes_the_users_entry_at_the_servers_other_key[user-copy]"
+      ],
+      "oracle_ref": "8a1162ebca89a0d955a0e278902428c4ada6019b",
+      "fires": "A6 removed the user's MCP entry"
     },
     {
       "id": "02-mcp-other-key-edited",
@@ -22,14 +26,18 @@
       "seed_class": "data-loss",
       "law": "A",
       "pre_fix": "89f994a7eb90769228f297ae0a05f8bf5f4f35f6",
-      "fix": "6868d9ec465e32f4499d4eff375db06169100116",
+      "fix": "df0eb4d2d3f109d5141225f3d65c9eecdad84840",
       "reference_cells": [
         "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key"
       ],
-      "notes": "#6655; alternate fix df0eb4d2; params [project-edited|user-edited]",
+      "notes": "#6655; alternate fix df0eb4d2; params [project-edited|user-edited]; replay fix = df0eb4d2 (the src fix; 6868d9ec is the commit-oracle commit on top, src-identical); Law A cell by B2",
       "status": "pending-law:A",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "cells": [
+        "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_mcp_row_never_removes_the_users_entry_at_the_servers_other_key[project-edited-original]",
+        "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_mcp_row_never_removes_the_users_entry_at_the_servers_other_key[user-edited-original]"
+      ],
+      "oracle_ref": "8a1162ebca89a0d955a0e278902428c4ada6019b",
+      "fires": "A6 removed the user's MCP entry"
     },
     {
       "id": "03-orphan-cleanup-team-file",
@@ -291,8 +299,8 @@
       "reference_cells": [
         "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps"
       ],
-      "notes": "#6938; fix also 0637bbe0",
-      "status": "pending-law:A",
+      "notes": "QL ruling 2026-12-18: reference-only, in-process race, unreachable without a product fault hook; counted as 16b-A8 (B2's A8 unit oracle cell, RED at 06228bd1, GREEN at cbf8891b). #6938; fix also 0637bbe0",
+      "status": "reference-only",
       "cells": [],
       "oracle_ref": "TBD"
     },

@@ -55,6 +55,7 @@ def test_the_committed_seed_rows_load() -> None:
         ({**_ROW, "cells": []}, "needs its law/oracle cells"),
         ({**_ROW, "status": "maybe"}, "is not blocking"),
         ({**_ROW, "status": "dry-run"}, "carrier: legacy"),
+        ({**_ROW, "status": "reference-only", "cells": []}, "names why it cannot be replayed"),
         ({**_ROW, "fires": ""}, "declares the check that must fire"),
         ({**_ROW, "overlay": "both"}, "overlay 'both'"),
         ({**_ROW, "overlay": "tests"}, "planted defect"),
