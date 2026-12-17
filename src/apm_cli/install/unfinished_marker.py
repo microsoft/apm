@@ -23,6 +23,10 @@ from typing import Any
 from apm_cli.core.scope import UNFINISHED_MARKER, workspace_marked
 
 MARKER = UNFINISHED_MARKER
+# A marker lists a home line per APM home and a record per --root or linked install that
+# named its folder: a few lines. Past these bounds it is refused, never read whole.
+MARKER_BYTES = 256 * 1024
+MARKER_RECORDS = 1024
 marked = workspace_marked  # the one reader check lives with the scope paths (#6649)
 
 # J2 (#6649): what this invocation knows of each folder's apm_modules, by absolute path:
@@ -192,11 +196,16 @@ def listed(workspace: Path) -> list[Path]:
     if _linked_modules(workspace):
         return []  # never read through a link: the full check covers it (#6649)
     try:
-        text = read_regular_file(marker_path(workspace)).decode("utf-8", errors="replace")
+        raw = read_regular_file(marker_path(workspace), limit=MARKER_BYTES)
     except FileNotFoundError:
         return []
-    lines = [line for line in dict.fromkeys(text.splitlines()) if line]
-    return [Path(line) for line in lines if is_record_path(line)]  # the raw spelling
+    lines = [line for line in dict.fromkeys(raw.decode("utf-8", "replace").splitlines()) if line]
+    records = [Path(line) for line in lines if is_record_path(line)]  # the raw spelling
+    if len(records) > MARKER_RECORDS:  # refused like any marker that cannot be read
+        raise OSError(
+            errno.EFBIG, f"more than {MARKER_RECORDS} records", str(marker_path(workspace))
+        )
+    return records
 
 
 def listed_records(workspace: Path) -> list[tuple[Path, BaseException | None]]:
@@ -422,7 +431,7 @@ def _other_homes_kept(path: Path) -> bool:
     from apm_cli.install import read_set
     from apm_cli.utils.path_security import folder_without_links, read_regular_file, rename_in
 
-    raw = read_regular_file(path)  # sealed-source-exempt: the install's own crash marker
+    raw = read_regular_file(path, limit=MARKER_BYTES)  # sealed-source-exempt: own marker
     lines = raw.decode("utf-8", errors="replace").splitlines()
     mine = _home_line()
     if not {line for line in lines if line.startswith(_HOME)} - {mine}:

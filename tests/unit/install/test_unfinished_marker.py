@@ -1445,3 +1445,63 @@ def test_settling_under_another_apm_home_keeps_the_marker_a_killed_install_left(
     assert manifest_record_path(root).is_file()
     killed.discard()  # home A settles: no home is left, so the marker goes
     assert not workspace_marked(root)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO")
+def test_a_fifo_planted_as_the_marker_is_refused_without_hanging_the_install(workspace: Path):
+    """#6342 review (unfinished_marker.py:56, security): a FIFO at the marker path never
+    blocks mark(), which runs under the lifecycle lock: it is opened without blocking
+    and refused as no regular file."""
+    import threading
+
+    from apm_cli.install.unfinished_marker import mark
+
+    _marker(workspace).parent.mkdir(parents=True)
+    os.mkfifo(_marker(workspace))
+    outcome: list[BaseException | None] = []
+
+    def run() -> None:
+        try:
+            mark(workspace)
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    if worker.is_alive():  # release the blocked open so the run ends either way
+        fd = os.open(_marker(workspace), os.O_RDONLY | os.O_NONBLOCK)
+        os.close(fd)
+        worker.join(timeout=10)
+        pytest.fail("mark() blocked on a FIFO planted as the marker")
+    assert isinstance(outcome[0], OSError), outcome
+
+
+@pytest.mark.parametrize("shape", ["bytes", "records"])
+def test_an_oversized_marker_is_refusal_evidence_never_read_whole(workspace: Path, shape: str):
+    """#6342 review (unfinished_marker.py:195): a marker past its byte or record bound is
+    read no further and refuses the reader, never listing nothing."""
+    from apm_cli.install.manifest_journal import _record_path
+    from apm_cli.install.unfinished_marker import (
+        MARKER_BYTES,
+        MARKER_RECORDS,
+        listed_records,
+    )
+
+    _marker(workspace).parent.mkdir(parents=True)
+    store = _record_path(workspace).parent
+    if shape == "bytes":
+        _marker(workspace).write_bytes(b"x" * (MARKER_BYTES + 1))
+    else:
+        lines = [
+            f"{store}/{_record_path(workspace).name[:-37]}{n:032x}.json"
+            for n in range(MARKER_RECORDS + 1)
+        ]
+        _marker(workspace).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        assert len(lines[0]) < MARKER_BYTES // (MARKER_RECORDS + 1)
+
+    found = listed_records(workspace)
+
+    assert [path for path, _ in found] == [_marker(workspace)], found
+    assert isinstance(found[0][1], OSError), found
