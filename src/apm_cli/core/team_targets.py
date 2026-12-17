@@ -10,6 +10,8 @@ that declares no team set at all.
 
 from __future__ import annotations
 
+import os
+import stat
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -93,7 +95,21 @@ def _write(
         # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
         newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
         write_yaml_text_atomic(path, yaml_roundtrip_for(path, data), newline=newline)
+        _remember_write(path)
     return targets, unchanged
+
+
+# apm.yml as this process last wrote it: its bytes and write token (manifest_journal's
+# _write_token shape), so a restore never puts the old file over a save made since.
+_WROTE: dict[str, tuple[bytes, tuple[int, ...]]] = {}
+
+
+def _write_token(status) -> tuple[int, ...]:
+    return (status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns, status.st_size)
+
+
+def _remember_write(path: Path) -> None:
+    _WROTE[os.path.abspath(path)] = (path.read_bytes(), _write_token(os.lstat(path)))
 
 
 def add_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -136,14 +152,31 @@ def team_manifest_bytes(project_root: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
 
-def restore_team_manifest(project_root: Path, original: bytes) -> None:
+def restore_team_manifest(project_root: Path, original: bytes) -> bool:
     """Put apm.yml back byte for byte after a removal whose migration was refused.
 
     A failed command keeps the project as it was (req-mf-030 (d)): the team set
-    stays declared, so rerunning the same removal migrates it.
+    stays declared, so rerunning the same removal migrates it. Only the file this
+    process wrote is replaced: a regular file (never a link) whose write token and
+    bytes are still the ones it left. A save made since is kept, never overwritten;
+    returns False then, so the caller names it.
     """
     from apm_cli.utils.atomic_io import atomic_write_text
 
-    atomic_write_text(
-        manifest_file(project_root), original.decode("utf-8"), normalize_line_endings=False
-    )
+    path = manifest_file(project_root)
+    wrote = _WROTE.pop(os.path.abspath(path), None)
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        status = None
+    if wrote is None:  # nothing written: apm.yml is as before unless someone saved it
+        return status is not None and path.read_bytes() == original
+    if (
+        status is None
+        or not stat.S_ISREG(status.st_mode)
+        or _write_token(status) != wrote[1]
+        or path.read_bytes() != wrote[0]
+    ):
+        return False
+    atomic_write_text(path, original.decode("utf-8"), normalize_line_endings=False)
+    return True
