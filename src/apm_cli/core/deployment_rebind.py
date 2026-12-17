@@ -24,6 +24,7 @@ def rebind_to_lock(session: Any, key: str, value: str, record: Any, locked: list
     if owner not in session._valid_owners:
         return False
     session._records[key] = dataclasses.replace(record, owners=(owner,), active_owner=owner)
+    session._history.forget(key)  # the old owner's hashes never authorize a later write
     session._claims[value] = locked
     session._bindings[key] = [owner, session._claim_signature(value)]
     session._migrated[key], session._dirty = value, True

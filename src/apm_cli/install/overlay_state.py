@@ -495,7 +495,25 @@ def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
         return False
     if trusted(entry.stamp, entry.verified_at) and stamp_of(status) == tuple(entry.stamp):
         return True
-    return file_digest(path) == entry.sha256
+    try:
+        return file_digest(path) == entry.sha256
+    except OSError as error:  # not proven personal: named once, never aborting the run
+        _name_unreadable_file(path, error)
+        return False
+
+
+def _name_unreadable_file(path: Path, error: OSError) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_warning
+
+    named = invocation_memo("overlay-unreadable-file")
+    if named is not None and named.setdefault(os.fspath(path), False):
+        return
+    if named is not None:
+        named[os.fspath(path)] = True
+    why = f"it cannot be read ({error.strerror or error}), so it is not proven personal"
+    _rich_warning(kept_note(path.as_posix(), why), symbol="warning")
 
 
 def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple]:

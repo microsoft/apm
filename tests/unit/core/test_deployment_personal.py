@@ -19,6 +19,7 @@ import pytest
 
 from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 from apm_cli.core.deployment_personal import adopt_personal_receipts
+from apm_cli.core.receipt_history import ReceiptHistory
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.stat_token import stamp_of
@@ -43,6 +44,7 @@ def _session(root: Path, path: Path, record) -> SimpleNamespace:
         _dirty=False,
         _holds=DeploymentMaterializationSession._holds,
         _claim_signature=lambda value: f"sig:{value}",
+        _history=ReceiptHistory(),
     )
 
 
