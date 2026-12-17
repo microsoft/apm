@@ -951,6 +951,58 @@ def test_revoked_claude_trust_under_claude_config_dir_misses(
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize(
+    "raw", [None, "   ", "/abs/claude-config", "~/cfg", " /abs/padded ", "rel/x"]
+)
+def test_the_claude_root_comes_from_the_one_user_root_owner(
+    project: Path, monkeypatch: pytest.MonkeyPatch, raw: str | None
+) -> None:
+    """QL on #6824: one owner. integration/targets re-exports the leaf owner's very
+    functions, and the record's Claude key resolves through them for every env shape."""
+    from apm_cli.install import verdict_native
+    from apm_cli.integration import targets, user_root_paths
+    from apm_cli.utils.path_security import PathTraversalError
+
+    assert targets.configured_user_root is user_root_paths.configured_user_root
+    assert targets.resolve_user_root is user_root_paths.resolve_user_root
+    if raw is None:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", raw)
+    try:
+        owner = os.path.join(os.path.abspath(targets.resolve_user_root("claude")), "plugins")
+        configured = targets.configured_user_root("claude")
+    except PathTraversalError:
+        with pytest.raises(PathTraversalError):
+            verdict_native._plugins_dir()
+        assert (project / "apm.yml").exists()
+        return
+    assert verdict_native._plugins_dir() == owner
+    assert verdict_native._trust_file() == os.path.join(configured or Path.home(), ".claude.json")
+    assert (project / "apm.yml").exists()
+
+
+def test_the_claude_key_imports_no_target_registry(project: Path) -> None:
+    """QL on #6824 (J: +59 ms per Claude-row hit at 6bddd8e6): the hit's Claude key
+    must not import apm_cli.integration.targets (about 80 ms here)."""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "import apm_cli.install.verdict_record\n"
+        "from apm_cli.install import verdict_native\n"
+        "verdict_native._plugins_dir(); verdict_native._trust_file()\n"
+        "verdict_native._claude_rows([])\n"
+        "print('apm_cli.integration.targets' in sys.modules)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False, cwd=project
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False", result.stdout + result.stderr
+
+
 def test_claude_rewriting_an_unrelated_entry_keeps_the_hit(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

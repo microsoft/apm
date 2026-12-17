@@ -152,21 +152,20 @@ def _this_install(installs: Any, root: str) -> dict | None:
 
 def _trust_file() -> str:
     """claude_marketplaces._claude_trust_file: ``$CLAUDE_CONFIG_DIR/.claude.json``, else ``~``."""
-    from pathlib import Path
+    from apm_cli.integration.user_root_paths import configured_user_root
 
-    from apm_cli.integration.targets import configured_user_root
-    from apm_cli.native_plugins.scopes import CLAUDE
-
-    configured = configured_user_root(CLAUDE)
-    return os.path.join(configured if configured is not None else Path.home(), ".claude.json")
+    configured = configured_user_root("claude")
+    return os.path.join(
+        configured if configured is not None else os.path.expanduser("~"), ".claude.json"
+    )
 
 
 def _plugins_dir() -> str:
-    """Claude's plugins directory (``CLAUDE_CONFIG_DIR`` or ``~/.claude``), no link in it."""
-    from apm_cli.integration.targets import resolve_user_root
-    from apm_cli.native_plugins.scopes import CLAUDE
+    """Claude's plugins directory, from the user-root owner, no link in it. The owner is
+    a leaf module: the target registry costs a hit more than the whole replay (#6824)."""
+    from apm_cli.integration.user_root_paths import resolve_user_root
 
-    root = os.path.abspath(resolve_user_root(CLAUDE))
+    root = os.path.abspath(resolve_user_root("claude"))
     plugins = os.path.join(root, "plugins")
     if os.path.islink(root) or os.path.islink(plugins):
         # The registry owner refuses the same (native_plugins/claude_marketplaces._registry).
