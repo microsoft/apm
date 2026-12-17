@@ -107,10 +107,6 @@ def test_a_personal_harness_gets_the_team_skill_and_names_its_source(tmp_path: P
     assert len(selection) == 1 and "cursor yours" in selection[0], (selection, args)
 
 
-@_known(
-    "an empty declared team set is refused as an empty targets list",
-    r"'targets:' in apm\.yml is empty",
-)
 def test_two_personal_harnesses_both_deploy_beside_an_empty_team_set(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team_project(world, declared=())
@@ -1843,6 +1839,23 @@ def _apm_without_git_answers(dev: Dev, failure: str, tmp_path: Path, *args: str)
         return dev.apm(*args)
     empty = tmp_path / "no-git-bin"
     empty.mkdir(exist_ok=True)
+    if failure == "check-ignore":  # git works; only `git check-ignore` cannot answer
+        import shutil
+
+        real = shutil.which("git", path=dev.env.get("PATH"))
+        wrapper = empty / "git"
+        wrapper.write_text(
+            f'#!/bin/sh\nfor a in "$@"; do [ "$a" = check-ignore ] && exit 128; done\n'
+            f'exec "{real}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        saved = dev.env.get("PATH")
+        dev.env["PATH"] = f"{empty}{os.pathsep}{saved or ''}"
+        try:
+            return dev.apm(*args)
+        finally:
+            dev.env["PATH"] = saved or ""
     saved = dev.env.get("PATH")
     dev.env["PATH"] = str(empty)
     try:
@@ -1852,6 +1865,29 @@ def _apm_without_git_answers(dev: Dev, failure: str, tmp_path: Path, *args: str)
             dev.env.pop("PATH", None)
         else:
             dev.env["PATH"] = saved
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX git wrapper stands in for check-ignore")
+def test_a_personal_write_git_check_ignore_cannot_vouch_for_is_withheld_and_named(
+    tmp_path: Path,
+) -> None:
+    # #6608 C3f, negative control for (C) #1-#2 (QL): git itself works and only
+    # `git check-ignore` cannot answer, so the check-ignore reason names the withheld
+    # personal file (not the tracking reason), and the file is never written.
+    rel = _personal_rule_path(tmp_path)
+    world = TeamWorld(tmp_path / "team")
+    _rule_team(world, tracked_rule=None)
+    bob = world.dev("bob", harness="cursor")
+
+    result = _apm_without_git_answers(
+        bob, "check-ignore", tmp_path, "install", "--target", "cursor"
+    )
+
+    args = _args(bob, result)
+    assert not (bob.project / rel).exists(), args
+    named = [line for line in (result.stdout + result.stderr).splitlines() if rel in line]
+    assert len(named) == 1 and "git check-ignore works" in named[0], (named, args)
+    assert "git could not report" not in result.stdout + result.stderr, args
 
 
 @pytest.mark.parametrize("failure", ["no-git", "corrupt-index"])
@@ -2341,25 +2377,30 @@ def test_a_personal_output_force_added_to_git_is_never_overwritten(
     assert staged not in " ".join(_tree_personal(result.stdout)), args
 
 
-def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
-    tmp_path: Path,
-) -> None:
-    # #6608 FSN1l (I3): the team drops the package but commits its skill file as its
-    # own. Bob's receipt still proves APM wrote those bytes; install keeps the file
-    # git tracks, so audit --ci and install --frozen must not report it as an orphan
-    # that only another install could clear.
-    world = TeamWorld(tmp_path)
+def _committed_leftover(world: TeamWorld, edit: str = ""):
+    """The team drops review but commits its skill file (plus *edit*); bob pulls."""
     ana = _team_project(world)
     bob = world.dev("bob", harness="claude")
     first = bob.apm("install")
     assert first.returncode == 0, _args(bob, first)
     skill = ".claude/skills/review/SKILL.md"
-    kept = (bob.project / skill).read_text(encoding="utf-8")
+    committed = (bob.project / skill).read_text(encoding="utf-8") + edit
     ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
     assert ana.apm("install").returncode == 0
-    ana.write(skill, kept)
+    ana.write(skill, committed)
     ana.commit_push("the team keeps the review skill as its own file")
     bob.pull()
+    return bob, skill, committed
+
+
+def test_an_unedited_tracked_leftover_is_retired_and_neither_gate_names_it_after(
+    tmp_path: Path,
+) -> None:
+    # J29 (#6886, QL rule e; was #6608 FSN1l): the team drops the package but commits
+    # its unedited skill file. Teams commit deployed outputs, so tracked is no proof of
+    # adoption: install retires the file APM deployed (I1), and after it neither
+    # audit --ci nor install --frozen names it (I3, one veto).
+    bob, skill, _committed = _committed_leftover(TeamWorld(tmp_path))
 
     installed = bob.apm("install")
     audited = bob.apm("audit", "--ci")
@@ -2367,10 +2408,21 @@ def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
 
     args = tuple(_args(bob, result) for result in (installed, audited, frozen))
     assert installed.returncode == 0, args
-    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+    assert not (bob.project / skill).exists(), args
     assert audited.returncode == 0 and skill not in audited.stdout, args
     assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
-    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+
+
+def test_an_edited_tracked_leftover_is_kept(tmp_path: Path) -> None:
+    # J29 negative control (QL rule e): a committed leftover the team EDITED is no
+    # longer the bytes APM wrote (the receipt hash guards it): install never deletes it.
+    bob, skill, committed = _committed_leftover(TeamWorld(tmp_path), "\nTeam note.\n")
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
 
 
 def _materialized(dev) -> set[str]:
@@ -2386,24 +2438,13 @@ def _materialized(dev) -> set[str]:
 
 
 @pytest.mark.parametrize("tracking", ["known", "unknown"])
-def test_a_tracked_receipted_leftover_retires_its_receipt_only_when_git_says(
+def test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says(
     tmp_path: Path, tracking: str
 ) -> None:
-    # #6858 FX8GS (FALSE CREDIT): the team commits a dropped package's skill as its own.
-    # Install keeps the tracked bytes; when git positively says it is tracked the file
-    # is the team's, so its materialization receipt is retired too (no later install
-    # may delete it as APM's). When git cannot say, file and receipt both stay.
-    world = TeamWorld(tmp_path)
-    ana = _team_project(world)
-    bob = world.dev("bob", harness="claude")
-    assert bob.apm("install").returncode == 0
-    skill = ".claude/skills/review/SKILL.md"
-    kept = (bob.project / skill).read_text(encoding="utf-8")
-    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
-    assert ana.apm("install").returncode == 0
-    ana.write(skill, kept)
-    ana.commit_push("the team keeps the review skill as its own file")
-    bob.pull()
+    # J29 (#6886, QL rule e; was #6858 FX8GS): an unedited team leftover no lock records
+    # is retired, file and receipt, whether git tracks it or cannot say: git's answer
+    # only guards a path a personal receipt claims (8eXZ force-added outputs).
+    bob, skill, _committed = _committed_leftover(TeamWorld(tmp_path))
     assert skill in _materialized(bob)
 
     if tracking == "known":
@@ -2413,8 +2454,8 @@ def test_a_tracked_receipted_leftover_retires_its_receipt_only_when_git_says(
 
     args = _args(bob, installed)
     assert installed.returncode == 0, args
-    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
-    assert (skill in _materialized(bob)) is (tracking == "unknown"), args
+    assert not (bob.project / skill).exists(), args
+    assert skill not in _materialized(bob), args
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:

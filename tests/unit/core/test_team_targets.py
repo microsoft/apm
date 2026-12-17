@@ -184,37 +184,56 @@ def test_a_disabled_experimental_harness_is_refused_with_the_enable_hint(
 
 
 @pytest.mark.parametrize(
-    ("text", "names"),
+    ("text", "names", "declared"),
     [
-        (_MANIFEST, ["claude"]),
-        ("name: team\nversion: 1.0.0\ntarget: claude  # one\n", ["claude"]),
-        ("name: team\nversion: 1.0.0\n", ["claude"]),
+        (_MANIFEST, ["claude"], "# harnesses the team commits"),
+        ("name: team\nversion: 1.0.0\ntarget: claude  # one\n", ["claude"], "version: 1.0.0"),
     ],
-    ids=["last-of-list", "singular", "undeclared"],
+    ids=["last-of-list", "singular"],
 )
-def test_removing_the_last_team_harness_is_refused_and_writes_nothing(
-    tmp_path: Path, monkeypatch, text: str, names: list[str]
+def test_removing_the_last_team_harness_declares_the_empty_team(
+    tmp_path: Path, monkeypatch, text: str, names: list[str], declared: str
 ) -> None:
-    """`targets: []` is not a valid team set until #6609, so remove never writes it."""
+    """Inverted pin (req-mf-030): removing the last team harness writes `targets: []`,
+    and keeps the rest of apm.yml (*declared* is one kept line or comment)."""
     from click.testing import CliRunner
 
     from apm_cli.commands.targets import targets
 
     root = _project(tmp_path, text)
-    original = (root / "apm.yml").read_bytes()
     monkeypatch.chdir(root)
 
     result = CliRunner().invoke(targets, ["remove", *names])
 
+    assert result.exit_code == 0, result.output
+    assert "none (the team commits no harness files)" in result.output
+    written = (root / "apm.yml").read_text(encoding="utf-8")
+    assert "targets: []" in written and declared in written
+    assert "target:" not in written.replace("targets:", "")
+
+
+def test_removing_from_an_undeclared_team_is_refused_and_writes_nothing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Inverted pin: with no team set declared there is nothing to remove; apm.yml keeps its bytes."""
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    root = _project(tmp_path, "name: team\nversion: 1.0.0\n")
+    original = (root / "apm.yml").read_bytes()
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(targets, ["remove", "claude"])
+
     assert result.exit_code == 2, result.output
-    assert "A team needs at least one harness" in result.output
-    assert "apm.yml targets: empty" in result.output
-    # #6608 review :347: a team harness can't be turned off for one clone, so the
-    # remedy names the team-set constraint and never a personal opt-out.
+    assert "apm.yml declares no team targets" in result.output
+    # #6608 review :347: an inferred team harness can't be turned off for one clone,
+    # so the refusal never offers a personal opt-out.
     text = " ".join(result.output.split())
+    assert "it cannot be turned off for one clone." in text, result.output
     assert (
-        "Add the harness the team uses instead before removing this one; a team "
-        "harness deploys for everyone, so it cannot be turned off for one clone."
+        "To change which harnesses the team uses, declare them under targets: in apm.yml."
     ) in text, result.output
     assert "--local" not in result.output, result.output
     assert (root / "apm.yml").read_bytes() == original
@@ -249,6 +268,40 @@ def test_split_declared_targets_modes(manifest, flag, inferred, expected) -> Non
     split = split_declared_targets(manifest, flag, team)
 
     assert (split.team, split.outside, split.mode) == expected
+
+
+def test_a_project_empty_team_still_takes_a_target_flag(tmp_path: Path) -> None:
+    """Negative control for the user-scope refusal: at project scope `targets: []`
+    with `--target claude` is no error; the flag selects the harness."""
+    from apm_cli.core.target_detection import FLAG_TARGET_SOURCE, resolve_effective_target_decision
+
+    decision = resolve_effective_target_decision(
+        tmp_path, explicit_target="claude", manifest_target=[], create_config=False
+    )
+
+    assert (decision.value, decision.source) == ("claude", FLAG_TARGET_SOURCE)
+
+
+def test_an_empty_team_keeps_the_prior_lock_records_and_adds_none() -> None:
+    """Amendment 0.1.89 req-mf-030 (c): with ``targets: []`` the team lock keeps every
+    record the prior lockfile holds, even one this run did not make (its harness is now
+    the developer's own), plus non-harness owners; a new harness record is never added."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import lock_records_for, split_declared_targets
+
+    def record(target: str) -> SimpleNamespace:
+        return SimpleNamespace(locator=SimpleNamespace(target=target))
+
+    prior = {"claude:.claude/skills/review": record("claude")}
+    run = {"cursor:.cursor/rules/review.mdc": record("cursor"), "mcp:review": record("mcp")}
+    split = split_declared_targets([], None)
+
+    kept = lock_records_for(split, run, prior)
+
+    assert split.mode == "declared" and split.declared == ()
+    assert set(kept) == {"claude:.claude/skills/review", "mcp:review"}
+    assert kept["claude:.claude/skills/review"] is prior["claude:.claude/skills/review"]
 
 
 def test_a_user_scope_split_is_legacy_whatever_the_user_manifest_declares() -> None:

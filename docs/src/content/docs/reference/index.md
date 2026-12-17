@@ -30,6 +30,7 @@ Deprecated surfaces still work. Each row names the replacement, the release that
 | Deprecated | Use instead | Deprecated since | Removal | How APM tells you |
 |---|---|---|---|---|
 | `apm config` key `auto-integrate` | None (it has no effect); remove it | v0.37.0 | not scheduled | Warning |
+| `apm config` key `target` | `apm targets add <harness> --local` (just you) or `apm targets add <harness>` (the team) | unknown | not scheduled | Warning |
 | `vscode` target alias | `copilot` | v0.37.0 | not scheduled | Warning |
 | Singular `target:` in `apm.yml` | `targets:` (exact value shown when possible); delete an empty key | v0.37.0 | v0.43.0 or later (not before 2027-02-17) | Warning |
 | `compilation.target` in `apm.yml` | None (ignored); delete it | v0.37.0 | not scheduled | Warning |

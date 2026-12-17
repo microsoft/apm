@@ -727,7 +727,7 @@ def scan_package_executables(
             )
     hook_details = [f.name for f in hook_files]
 
-    # 2. Bin executables: top-level bin/ AND .apm/skills/*/bin/
+    # 2. Bin executables: top-level bin/ AND each deployable skill's bin/
     bin_files: list[Path] = []
     for bin_dir in [install_path / "bin"]:
         if bin_dir.is_dir():
@@ -735,14 +735,14 @@ def scan_package_executables(
                 f for f in bin_dir.iterdir() if f.is_file() and not f.name.startswith(".")
             )
     # Also scan skill-level bin/ directories
-    apm_skills = install_path / ".apm" / "skills"
-    if apm_skills.is_dir():
-        for skill_dir in apm_skills.iterdir():
-            skill_bin = skill_dir / "bin"
-            if skill_bin.is_dir():
-                bin_files.extend(
-                    f for f in skill_bin.iterdir() if f.is_file() and not f.name.startswith(".")
-                )
+    from ..deps.plugin_parser import deployable_skill_dirs
+
+    for skill_dir in deployable_skill_dirs(install_path).values():
+        skill_bin = skill_dir / "bin"
+        if skill_bin.is_dir():
+            bin_files.extend(
+                f for f in skill_bin.iterdir() if f.is_file() and not f.name.startswith(".")
+            )
     bin_files = sorted(set(bin_files))
     bin_details = [f.name for f in bin_files]
 

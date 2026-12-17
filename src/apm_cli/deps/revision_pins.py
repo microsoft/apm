@@ -246,7 +246,9 @@ def apply_revision_pin_updates(manifest_path: Path, updates: Iterable[RevisionPi
         raise RevisionPinResolutionError(
             "Revision-pin updates can only rewrite an apm.yml manifest."
         )
-    original = manifest_path.read_text(encoding="utf-8")
+    from apm_cli.utils.yaml_io import read_served_text
+
+    original = read_served_text(manifest_path)
     lines = original.splitlines(keepends=True)
     for update in updates:
         lines = _replace_one_revision_pin_line(lines, update)

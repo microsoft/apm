@@ -25,7 +25,9 @@ def carry_unevaluated_native_plugins(ctx: Any, lockfile: LockFile, existing: Loc
     default-visible note says the update waits. A plugin admission held
     (``native_carried_keys``) keeps its previous row the same way.
     """
-    run_targets = {target.name for target in ctx.targets or ()}
+    from apm_cli.install.empty_team import native_run_targets
+
+    run_targets = set(native_run_targets(ctx, (target.name for target in ctx.targets or ())))
     held = getattr(ctx, "native_carried_keys", None) or set()
     carried = {}
     for dep_key, locked in lockfile.dependencies.items():

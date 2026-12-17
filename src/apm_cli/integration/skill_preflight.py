@@ -55,9 +55,21 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     subskills = root / ".apm" / "skills"
 
     def local_children() -> dict[str, Path]:
-        return {
+        from apm_cli.deps.plugin_parser import deployable_skill_dirs
+
+        # .apm/skills children, then a normalized plugin's receipt sources: a
+        # raw-hashed local install maps them with no .apm/skills copy (#5838).
+        found = {
             name: subskills / name for name in SkillIntegrator._skill_names_in_directory(subskills)
         }
+        if package_info.package_type is not PackageType.MARKETPLACE_PLUGIN:
+            return found  # only a normalized plugin has a receipt: no extra I/O
+        # The receipt's source wins over a same-name legacy mirror: deploy reads the
+        # bytes the executable disclosure scans, never an edited mirror.
+        for name, source in deployable_skill_dirs(root).items():
+            if (source / "SKILL.md").is_file():
+                found[name] = source
+        return found
 
     if not should_install_skill(package_info):
         return SkillSourceSelection("subskills", None, local_children())
@@ -421,6 +433,8 @@ def find_unmanaged_conflicts(
         *selection.children.values(),
     ]
     resolvers: dict[Path, tuple] = {}
+    from apm_cli.install.empty_team import preserved_refusal
+
     managed = managed_files or set()
     conflicts: list[SkillConflict] = []
     collision_diagnostics = DiagnosticCollector()
@@ -516,6 +530,8 @@ def find_unmanaged_conflicts(
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )
+                    if preserved_refusal(relative_target) is not None:
+                        continue  # the empty team's record keeps it; the deploy names it
                     unmanaged = BaseIntegrator.check_collision(
                         path, relative_target, managed, False, diagnostics=collision_diagnostics
                     )

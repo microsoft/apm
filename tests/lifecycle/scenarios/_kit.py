@@ -849,6 +849,12 @@ class Scenario:
         """Every law-level strict known cell failed where it was declared."""
         missing = sorted(self.expected_all - self.expected_seen)
         assert not missing, f"strict expected failures that no longer fail: {missing}"
+        # Every scenario: the deployed bytes are the locked commits' bytes (#6797).
+        from tests.lifecycle.commit_oracle import assert_deployed_bytes_are_the_locked_commits
+
+        assert_deployed_bytes_are_the_locked_commits(
+            self.world, {self.deploy_root / r: sha for r, sha in self.user_bytes.items()}
+        )
 
     # -- internals ---------------------------------------------------------------
 

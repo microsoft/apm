@@ -85,6 +85,10 @@ def test_dependency_instances_match_schema_and_loader(
             "manifest-v0.1.41.schema.json",
             "2ed2b189bffce737d0bf25737d6a5ed5070728b04efc8e12d90363a942cbaac5",
         ),
+        (
+            "manifest-v0.1.48.schema.json",
+            "8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066",
+        ),
     ],
 )
 def test_both_old_manifest_resources_stay_immutable(
@@ -114,6 +118,26 @@ def test_new_resource_selects_existing_contract_without_changing_working_draft()
     assert negotiate_manifest_contract({"$schema": schema["$id"]}) is ManifestContract.OPENAPM_V01
     assert negotiate_manifest_contract({}) is ManifestContract.WORKING_DRAFT
     assert negotiate_manifest_contract({"$schema": None}) is ManifestContract.WORKING_DRAFT
+
+
+def test_the_0_1_89_resource_negotiates_the_openapm_contract(tmp_path: Path) -> None:
+    """A manifest pinning the 0.1.89 resource loads as OpenAPM v0.1 with `targets: []`.
+
+    Amendment 0.1.89 is proposed in the editor's draft (R-6299), so this cell binds no
+    v0.1 requirement; the new resource file is allowed beside the published ones."""
+    schema = load_schema("manifest-v0.1.89.schema.json")
+    Draft202012Validator.check_schema(schema)
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text(
+        f"$schema: {schema['$id']}\nname: team\nversion: 1.0.0\ntargets: []\n",
+        encoding="ascii",
+    )
+
+    package = APMPackage.from_apm_yml(manifest)
+
+    assert negotiate_manifest_contract({"$schema": schema["$id"]}) is ManifestContract.OPENAPM_V01
+    assert package.target_declaration.empty_team
+    assert manifest.read_text(encoding="ascii").endswith("targets: []\n")
 
 
 def test_schema_less_registry_shape_remains_working_draft(

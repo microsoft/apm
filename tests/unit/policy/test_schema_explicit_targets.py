@@ -57,7 +57,7 @@ _DECLARATIONS = {
     "singular-csv": ({"target": "copilot,claude"}, True),
     "singular-list": ({"target": ["copilot", "claude"]}, True),
     "absent": ({}, False),
-    "empty-plural": ({"targets": []}, False),
+    "empty-plural": ({"targets": []}, True),  # the explicit empty team (req-mf-030)
     "null-plural": ({"targets": None}, False),
     "empty-singular": ({"target": ""}, False),
     "null-singular": ({"target": None}, False),
@@ -70,7 +70,7 @@ _DECLARATIONS = {
 
 
 @pytest.mark.parametrize("shape", sorted(_DECLARATIONS))
-def test_only_a_valid_nonempty_declaration_satisfies_the_requirement(shape: str) -> None:
+def test_only_a_valid_declaration_satisfies_the_requirement(shape: str) -> None:
     fields, satisfied = _DECLARATIONS[shape]
     check = check_explicit_targets({"name": "consumer", **fields}, _required(True).manifest)
     assert check.name == "explicit-targets"
