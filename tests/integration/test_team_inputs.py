@@ -419,6 +419,8 @@ def test_every_manifest_only_split_sees_installs_inferred_team(tmp_path: Path, s
     install = SimpleNamespace(**vars(ctx))
     assert team_split(install).mode == "inferred"
     assert install.inferred_team.team == frozenset({"claude"})
+    # The clone already printed its team line (a full run did): the replay check is next.
+    assert inferred_team_notice(project, install.inferred_team) is not None
     state = state_path(project)
     assert state is not None
     state_before = state.read_bytes()
