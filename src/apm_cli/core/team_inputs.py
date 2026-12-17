@@ -37,10 +37,10 @@ def gather_team_inputs(
     from apm_cli.install.overlay_state import TrackingUnknownError, git_dir, tracked_paths
     from apm_cli.utils.paths import nearest_git_entry
 
+    if nearest_git_entry(Path(project_root).resolve()) is None:
+        return None, None  # outside git: decided without spawning git
     if git_dir(project_root) is None:
-        if nearest_git_entry(Path(project_root).resolve()) is not None:
-            raise TeamInputsUnknown("git could not run in this checkout")
-        return None, None
+        raise TeamInputsUnknown("git could not run in this checkout")
     try:
         markers = tracked_paths(project_root, (path for _target, _kind, path in SIGNAL_WHITELIST))
     except TrackingUnknownError as unknown:

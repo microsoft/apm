@@ -78,11 +78,14 @@ def _inferred_team(project_root: Path):
     the service stage included, splits against the same team.
     """
     from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.write_seam import is_previewing
 
     memo = invocation_memo(_TEAM_MEMO)
     key = Path(project_root).resolve().as_posix()
     if memo is not None and key in memo:
         return memo[key]
+    if is_previewing():
+        return None  # a preview spawns no git: it previews today's (legacy) selection
     team = _infer(Path(project_root))
     if memo is not None:
         memo[key] = team
@@ -190,6 +193,23 @@ def reteamed(decision: EffectiveTargetDecision, split) -> EffectiveTargetDecisio
     if set(decision.canonical_targets or ()) == set(split.team):
         return decision
     return EffectiveTargetDecision(list(split.team), split.source)
+
+
+def inferred_resolution(ctx):
+    """The targets of an inferred run whose checkout holds no harness marker, else ``None``.
+
+    The inferred team (possibly empty, e.g. no lock and no tracked folder) is what
+    the team deploys; this developer's harnesses deploy next to it. With neither,
+    there is nothing to deploy and the caller's "No harness detected" stands.
+    """
+    from apm_cli.core.target_detection import ResolvedTargets
+
+    split = team_split(ctx)
+    if split is None or split.mode != "inferred":
+        return None
+    if not split.team and not getattr(ctx, "personal_targets", ()):
+        return None
+    return ResolvedTargets(targets=sorted(split.team), source=split.source, auto_create=True)
 
 
 def announce_inferred_team(ctx) -> None:
