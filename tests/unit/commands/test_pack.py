@@ -503,8 +503,37 @@ class TestRenderBundleResult:
         logger = _RecordingLogger()
         result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
-        # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994).
-        assert "Share with: apm install ./build/my-bundle" in logger.infos
+        # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994); the
+        # declared route is the one that loads a Claude plugin natively (#6823).
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        assert share.endswith(
+            "apm.yml:\n  dependencies:\n    apm:\n      - ./build/my-bundle\n"
+            "then run 'apm install' to install the bundle."
+        )
+        assert "Share with: apm install" not in share
+
+    def test_the_share_block_pastes_the_bundle_path_exactly(self) -> None:
+        """A path YAML would cut (`#`, `: `) is quoted, so the pasted entry names it (#6823)."""
+        import yaml
+
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path="build/release #1/my-bundle")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
+        assert yaml.safe_load(block) == {"dependencies": {"apm": ["./build/release #1/my-bundle"]}}
+
+    @pytest.mark.parametrize("archive", ["build/my-bundle.zip", "build/my-bundle.tar.gz"])
+    def test_an_archive_share_line_extracts_before_it_declares(self, archive: str) -> None:
+        """The declared route reads a folder, so an archive is never printed as an entry (#6823)."""
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path=archive)
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        assert share.startswith(f"Share with: extract ./{archive} with an archive tool, then ")
+        assert "the extracted folder that holds plugin.json under dependencies.apm" in share
+        assert share.endswith("then run 'apm install' to install the bundle.")
+        assert "dependencies:\n" not in share
 
     def test_live_count_names_the_embedded_lockfile(self) -> None:
         """Counts say the bundle also embeds apm.lock.yaml (#3994)."""

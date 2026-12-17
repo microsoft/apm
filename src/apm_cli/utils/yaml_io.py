@@ -1032,6 +1032,18 @@ def yaml_to_str(data: Any, *, sort_keys: bool = False, quote_strings: bool = Fal
     return yaml.dump(data, Dumper=_NoAliasSafeDumper, **{**_DUMP_DEFAULTS, "sort_keys": sort_keys})
 
 
+def yaml_flow_scalar(value: str) -> str:
+    """*value* as one YAML scalar on one line, quoted only when it must be.
+
+    For a value printed inside a YAML block a user pastes: ``#``, ``: `` or a
+    leading quote stay part of the value, and no width folds it (#6823).
+    """
+    text = yaml.dump(
+        [value], Dumper=_NoAliasSafeDumper, default_flow_style=False, width=float("inf")
+    )
+    return text[2:].rstrip("\n")
+
+
 if yaml.__with_libyaml__:
 
     class _NoAliasCSafeDumper(yaml.CSafeDumper):
