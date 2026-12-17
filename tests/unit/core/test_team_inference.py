@@ -140,19 +140,21 @@ def _row(target: str, value: str, scope: str) -> DeploymentRecord:
 
 
 @pytest.mark.parametrize(
-    ("scope", "team"),
-    [("user", frozenset()), ("project", frozenset({"copilot"}))],
-    ids=["user-row-never-team", "project-row-is-team"],
+    ("scope", "value", "team"),
+    [
+        ("user", ".copilot/skills/review/SKILL.md", frozenset()),
+        ("project", ".github/skills/review/SKILL.md", frozenset({"copilot"})),
+        ("project", ".copilot/rules/a.md", frozenset({"copilot"})),
+    ],
+    ids=["user-row-never-team", "project-row-is-team", "project-row-at-a-user-path-is-team"],
 )
 def test_a_copilot_row_is_team_only_at_its_persisted_project_scope(
-    scope: str, team: frozenset[str]
+    scope: str, value: str, team: frozenset[str]
 ) -> None:
     """#6616 (Copilot team_inference:66): a user-scope Copilot row at its real path
     (.copilot/skills/...) never makes Copilot a team harness, though that path's legacy
-    scope is user too; a project row (the negative control) still does."""
-    value = (
-        ".copilot/skills/review/SKILL.md" if scope == "user" else ".github/skills/review/SKILL.md"
-    )
+    scope is user too; a project row (the negative control) still does, even at a path
+    whose legacy scope is user: the persisted scope decides, never the path."""
 
     inferred = infer_team_set(_ledger(_row("copilot", value, scope)), [])
 
