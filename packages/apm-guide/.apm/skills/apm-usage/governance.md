@@ -36,6 +36,11 @@ uninstalls are not governed by org policy (including lifecycle
   only a local file (URLs and `owner/repo`/`org` shorthand are refused before
   any fetch). `required: true` refuses `--no-policy` and `APM_POLICY_DISABLE=1`. Recovery is
   administrator-only: edit or remove the file; `apm policy status` prints its path.
+  The discovered org policy, `--policy` and the user-scope source compose on top
+  of it and can only tighten it; `apm policy status` lists every layer (`Layers`).
+- **Client roots outside the project:** `unmanaged_files` judges a client root
+  an environment variable places outside the project (for example `CODEX_HOME`)
+  by its absolute path, in `directories`, `exclude` and the lockfile alike.
 
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer
