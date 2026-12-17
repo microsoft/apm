@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import builtins
 import copy
-import os
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -549,7 +547,9 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
     recommend = tuple(getattr(getattr(policy, "executables", None), "recommend", None) or ())
     user_scope = is_user_scope(getattr(ctx, "scope", None))
-    if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI") or not sys.stdin.isatty():
+    from apm_cli.install.trust_question import asks_trust, not_yet_asked
+
+    if not asks_trust(ctx):  # never a prompt in CI, a pipe or a --frozen replay
         first = ctx.blocked_executables[0].package_name
         msg = (
             f"{len(ctx.blocked_executables)} package(s) have executable primitives "
@@ -566,8 +566,6 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
             logger.warning(msg, symbol="warning")
             logger.info(remedy, symbol="info")
         return
-
-    from apm_cli.install.trust_question import not_yet_asked
     from apm_cli.security.executables import (
         load_user_executables,
         prompt_executable_approval,

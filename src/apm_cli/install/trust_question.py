@@ -6,7 +6,8 @@ written. A "yes" is saved to the personal config and the package is judged
 again against the refreshed approval map, so the approved hook deploys in the
 same run, pinned to the definition the question listed. A "no" leaves the gate
 verdict as it was: the executables stay parked. Non-interactive runs never
-ask here; the post-loop gate reports them as before.
+ask here; the post-loop gate reports them as before. A ``--frozen`` replay never
+asks: it cannot record a new decision.
 """
 
 from __future__ import annotations
@@ -16,7 +17,12 @@ import sys
 from typing import Any
 
 
-def _interactive() -> bool:
+def asks_trust(ctx: Any = None) -> bool:
+    """Whether this run may ask the trust question: an interactive terminal, and never
+    a ``--frozen`` replay, which cannot record a new decision (it would refuse the
+    replay and leave the saved approval behind, #6825 review)."""
+    if getattr(ctx, "frozen", False):
+        return False
     if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI"):
         return False
     return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
@@ -51,7 +57,7 @@ def ask_trust_before_deploying(
         or read_only
         or getattr(ctx, "dry_run", False)
         or package_name in asked
-        or not _interactive()
+        or not asks_trust(ctx)
     ):
         return allow_executables
     from .exec_gate import check_executable_approval
