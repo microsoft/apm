@@ -386,7 +386,9 @@ def _check_candidate(ctx: _Ctx, source: EvidenceSource, desc_digest: str, raw: b
         return ("cosign-simplesigning-tag", *_cosign_layers(ctx, source, manifest))
     if (manifest.get("subject") or {}).get("digest") != ctx.digest:
         raise _Reject(UNRELATED, f"referrer {desc_digest[:19]} has another subject")
-    scheme, check = _SCHEMES.get(manifest.get("artifactType"), (None, None))
+    # Notation writes no artifactType; OCI image-spec 1.1 then types the artifact by config.mediaType.
+    artifact_type = manifest.get("artifactType") or (manifest.get("config") or {}).get("mediaType")
+    scheme, check = _SCHEMES.get(artifact_type, (None, None))
     if check is None:
         raise _Reject(
             UNRELATED, f"referrer {desc_digest[:19]} artifactType {manifest.get('artifactType')}"

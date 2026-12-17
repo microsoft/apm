@@ -506,12 +506,8 @@ def test_cosign_cli_signature_verifies(layout, scheme):
     assert (ev.outcome, ev.scheme, ev.signer) == (OciOutcome.OK, scheme, rule.keys[0])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="notation v1.3.2 sets no manifest artifactType (config.mediaType only); "
-    "trust_manifest._check_candidate must fall back to config.mediaType (#6989 step 4)",
-)
 def test_notation_cli_jws_signature_verifies():
+    """notation v1.3.2 sets no manifest artifactType; config.mediaType types it."""
     root = x509.load_pem_x509_certificate((CLI_FIXTURES / "notation-test-root.crt").read_bytes())
     rule = TrustRule("localhost:5000/*", "manifest", roots=(fingerprint(root),))
 
