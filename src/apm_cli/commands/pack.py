@@ -10,6 +10,7 @@ import click
 from apm_cli.core.remediation import (
     AGENT_PLUGIN_BUNDLE_CONSUMER,
     BUNDLE_TARGET_MISMATCH,
+    CLAUDE_PLUGIN_BUNDLE_SHARE,
     DEPLOYMENT_RECORDS_STALE,
 )
 from apm_cli.core.scope import manifest_file
@@ -931,9 +932,14 @@ def _render_bundle_result(
             # A bare 'build/x' would parse as owner/repo; spell it as a path.
             share = Path(pack_result.bundle_path)
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
-            # Only the Claude plugin layout installs imperatively (#3994).
+            # The declared route loads a Claude plugin bundle natively; `apm install
+            # <bundle>` registers no plugin (#6823). The lines below are pasted as is.
             if fmt == BundleFormat.CLAUDE_PLUGIN:
-                logger.info(f"Share with: apm install {share_arg}")
+                logger.info(
+                    "Share with: declare the bundle in the consumer's apm.yml:\n"
+                    f"  dependencies:\n    apm:\n      - {share_arg}\n"
+                    f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
+                )
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")
             else:
