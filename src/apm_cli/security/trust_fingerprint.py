@@ -233,11 +233,18 @@ def seal_native_plugin(plugin_root: Path) -> None:
     taken from these bytes, so the copy published is the content approved.
     """
     from apm_cli.utils.content_hash import native_plugin_files
+    from apm_cli.utils.path_security import PathTraversalError
     from apm_cli.utils.sealed_files import bind_files
 
+    try:
+        listed = native_plugin_files(plugin_root)
+    except (OSError, PathTraversalError):
+        return  # unlistable (a link, a missing root): the native admission refuses it
     files: dict[str, bytes] = {}
-    for relative in native_plugin_files(plugin_root):
+    for relative in listed:
         path = plugin_root / relative
+        if path.is_symlink() or not path.is_file():
+            continue  # never followed: the native admission refuses a linked plugin
         data = path.read_bytes()
         files.update({str(path): data, str(path.resolve()): data})
     bind_files(files)

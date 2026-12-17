@@ -1301,3 +1301,23 @@ def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, drop
         assert after == pin
     else:
         assert after != pin
+
+
+def test_sealing_a_linked_native_plugin_binds_nothing_and_leaves_the_refusal(
+    tmp_path: Path,
+) -> None:
+    """#6802: the seal never follows a link; the native admission refuses the plugin."""
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+    from apm_cli.utils import sealed_files
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    (tmp_path / "outside.sh").write_text("echo outside\n", encoding="utf-8")
+    (plugin / "linked").symlink_to(tmp_path / "outside.sh")
+    sealed_files.reset()
+    try:
+        seal_native_plugin(plugin)
+        hooks = verified_bytes(plugin / "hooks" / "hooks.json")
+    finally:
+        sealed_files.reset()
+    assert hooks is None
