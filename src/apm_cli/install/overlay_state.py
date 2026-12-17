@@ -351,9 +351,10 @@ class RetireResult:
             + [kept_note(path, moved) for path in self.kept_moved]
             + [
                 kept_note(
-                    path,
-                    "APM may not delete it (permission denied)",
-                    "Make it and its folder writable, then run the install again.",
+                    path,  # a permission, a read-only filesystem or a held handle (Windows)
+                    "the OS refused to delete it",
+                    "Close any program that holds it open, or make it and its folder "
+                    "writable, then run the install again.",
                 )
                 for path in self.kept_denied
             ]
