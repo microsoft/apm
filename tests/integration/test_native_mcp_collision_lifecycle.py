@@ -1484,6 +1484,68 @@ def test_audit_s_verdict_on_a_pending_row_is_what_install_then_does(
         assert config.read_bytes() == before
 
 
+_REMOVES = "the next install removes it"
+# What selects the runtimes when the command names none (#6655, QL r5): apm.yml
+# targets, ``apm config set target``, or the harness markers on disk (auto-detect;
+# at user scope the every-runtime default too).
+_TARGET_SOURCES = ("apm-yml", "config-target", "auto-detect")
+
+
+def _select_runtimes_by(scenario: _Scenario, source: str) -> None:
+    """Leave *source* as the only thing that selects claude and codex for the run."""
+    manifest = load_yaml(scenario.root / "apm.yml")
+    if source != "apm-yml":
+        manifest.pop("targets", None)
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    if source == "config-target":
+        configured = scenario.runner.run(
+            ("config", "set", "target", "claude,codex"),
+            cwd=scenario.project,
+            env=scenario.isolated.subprocess_env(overrides={"CLAUDE_CONFIG_DIR": ""}),
+            scenario_id="native-mcp-collision-lifecycle",
+        )
+        assert configured.returncode == 0, configured.stdout + configured.stderr
+    base = scenario.isolated.home if scenario.user_scope else scenario.project
+    for marker in (".claude", ".codex"):  # what auto-detect finds; harmless otherwise
+        (base / marker).mkdir(exist_ok=True)
+
+
+@pytest.mark.parametrize("shape", ["proven", "edited"])
+@pytest.mark.parametrize("source", _TARGET_SOURCES)
+def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    source: str,
+    shape: str,
+) -> None:
+    """#6655 class cell, target-source axis (QL r5): claude's pending ``notes`` row is
+    held again by a target-less declaration that renders APM's original entry. Whatever
+    selects the runtimes (apm.yml targets, ``apm config target``, auto-detect; project
+    and user scope), with no ``--target`` on the command line: audit --ci says "the
+    next install removes it" exactly when the next install removes it, and a declared
+    entry identical to its render (proven) is never retired."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    if shape == "proven":
+        scenario.edit("claude", "notes", original)
+    scenario.declare([_http()])  # notes again, target-less: every selected runtime
+    _select_runtimes_by(scenario, source)
+    held = scenario.servers("claude")["notes"]
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")  # the source decides, not a flag
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    claude = scenario.servers("claude")
+    removed = "notes" not in claude
+    assert (_REMOVES in reported) is removed, (reported, output)
+    if shape == "proven":
+        assert install.returncode == 0, output
+        assert not removed, output
+        assert claude["notes"] == held, output
+
+
 def test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
