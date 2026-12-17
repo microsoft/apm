@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -319,12 +320,13 @@ def forget_manifest_parse(path: Path) -> None:
 
     The cache (``APMPackage.from_apm_yml``) holds a manifest for the process
     lifetime and requires every rewrite to invalidate it; the writers do it here,
-    so a read after any write sees the new file (#6823).
+    so a read after any write sees the new file (#6823). Keyed by the resolved
+    path, never the name: a symlinked apm.yml is written through its referent,
+    whose name may differ (#6826). Nothing is cached before the parser loads.
     """
-    if Path(path).name == "apm.yml":
-        from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
-
-        invalidate_apm_yml_cache_entry(Path(path))
+    parser = sys.modules.get("apm_cli.models.apm_package")
+    if parser is not None:
+        parser.invalidate_apm_yml_cache_entry(Path(path))
 
 
 def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
