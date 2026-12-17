@@ -386,8 +386,10 @@ class TsOutcome:
 
 
 def build_team(world: TeamWorld, tmp_path: Path, row: TsRow) -> Dev:
-    member, _ = team_harnesses()
-    ana = world.dev("ana", harness=member)
+    member, outsider = team_harnesses()
+    # A personal fault needs a personal layer: the outsider, installed in ana's home only.
+    personal = row.cell["FAULT"] in PERSONAL_FAULTS
+    ana = world.dev("ana", harness=(member, outsider) if personal else member)
     (ana.project / KNOWN_TARGETS[member].root_dir).mkdir(parents=True, exist_ok=True)
     ana.write(".gitignore", "apm_modules/\n")
     for name in PACKAGES:

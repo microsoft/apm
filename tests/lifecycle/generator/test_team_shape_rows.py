@@ -83,8 +83,7 @@ def _known(row: ts.TsRow) -> KnownFailure | None:
     cell = row.cell
     if (cell["OP"], cell["FAULT"]) == ("uninstall", "lock-write"):
         return _UNINSTALL_LOCK_COMMIT
-    personal = (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS
-    if personal and cell["TEAM"] != "explicit":  # only an undeclared or empty team
+    if (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS:
         return _PERSONAL_SAVE_AFTER_COMMIT
     if policy_refuses(row):
         return _TARGET_POLICY

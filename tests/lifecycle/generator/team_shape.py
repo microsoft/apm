@@ -54,7 +54,8 @@ TS_FACTORS: Mapping[str, tuple[str, ...]] = {
     # a removal for remove) or an outsider (an addition, or a no-op removal).
     "NAMED": ("none", "member", "outsider"),
     # lock-write: the lockfile commit fails (ENOSPC on its atomic rename);
-    # personal-init: the personal layer's state folder .git/apm is absent and cannot
+    # personal-init and personal-save install the outsider in the developer's home as a
+    # personal harness. personal-init: the state folder .git/apm is absent and cannot
     # be created; personal-save: a deployed file is user-edited and the existing
     # .git/apm (receipt, warned-edit record) refuses every write.
     "FAULT": ("none", "lock-write", "personal-init", "personal-save"),
@@ -162,6 +163,8 @@ class Constraint:
 
 
 def _admits(cell: Mapping[str, str]) -> bool:
+    if cell["FAULT"] in ("personal-init", "personal-save"):
+        return cell["POLICY"] == "none"
     return cell["FAULT"] == "none" or cell["POLICY"] in ("none", "allow-list")
 
 
@@ -184,8 +187,9 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         "TSC3-a-fault-runs-under-a-policy-that-admits-the-install",
         ("FAULT", "POLICY"),
         _admits,
-        "an enforce policy may refuse the install before the faulted write (#6968), so a "
-        "lockfile or personal-layer fault would be unobservable",
+        "an enforce policy may refuse the install before the faulted write (#6968), and an "
+        "allow-list naming only the member refuses the personal outsider harness a personal "
+        "fault installs, so the fault would be unobservable",
     ),
     Constraint(
         "TSC4-the-state-folder-is-first-made-by-a-first-install",
