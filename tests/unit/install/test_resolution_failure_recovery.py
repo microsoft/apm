@@ -524,3 +524,59 @@ def test_a_committed_rerun_reclaims_a_dead_runs_redeployed_backups(tmp_path: Pat
     assert not dead._staging_lock_path.exists()
     assert ResolutionStagingSession(modules).remove_abandoned_roots() == []
     assert (live / "marker").read_bytes() == b"rev 2"
+
+
+def _dead_run_of_a_removed_package(tmp_path: Path, *, locked: bool, marked: bool) -> Path:
+    """A killed run's backup of a package the project has since dropped: no live copy.
+    *locked*: the committed lockfile still records that content (a pre-commit kill).
+    *marked*: an earlier install's journals are unsettled (its replay is pending)."""
+    from apm_cli.core.scope import UNFINISHED_MARKER
+    from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    modules = tmp_path / "apm_modules"
+    dead, live = _dead_run_backing_up(modules)
+    backup = dead._backups[live]
+    lock = LockFile()
+    content = compute_package_hash(backup) if locked else "sha256:" + "0" * 64
+    lock.add_dependency(LockedDependency(repo_url="owner/other", content_hash=content))
+    lock.save(get_lockfile_path(tmp_path))
+    if marked:
+        (modules / UNFINISHED_MARKER).write_bytes(b"")
+    return dead._staging_root
+
+
+def test_a_committed_rerun_reclaims_a_removed_packages_leftover_backup(tmp_path: Path) -> None:
+    """#6403 residual (deputy ruling): a leftover slot no live directory answers for, whose
+    content no committed lock row records, is obsolete: reclaimed with its lock, silently."""
+    root = _dead_run_of_a_removed_package(tmp_path, locked=False, marked=False)
+
+    assert (
+        ResolutionStagingSession(tmp_path / "apm_modules").remove_abandoned_roots(
+            reclaim_redeployed=True
+        )
+        == []
+    )
+    assert not root.exists()
+    assert not root.with_suffix(".lock").exists()
+
+
+@pytest.mark.parametrize(
+    ("locked", "marked"), [(True, False), (False, True)], ids=["locked-content", "replay-pending"]
+)
+def test_a_leftover_backup_a_lock_row_or_a_pending_replay_may_need_stays(
+    tmp_path: Path, locked: bool, marked: bool
+) -> None:
+    """#6403 residual: a pre-commit kill's slot still holds a locked package's content, and
+    an earlier install's pending replay may need any slot: both stay, with their lock."""
+    root = _dead_run_of_a_removed_package(tmp_path, locked=locked, marked=marked)
+
+    issues = ResolutionStagingSession(tmp_path / "apm_modules").remove_abandoned_roots(
+        reclaim_redeployed=True
+    )
+
+    assert [reason for _, reason in issues] == [
+        "prior package backups remain; inspect and recover before deleting"
+    ]
+    assert (root / "backups").is_dir()
+    assert root.with_suffix(".lock").is_file()

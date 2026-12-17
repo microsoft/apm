@@ -60,3 +60,37 @@ def test_a_rerun_after_a_kill_reclaims_the_dead_runs_backups_and_the_next_instal
     assert after.returncode == 0, after.stdout + after.stderr
     noise = [line for line in after.stdout.splitlines() if any(w in line for w in _WARNINGS)]
     assert noise == [], after.stdout
+
+
+def test_a_dead_runs_backup_of_a_since_removed_package_is_reclaimed_silently(
+    lifecycle_world,
+) -> None:
+    """The deputy's residual (#6403): the killed run's backup is of a package the project
+    then drops. No live copy answers for its slot and the committed lock no longer records
+    its content, so the next install reclaims it; the one after says nothing."""
+    world = lifecycle_world
+    specs = [world.packages[name].spec for name in ("p-skill", "p-kit")]
+    first = driver.run(world, ("install", *specs))
+    assert first.returncode == 0, first.stdout + first.stderr
+    modules = world.project / "apm_modules"
+    kit = next(p.parent for p in modules.glob("*/*/apm.yml") if "p-kit" in p.parent.name)
+    staging = modules / ".apm-resolution-staging"
+    slot = hashlib.sha256(kit.relative_to(modules).as_posix().encode("utf-8")).hexdigest()[:16]
+    backup = staging / _DEAD_RUN / "backups" / slot
+    backup.parent.mkdir(parents=True)
+    shutil.move(str(kit), str(backup))
+    (staging / f"{_DEAD_RUN}.lock").write_bytes(b"")
+    manifest = world.project / "apm.yml"
+    kept = [
+        line for line in manifest.read_text(encoding="utf-8").splitlines() if "p-kit" not in line
+    ]
+    manifest.write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+    rerun = driver.run(world, ("install",))
+    after = driver.run(world, ("install",))
+
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    assert not staging.exists(), (sorted(p.name for p in staging.iterdir()), rerun.stdout)
+    assert after.returncode == 0, after.stdout + after.stderr
+    noise = [line for line in after.stdout.splitlines() if any(w in line for w in _WARNINGS)]
+    assert noise == [], after.stdout
