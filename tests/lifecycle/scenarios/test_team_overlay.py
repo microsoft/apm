@@ -4485,6 +4485,11 @@ def test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it(
     named = [line for line in output if "[!]" in line and rel in line]
     replaced = _said(result, _REPLACED)
     assert named == replaced and len(replaced) == int(edited), (named, args)
+    # The team's tracked file is never cleaned as APM's (t5a, data loss): not deleted,
+    # and no cleanup line names it.
+    assert bob.git("status", "--porcelain", "--", rel).stdout.strip() == "", args
+    cleaned = [line for line in output if "Cleaned" in line or line.strip() == f"- {rel}"]
+    assert not any(rel in line for line in cleaned), args
     again = bob.apm("install")
     output = (again.stdout + again.stderr).splitlines()
     assert again.returncode == 0, _args(bob, again)

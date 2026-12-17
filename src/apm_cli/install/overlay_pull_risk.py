@@ -128,6 +128,7 @@ def warn_personal_at_risk(ctx) -> None:
     if not changed and not lost and not recorded:
         return
     replaced = sorted(tracked_if_known(root, changed | lost)) if changed | lost else []
+    _note_replaced(root, replaced)  # the cleanup this run never retires them (cleanup_keeps)
     for name in replaced:
         ctx.logger.warning(PERSONAL_REPLACED.format(path=name))
     # A harness promoted to the team this run is named by the promotion path (one line).
@@ -153,7 +154,10 @@ def warn_personal_at_risk(ctx) -> None:
     if replaced:
 
         def forget() -> None:
+            from apm_cli.core.receipt_orphans import release_team_replaced
+
             save_receipt(root, {k: v for k, v in load_receipt(root).items() if k not in replaced})
+            release_team_replaced(root, replaced)  # nor its deployment records (#5955 t5a)
             left, gone = _warned(_read_state(root)), {prefix + name for name in replaced}
             if left.keys() & gone:
                 kept = {k: v for k, v in left.items() if k not in gone}
@@ -173,3 +177,41 @@ def warned_pending(project_root: Path, receipt, state: dict) -> bool:
         return False
     prefix = "" if (offset := _offset(project_root)) == "." else offset + "/"
     return any(key.startswith(prefix) and key[len(prefix) :] in receipt for key in every)
+
+
+# The paths this run's scan found replaced by a file git tracks, per project root.
+_REPLACED_MEMO = "pull-risk-replaced-by-tracked"
+
+
+def _note_replaced(root: Path, names: list[str]) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_REPLACED_MEMO)
+    if memo is not None and names:
+        memo.setdefault(os.path.abspath(root), set()).update(names)
+
+
+def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:
+    """The tracked *paths* orphan and stale cleanup never retire: the one ownership
+    predicate for a personal output git tracks (#5955 t5a, 8eXZ, J29).
+
+    Kept: a path this run's scan classified as replaced by a file git tracks (a
+    teammate commit holds it now, even with APM's own bytes), and any path this
+    clone's personal receipt claims that git tracks (a personal output since
+    force-added). An unreadable personal record claims every path, and git that
+    cannot say keeps every claimed path (fail closed). A team deployment no lock
+    records is not kept, tracked or not, so uninstall still converges (I1).
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.install.overlay_state import load_receipt, tracked_or_all
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+
+    try:
+        unreadable = unreadable_state(project_root) is not None
+        claimed = frozenset(paths) if unreadable else frozenset(load_receipt(project_root))
+    except OverlayStateUnreadable:
+        claimed = frozenset(paths)
+    memo = invocation_memo(_REPLACED_MEMO)
+    replaced = (memo or {}).get(os.path.abspath(project_root), set())
+    claimed = (claimed | replaced).intersection(paths)
+    return tracked_or_all(project_root, claimed) if claimed else frozenset()

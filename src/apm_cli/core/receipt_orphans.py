@@ -299,7 +299,9 @@ def _untracked(deploy_root: Path, user_scope: bool, orphans):
     """
     if not orphans or user_scope:
         return list(orphans)
-    kept = _force_added_personal(deploy_root, [orphan.path for orphan in orphans])
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps  # the one predicate
+
+    kept = cleanup_keeps(deploy_root, [orphan.path for orphan in orphans])
     return [orphan for orphan in orphans if orphan.path not in kept]
 
 
@@ -444,17 +446,12 @@ def remove_receipt_orphans(
     return result
 
 
-def _force_added_personal(project_root: Path, paths: list[str]) -> frozenset[str]:
-    """The *paths* this clone's personal receipt claims that git tracks, or might: when
-    git cannot say, every claimed path. An unreadable personal record (read past the
-    naming memo) claims every path, so then each tracked path is kept, as before."""
-    from apm_cli.install.overlay_state import load_receipt, tracked_or_all
-    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+def release_team_replaced(project_root: Path, paths: list[str]) -> None:
+    """Forget APM's deployment records of personal outputs a teammate commit replaced
+    (#5955 t5a): APM no longer treats those files as its own, so no later cleanup
+    retires the team's tracked file, whatever bytes it holds."""
+    from apm_cli.core.scope import InstallScope
 
-    try:
-        unreadable = unreadable_state(project_root) is not None
-        claimed = frozenset(paths) if unreadable else frozenset(load_receipt(project_root))
-    except OverlayStateUnreadable:
-        claimed = frozenset(paths)
-    claimed = claimed.intersection(paths)
-    return tracked_or_all(project_root, claimed) if claimed else frozenset()
+    session = _bound_session(project_root, InstallScope.PROJECT)
+    if session is not None and paths:
+        session.retire([project_root / path for path in paths])
