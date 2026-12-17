@@ -2,7 +2,8 @@
   "issue": 5955,
   "pr": [
     6602,
-    6608
+    6608,
+    6920
   ],
   "fixed_in": "Unreleased",
   "summary": "With apm.yml declaring targets: [claude], a developer's one-off apm install --target cursor deployed Cursor files and recorded them in the shared apm.lock.yaml, so a personal harness entered the team lockfile and churned it for every teammate. A --target outside the declared team set is now refused before any write, naming apm targets add. A personal skill whose SKILL.md the developer set aside was skipped as not managed by APM and never restored; a receipted personal skill folder now counts as APM's while each receipted member in it is unedited or gone. Under unmanaged_files: deny, an install refused its own personal deploy (a skill for a personal harness, tracked in the clone's overlay receipt) as a file apm.lock.yaml does not track; Check 16 now counts this clone's receipt and the personal files the install is writing.",
