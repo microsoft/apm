@@ -165,22 +165,22 @@ known_cells:
     tracking: "#6972"
     step: 12
     match: APM did not write its bytes
-# Strict until fixed (J2 SUSPECT 6, #6976): a CI clone of an empty team installs nothing under
+# Strict until fixed (J2 SUSPECT 6, #6968): a CI clone of an empty team installs nothing under
 # --frozen (right), but audit --ci replays into an auto-detected skills root and fails
 # drift on files the team never deploys, so the pair disagrees (I3) and its remedy
 # 'apm install' cannot converge.
   - id: audit-ci-replays-an-empty-team-into-a-detected-target
     law: I3
-    tracking: "#6976"
+    tracking: "#6968"
     step: 14
     match: audit --ci exited 1 but install --frozen exited 0
   - id: audit-ci-fails-the-empty-team-ci-clone
     law: O5
-    tracking: "#6976"
+    tracking: "#6968"
     step: 14
     match: "'apm audit --ci' exited 1, step expects 0"
   - id: audit-ci-red-step-counts-the-frozen-download-as-partial-state
     law: O6
-    tracking: "#6976"
+    tracking: "#6968"
     step: 14
     match: "failing step changed \\['apm_modules/'\\]"
