@@ -1,9 +1,11 @@
 """The release validation's pinned Copilot CLI never touches the runner user's cache.
 
 ``APM_RELEASE_VALIDATION_COPILOT_VERSION`` pins the Copilot CLI the release
-validation sets up. The pinned CLI runs on a test-owned package cache
-(``COPILOT_PKG_CACHE_HOME``), removed when the step's cleanup runs, with
-auto-update off; the user's ``~/.copilot/pkg`` survives whatever ``CI`` holds.
+validation sets up. The pinned CLI runs on a test-owned ``COPILOT_CACHE_HOME``
+(GitHub's documented cache variable for auto-update packages), removed when the
+step's cleanup runs, with auto-update off and an inherited
+``COPILOT_PKG_CACHE_HOME`` removed. The user's ``~/.copilot/pkg``,
+``~/.cache/copilot`` and ``%LOCALAPPDATA%/copilot`` survive whatever ``CI`` holds.
 """
 
 from __future__ import annotations
@@ -24,19 +26,30 @@ PIN = "1.0.122"
 CACHED = b"a newer Copilot CLI build the user cached\n"
 
 
-def _home(tmp_path: Path) -> tuple[Path, Path]:
+# The user's caches a pinned run must never touch: ~/.copilot/pkg, the default
+# COPILOT_CACHE_HOME on Linux (~/.cache/copilot) and Windows (%LOCALAPPDATA%/copilot),
+# and a COPILOT_PKG_CACHE_HOME the runner inherited.
+_USER_CACHES = (".copilot", ".cache/copilot", "AppData/Local/copilot", "pkg-cache-home")
+
+
+def _home(tmp_path: Path) -> tuple[Path, list[Path]]:
     home = tmp_path / "home"
-    sentinel = home / ".copilot" / "pkg" / "universal" / "9.9.9" / "index.js"
-    sentinel.parent.mkdir(parents=True)
-    sentinel.write_bytes(CACHED)
-    return home, sentinel
+    sentinels = []
+    for cache in _USER_CACHES:
+        sentinel = home / cache / "pkg" / "universal" / "9.9.9" / "index.js"
+        sentinel.parent.mkdir(parents=True)
+        sentinel.write_bytes(CACHED)
+        sentinels.append(sentinel)
+    return home, sentinels
 
 
 def _env(home: Path, ci: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("COPILOT_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("COPILOT_", "XDG_CACHE_HOME"))}
     env.update(
         HOME=str(home),
         USERPROFILE=str(home),
+        LOCALAPPDATA=str(home / "AppData" / "Local"),
+        COPILOT_PKG_CACHE_HOME=str(home / "pkg-cache-home"),
         CI=ci,
         APM_RELEASE_VALIDATION_COPILOT_VERSION=PIN,
     )
@@ -49,13 +62,19 @@ def _copilot_call(record: Path) -> list[str]:
     return call
 
 
-def _assert_isolated(home: Path, sentinel: Path, record: Path, rc: int, output: str) -> None:
-    assert sentinel.read_bytes() == CACHED, output  # the user's cache is never touched
+def _assert_isolated(home: Path, sentinels: list[Path], record: Path, rc: int, output: str) -> None:
+    for sentinel in sentinels:  # negative control: no user cache is touched
+        assert sentinel.read_bytes() == CACHED, (sentinel, output)
+        cache_root = sentinel.parents[3]
+        assert sorted(p.name for p in cache_root.rglob("*")) == sorted(
+            ["pkg", "universal", "9.9.9", "index.js"]
+        ), (cache_root, output)
     assert rc == 0, output
-    args, cache, auto_update, existed = _copilot_call(record)
+    args, cache, pkg_cache, auto_update, existed = _copilot_call(record)
     assert args == f"runtime setup copilot --version {PIN}", args
     assert auto_update == "false", output
-    assert cache, "the pinned CLI must run on a test-owned package cache"
+    assert pkg_cache == "", "an inherited COPILOT_PKG_CACHE_HOME must not reach the pin"
+    assert cache, "the pinned CLI must run on a test-owned COPILOT_CACHE_HOME"
     cache_path = Path(cache).resolve()
     assert home.resolve() not in (cache_path, *cache_path.parents), cache
     assert existed.strip().lower() == "true", output
@@ -68,15 +87,15 @@ def test_the_pinned_copilot_setup_never_touches_the_users_cache_bash(
 ) -> None:
     if shutil.which("bash") is None or os.name == "nt":
         pytest.skip("the bash release validation runs on Linux and macOS")
-    home, sentinel = _home(tmp_path)
+    home, sentinels = _home(tmp_path)
     record = tmp_path / "calls.txt"
     stub = tmp_path / "apm"
     stub.write_text(
         "#!/bin/sh\n"
-        'if [ -n "$COPILOT_PKG_CACHE_HOME" ] && [ -d "$COPILOT_PKG_CACHE_HOME" ]; then'
+        'if [ -n "$COPILOT_CACHE_HOME" ] && [ -d "$COPILOT_CACHE_HOME" ]; then'
         " seen=true; else seen=false; fi\n"
-        f'printf \'%s|%s|%s|%s\\n\' "$*" "$COPILOT_PKG_CACHE_HOME" "$COPILOT_AUTO_UPDATE"'
-        f' "$seen" >> "{record}"\n'
+        f'printf \'%s|%s|%s|%s|%s\\n\' "$*" "$COPILOT_CACHE_HOME" "$COPILOT_PKG_CACHE_HOME"'
+        f' "$COPILOT_AUTO_UPDATE" "$seen" >> "{record}"\n'
         "exit 0\n",
         encoding="ascii",
     )
@@ -99,7 +118,7 @@ def test_the_pinned_copilot_setup_never_touches_the_users_cache_bash(
         check=False,
     )
 
-    _assert_isolated(home, sentinel, record, run.returncode, run.stdout + run.stderr)
+    _assert_isolated(home, sentinels, record, run.returncode, run.stdout + run.stderr)
 
 
 @pytest.mark.parametrize("ci", ["true", "false"], ids=["ci-true", "ci-false"])
@@ -109,14 +128,15 @@ def test_the_pinned_copilot_setup_never_touches_the_users_cache_powershell(
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("PowerShell 7 (pwsh) is not installed")
-    home, sentinel = _home(tmp_path)
+    home, sentinels = _home(tmp_path)
     record = tmp_path / "calls.txt"
     stub = tmp_path / "apm.ps1"
     stub.write_text(
-        "$cache = $env:COPILOT_PKG_CACHE_HOME\n"
+        "$cache = $env:COPILOT_CACHE_HOME\n"
         "$seen = [bool]($cache -and (Test-Path -LiteralPath $cache -PathType Container))\n"
         f"Add-Content -LiteralPath '{record}' "
-        "-Value \"$($args -join ' ')|$cache|$env:COPILOT_AUTO_UPDATE|$seen\"\n"
+        "-Value \"$($args -join ' ')|$cache|$env:COPILOT_PKG_CACHE_HOME|"
+        '$env:COPILOT_AUTO_UPDATE|$seen"\n'
         "exit 0\n",
         encoding="ascii",
     )
@@ -135,4 +155,4 @@ def test_the_pinned_copilot_setup_never_touches_the_users_cache_powershell(
         check=False,
     )
 
-    _assert_isolated(home, sentinel, record, run.returncode, run.stdout + run.stderr)
+    _assert_isolated(home, sentinels, record, run.returncode, run.stdout + run.stderr)

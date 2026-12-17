@@ -163,7 +163,7 @@ function Test-BasicCommand {
 
 # --- Test: runtime setup ---
 
-# The pinned Copilot CLI's test-owned package cache (COPILOT_PKG_CACHE_HOME).
+# The pinned Copilot CLI's test-owned cache dir (COPILOT_CACHE_HOME).
 $script:CopilotPkgCache = $null
 
 function Remove-CopilotPkgCache {
@@ -179,8 +179,11 @@ function Test-RuntimeSetup {
     # Install GitHub Copilot CLI. CI may pin it via
     # APM_RELEASE_VALIDATION_COPILOT_VERSION (see test-release-validation.sh);
     # the version check still runs and must report the pinned version. The pin
-    # runs on a test-owned package cache that Remove-CopilotPkgCache deletes: the
-    # user's ~/.copilot/pkg is never read or deleted.
+    # runs on a test-owned COPILOT_CACHE_HOME (documented for "auto-update
+    # packages": https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
+    # that Remove-CopilotPkgCache deletes; COPILOT_PKG_CACHE_HOME, which the shipped
+    # loader (@github/copilot 1.0.122) reads first, is removed. The user's
+    # ~/.copilot/pkg and %LOCALAPPDATA%\copilot are never read or deleted.
     $copilotArgs = @('runtime', 'setup', 'copilot')
     if ($env:APM_RELEASE_VALIDATION_COPILOT_VERSION) {
         $copilotArgs += @('--version', $env:APM_RELEASE_VALIDATION_COPILOT_VERSION)
@@ -190,7 +193,8 @@ function Test-RuntimeSetup {
             $script:CopilotPkgCache = Join-Path ([System.IO.Path]::GetTempPath()) $name
             New-Item -ItemType Directory -Path $script:CopilotPkgCache -Force | Out-Null
         }
-        $env:COPILOT_PKG_CACHE_HOME = $script:CopilotPkgCache
+        $env:COPILOT_CACHE_HOME = $script:CopilotPkgCache
+        Remove-Item Env:COPILOT_PKG_CACHE_HOME -ErrorAction SilentlyContinue
     }
     Write-Host "Running: $script:BINARY_PATH $($copilotArgs -join ' ')"
     Write-Host "--- Command Output Start ---"
