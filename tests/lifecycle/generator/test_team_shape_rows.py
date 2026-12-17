@@ -56,7 +56,7 @@ _UNINSTALL_LOCK_COMMIT = KnownFailure(
     r"names no remedy)|exit 1 but printed '\[\*\] Uninstall complete",
 )
 # A declared targets: [] passes enforce, and allow is never judged once enforce is set
-# (policy_checks.py:954).
+# (policy_checks._check_compilation_target).
 _TARGET_POLICY = KnownFailure(
     "#6968",
     "compilation.target passes a declared [] under enforce and skips allow under enforce",

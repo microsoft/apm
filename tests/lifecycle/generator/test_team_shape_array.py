@@ -53,7 +53,7 @@ def test_the_array_is_deterministic() -> None:
         {"TEAM": "legacy-null", "OP": "targets-remove", "NAMED": "outsider", "FAULT": "none"},
         # An empty team installed under compilation.target.enforce (#6968).
         {"TEAM": "empty", "OP": "install", "POLICY": "enforce"},
-        # allow judged under enforce (#6968, policy_checks.py:954).
+        # allow judged under enforce (#6968, policy_checks._check_compilation_target).
         {"TEAM": "explicit", "OP": "install", "POLICY": "enforce-and-allow"},
     ],
     ids=[

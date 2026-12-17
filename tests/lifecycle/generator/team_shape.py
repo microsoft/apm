@@ -1,7 +1,7 @@
 """Family TS: the team-shape axis as a mixed-strength covering array (#5955, R2).
 
 apm.yml declares the team set four ways, and the declaration owner branches on
-each (``BRANCHES`` cites the line; ``test_team_shape_array.py`` re-reads it):
+each (``BRANCHES`` cites the branch; ``test_team_shape_array.py`` re-reads it):
 
 - ``explicit``    ``targets: [<member>]``, a non-empty team set;
 - ``empty``       ``targets: []``, a team that commits no harness files;
@@ -78,21 +78,21 @@ class Branch:
     text: str
 
 
-# The source lines that partition each value (main db36bd5b line numbers in the
-# docstring of each entry's use; the self-test re-finds the text, not the number).
+# The source lines that partition each value, cited by symbol and by the line's
+# text (never a line number); the self-test re-finds the text.
 BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
-    # manifest_targets.py:295 -- no key at all: spelling None.
+    # ManifestTargetDeclaration.spelling -- no key at all: spelling None.
     ("TEAM", "omitted"): (
         Branch("src/apm_cli/models/manifest_targets.py", "return keys[-1] if keys else None"),
     ),
-    # manifest_targets.py:303 -- a plural list; an empty one folds to no selection.
+    # ManifestTargetDeclaration._parsed -- a plural list; an empty one folds to None.
     ("TEAM", "empty"): (
         Branch(
             "src/apm_cli/models/manifest_targets.py",
             "return (list(parsed) or None), list(parsed)",
         ),
     ),
-    # manifest_targets.py:304 + team_targets.py:39, :80 -- the legacy singular key is
+    # ManifestTargetDeclaration._parsed, team_targets._declared and _write -- the legacy key is
     # read by its own parser, spelled by the rewrite owner and always migrated on edit.
     ("TEAM", "legacy-null"): (
         Branch(
@@ -105,16 +105,16 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
             'if targets != current or declaration.spelling != "targets":',
         ),
     ),
-    # team_targets.py:76 -- an edit that leaves no harness (main: refused).
+    # team_targets._write -- an edit that leaves no harness (main: refused).
     ("TEAM", "explicit"): (Branch("src/apm_cli/core/team_targets.py", "if not targets"),),
-    # team_targets.py:122 -- a named harness is kept or dropped, and reported unchanged.
+    # team_targets.remove_team_target -- a named harness is kept or dropped, or unchanged.
     ("NAMED", "member"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in current if n not in removed]"),
     ),
     ("NAMED", "outsider"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in removed if n not in current]"),
     ),
-    # policy_checks.py:939, :950, :960, :969 (train cd966c07) -- no restriction; an
+    # policy_checks._check_compilation_target -- no restriction; an
     # empty selection; the enforced target must be selected; each selected one allowed.
     ("POLICY", "allow-list"): (
         Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
@@ -136,11 +136,11 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
     ("FAULT", "personal-save"): (
         Branch("src/apm_cli/install/overlay_state_file.py", "atomic_write_text(path, text)"),
     ),
-    # policy_checks.py:954 (train cd966c07) -- with enforce set, the allow branch is skipped.
+    # policy_checks._check_compilation_target -- with enforce set, allow is skipped.
     ("POLICY", "enforce-and-allow"): (
         Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
     ),
-    # deps/lockfile.py:1757 -- the lockfile lands by one atomic rename.
+    # LockFile.write -- the lockfile lands by one atomic rename.
     ("FAULT", "lock-write"): (
         Branch("src/apm_cli/deps/lockfile.py", "atomic_write_text(path, serialized"),
     ),
