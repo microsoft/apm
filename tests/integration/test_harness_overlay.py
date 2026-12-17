@@ -1128,6 +1128,40 @@ def test_two_monorepo_projects_that_swap_folders_each_keep_rows_identity_and_exc
     assert (p_now / name).is_file() and (q_now / name).read_text(encoding="utf-8") == "theirs\n"
 
 
+def test_an_empty_save_right_after_a_folder_swap_still_rehomes_the_other_project(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6841 review, FXl-h): P (a/) and Q (b/) swap folders, then Q retires its
+    last personal output, so its first save is empty. The swap is still verified and P's
+    rows move with P to b/: P's file stays git-excluded and loads there."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    p_entry = _written(p_dir, name)
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(p_dir, {name: p_entry})
+    overlay.save_receipt(q_dir, {name: q_entry})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    p_now, q_now = repo / "b", repo / "a"
+    (q_now / name).unlink()  # Q retired its last personal output
+
+    overlay.save_receipt(q_now, {})  # Q's first save after the swap is empty
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/x.mdc" not in status, status
+    assert {k: v.sha256 for k, v in overlay.load_receipt(p_now).items()} == {name: p_entry.sha256}
+    assert overlay.load_receipt(q_now) == {}
+
+
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
