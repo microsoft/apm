@@ -69,6 +69,10 @@ KNOWN_LARGE_MODULES = {
     "drift.py": 1058,
     # The resolver takes its frozen pin mode from InstallService (#4012).
     "phases/resolve.py": 1001,
+    # #6408 adds the adoption hooks (load, save, journal) beside the write
+    # evidence; the adoption logic itself is the lazily imported
+    # mcp/adopted_entries.py, kept off install's import budget.
+    "mcp/write_receipts.py": 1010,
 }
 
 

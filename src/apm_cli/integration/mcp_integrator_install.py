@@ -178,6 +178,46 @@ def _announce_registry_endpoint(registry_client: Any, logger: Any) -> None:
     logger.progress(f"Using MCP registry: {safe_url} ({label})", symbol="info")
 
 
+def _report_already_configured(
+    servers: list[str], console: Any, logger: Any, *, every: bool = False
+) -> None:
+    """Show the registry servers that need no install; *every* when none does."""
+    if console:
+        for dep in servers:
+            console.print(
+                f"|  [green]{STATUS_SYMBOLS['check']}[/green] {dep} [dim](already configured)[/dim]"
+            )
+    elif every:
+        logger.success("All registry MCP servers already configured")
+    else:
+        logger.verbose_detail(f"Already configured registry MCP servers: {', '.join(servers)}")
+
+
+def _collect_group_variables(
+    operations: Any, servers: list[str], server_info_cache: dict, group_dep_map: dict
+) -> tuple[dict, dict]:
+    """The env and runtime variables shared by one registry group's servers.
+
+    Only a plain reference resolved through this default-registry group may
+    receive APM's GitHub token: no per-dependency registry, no overlay.
+    """
+    env_vars = operations.collect_environment_variables(
+        servers,
+        server_info_cache,
+        token_eligible=frozenset(
+            name
+            for name in servers
+            if (dep := group_dep_map.get(name)) is None  # a plain string reference
+            or not dep.requires_transitive_trust
+        ),
+    )
+    for server_name in servers:
+        dep = group_dep_map.get(server_name)
+        if dep and dep.env:
+            env_vars.update(dep.env)
+    return env_vars, operations.collect_runtime_variables(servers, server_info_cache)
+
+
 def _install_registry_group(  # noqa: PLR0913
     operations: Any,
     group_dep_names: list,
@@ -271,27 +311,10 @@ def _install_registry_group(  # noqa: PLR0913
             already_configured_servers = []
 
         if not servers_to_install:
-            if console:
-                for dep in already_configured_servers:
-                    console.print(
-                        f"|  [green]{STATUS_SYMBOLS['check']}[/green] {dep} "
-                        f"[dim](already configured)[/dim]"
-                    )
-            else:
-                logger.success("All registry MCP servers already configured")
+            _report_already_configured(already_configured_servers, console, logger, every=True)
         else:
             if already_configured_servers:
-                if console:
-                    for dep in already_configured_servers:
-                        console.print(
-                            f"|  [green]{STATUS_SYMBOLS['check']}[/green] {dep} "
-                            f"[dim](already configured)[/dim]"
-                        )
-                else:
-                    logger.verbose_detail(
-                        "Already configured registry MCP servers: "
-                        f"{', '.join(already_configured_servers)}"
-                    )
+                _report_already_configured(already_configured_servers, console, logger)
 
             # Batch fetch server info once
             if verbose:
@@ -309,25 +332,8 @@ def _install_registry_group(  # noqa: PLR0913
             )
             _warn_required_marker_conflicts(servers_to_install, server_info_cache, logger)
 
-            # Collect env and runtime variables
-            # Only a plain reference resolved through this default-registry group
-            # may receive APM's GitHub token: no per-dependency registry, no overlay.
-            shared_env_vars = operations.collect_environment_variables(
-                servers_to_install,
-                server_info_cache,
-                token_eligible=frozenset(
-                    name
-                    for name in servers_to_install
-                    if (dep := group_dep_map.get(name)) is None  # a plain string reference
-                    or not dep.requires_transitive_trust
-                ),
-            )
-            for server_name in servers_to_install:
-                dep = group_dep_map.get(server_name)
-                if dep and dep.env:
-                    shared_env_vars.update(dep.env)
-            shared_runtime_vars = operations.collect_runtime_variables(
-                servers_to_install, server_info_cache
+            shared_env_vars, shared_runtime_vars = _collect_group_variables(
+                operations, servers_to_install, server_info_cache, group_dep_map
             )
 
             # Install for each target runtime

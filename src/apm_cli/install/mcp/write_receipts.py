@@ -47,7 +47,6 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.receipt_root import RecreatedRootError, config_spelling
-from apm_cli.install.mcp.adopted_entries import AdoptedMcpEntries, adoption_journal
 from apm_cli.install.mcp.receipt_removal import McpReceiptRemoval
 from apm_cli.install.mcp.unowned_writes import UnownedMcpWrites
 from apm_cli.integration.user_config_reader import config_parses_as_object as _parses
@@ -164,6 +163,8 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
 
     Writes made before a failure are recorded too: they are APM's entries.
     """
+    from apm_cli.install.mcp.adopted_entries import adopt, adoption_journal
+
     token = _journal.set([])
     adoptions = adoption_journal()
     try:
@@ -177,7 +178,7 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
                 project_root, user_scope=user_scope, logger=logger
             )
             store.record(writes)
-            store.adopt(adoptions.entries)
+            adopt(store, adoptions.entries)
             store.forget_absent()
             store.save()
         except (OSError, ValueError) as exc:
@@ -189,7 +190,7 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
                 _log.debug("MCP write evidence left unchanged", exc_info=True)
 
 
-class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, AdoptedMcpEntries):
+class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
     """The MCP write evidence of one installation (project root, scope)."""
 
     def __init__(self, session: Any, project_root: Path, *, user_scope: bool) -> None:
@@ -214,6 +215,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, AdoptedMcpEntries):
         """
         from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
         from apm_cli.core.scope import InstallScope
+        from apm_cli.install.mcp.adopted_entries import load_adopted
 
         scope = InstallScope.USER if user_scope else InstallScope.PROJECT
         try:
@@ -231,7 +233,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, AdoptedMcpEntries):
                 for write in _parse_writes(data):
                     write = replace(write, config=store._spelled(write.config))
                     store.writes[_ident(write)] = write
-                store.load_adopted(_parse_writes(data, "adopted"))
+                load_adopted(store, data)
             except RecreatedRootError as exc:
                 raise McpRecreatedRootError(
                     f"Invalid MCP write evidence at {store.path}: {exc}. {exc.remedy}"
@@ -606,6 +608,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, AdoptedMcpEntries):
 
     def save(self) -> None:
         """Persist the evidence when it changed; an empty record leaves no file behind."""
+        from apm_cli.install.mcp.adopted_entries import dump_adopted
         from apm_cli.integration.write_seam import atomic_write_text, mkdir
 
         if not self._dirty:
@@ -622,7 +625,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites, AdoptedMcpEntries):
         mkdir(self.path.parent, mode=0o700, parents=True, exist_ok=True)
         data = self._session.binding()
         data["writes"] = [self.writes[ident].row() for ident in sorted(self.writes)]
-        self.dump_adopted(data)
+        dump_adopted(self, data)
         # Machine-local evidence, not a user-editable MCP config.
         text = json.dumps(data, sort_keys=True, indent=2)  # architecture-authority-exempt: evidence
         atomic_write_text(

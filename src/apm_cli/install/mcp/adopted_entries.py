@@ -9,7 +9,7 @@ warn when the entry B relies on goes missing. An adoption is dropped once its
 entry is absent, or once B writes the entry itself.
 
 The records stay in :mod:`apm_cli.install.mcp.write_receipts`, which owns the
-evidence; :class:`AdoptedMcpEntries` is its #6408 side.
+evidence; this module is its lazily imported #6408 side.
 """
 
 from __future__ import annotations
@@ -59,55 +59,55 @@ def adoption_row(adoption: McpWrite) -> dict[str, Any]:
     }
 
 
-class AdoptedMcpEntries:
-    """The :class:`~apm_cli.install.mcp.write_receipts.McpWriteReceipts` side of #6408."""
+def load_adopted(store: McpWriteReceipts, data: Any) -> None:
+    """Take evidence *data*'s adoptions, in the root spelling the writes use."""
+    from apm_cli.install.mcp.write_receipts import _ident, _parse_writes
 
-    def load_adopted(self: McpWriteReceipts, adoptions: Iterable[McpWrite]) -> None:
-        """Take the evidence file's adoptions, in the root spelling the writes use."""
-        from apm_cli.install.mcp.write_receipts import _ident
+    for adoption in _parse_writes(data, "adopted"):
+        adoption = replace(adoption, config=store._spelled(adoption.config))
+        store.adopted[_ident(adoption)] = adoption
 
-        for adoption in adoptions:
-            adoption = replace(adoption, config=self._spelled(adoption.config))
-            self.adopted[_ident(adoption)] = adoption
 
-    def dump_adopted(self: McpWriteReceipts, data: dict[str, Any]) -> None:
-        """Add the adoptions to evidence *data*; none leaves the file as before #6408."""
-        if self.adopted:
-            data["adopted"] = [adoption_row(self.adopted[i]) for i in sorted(self.adopted)]
+def dump_adopted(store: McpWriteReceipts, data: dict[str, Any]) -> None:
+    """Add the adoptions to evidence *data*; none leaves the file as before #6408."""
+    if store.adopted:
+        data["adopted"] = [adoption_row(store.adopted[i]) for i in sorted(store.adopted)]
 
-    def adopt(self: McpWriteReceipts, adoptions: Iterable[Adoption]) -> None:
-        """Record identical entries this install found in a shared user-wide config.
 
-        Only a located entry in a config outside the project root counts, and
-        never one this project's records prove it wrote. A record whose entry now
-        holds another value is stale: the identical entry is adopted instead.
-        """
-        from apm_cli.install.mcp.ownership import _native_config_key
-        from apm_cli.install.mcp.write_receipts import McpWrite, _ident
+def adopt(store: McpWriteReceipts, adoptions: Iterable[Adoption]) -> None:
+    """Record identical entries this install found in a shared user-wide config.
 
-        for runtime, name, requested_info in adoptions:
-            client = self._client(runtime)
-            config = self._config(runtime)
-            if self.user_scope or client is None or config is None or self._inside(config):
-                continue
-            key = _native_config_key(client, name, requested_info=requested_info)
-            adoption = McpWrite(runtime, name, config, key, None)
-            recorded = self.writes.get(_ident(adoption))
-            stale = (
-                recorded is not None
-                and recorded.usable
-                and not self._proves(runtime, recorded.key, recorded.content_hash)
-            )
-            if key not in (self._existing(runtime) or {}) or (recorded and not stale):
-                continue
-            if stale:
-                self.forget(recorded)
-            if self.adopted.get(_ident(adoption)) != adoption:
-                self.adopted[_ident(adoption)] = adoption
-                self._dirty = True
+    Only a located entry in a config outside the project root counts, and
+    never one this project's records prove it wrote. A record whose entry now
+    holds another value is stale: the identical entry is adopted instead.
+    """
+    from apm_cli.install.mcp.ownership import _native_config_key
+    from apm_cli.install.mcp.write_receipts import McpWrite, _ident
 
-    def _inside(self: McpWriteReceipts, config: str) -> bool:
-        try:
-            return Path(config).resolve().is_relative_to(self.project_root.resolve())
-        except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
-            return True
+    for runtime, name, requested_info in adoptions:
+        client = store._client(runtime)
+        config = store._config(runtime)
+        if store.user_scope or client is None or config is None or _inside(store, config):
+            continue
+        key = _native_config_key(client, name, requested_info=requested_info)
+        adoption = McpWrite(runtime, name, config, key, None)
+        recorded = store.writes.get(_ident(adoption))
+        stale = (
+            recorded is not None
+            and recorded.usable
+            and not store._proves(runtime, recorded.key, recorded.content_hash)
+        )
+        if key not in (store._existing(runtime) or {}) or (recorded and not stale):
+            continue
+        if stale:
+            store.forget(recorded)
+        if store.adopted.get(_ident(adoption)) != adoption:
+            store.adopted[_ident(adoption)] = adoption
+            store._dirty = True
+
+
+def _inside(store: McpWriteReceipts, config: str) -> bool:
+    try:
+        return Path(config).resolve().is_relative_to(store.project_root.resolve())
+    except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before 3.13
+        return True

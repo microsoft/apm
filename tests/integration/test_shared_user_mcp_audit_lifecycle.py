@@ -924,6 +924,24 @@ def test_an_adopted_entry_is_never_removed_by_the_project_that_adopted_it(
     assert projects.servers().get("notes") == before
 
 
+def test_an_adoption_is_machine_local_evidence_only(tmp_path: Path, apm_binary_path: Path) -> None:
+    """beta's adoption lives only in this machine's MCP evidence: reinstalling keeps
+    the shared file, beta's apm.yml and apm.lock.yaml byte for byte, and the entry is
+    never recorded as beta's write."""
+    projects = _projects(tmp_path, apm_binary_path)
+    beta = projects.project("beta")
+    before = [p.read_bytes() for p in (projects.shared, beta / "apm.yml", beta / "apm.lock.yaml")]
+
+    again = projects.run("beta", "install", "--no-policy")
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    after = [p.read_bytes() for p in (projects.shared, beta / "apm.yml", beta / "apm.lock.yaml")]
+    assert after == before
+    evidence = _evidence(projects, "beta")
+    assert _named(evidence.get("adopted")) == {"notes"}
+    assert "notes" not in _named(evidence.get("writes"))
+
+
 @pytest.mark.parametrize("runtime", sorted(_RUNTIMES))
 def test_each_shared_runtime_warns_once_on_an_adopted_entry_removed(
     tmp_path: Path, apm_binary_path: Path, runtime: str
