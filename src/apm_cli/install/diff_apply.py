@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.diff_apply_audit import audit_gate as _audit_gate
+from apm_cli.install.diff_apply_audit import audit_passes as _audit_passes
 from apm_cli.install.fast_edges import refuse_unproven_edges as _refuse_unproven_edges
 
 # Escapes a JSON/TOML/YAML reader decodes into codepoints the ASCII guard cannot see.
@@ -418,82 +420,6 @@ def _undo_created(created: list[_Created], root: Path) -> list[tuple[Path, str]]
     return issues
 
 
-def _audit_passes(project_root: Path, fetch: Any, *, content_integrity: bool) -> bool:
-    """The ``apm audit --ci`` baseline owner on the applied state.
-
-    Every deployed byte was just re-hashed against the lockfile and is ASCII
-    (anything else declined), so the content scan cannot find anything: the
-    scanner flags only non-ASCII codepoints. It is skipped as proven.
-    """
-    from apm_cli.install.exec_gate import exec_policy_from_discovery
-    from apm_cli.policy.ci_checks import run_baseline_checks
-
-    result = run_baseline_checks(
-        project_root,
-        fail_fast=True,
-        ci_mode=True,
-        policy_provider=lambda: exec_policy_from_discovery(lambda: fetch),
-        content_integrity=content_integrity,
-        # The audit's MCP view ignores personal (user-scope) approvals so CI and
-        # laptops agree; install honors them. The fast run's output runs the
-        # install's own MCP phase (fast_output.run_services), which reconciles,
-        # parks, records and reports exactly as the full run does.
-        mcp_config_consistency=False,
-    )
-    failing = [
-        c.name
-        for c in result.checks
-        if c.name not in _RENDERED_BY_THE_INSTALL_OWNER
-        and (not c.passed or getattr(c, "warned", False))
-    ]
-    if failing:
-        raise Decline(f"post-apply audit: {failing[0]}")
-    return True
-
-
-# Audit checks the fast run hands to the install's own phase instead: the MCP
-# config view of ``apm audit`` deliberately ignores personal (user-scope)
-# approvals so CI and laptops agree, while ``apm install`` honors them. The
-# fast run's output runs the install's MCP phase itself
-# (fast_output.run_services), which reconciles, parks and reports exactly as
-# the full run does.
-_RENDERED_BY_THE_INSTALL_OWNER = frozenset({"config-consistency"})
-
-
-# Baseline checks that fail before APPLY only because of what APPLY is about to write.
-_FILLED_BY_APPLY = frozenset(
-    {"deployed-files-present", "skill-subset-consistency", "config-consistency"}
-)
-
-
-def _audit_gate(project_root: Path, fetch: Any, *, writes: bool) -> bool:
-    """Decide before any write: every baseline check passes, except ones APPLY fills.
-
-    Returns whether a filled check failed (the applied state is then re-verified).
-    """
-    from apm_cli.install.exec_gate import exec_policy_from_discovery
-    from apm_cli.policy.ci_checks import run_baseline_checks
-
-    result = run_baseline_checks(
-        project_root,
-        fail_fast=False,
-        ci_mode=True,
-        policy_provider=lambda: exec_policy_from_discovery(lambda: fetch),
-        content_integrity=False,
-        mcp_config_consistency=False,
-    )
-    failing = {
-        c.name
-        for c in result.checks
-        if c.name not in _RENDERED_BY_THE_INSTALL_OWNER
-        and (not c.passed or getattr(c, "warned", False))
-    }
-    tolerated = _FILLED_BY_APPLY if writes else frozenset()
-    if failing - tolerated:
-        raise Decline(f"audit: {sorted(failing - tolerated)[0]}")
-    return bool(failing)
-
-
 def _refuse_unsilent_executables(lock: Any) -> None:
     """Only a silent allow hits: a gated or denied package prints the full run's lines."""
     from apm_cli.security.executables import TRUST_DENIED, TRUST_GATED
@@ -692,8 +618,10 @@ def _commit(
             # run's commit; a cleanup that fails is reported there, so it decides.
             if staging.remove_abandoned_roots():
                 raise Decline("abandoned staging cleanup failed")
-            scratch = staging.prepare_replacement(modules / _SCRATCH)
-            scratch.mkdir()
+            scratch = None
+            if files:  # a no-op stages nothing, so it writes nothing in the project (#6578)
+                scratch = staging.prepare_replacement(modules / _SCRATCH)
+                scratch.mkdir()
             replacements = []
             for source, install_path in staged:
                 replacement = staging.prepare_replacement(install_path)
