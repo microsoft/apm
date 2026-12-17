@@ -19,6 +19,7 @@
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_in_the_rollback_of_a_failed_deploy_mark_still_replays_apm_yml",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_the_rollback_of_a_failed_commit_converges_on_one_install",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_commit_mark_puts_the_lockfile_back_byte_for_byte",
-    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml"
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J32]"
   ]
 }
