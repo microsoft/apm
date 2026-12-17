@@ -5071,3 +5071,83 @@ def test_install_retires_an_unedited_team_leftover_and_an_untracked_personal_cop
     args = _args(carol, retired)
     assert retired.returncode == 0, args
     assert not (carol.project / rel).exists(), args
+
+
+def _dual_claimed_render(world: TeamWorld):
+    """Bob's personal cursor copy of review/SKILL.md; the team then adds copilot, whose
+    render lands on that same shared-root path, and commits it with the lock. Bob pulls:
+    the team lock AND his personal receipt both claim the tracked, unedited path."""
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the team adds copilot")
+    bob.pull()
+    assert _tracked(bob, rel), rel
+    assert rel in _receipt_digests(bob), rel
+    assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), rel
+    return bob, rel
+
+
+_TEAM_RETIREMENTS = {
+    # empty_team.retire_team_outputs: the empty team's migration retires every lock row.
+    "empty-team": ((("targets", "remove", "claude", "copilot"),), "Removed"),
+    # manifest_reconcile.reconcile_deployed_block: a narrowed team set prunes its rows.
+    "target-contraction": ((("targets", "remove", "copilot"), ("install",)), "Cleaned"),
+}
+
+
+@pytest.mark.parametrize("retirement", sorted(_TEAM_RETIREMENTS))
+def test_the_lock_wins_a_dual_claimed_tracked_render_a_team_retirement_drops(
+    tmp_path: Path, retirement: str
+) -> None:
+    """t5a negative control (QL: the lock wins). A path the team lock AND Bob's personal
+    receipt both claim is a TEAM record, so the team rule (J29 e) decides it: retiring the
+    team's unedited render deletes it, and Bob's personal record of it is dropped. A
+    personal-record keep that ignores the lock claim would keep it."""
+    bob, rel = _dual_claimed_render(TeamWorld(tmp_path))
+    steps, verb = _TEAM_RETIREMENTS[retirement]
+
+    results = [bob.apm(*argv) for argv in steps]
+
+    args = tuple(_args(bob, result) for result in results)
+    assert [result.returncode for result in results] == [0] * len(steps), args
+    assert not (bob.project / rel).exists(), args
+    assert f" D {rel}" in bob.git("status", "--porcelain").stdout.splitlines(), args
+    assert any(_said(result, verb) for result in results), args
+    assert sum(len(_said(result, rel.rsplit("/", 1)[0] + "/")) for result in results) == 1, args
+    assert rel not in _receipt_digests(bob), args
+
+
+def test_a_refused_frozen_run_keeps_a_tracked_file_only_a_personal_record_claims(
+    tmp_path: Path,
+) -> None:
+    """t5a frozen_withdrawal row: the team widens apm.yml to copilot without relocking and
+    commits its own notes (OTHER bytes) at Bob's personal path. Bob's refused
+    ``install --frozen --force`` writes there, then withdraws what the lock does not
+    record; only his personal record claims the path and git tracks it, so the team's
+    file is kept byte for byte and git's view stays clean."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    notes = "# The team's own review notes.\n"
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.write(rel, notes)
+    ana.commit_push("the team widens apm.yml and commits its own notes")
+    bob.pull()
+
+    refused = bob.apm("install", "--frozen", "--force")
+
+    args = _args(bob, refused)
+    assert refused.returncode == 1, args
+    assert _said(refused, "does not record everything this install deploys"), args
+    assert (bob.project / rel).read_text(encoding="utf-8") == notes, args
+    assert _tracked(bob, rel), args
+    assert bob.git("status", "--porcelain").stdout == "", args
+    assert [ln for ln in _said(refused, _CLEANED) if rel in ln] == [], args
