@@ -83,6 +83,7 @@ from .source_helpers import (
     ref_update_operation_label,
 )
 from .transaction import InstallTransaction, transactional_pipeline
+from .user_link_pins import pin_recorded_user_links
 
 if TYPE_CHECKING:
     from ..core.auth import AuthResolver
@@ -122,34 +123,13 @@ def _run_phase(name: str, phase, ctx):
             logger.verbose_detail(f"Phase: {name} -> {elapsed:.3f}s")
 
 
-def _pin_recorded_user_links(project_root, lockfile) -> None:
-    """Pin the user-owned links on the paths the lockfile recorded, before the first write.
-
-    R-5720: install/update -g stale cleanup removes through the links install -g wrote
-    through, and only those: they are judged and pinned here, before any change, so a
-    delete never follows a link that appeared later. A foreign link is not pinned; its
-    deletes are refused by name where they happen.
-    """
-    if lockfile is None:
-        return
-    from pathlib import Path
-
-    from apm_cli.utils.path_security import pin_user_links_before_changes
-
-    pin_user_links_before_changes(
-        project_root / path
-        for dep in lockfile.dependencies.values()
-        for path in dep.deployed_files
-        if "://" not in path and not Path(path).is_absolute()
-    )
-
-
 def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSession | None:
     """Bound durable ownership reads to integration, before lockfile persistence."""
     from apm_cli.core.deployment_ledger import (
         DeploymentMaterializationSession,
         retire_receipts_of_missing_projects,
     )
+    from apm_cli.core.deployment_rebind import rebind_moved_owners
     from apm_cli.integration.skill_adoption import locked_skill_sources
 
     from .phases import integrate as _integrate_phase
@@ -165,6 +145,7 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
         session.locked_sources = locked
         session.verify_only = InstallService.frozen_disposition(ctx).replay
         session.admit_proven_renames()
+        rebind_moved_owners(session)  # a package moved: unchanged bytes follow the lock
         ctx.old_local_deployed = session.adopt_root_receipts(ctx.old_local_deployed, ctx.targets)
         retire_receipts_of_missing_projects()
     try:
@@ -899,7 +880,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
         ctx.tui.start_phase("integrate", total=len(ctx.deps_to_install) or 1)
         if scope == InstallScope.USER and not lockfile_only:
-            _pin_recorded_user_links(ctx.project_root, existing_lockfile)
+            pin_recorded_user_links(ctx.project_root, existing_lockfile)
         transaction.journal_deploy_writes(ctx)
         materialization_session = _run_integration_phase(ctx)
 

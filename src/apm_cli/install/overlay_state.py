@@ -10,7 +10,6 @@ there is no state.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import subprocess
 from collections.abc import Iterable, Iterator, Mapping
@@ -26,6 +25,10 @@ from apm_cli.install.overlay_exclude import (
     name_unmatched_blocks,
     render_exclude,
 )
+from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
+from apm_cli.install.overlay_lock_claims import lock_claims as lock_claims  # re-exported
+from apm_cli.install.overlay_lock_claims import lock_locators as lock_locators  # re-exported
+from apm_cli.install.overlay_lock_claims import lock_owners as lock_owners  # re-exported
 from apm_cli.install.overlay_state_file import (
     OverlayStateUnreadable,
     _read_state,
@@ -321,15 +324,20 @@ class RetireResult:
     kept_unknown: tuple[str, ...] = ()  # kept because git could not say what it tracks
     unknown: str = ""
     kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
+    lock: bool = False  # kept because apm.lock.yaml cannot be read, not because of git
 
     def unknown_lines(self) -> list[str]:
         """One kept line per file retirement kept for a reason other than an edit (#6608)."""
         from apm_cli.core.remediation import kept_note
 
-        return [
-            kept_note(path, f"git could not say whether it is tracked ({self.unknown})")
-            for path in self.kept_unknown
-        ] + [kept_note(path, "its folder changed while APM checked it") for path in self.kept_moved]
+        why = (
+            self.unknown
+            if self.lock
+            else f"git could not say whether it is tracked ({self.unknown})"
+        )
+        return [kept_note(path, why) for path in self.kept_unknown] + [
+            kept_note(path, "its folder changed while APM checked it") for path in self.kept_moved
+        ]
 
 
 def _root_identity(project_root: Path) -> list:
@@ -363,11 +371,14 @@ def _git_identity(project_root: Path) -> list:
 
 
 def file_digest(path: Path) -> str | None:
-    """sha256 of a regular file, or ``None`` when it is absent or not a regular file."""
+    """The hex digest the lock and ledger record for a regular file (bytes read in binary
+    mode, UTF-8 text CRLF-normalized: ``content_hash.canonical_digest``), or ``None``."""
+    from apm_cli.utils.content_hash import canonical_digest
+
     if path.is_symlink() or not path.is_file():
         return None
     data = path.read_bytes()  # sealed-source-exempt: a deployed output, not a package source
-    return hashlib.sha256(data).hexdigest()
+    return canonical_digest(data)
 
 
 def _with_consumer(entry, harness: str, digest: str, owner: str, token=None):
@@ -428,7 +439,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
-    locked = lock_claims(project_root)  # a lock claim always wins: never personal
+    locked = lock_claimed(project_root, receipt)  # a lock claim always wins: never personal
     candidates = sorted(
         name
         for name, entry in receipt.items()
@@ -487,7 +498,25 @@ def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
         return False
     if trusted(entry.stamp, entry.verified_at) and stamp_of(status) == tuple(entry.stamp):
         return True
-    return file_digest(path) == entry.sha256
+    try:
+        return file_digest(path) == entry.sha256
+    except OSError as error:  # not proven personal: named once, never aborting the run
+        _name_unreadable_file(path, error)
+        return False
+
+
+def _name_unreadable_file(path: Path, error: OSError) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_warning
+
+    named = invocation_memo("overlay-unreadable-file")
+    if named is not None and named.setdefault(os.fspath(path), False):
+        return
+    if named is not None:
+        named[os.fspath(path)] = True
+    why = f"it cannot be read ({error.strerror or error}), so it is not proven personal"
+    _rich_warning(kept_note(path.as_posix(), why), symbol="warning")
 
 
 def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple]:
@@ -547,43 +576,10 @@ def contained_file(project_root: Path, relative: str) -> bool:
     return not has_symlink_component(project_root, path) and not path.is_symlink()
 
 
-def lock_locators(project_root: Path) -> tuple:
-    """The locator of every deployment apm.lock.yaml records (path and harness)."""
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-
-    try:
-        lock = LockFile.read(get_lockfile_path(project_root))
-    except Exception:
-        return ()
-    if lock is None:
-        return ()
-    ledger = DeploymentLedgerCodec.from_lockfile(lock)
-    return tuple(record.locator for record in ledger.records.values())
-
-
-def lock_owners(project_root: Path) -> tuple[frozenset[str], frozenset[str]]:
-    """The registry harnesses apm.lock.yaml's records name (aliases canonical), and the
-    top-level roots of records that name none (an older lock's shared-root paths)."""
-    from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET
-    from apm_cli.core.target_detection import canonical_target_token
-    from apm_cli.integration.targets import KNOWN_TARGETS
-
-    locators = lock_locators(project_root)
-    owners = {canonical_target_token(loc.target) for loc in locators} & set(KNOWN_TARGETS)
-    legacy = {loc.value.split("/", 1)[0] for loc in locators if loc.target == UNATTRIBUTED_TARGET}
-    return frozenset(owners), frozenset(legacy)
-
-
-def lock_claims(project_root: Path) -> frozenset[str]:
-    """Every path apm.lock.yaml records: the team's files, whichever harness wrote them."""
-    return frozenset(locator.value for locator in lock_locators(project_root))
-
-
 def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:
     """*produced* without the team's paths (git-tracked or recorded in the lock, e.g. a
     shared .agents/skills root) or one a link reaches: those are never personal."""
-    tracked = tracked_or_all(project_root, produced) | lock_claims(project_root)
+    tracked = tracked_or_all(project_root, produced) | lock_claimed(project_root, produced)
     return {
         path: entry
         for path, entry in produced.items()
@@ -845,10 +841,14 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     receipt = load_receipt(project_root)
     wanted = set(keep)
     try:
-        tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
-    except TrackingUnknownError as unknown:  # git cannot say what it tracks: delete nothing
+        tracked = tracked_paths(project_root, receipt) | lock_claimed(
+            project_root, receipt, strict=True
+        )
+    except (TrackingUnknownError, LockUnreadableError) as unknown:  # unknown: delete nothing
         held = tuple(sorted(name for name in receipt if name not in wanted))
-        return RetireResult((), (), held, str(unknown))
+        return RetireResult(
+            (), (), held, str(unknown), lock=isinstance(unknown, LockUnreadableError)
+        )
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []

@@ -858,10 +858,10 @@ def kept_render(ctx, conflict) -> str:
     path: the lock records the package as it is now, never the receipt's older render,
     so a teammate's --frozen replays it (#6608 8eW4)."""
     if conflict.planned is not None:
-        import hashlib
+        from apm_cli.utils.content_hash import canonical_digest
 
         try:
-            digest = hashlib.sha256(conflict.planned()).hexdigest()
+            digest = canonical_digest(conflict.planned())  # the ledger's own digest
             ctx.promoted_render[conflict.path] = f"sha256:{digest}"
         except OSError:
             pass  # the receipt's digest stays; a teammate's --frozen names the mismatch
