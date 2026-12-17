@@ -519,3 +519,54 @@ def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_pat
     assert exclude.read_bytes() == b"# mine\r\n/keep\n"
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     assert [p.name for p in exclude.parent.iterdir()] == ["exclude"]
+
+
+def test_a_failed_personal_edit_never_restores_through_a_planted_link(tmp_path: Path) -> None:
+    """#6836 review (FWc5e, security): the rollback writes through an unpredictable,
+    exclusively created file, so a link planted at the old fixed scratch name
+    (.git/info/.exclude.restore) is never followed, truncated or put in place."""
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    _hand_checkout(tmp_path)
+    info = tmp_path / ".git" / "info"
+    info.mkdir()
+    exclude = info / "exclude"
+    exclude.write_bytes(b"# before\n")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.write_bytes(b"keep me\n")
+    try:
+        (info / ".exclude.restore").symlink_to(outside)
+    except OSError:
+        pytest.skip("this host cannot create a link")
+
+    with pytest.raises(RuntimeError, match="edit failed"):
+        with personal_state_restored(tmp_path):
+            exclude.write_bytes(b"# changed\n")
+            raise RuntimeError("edit failed")
+
+    assert outside.read_bytes() == b"keep me\n"
+    assert not exclude.is_symlink()
+    assert exclude.read_bytes() == b"# before\n"
+
+
+def test_a_failed_personal_edit_never_restores_into_a_linked_info_folder(tmp_path: Path) -> None:
+    """#6836 review (FWc5e): a linked .git/info is refused: the rollback neither
+    snapshots nor writes through it."""
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    _hand_checkout(tmp_path)
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-info"
+    elsewhere.mkdir()
+    (elsewhere / "exclude").write_bytes(b"# foreign\n")
+    try:
+        (tmp_path / ".git" / "info").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a link")
+
+    with pytest.raises(RuntimeError, match="edit failed"):
+        with personal_state_restored(tmp_path):
+            (elsewhere / "exclude").write_bytes(b"# edited elsewhere\n")
+            raise RuntimeError("edit failed")
+
+    assert (elsewhere / "exclude").read_bytes() == b"# edited elsewhere\n"
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["exclude"]

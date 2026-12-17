@@ -14,7 +14,7 @@ import hashlib
 import os
 import subprocess
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -695,7 +695,7 @@ def personal_state_restored(project_root: Path) -> Iterator[None]:
         state = None
     files = [p for p in (state, located and located[0]) if p]
     before: dict[Path, bytes | None] = {}
-    for path in (p for p in files if not p.is_symlink()):
+    for path in (p for p in files if not p.is_symlink() and not _linked_parent(p)):
         if path.exists() and not path.is_file():
             continue  # a FIFO or folder there is never ours to restore or remove
         data = path.read_bytes() if path.is_file() else None  # sealed-source-exempt: own state
@@ -704,12 +704,38 @@ def personal_state_restored(project_root: Path) -> Iterator[None]:
         yield
     except BaseException:
         for path, data in before.items():
+            if _linked_parent(path):
+                continue  # linked since the snapshot: never written through
             if data is None:
                 path.unlink(missing_ok=True)
                 continue
-            scratch = path.with_name(f".{path.name}.restore")
-            scratch.write_bytes(data)
-            os.replace(scratch, path)
+            _restore(path, data)
+        raise
+
+
+def _linked_parent(path: Path) -> bool:
+    """Whether *path*'s folder is a link (or cannot be examined): never written into."""
+    from apm_cli.utils.path_security import is_link_stat
+
+    try:
+        return is_link_stat(os.lstat(path.parent))
+    except OSError:
+        return True
+
+
+def _restore(path: Path, data: bytes) -> None:
+    """Put *data* at *path* through an unpredictable, exclusively created sibling
+    (mkstemp: O_CREAT|O_EXCL, never an existing name or link), then replace (FWc5e)."""
+    import tempfile
+
+    handle, staged = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".restore", dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        os.replace(staged, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(staged)
         raise
 
 
