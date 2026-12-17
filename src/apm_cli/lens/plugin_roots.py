@@ -467,7 +467,9 @@ def _compare(root: str, fingerprint: str, scope: str) -> tuple[str, str]:
     from ..utils.content_hash import bounded_native_reads
 
     try:
-        with bounded_native_reads(MAX_ROOT_BYTES):
+        with bounded_native_reads(
+            MAX_ROOT_BYTES, max_entries=MAX_ROOT_ENTRIES, max_depth=MAX_ROOT_DEPTH
+        ):
             observed = fingerprint_native_claude_source(Path(root), portable=scope == "project")
     except ClaudeNativePluginError as exc:
         # A tree that grew past the budget, or a member swapped for a link, mid-read.
@@ -480,16 +482,22 @@ def _compare(root: str, fingerprint: str, scope: str) -> tuple[str, str]:
 
 
 def _cache_checks(row: _Row, items: Iterable[Item]) -> list[RootCheck]:
+    """The harness's cache records of *row*, whoever the lock says owns them.
+
+    A record APM enabled is judged as APM's (#6764), which replaces its layer and
+    its ``present`` evidence, so a cache record is told from a settings
+    activation entry by where it was read, never by ownership.
+    """
+    from ..native_plugins.settings import ENABLED_KEY
+
     plugin_id = f"{row.name}@{row.marketplace}"
     found = []
     for item in items:
         source = item.source
-        if item.kind != "plugin" or source.layer != "harness-plugin":
-            continue
-        if source.plugin_id != plugin_id or not source.record_kind:
+        if item.kind != "plugin" or source.plugin_id != plugin_id or not source.record_kind:
             continue
         for loc in item.locations:
-            if loc.evidence.present == "no":
+            if (loc.entry or "").startswith(f"{ENABLED_KEY}."):
                 continue  # a settings entry, not a cache record
             harness = source.record_kind.split(" ", 1)[0]
             path = loc.path + (f"#{loc.entry}" if loc.entry else "")

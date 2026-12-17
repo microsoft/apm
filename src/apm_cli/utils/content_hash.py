@@ -233,8 +233,11 @@ def _package_files(
 ) -> list[Path]:
     """Select canonical payload paths without following publisher symlinks."""
     regular_files: list[Path] = []
+    walk_budget = _NATIVE_WALK_BUDGET.get() if native else None
     for item in package_path.rglob("*"):
         rel = relative_to(item, package_path)
+        if walk_budget is not None:
+            _spend_walk(walk_budget, item, rel)
         if (
             _native_excluded(rel, skip_roots)
             if native
@@ -466,21 +469,44 @@ def _frame_entry(relative: PurePath, payload: bytes, mode: bytes = b"") -> bytes
 
 
 _NATIVE_READ_BUDGET: ContextVar[list[int] | None] = ContextVar("native_read_budget", default=None)
+# [entries left or None, directory depth limit or None] for the native file listing.
+_NATIVE_WALK_BUDGET: ContextVar[list[int | None] | None] = ContextVar(
+    "native_walk_budget", default=None
+)
 
 
 @contextmanager
-def bounded_native_reads(max_bytes: int) -> Iterator[None]:
-    """Bound the bytes the native plugin digests read in this context.
+def bounded_native_reads(
+    max_bytes: int, *, max_entries: int | None = None, max_depth: int | None = None
+) -> Iterator[None]:
+    """Bound the bytes, and optionally the listing, the native plugin digests read here.
 
-    Past *max_bytes* in total the digest raises ``OSError`` (``EFBIG``), so a
-    read-only caller (``apm list``) never reads more than it budgeted, even
-    when the tree grows after it was sized.
+    Past *max_bytes* in total, past *max_entries* listed entries, or at a
+    directory *max_depth* levels down, the digest raises ``OSError``
+    (``EFBIG``), so a read-only caller (``apm list``) never reads or walks more
+    than it budgeted, even when the tree grows after it was sized.
     """
     token = _NATIVE_READ_BUDGET.set([max_bytes])
+    walk = None
+    if max_entries is not None or max_depth is not None:
+        walk = _NATIVE_WALK_BUDGET.set([max_entries, max_depth])
     try:
         yield
     finally:
+        if walk is not None:
+            _NATIVE_WALK_BUDGET.reset(walk)
         _NATIVE_READ_BUDGET.reset(token)
+
+
+def _spend_walk(budget: list[int | None], item: Path, rel: PurePath) -> None:
+    """Charge one listed entry to the walk budget; ``EFBIG`` once the tree outgrows it."""
+    entries, depth = budget
+    if entries is not None:
+        budget[0] = entries - 1
+        if entries <= 0:
+            raise OSError(errno.EFBIG, f"Native plugin listing is over its entry budget: {item}")
+    if depth is not None and len(rel.parts) >= depth and item.is_dir() and not item.is_symlink():
+        raise OSError(errno.EFBIG, f"Native plugin listing is over its depth budget: {item}")
 
 
 _ANCHORED_OPENS = (
