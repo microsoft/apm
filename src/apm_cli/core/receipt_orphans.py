@@ -438,14 +438,25 @@ def remove_receipt_orphans(
 
 
 def _personal_or_all(project_root: Path, paths: list[str]) -> frozenset[str]:
-    """The *paths* this clone's personal receipt claims; all of them when it is unreadable,
-    even once this command named it (its read then sees no state: unreadable_state does not)."""
+    """The *paths* this clone's personal receipt claims; when it is unreadable (even once
+    this command named it: unreadable_state reads past the memo), every shared-root path."""
     from apm_cli.install.overlay_state import load_receipt
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
 
     if unreadable_state(project_root) is not None:
-        return frozenset(paths)
+        return _shared_root_paths(paths)
     try:
         return frozenset(load_receipt(project_root)).intersection(paths)
-    except OverlayStateUnreadable:  # nothing proves a path is not personal: delete none
-        return frozenset(paths)
+    except OverlayStateUnreadable:  # nothing proves a shared-root path is not personal
+        return _shared_root_paths(paths)
+
+
+def _shared_root_paths(paths: list[str]) -> frozenset[str]:
+    """The *paths* under a root more than one harness deploys into: only there can a
+    personal file sit among the team's. A root one harness owns is the team's (QL)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS, get_integration_prefixes
+
+    owners = [get_integration_prefixes([profile]) for profile in KNOWN_TARGETS.values()]
+    return frozenset(
+        path for path in paths if sum(path.startswith(prefixes) for prefixes in owners) > 1
+    )
