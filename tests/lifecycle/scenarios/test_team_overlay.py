@@ -3564,7 +3564,7 @@ def test_an_unreadable_overlay_record_withholds_every_personal_file_under_one_li
     warned = _warned(result)
     assert result.returncode == 0, args
     assert len(warned) == 1 and "harness-overlay.json" in warned[0], (warned, args)
-    assert "`mv " in warned[0] and re.search(r"\.bak-\d{14}(-\d+)?`", warned[0]), (warned, args)
+    assert "`mv " in warned[0] and re.search(r"\.bak(-\d+)?`", warned[0]), (warned, args)
     assert state.read_bytes() == _CORRUPT[kind], args
     assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
     assert not (bob.project / ".agents").exists(), args
@@ -3598,9 +3598,7 @@ def test_targets_and_list_name_an_unreadable_overlay_record_and_keep_its_bytes(
     assert team and team[0][:2] == ["review", "skill"], (team, args)
     said = _warned(listed)  # the listing wraps its own lines: the path is read unwrapped
     assert len(said) == 1 and "personal overlay receipt" in said[0], (said, args)
-    assert re.search(
-        r"harness-overlay\.json\.bak-\d{14}(-\d+)?`", "".join(listed.stdout.split())
-    ), args
+    assert re.search(r"harness-overlay\.json\.bak(-\d+)?`", "".join(listed.stdout.split())), args
     assert state.read_bytes() == _CORRUPT["invalid-json"], args
 
 
@@ -3639,7 +3637,8 @@ def test_the_printed_fix_for_an_unreadable_overlay_record_restores_the_personal_
 ) -> None:
     # #6608 QL: the [!] line's own command is the fix. Run as printed, the next install
     # detects and saves cursor as yours, deploys it, and names nothing. The move goes to
-    # a fresh timestamped name, so an earlier <record>.bak keeps its bytes.
+    # the first free aside, never a clock-made name (#6628): <record>.bak is taken by an
+    # earlier copy, so it is <record>.bak-2 and the earlier copy keeps its bytes.
     world = TeamWorld(tmp_path)
     _team_project(world)
     bob = world.dev("bob", harness="cursor")
@@ -3651,7 +3650,7 @@ def test_the_printed_fix_for_an_unreadable_overlay_record_restores_the_personal_
     assert first.returncode == 0 and len(warned) == 1, _args(bob, first)
     command = shlex.split(warned[0].split("`")[1])
     assert command[0] == "mv" and Path(command[1]).name == state.name, command
-    assert re.fullmatch(re.escape(command[1]) + r"\.bak-\d{14}(-\d+)?", command[2]), command
+    assert command[2] == command[1] + ".bak-2", command
 
     if shutil.which("mv"):
         subprocess.run(command, check=True)

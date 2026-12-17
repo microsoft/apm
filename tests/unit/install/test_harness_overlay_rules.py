@@ -460,6 +460,36 @@ def test_a_moved_checkout_keeps_the_sibling_receipt_when_one_project_saves(
     assert load_receipt(moved / "alpha") == a
 
 
+def test_the_aside_name_of_an_unreadable_record_never_reads_the_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6628 J (#4940 records-on/off oracle): the printed `mv` remedy is the same for
+    the same world across a second boundary, and names the first free aside."""
+    import sys
+    import types
+
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_remedy
+
+    ticks = iter(["20261217025959", "20261217030000"])
+
+    class _Clock:
+        @staticmethod
+        def now():
+            return types.SimpleNamespace(strftime=lambda _fmt: next(ticks))
+
+    monkeypatch.setitem(sys.modules, "datetime", types.SimpleNamespace(datetime=_Clock))
+    record = tmp_path / "harness-overlay.json"
+    record.write_text("{", encoding="utf-8")
+    error = OverlayStateUnreadable(record, "it is not valid JSON")
+
+    first, second = unreadable_remedy(error), unreadable_remedy(error)
+
+    assert first == second
+    assert first.endswith(f"{record.name}.bak`, then rerun"), first
+    (tmp_path / f"{record.name}.bak").write_text("{", encoding="utf-8")
+    assert unreadable_remedy(error).endswith(f"{record.name}.bak-2`, then rerun")
+
+
 def test_an_unmoved_project_reads_its_receipt_back(tmp_path: Path) -> None:
     """Control: a project that never moved reads exactly what it saved."""
     from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt

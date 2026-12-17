@@ -28,11 +28,10 @@ class OverlayStateUnreadable(Exception):
 
 
 def _aside_name(path: Path) -> str:
-    """A name beside *path* that nothing holds yet: ``<path>.bak-<local time>``, then
-    ``-2``, ``-3`` and so on, so the move never replaces an earlier copy."""
-    from datetime import datetime
-
-    stem = f"{os.fspath(path)}.bak-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    """The first name beside *path* that nothing holds yet: ``<path>.bak``, then
+    ``.bak-2``, ``.bak-3`` and so on, so the move never replaces an earlier copy.
+    Never the clock: the same world prints the same remedy (#6628)."""
+    stem = f"{os.fspath(path)}.bak"
     name, count = stem, 1
     while _taken(name):
         count += 1
