@@ -785,7 +785,7 @@ def test_apply_under_ci_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
 
     said = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, said
-    assert "Apply discovery outside CI" in said and said.count("[x]") == 1, said
+    assert said.count("Apply discovery outside CI") == 1, said  # named once, as main renders it
     assert "predates the format a pin needs" not in said, said
     assert "apm install" not in said, said  # no command CI's freeze would refuse
     assert lock_path.read_bytes() == before, said
