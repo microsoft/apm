@@ -98,7 +98,7 @@ def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> s
     line shows once per clone and touches nothing shared. Outside git, or when
     the claim cannot be written, the line is withheld: silence over repeating it.
     """
-    if inferred is None or not _claim_notice(project_root, _NOTICE_KEY):
+    if inferred is None or not _claim_notice(project_root, _NOTICE_KEY, sorted(inferred.team)):
         return None
     from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
 
@@ -109,6 +109,21 @@ def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> s
     )
 
 
+def no_lock_anywhere(project_root: Path) -> bool:
+    """Whether neither the clone nor ``HEAD`` holds an ``apm.lock.yaml``: a new project.
+
+    cost: one stat; one ``git cat-file`` only when the clone has no lock.
+    """
+    from apm_cli.deps.lockfile import LOCKFILE_NAME
+    from apm_cli.install.overlay_state import git_run
+
+    root = Path(project_root)
+    if (root / LOCKFILE_NAME).exists():
+        return False
+    committed = git_run(root, "cat-file", "-e", f"HEAD:./{LOCKFILE_NAME}")
+    return committed is not None and committed.returncode != 0
+
+
 def uncommitted_harness_hint(project_root: Path, inferred: InferredTeam | None) -> str | None:
     """Claim this clone's one ``[i]`` line naming an uncommitted harness folder.
 
@@ -117,11 +132,9 @@ def uncommitted_harness_hint(project_root: Path, inferred: InferredTeam | None) 
     share it. ``None`` otherwise, or once claimed.
     """
     from apm_cli.core.target_detection import SIGNAL_WHITELIST
-    from apm_cli.deps.lockfile import LOCKFILE_NAME
-    from apm_cli.install.overlay_state import git_run
 
     root = Path(project_root)
-    if inferred is None or (root / LOCKFILE_NAME).exists():
+    if inferred is None or not no_lock_anywhere(root):
         return None
     names = sorted(
         {
@@ -130,12 +143,7 @@ def uncommitted_harness_hint(project_root: Path, inferred: InferredTeam | None) 
             if target not in inferred.team and (root / path.rstrip("/")).exists()
         }
     )
-    if not names:
-        return None
-    committed = git_run(root, "cat-file", "-e", f"HEAD:./{LOCKFILE_NAME}")
-    if committed is None or committed.returncode == 0:
-        return None
-    if not _claim_notice(root, _UNCOMMITTED_KEY):
+    if not names or not _claim_notice(root, _UNCOMMITTED_KEY):
         return None
     from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
 
@@ -149,8 +157,28 @@ def uncommitted_harness_hint(project_root: Path, inferred: InferredTeam | None) 
     )
 
 
-def _claim_notice(project_root: Path, key: str) -> bool:
-    """Record *key* in this clone's notices; ``False`` when already there or unwritable."""
+def team_notice_pending(project_root: Path) -> bool:
+    """Whether this clone's team-set ``[i]`` is not claimed yet, so a replay (which
+    prints no notice) must decline once (#6616). cost: one state-file read."""
+    import json
+
+    from apm_cli.personal.store import ProfileError, checkout_state_file, find_checkout
+
+    checkout = find_checkout(project_root)
+    if checkout is None:
+        return False
+    try:
+        notices = json.loads(checkout_state_file(checkout, "notices").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, ProfileError):
+        return False
+    return not (isinstance(notices, dict) and _NOTICE_KEY in notices)
+
+
+def _claim_notice(project_root: Path, key: str, value: object = True) -> bool:
+    """Record *key* = *value* in this clone's notices; ``False`` when it already holds that
+    value or the file is unwritable (a changed team set is named once more, INT #6616)."""
     import json
 
     from apm_cli.personal.store import ProfileError, checkout_state_file, find_checkout
@@ -165,9 +193,9 @@ def _claim_notice(project_root: Path, key: str) -> bool:
             notices = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             notices = {}
-        if not isinstance(notices, dict) or key in notices:
+        if not isinstance(notices, dict) or notices.get(key) == value:
             return False
-        notices[key] = True
+        notices[key] = value
         atomic_write_text(path, json.dumps(notices, indent=2, sort_keys=True) + "\n")
     except (OSError, ValueError, ProfileError):
         return False

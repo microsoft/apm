@@ -229,6 +229,33 @@ def test_a_first_install_names_an_uncommitted_harness_folder_once(tmp_path: Path
     assert "claude" in hints[0] and "'apm targets add claude'" in hints[0], (hints, args)
     assert hints[0].isascii(), hints
     assert _UNCOMMITTED not in again.stdout + again.stderr, args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "target: claude" not in lock, lock  # boundary: no flag, no team row
+
+
+def test_a_new_projects_explicit_target_selects_its_team(tmp_path: Path) -> None:
+    """INT on #6616 (P01, HC-LIST-04): no lock anywhere and no targets:, an explicit
+    --target is the user's choice of the team, as before team inference."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("project")
+    ana.write(".claude/settings.json", "{}\n")
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "target: claude" in lock, (lock, args)
+    assert _UNCOMMITTED not in result.stdout + result.stderr, args
+    assert "(team): none" not in result.stdout + result.stderr, args
+    oracles.harness_receives(ana, "claude", ["review"], args=args)
 
 
 def test_an_existing_project_with_a_lock_gets_no_new_line(tmp_path: Path) -> None:
@@ -245,3 +272,54 @@ def test_an_existing_project_with_a_lock_gets_no_new_line(tmp_path: Path) -> Non
     assert result.returncode == 0, args
     assert _UNCOMMITTED not in result.stdout + result.stderr, args
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+def test_without_the_flag_a_new_projects_detected_folder_stays_personal(tmp_path: Path) -> None:
+    """QL's boundary on #6616: the same new project WITHOUT --target (detection only, an
+    untracked .claude/) has no team: '(team): none', claude deploys as Ana's own, and
+    apm.lock.yaml records no claude row. The explicit-flag rule never leaks here."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("project")
+    ana.write(".claude/settings.json", "{}\n")
+
+    result = ana.apm("install")
+
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    assert "(team): none" in result.stdout + result.stderr, args
+    oracles.harness_receives(ana, "claude", ["review"], args=args)
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "target: claude" not in lock, (lock, args)
+
+
+def test_a_committed_harness_folder_that_changes_the_team_is_named_once(tmp_path: Path) -> None:
+    """INT on #6616: the team-set [i] prints once per clone for a team, and once more when a
+    reviewed commit changes the inferred team (a newly committed harness folder); the next
+    run is silent again."""
+    world = TeamWorld(tmp_path)
+    ana = _undeclared_team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("config", "set", "target", "claude").returncode == 0
+    first, quiet = bob.apm("install"), bob.apm("install")
+    ana.write(".github/copilot-instructions.md", "# Team\n")
+    ana.commit_push("the team adds copilot")
+    bob.pull()
+
+    changed, again = bob.apm("install"), bob.apm("install")
+
+    def notices(result) -> list[str]:
+        out = f"{result.stdout}\n{result.stderr}"
+        return [line for line in out.splitlines() if "Team harnesses inferred" in line]
+
+    args = tuple(_args(bob, r) for r in (first, quiet, changed, again))
+    assert all(r.returncode == 0 for r in (first, quiet, changed, again)), args
+    assert len(notices(first)) == 1 and notices(quiet) == [], args
+    assert len(notices(changed)) == 1 and "copilot" in notices(changed)[0], args
+    assert notices(again) == [], args
