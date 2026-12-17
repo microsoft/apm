@@ -187,6 +187,17 @@ def _carry_pending_mcp_rows(
             records[key] = record
 
 
+def mark_pending_mcp_retirements(
+    lockfile: LockFile, pending: dict[str, set[str]], claimed: Any = None
+) -> None:
+    """Keep these MCP rows, with their fingerprints, as pending retirements (#4864);
+    a runtime that *claimed* a server again ends its pending retirement there."""
+    for runtime, names in pending.items():
+        lockfile._pending_mcp_retirements.setdefault(runtime, set()).update(names)
+    for runtime, names in (claimed or {}).items():
+        lockfile._pending_mcp_retirements.get(runtime, set()).difference_update(names)
+
+
 def carry_pending_mcp_retirements(lockfile: LockFile, existing: LockFile) -> None:
     """Carry *existing*'s pending MCP retirements, rows and markers, into a rebuilt *lockfile*.
 
@@ -199,7 +210,7 @@ def carry_pending_mcp_retirements(lockfile: LockFile, existing: LockFile) -> Non
         return
     # Pending rows are read only beside an explicit map, even an empty one (#6655).
     lockfile._mcp_target_servers_present = True
-    lockfile.mark_pending_mcp_retirements(pending)
+    mark_pending_mcp_retirements(lockfile, pending)
     records = dict(lockfile.deployment_ledger.records)
     _carry_pending_mcp_rows(lockfile, existing.deployment_ledger, records)
     lockfile.deployment_ledger = DeploymentLedger(records=records)

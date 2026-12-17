@@ -1425,14 +1425,6 @@ class LockFile:
         """
         self.lockfile_version = self._required_lockfile_version()
 
-    def mark_pending_mcp_retirements(self, pending: dict[str, set[str]], claimed=None) -> None:
-        """Keep these MCP rows, with their fingerprints, as pending retirements (#4864);
-        a runtime that *claimed* a server again ends its pending retirement there."""
-        for runtime, names in pending.items():
-            self._pending_mcp_retirements.setdefault(runtime, set()).update(names)
-        for runtime, names in (claimed or {}).items():
-            self._pending_mcp_retirements.get(runtime, set()).difference_update(names)
-
     def to_yaml(self, *, user_scope: bool = False) -> str:
         """Serialize to YAML string; *user_scope* emits the user-lockfile row form."""
         from ..utils.yaml_io import machine_yaml_to_str

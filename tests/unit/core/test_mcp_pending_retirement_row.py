@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from apm_cli.core._deployment_legacy import mark_pending_mcp_retirements
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.deps.lockfile import LockFile
 
@@ -87,7 +88,7 @@ def test_a_pending_row_without_its_fingerprint_is_dropped() -> None:
 def test_a_refused_retirement_marks_the_row_pending() -> None:
     """The writer's mark carries a claimed row out of mcp_target_servers with its hash."""
     lock = _lock(("claude", "codex"), ("claude", "codex"))
-    lock.mark_pending_mcp_retirements({"claude": {"notes"}})
+    mark_pending_mcp_retirements(lock, {"claude": {"notes"}})
 
     DeploymentLedgerCodec.replace_mcp_target_servers(
         lock,

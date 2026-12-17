@@ -1487,9 +1487,11 @@ class MCPIntegrator:
             lockfile.mcp_servers = sorted(mcp_server_names)
             if mcp_configs is not None:
                 lockfile.mcp_configs = mcp_configs
+            from apm_cli.core._deployment_legacy import mark_pending_mcp_retirements
+
             # A refused deselection's claim, kept by its fingerprint only (#4864).
-            lockfile.mark_pending_mcp_retirements(
-                pending_retirements or {}, claimed=mcp_target_servers
+            mark_pending_mcp_retirements(
+                lockfile, pending_retirements or {}, claimed=mcp_target_servers
             )
             if mcp_target_servers is not None:
                 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
