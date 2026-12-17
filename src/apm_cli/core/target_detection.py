@@ -1076,7 +1076,18 @@ def resolve_effective_target_decision(
     if user_scope or not auto_detect:
         return EffectiveTargetDecision(None, "auto-detect")
 
-    resolved = resolve_targets(project_root)
+    from apm_cli.core.errors import NoHarnessError
+
+    try:
+        resolved = resolve_targets(project_root)
+    except NoHarnessError:
+        # A project whose team is inferred needs no marker in the checkout (#6616):
+        # the targets phase deploys that team and this developer's harnesses.
+        from apm_cli.install.team_split import defers_markerless
+
+        if not defers_markerless(project_root):
+            raise
+        return EffectiveTargetDecision(None, "auto-detect")
     return EffectiveTargetDecision(list(resolved.targets), resolved.source)
 
 
