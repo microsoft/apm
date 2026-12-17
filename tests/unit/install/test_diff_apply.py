@@ -1298,6 +1298,39 @@ def test_a_committed_run_advances_only_the_packages_it_deployed(tmp_path: Path, 
     assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
 
 
+def test_a_named_install_commit_never_advances_an_undeployed_packages_note(
+    tmp_path: Path,
+) -> None:
+    """#6616 (QL beta, behavioural red at the caller): the committing run's
+    publish_established notes revisions; after pulling new revisions of a and b,
+    ``apm install a`` deployed only a, so b keeps the revision its personal files hold."""
+    from apm_cli.install.overlay_revisions import (
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+    from apm_cli.install.overlay_withhold import publish_established
+
+    _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
+    old = _write_real_lock(tmp_path, {"o/a": "1" * 40, "o/b": "2" * 40})
+    note_rendered(tmp_path, old.dependencies)
+    new = _write_real_lock(tmp_path, {"o/a": "4" * 40, "o/b": "5" * 40})
+    key_a, key_b = sorted(new.dependencies)
+    ctx = SimpleNamespace(
+        project_root=tmp_path,
+        personal_targets=("cursor",),
+        personal_exclude_refused=None,
+        personal_publish=[],
+        package_deployed_files={key_a: [".cursor/rules/r.md"]},
+    )
+
+    publish_established(ctx)
+
+    assert rendered_revision(tmp_path, key_a) == package_revision(new.dependencies[key_a])
+    assert rendered_revision(tmp_path, key_b) == package_revision(old.dependencies[key_b])
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
 def test_the_rendered_revisions_are_read_once_per_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
