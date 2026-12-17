@@ -94,12 +94,19 @@ def ask_trust_before_deploying(
     if not updated or updated == allow_exec:
         return allow_executables
     # Saved only once the install commits: a later refusal leaves no approval (#6825).
-    if not stage_user_executables(updated, deny_exec):
+    staged = stage_user_executables(updated, deny_exec)
+    if not staged:
         save_user_executables(updated, deny_exec)
     if ctx.logger:
         from apm_cli import config
 
-        ctx.logger.info(f"Updated {config.CONFIG_FILE}.", symbol="info")
+        # A staged grant is not saved yet: say so, never "Updated" (#6825 review).
+        ctx.logger.info(
+            f"Approval staged; it is saved to {config.CONFIG_FILE} once this install commits."
+            if staged
+            else f"Updated {config.CONFIG_FILE}.",
+            symbol="info",
+        )
     from .template import effective_allow_map
 
     # The approval is part of the trust context now: rebuild it, then judge again.
@@ -114,7 +121,11 @@ def persist_staged_trust() -> None:
 
     staged = staged_user_executables()
     if staged is not None:
+        from apm_cli import config
+        from apm_cli.utils.console import _rich_info
+
         save_user_executables(*staged)
+        _rich_info(f"Updated {config.CONFIG_FILE}.", symbol="info")
 
 
 def persist_trust_after_commit() -> None:
