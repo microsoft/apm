@@ -4219,7 +4219,7 @@ journeys:
   - a local package ./pkg
   steps:
   - n: 1
-    cmd: 'apm install ./pkg (killed after it wrote apm.yml)'
+    cmd: 'apm install ./pkg (killed at its seal, apm.yml still staged)'
     argv:
     - - apm
       - install
@@ -4233,7 +4233,7 @@ journeys:
     - O6
     - O9
   - n: 2
-    cmd: 'apm list (stops on the record)'
+    cmd: 'apm list (stops on the record; names its retry)'
     argv:
     - - apm
       - list
@@ -4247,7 +4247,35 @@ journeys:
     - O6
     - O9
   - n: 3
-    cmd: 'apm install <packages> (step 2''s printed rerun)'
+    cmd: 'apm install ./pkg (killed after apm.yml reached disk, before its lock)'
+    argv:
+    - - apm
+      - install
+      - ./pkg
+    kind: apm
+    exit: 137
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O6
+    - O9
+  - n: 4
+    cmd: 'apm list (stops on the record)'
+    argv:
+    - - apm
+      - list
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 5
+    cmd: 'apm install <packages> (step 4''s printed rerun)'
     argv:
     - - apm
       - install
@@ -4261,7 +4289,7 @@ journeys:
     - O3
     - O6
     - O9
-  - n: 4
+  - n: 6
     cmd: 'apm install ./pkg2 (killed; its record torn)'
     argv:
     - - apm
@@ -4275,7 +4303,7 @@ journeys:
     oracles:
     - O6
     - O9
-  - n: 5
+  - n: 7
     cmd: 'apm list (stops on the unreadable record)'
     argv:
     - - apm
@@ -4289,8 +4317,8 @@ journeys:
     - O3
     - O6
     - O9
-  - n: 6
-    cmd: 'apm install (step 5''s printed continue)'
+  - n: 8
+    cmd: 'apm install (step 7''s printed continue)'
     argv:
     - - apm
       - install
