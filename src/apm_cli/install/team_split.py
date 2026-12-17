@@ -29,27 +29,35 @@ def team_split(ctx) -> TargetSplit | None:
     package = getattr(ctx, "apm_package", None)
     if package is None:
         return None
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
-
-    manifest_target = package_target_selection(package)
     decision = getattr(ctx, "target_decision", None)
     # Before the targets phase resolves a decision, target_override holds only the
     # CLI --target value, so a missing decision means the override is the flag.
     from_flag = not isinstance(decision, EffectiveTargetDecision) or decision.from_flag
     explicit = getattr(ctx, "target_override", None) if from_flag else None
-    project_root = getattr(ctx, "project_root", None)
+    ctx.inferred_team, ctx.target_split = _split(
+        getattr(ctx, "project_root", None), package, explicit, user_scope=_user_scope(ctx)
+    )
+    return ctx.target_split
+
+
+def _split(project_root, package, explicit, *, user_scope: bool):
+    """``(inferred team, split)``: the one core of :func:`team_split` and
+    :func:`manifest_split`. Without apm.yml ``targets:`` (project scope) the team is
+    inferred from the committed lock and git-tracked root markers."""
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.models.apm_package import package_target_selection
+
+    manifest_target = package_target_selection(package)
     inferred = None
-    if manifest_target is None and project_root is not None and not _user_scope(ctx):
+    if manifest_target is None and project_root is not None and not user_scope:
         from apm_cli.core.team_inference import infer_team_set
         from apm_cli.core.team_inputs import gather_team_inputs
 
-        inferred = infer_team_set(*gather_team_inputs(project_root))
-    ctx.inferred_team = inferred
-    ctx.target_split = split_declared_targets(
-        manifest_target, explicit, inferred=inferred, user_scope=_user_scope(ctx)
+        inferred = infer_team_set(*gather_team_inputs(Path(project_root)))
+    split = split_declared_targets(
+        manifest_target, explicit, inferred=inferred, user_scope=user_scope
     )
-    return ctx.target_split
+    return inferred, split
 
 
 def manifest_split(
@@ -57,23 +65,11 @@ def manifest_split(
 ) -> TargetSplit:
     """The team split for a caller holding only the project and its manifest (no run).
 
-    The same inputs as :func:`team_split`: without apm.yml ``targets:`` the team is
+    The same core as :func:`team_split` (:func:`_split`): without apm.yml ``targets:`` the team is
     inferred from git, so a replay check, the MCP refusal and a promotion see the
     team a full run would (#5955).
     """
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
-
-    manifest_target = package_target_selection(manifest)
-    inferred = None
-    if manifest_target is None and project_root is not None and not user_scope:
-        from apm_cli.core.team_inference import infer_team_set
-        from apm_cli.core.team_inputs import gather_team_inputs
-
-        inferred = infer_team_set(*gather_team_inputs(Path(project_root)))
-    return split_declared_targets(
-        manifest_target, explicit, inferred=inferred, user_scope=user_scope
-    )
+    return _split(project_root, manifest, explicit, user_scope=user_scope)[1]
 
 
 def split_against_team(ctx, package, names: list[str] | None) -> TargetSplit:
