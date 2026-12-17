@@ -3754,3 +3754,38 @@ def test_a_fifo_commondir_never_hangs_the_personal_receipt_read(
     args = _args(wt, result)
     assert result.returncode == 0, args
     assert "Traceback" not in result.stdout + result.stderr, args
+
+
+def test_a_promoted_harness_never_lists_a_pulled_team_copy_as_personal(tmp_path: Path) -> None:
+    # #6628 FTFRc (#6608 follow-up, false credit): Bob's personal cursor copy is
+    # receipted; Ana promotes cursor to the team and pushes. After Bob pulls (no
+    # install yet) the stale receipt still lists the now-locked copy, so apm list showed
+    # one physical copy as both locked and personal. Team claims win: it lists once,
+    # locked, and nothing counts as personal.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    assert bob.apm("install").returncode == 0
+    receipted = sorted(_receipt_digests(bob))
+    assert [p for p in receipted if p.startswith(".agents/skills/")], receipted
+    ana.home.joinpath(".cursor").mkdir(exist_ok=True)
+    assert ana.apm("targets", "add", "cursor").returncode == 0
+    promoted = ana.apm("install")
+    assert promoted.returncode == 0, _args(ana, promoted)
+    ana.commit_push("team adopts cursor")
+    bob.pull()
+
+    view = bob.apm("list", "-f", "json")
+
+    args = _args(bob, view)
+    assert view.returncode == 0, args
+    data = json.loads(view.stdout)
+    personal = [i for i in data["items"] if i.get("personal")]
+    assert personal == [], (personal, args)
+    assert data["summary"]["copies"]["personal"] == 0, (data["summary"], args)
+    cursor = [
+        i
+        for i in data["items"]
+        if i["kind"] == "skill" and i["name"] == "review" and ".agents/skills" in json.dumps(i)
+    ]
+    assert len(cursor) == 1, (cursor, args)
