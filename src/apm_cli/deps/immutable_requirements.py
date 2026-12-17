@@ -519,8 +519,12 @@ class ImmutableRequirements:
         # Otherwise a respelled range never re-resolves (#6809:843): the locked release
         # stays and only the constraint/resolved_by pair is repaired.
         chain = next((r for r in ranges if _names_parent(r.parent, locked.resolved_by)), ranges[0])
+        from apm_cli.deps.git_semver_resolver import GitSemverResolver
+
+        # The version the admit check judged: a literal row's `version` is its package
+        # manifest's, which can differ from its tag's (Copilot :524).
         return RangePick(
-            locked.version,
+            GitSemverResolver._render_version(release[0]),
             release[1],
             chain.dependency.reference,
             chain.parent,

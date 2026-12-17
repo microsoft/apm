@@ -1553,3 +1553,44 @@ def test_a_cycle_among_root_declared_identities_refuses_the_install(tmp_path) ->
     assert not graph.is_valid()
     assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/b", "org/a"]]
     assert not (tmp_path / "apm.lock.yaml").exists()
+
+
+@pytest.mark.parametrize("frozen", [False, True], ids=["install", "frozen"])
+def test_a_literal_lock_row_replayed_under_a_range_records_the_tags_version(
+    tmp_path: Path, frozen: bool
+) -> None:
+    """#6803 (Copilot immutable_requirements:524, QL fold): a literal ``v1.5.0`` lock row
+    records the package manifest's version (``1.0.0``), not the tag's. Respelled as a
+    diamond of ranges (``^1.4.0``, ``<2.0.0``), the locked release is admitted by its tag
+    (1.5.0); the pick must carry that version, so the replay materializes v1.5.0 and a
+    range lock row never records 1.0.0, which ``^1.4.0`` would reject."""
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "other", "other", ["org/shared#^1.4.0"])
+    _manifest(modules / "parent", "parent", ["org/shared#<2.0.0"])
+    _manifest(tmp_path, "consumer", ["org/other", "org/parent"])
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared",
+            resolved_ref="v1.5.0",
+            resolved_commit="d" * 40,
+            version="1.0.0",
+            resolved_by="org/other",
+            depth=2,
+        )
+    )
+    tags = (("v1.4.0", "c"), ("v1.5.0", "d"))
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v1.4.0", tags),
+        reference_resolver=_tag_resolver(tags),
+        existing_lockfile=lock,
+        frozen=frozen,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    node = graph.dependency_tree.get_node("org/shared")
+    assert node.dependency_ref.range_pick == "1.5.0", node.dependency_ref.range_pick
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.5.0"
