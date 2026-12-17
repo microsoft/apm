@@ -36,6 +36,7 @@ from tests.lifecycle.security import _oci_kit as kit
 from tests.lifecycle.world import World
 from tests.lifecycle.world.clone import clone
 from tests.lifecycle.world.oci_registry import (
+    CLI_SIGNED,
     NGC_REPOSITORY,
     NGC_TAG,
     Signer,
@@ -102,6 +103,29 @@ def test_install_by_digest_deploys_to_every_agent_and_locks_it(cell: kit.OciCell
     assert again.result.returncode == 0, again.evidence()
     assert kit.project_changes(converged, cell.snapshot()) == []
     assert (cell.world.project / "apm.lock.yaml").read_bytes() == lock
+
+
+@pytest.mark.parametrize("scheme", sorted(kit.CLI_SCHEMES))
+def test_install_verifies_signatures_made_by_the_real_cosign_and_notation_clis(
+    lifecycle_world: World, tmp_path: Path, scheme: str
+) -> None:
+    """PROMISE P-OCI-01 and P-OCI-02 with the scope's real-CLI evidence: the NGC digest
+    signed by cosign v2 (legacy .sig tag), cosign v3 (sigstore bundle referrer) and
+    notation v1.3.2 (JWS referrer, x5c to a pinned root), tests/fixtures/oci/trust/cli."""
+    cell = kit.start(lifecycle_world, tmp_path, signed=False)
+    try:
+        cell.origin.load_layout(NGC_REPOSITORY, CLI_SIGNED / scheme)
+        cell.trust(anchor=kit.cli_anchor(scheme))
+        cell.declare()
+        expected = cell.owner()
+        assert expected.outcome == OciOutcome.OK.value, expected
+        before = cell.snapshot()
+
+        run = cell.install()
+
+        kit.assert_deployed(cell, run, before, expected)
+    finally:
+        cell.close()
 
 
 # -- P2: signature checked before any content blob ----------------------------------

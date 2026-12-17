@@ -62,6 +62,8 @@ NGC_DIGEST = "sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6
 NGC_REPOSITORY = "nvidia/skills/openfold3-nim"
 NGC_TAG = "0.1.0"
 NGC_SKILL = "openfold3-nim"
+# OCI image layouts signed by the real cosign and notation CLIs over NGC_DIGEST.
+CLI_SIGNED = FIXTURES / "trust" / "cli"
 
 MANIFEST_V1 = "application/vnd.oci.image.manifest.v1+json"
 INDEX_V1 = "application/vnd.oci.image.index.v1+json"
@@ -435,9 +437,37 @@ class OciRegistry(_LoopbackServer):
             names = [document["config"]["digest"], *(x["digest"] for x in document["layers"])]
             return Artifact(manifest, {d: self._blobs[d] for d in names})
 
+    def tagged(self, repository: str, tag: str) -> str | None:
+        with self._lock:
+            return self._repo(repository).tags.get(tag)
+
     def referrer_digests(self, repository: str, digest: str) -> list[str]:
         with self._lock:
             return list(self._repo(repository).referrers.get(digest, ()))
+
+    def load_layout(self, repository: str, layout: Path, *, tag: str | None = NGC_TAG) -> str:
+        """Serve an OCI image layout exported with ``oras cp -r``: its ``subject``
+        manifest (at *tag*), every referrer, and a cosign ``sha256-<hex>.sig`` tag."""
+        index = json.loads((layout / "index.json").read_text(encoding="utf-8"))
+        subject = None
+
+        def blob(digest: str) -> bytes:
+            return (layout / "blobs" / "sha256" / digest.split(":", 1)[1]).read_bytes()
+
+        for descriptor in index["manifests"]:
+            manifest = blob(descriptor["digest"])
+            document = json.loads(manifest)
+            names = [document["config"]["digest"], *(x["digest"] for x in document["layers"])]
+            artifact = Artifact(manifest, {d: blob(d) for d in names})
+            name = (descriptor.get("annotations") or {}).get("org.opencontainers.image.ref.name")
+            if name == "subject":
+                subject = self.push(repository, artifact, tag=tag)
+            else:
+                self.push(
+                    repository, artifact, tag=name if name and name.endswith(".sig") else None
+                )
+        assert subject is not None, f"{layout} has no subject manifest"
+        return subject
 
     def copy(
         self,
@@ -453,6 +483,10 @@ class OciRegistry(_LoopbackServer):
         if referrers:
             for referrer in source.referrer_digests(repository, digest):
                 self.push(repository, source.artifact(repository, referrer))
+            legacy = "sha256-" + digest.split(":", 1)[1] + ".sig"
+            signature = source.tagged(repository, legacy)
+            if signature is not None:
+                self.push(repository, source.artifact(repository, signature), tag=legacy)
 
     def move_tag(self, repository: str, tag: str, digest: str) -> None:
         with self._lock:

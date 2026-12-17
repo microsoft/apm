@@ -69,12 +69,13 @@ from apm_cli.deps.oci.status import (
     StatusUnavailable,
     check_status,
 )
-from apm_cli.deps.oci.trust import TrustRule
+from apm_cli.deps.oci.trust import TrustRule, sha256_fingerprint
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import changed_paths
 from tests.lifecycle.world import World
 from tests.lifecycle.world.oci_registry import (
+    CLI_SIGNED,
     NGC_REPOSITORY,
     NGC_SKILL,
     NGC_TAG,
@@ -107,8 +108,67 @@ PRE_OCI_LOCKFILE_VERSIONS = frozenset({"1", "2", "3", "4"})
 TARGETS = ("copilot", "claude")
 
 
-def trust_argv(glob: str, key: Path) -> list[str]:
-    return ["trust", "add", glob, "--evidence", "manifest", "--key", str(key), "--scope", "user"]
+def trust_argv(glob: str, anchor: Anchor) -> list[str]:
+    return ["trust", "add", glob, "--evidence", "manifest", *anchor.argv(), "--scope", "user"]
+
+
+@dataclass(frozen=True)
+class Anchor:
+    """What ``apm trust add`` pins for a registry: a public key, or a root CA."""
+
+    path: Path
+    fingerprint: str
+    root: bool = False
+
+    @classmethod
+    def key(cls, path: Path) -> Anchor:
+        from cryptography.hazmat.primitives import serialization
+
+        der = serialization.load_pem_public_key(path.read_bytes()).public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        return cls(path, sha256_fingerprint(der))
+
+    @classmethod
+    def root_ca(cls, path: Path) -> Anchor:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        return cls(path, sha256_fingerprint(cert.public_bytes(serialization.Encoding.DER)), True)
+
+    def argv(self) -> list[str]:
+        if self.root:
+            return ["--root", str(self.path), "--fingerprint", self.fingerprint]
+        return ["--key", str(self.path)]
+
+    def rule(self, glob: str) -> TrustRule:
+        if self.root:
+            return TrustRule(glob, "manifest", roots=(self.fingerprint,))
+        return TrustRule(glob, "manifest", keys=(self.fingerprint,))
+
+    def material(self) -> tuple[dict[str, bytes], tuple[bytes, ...]]:
+        """``(public_keys, anchor_certs)`` as ``OciSettings`` takes them."""
+        if not self.root:
+            return {self.fingerprint: self.path.read_bytes()}, ()
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        cert = x509.load_pem_x509_certificate(self.path.read_bytes())
+        return {}, (cert.public_bytes(serialization.Encoding.DER),)
+
+
+# The real CLI signatures (tests/fixtures/oci/trust/cli): layout -> its trust anchor.
+CLI_SCHEMES = {
+    "cosign-simplesigning": "cosign.pub",
+    "cosign-bundle": "cosign.pub",
+    "notation-jws": "notation-test-root.crt",
+}
+
+
+def cli_anchor(scheme: str) -> Anchor:
+    path = CLI_SIGNED / CLI_SCHEMES[scheme]
+    return Anchor.root_ca(path) if path.suffix == ".crt" else Anchor.key(path)
 
 
 def override_argv(code: str, digest: str, reason: str) -> list[str]:
@@ -214,12 +274,12 @@ class OciCell:
     fallback: bool = True
     status_registry: OciRegistry | None = None
     on_unknown: str = "warn"
-    trusted: list[OciRegistry] = field(default_factory=list)
+    trusted: list[tuple[OciRegistry, Anchor]] = field(default_factory=list)
     declared: OciReference | None = None
     trust_results: list[CommandResult] = field(default_factory=list)
     # Registry authority -> (user, secret), as the CLI reads them from DOCKER_CONFIG.
     credentials: dict[str, tuple[str, str]] = field(default_factory=dict)
-    _pending_trust: list[OciRegistry] = field(default_factory=list)
+    _pending_trust: list[tuple[OciRegistry, Anchor]] = field(default_factory=list)
 
     # -- servers --------------------------------------------------------------
 
@@ -280,22 +340,22 @@ class OciCell:
     def trust_glob(registry: OciRegistry) -> str:
         return f"{registry.authority}/nvidia/skills/*"
 
-    def trust(self, registry: OciRegistry | None = None) -> None:
-        """Trust the publisher key for *registry*'s skills (the owner twin at once,
-        the CLI's ``apm trust add`` before the next install)."""
+    def trust(self, registry: OciRegistry | None = None, anchor: Anchor | None = None) -> None:
+        """Trust *anchor* (default: the publisher key) for *registry*'s skills (the owner
+        twin at once, the CLI's ``apm trust add`` before the next install)."""
         registry = registry or self.origin
-        self.trusted.append(registry)
-        self._pending_trust.append(registry)
+        anchor = anchor or Anchor.key(self.key_path(self.publisher))
+        self.trusted.append((registry, anchor))
+        self._pending_trust.append((registry, anchor))
 
     def _run_pending_trust(self) -> None:
         while self._pending_trust:
-            registry = self._pending_trust.pop(0)
-            argv = trust_argv(self.trust_glob(registry), self.key_path(self.publisher))
+            registry, anchor = self._pending_trust.pop(0)
+            argv = trust_argv(self.trust_glob(registry), anchor)
             result = driver.run(self.world, argv)
             self.trust_results.append(result)
             assert result.returncode == 0, (
-                f"CONTRACT: apm {' '.join(argv[:-3])} <pem> --scope user must record "
-                f"the trust rule: {_evidence(result)}"
+                f"CONTRACT: apm {' '.join(argv)} must record the trust rule: {_evidence(result)}"
             )
 
     def declare(self, spec: str | None = None) -> OciReference:
@@ -370,11 +430,11 @@ class OciCell:
         """The owner's verdict for the declared dependency, in-process, same harness state."""
         reference = reference or self.declared
         settings = OciSettings(
-            trust_rules=[
-                TrustRule(self.trust_glob(r), "manifest", keys=(self.publisher.fingerprint,))
-                for r in self.trusted
-            ],
-            public_keys={self.publisher.fingerprint: self.publisher.public_pem},
+            trust_rules=[anchor.rule(self.trust_glob(r)) for r, anchor in self.trusted],
+            public_keys={
+                fp: pem for _r, anchor in self.trusted for fp, pem in anchor.material()[0].items()
+            },
+            anchor_certs=tuple(der for _r, a in self.trusted for der in a.material()[1]),
             status_source=self._status_source(),
             status_store=self.owner_store,
             status_policy=StatusPolicy(self.on_unknown),
@@ -501,8 +561,8 @@ def second_client(cell: OciCell, world: World, tmp: Path) -> OciCell:
         if source.is_file():
             (world.project / name).write_bytes(source.read_bytes())
     twin.declared = cell.declared
-    for registry in cell.trusted:
-        twin.trust(registry)
+    for registry, anchor in cell.trusted:
+        twin.trust(registry, anchor)
     twin.configure(mirrors=cell.mirrors, fallback=cell.fallback, status=cell.status_registry)
     return twin
 
