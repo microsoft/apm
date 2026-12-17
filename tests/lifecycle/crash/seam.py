@@ -31,7 +31,7 @@ from pathlib import Path
 
 import yaml
 
-from tests.lifecycle.crash.kill_points import KillPoint
+from tests.lifecycle.crash.kill_points import CommitPoint, KillPoint
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.lifecycle_evidence import expect_output_violation
 from tests.utils.skill_selection_world import SkillSelectionWorld
@@ -203,9 +203,16 @@ def _verdict_cache(path: str) -> bool:
     )
 
 
+# The personal overlay record lives in the checkout's git folder: durable state.
+_KEPT_IN_NOISE = ("project/.git/apm",)
+_OVERLAY_RECORD = "/.git/apm/harness-overlay.json"
+
+
 def is_record(key: str) -> bool:
     """Whether the snapshot key names APM bookkeeping or a cache, by exact path."""
     path = key.removesuffix(_MODE).removesuffix(_LINK).removesuffix(_DIR)
+    if path.startswith(_KEPT_IN_NOISE) or path in ("project/.git", "project/.git/"):
+        return path in ("project/.git", "project/.git/")
     return (
         path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS) or _verdict_cache(key)
     )
@@ -264,11 +271,39 @@ def snapshot(roots: Mapping[str, Path]) -> dict[str, bytes]:
     return entries
 
 
+def _overlay_record(raw: bytes) -> object:
+    """The durable content of the personal overlay record: the harness choice and
+    the file -> owner and sha256 of its receipt; inode stamps, root identities and
+    verification times are this machine's, never compared."""
+    import json
+
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(data, dict):
+        return raw
+    receipt = data.get("receipt") if isinstance(data.get("receipt"), dict) else {}
+    files = receipt.get("files") if isinstance(receipt.get("files"), dict) else {}
+    kept = {key: value for key, value in data.items() if key != "receipt"}
+    kept["receipt"] = {
+        path: (entry.get("owner"), entry.get("sha256"))
+        for path, entry in files.items()
+        if isinstance(entry, dict)
+    }
+    return kept
+
+
 def _comparable(state: Mapping[str, bytes], root: str) -> dict[str, object]:
     out: dict[str, object] = {}
     for key, raw in state.items():
         raw = raw.replace(root.encode(), b"<ROOT>")
-        out[key] = yaml.safe_load(raw) if key.endswith("apm.lock.yaml") else raw
+        if key.endswith("apm.lock.yaml"):
+            out[key] = yaml.safe_load(raw)
+        elif key.endswith(_OVERLAY_RECORD):
+            out[key] = _overlay_record(raw)
+        else:
+            out[key] = raw
     return out
 
 
@@ -291,6 +326,8 @@ class World:
     command: tuple[str, ...]
     setup: tuple[tuple[str, ...], ...] = ()
     faults: dict[str, str] = field(default_factory=dict)
+    # Runs once after setup, before the command (an upstream change).
+    after_setup: Callable[[], None] | None = None
 
     @property
     def roots(self) -> dict[str, Path]:
@@ -304,7 +341,8 @@ class World:
 def build(root: Path, scenario: str) -> World:
     """The world and command that reach every phase registered for *scenario*."""
     sel = SkillSelectionWorld.create(root, ("apm",))
-    published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"])
+    hooks = {"guard": _GUARD_HOOK} if scenario == "approve" else None
+    published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"], hooks=hooks)
     second = sel.publish("pkg2", skills=["gamma"])
     if scenario in ("replayable-install", "install-skills"):
         # Skills only: no deployed rule keeps the fast path off, so a record replays.
@@ -314,6 +352,8 @@ def build(root: Path, scenario: str) -> World:
         # The second install is the converged no-op that writes the verified-state record.
         return World(sel, skills, ("install",), setup=(("install",), ("install",)))
     dependency: object = published.slug
+    if scenario in _COMMAND_SCENARIOS:
+        return _command_world(sel, published, scenario)
     if scenario == "update-revision-pin":
         old = published.commit
         sel.repositories.tag(published.repository, "v1.0.0", old, annotated=True)
@@ -332,9 +372,46 @@ def build(root: Path, scenario: str) -> World:
     raise ValueError(f"unknown kill-point scenario {scenario!r}")
 
 
+_GUARD_HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo g"}]}]}}
+_OVERLAY = ("targets", "add", "--local", "cursor")
+# G8: scenario -> (team targets, setup, command); a personal overlay needs a checkout.
+_COMMAND_SCENARIOS: dict[str, tuple[tuple[str, ...], tuple, tuple[str, ...]]] = {
+    "targets-remove-last": (("claude",), (("install",),), ("targets", "remove", "claude")),
+    "uninstall-with-overlay": (
+        ("claude", "copilot"),
+        (("install",), _OVERLAY),
+        ("uninstall", "fixture-org/pkg"),
+    ),
+    "update-with-overlay": (("claude", "copilot"), (("install",), _OVERLAY), ("update", "--yes")),
+    "approve": (("claude", "copilot"), (("install",),), ("approve", "fixture-org/pkg")),
+    "targets-add-local": (("claude", "copilot"), (("install",),), _OVERLAY),
+}
+
+
+def _command_world(sel: SkillSelectionWorld, published, scenario: str) -> World:
+    """A G8 world: a git checkout, the team targets, and (update) a newer upstream."""
+    import subprocess
+
+    targets, setup, command = _COMMAND_SCENARIOS[scenario]
+    dependency: object = published.slug
+    project = sel.project("app", dependencies=[dependency], targets=targets)
+    if scenario == "approve":
+        data = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
+        data["executables"] = {"allow": {}}
+        (project / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    subprocess.run(("git", "init", "-q"), cwd=project, check=True)
+    upstream = None
+    if scenario == "update-with-overlay":  # upstream moves after the install: update deploys it
+
+        def upstream() -> None:
+            sel.republish(published, skills=["alpha", "beta"], revision="2")
+
+    return World(sel, project, command, setup=setup, after_setup=upstream)
+
+
 @dataclass
 class Cell:
-    point: KillPoint
+    point: KillPoint | CommitPoint
     side: str
     pre: dict[str, bytes]
     killed: CommandResult
@@ -425,7 +502,7 @@ def require_setup(steps, results) -> None:
 
 def run_kill_cell(
     tmp: Path,
-    point: KillPoint,
+    point: KillPoint | CommitPoint,
     side: str,
     *,
     extra_faults: Mapping[str, str] | None = None,
@@ -443,6 +520,8 @@ def run_kill_cell(
         env = _env(world, served)
         setup = [_run(command, world, args, env) for args in world.setup]
         require_setup(world.setup, setup)
+        if world.after_setup is not None:
+            world.after_setup()
         pre = snapshot(world.roots)
         faulted = {
             **env,
@@ -467,6 +546,8 @@ def run_kill_cell(
         env = _env(control, served)
         control_setup = [_run(command, control, args, env) for args in control.setup]
         require_setup(control.setup, control_setup)
+        if control.after_setup is not None:
+            control.after_setup()
         finished = _run(command, control, control.command, env)
         converged = snapshot(control.roots)
         control_next = run_next_install(command, control, env, next_env)
