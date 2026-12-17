@@ -3869,11 +3869,17 @@ journeys:
     - O6
     - O9
   - n: 2
-    cmd: 'apm install -g (step 1''s printed user-scope install)'
+    cmd: 'apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry <registry> (step 1''s printed user-scope install, FOO set)'
     argv:
     - - apm
       - install
       - -g
+      - --mcp
+      - io.github.apm-fixture/argsrv
+      - --target
+      - codex
+      - --registry
+      - https://mcp-registry.lifecycle.test
     kind: apm
     exit: 0
     key_lines: []

@@ -274,12 +274,12 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
     # only save and delete write it (_user_writes).
     "profile": ("profiles",),
     # A trusted project lifecycle script run appends its log (reference/cli/lifecycle.md);
-    # an install replays and retires the journal a killed install left (#6383, J32).
+    # an install replays and retires the journal a killed install left (#6383, J32);
+    # a --dry-run writes none of these (_user_writes).
     "install": ("logs/scripts.log", "logs/scripts.log.lock", "install-snapshots"),
 }
 # Written only by a successful command: a marketplace install records its version pin,
-# and an applied update refreshes the registered marketplace's metadata cache. A
-# --dry-run writes neither (#4484).
+# and an applied update refreshes the registered marketplace's metadata cache.
 _APM_HOME_WRITES_ON_SUCCESS: Mapping[str, tuple[str, ...]] = {
     "install": ("cache/marketplace/version-pins.json", "cache/marketplace/version-pins.lock"),
     "update": ("cache/marketplace/lifecycle-market.meta.json",),
@@ -1026,9 +1026,14 @@ class JourneyRun:
         return command
 
     def _user_writes(self, args: tuple[str, ...], *, ok: bool = True) -> tuple[str, ...]:
-        """HOME-relative paths under APM_HOME a command declares it writes (I5)."""
+        """HOME-relative paths under APM_HOME a command declares it writes (I5).
+
+        A --dry-run writes nothing there: no recovery record, log or cache (#4484, #6668).
+        """
+        if "--dry-run" in args:
+            return ()
         names = _APM_HOME_WRITES.get(args[0], ())
-        if ok and "--dry-run" not in args:
+        if ok:
             names = (*names, *_APM_HOME_WRITES_ON_SUCCESS.get(args[0], ()))
         if args[0] == "lifecycle" and args[1:2] not in (("trust",), ("untrust",)):
             names = ()

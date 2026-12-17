@@ -11,31 +11,24 @@ world:
   setup: ["apm init -y --target codex"]
 steps:
   # Step 1: Codex expands no reference in a project file's args, so the server
-  # is skipped and the notice names the user-scope install.
+  # is skipped and the notice prints the user-scope install on its own line (#6673).
   - n: 1
     run: [apm install --mcp io.github.apm-fixture/argsrv]
     exit: 0
     files: [apm.yml, apm.lock.yaml]
-    key_lines: ["or install it at user scope with 'apm install -g'."]
-  # Step 2 runs step 1's user-scope install as printed. Bare, it installs only
-  # the user manifest, which does not declare the skipped server.
+    key_lines:
+      - "to install it at user scope, set FOO in the environment, then run:"
+      - "    apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test"
+  # Step 2 sets FOO and runs step 1's user-scope install as printed; it declares the
+  # server in the user manifest and configures it in Codex's user config.
   - n: 2
     hint:
       from: 1
-      advice: apm install -g
-      values: {}
+      advice: apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test
       outcome:
-        has: {$HOME/.codex/config.toml: [io.github.apm-fixture/argsrv]}
+        has: {$HOME/.codex/config.toml: ["[mcp_servers.argsrv]", '"@acme/argsrv", "--key"']}
     scope: user
-    run: [apm install -g]
+    env: {FOO: lifecycle-secret}
+    run: [apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test]
     exit: 0
     files: []
-known_cells:
-  # #6673: argument_variable_notice prints 'apm install -g' with no server, so the
-  # printed user-scope install never configures the skipped server; #6673 fixes
-  # the remedy and removes this mark.
-  - id: argument-notice-user-install-omits-server
-    law: KEY
-    tracking: "#6673"
-    step: 2
-    match: "codex/config\\.toml"
