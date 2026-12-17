@@ -1442,22 +1442,21 @@ def test_a_hook_hidden_while_the_plugin_is_listed_is_still_classified_sealed(
     assert (verdict.allowed, verdict.reason) == (False, "apm-owned-reference"), verdict
 
 
-def test_a_hook_added_while_the_plugin_is_listed_never_admits(tmp_path: Path, monkeypatch) -> None:
+def test_a_hook_added_while_the_plugin_is_listed_never_admits(tmp_path: Path) -> None:
     """Control (c): a member that appears after the seal is not in the sealed set; the
     seal comparison parks the plugin, whatever the classifier saw."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
     plugin, hook, effective = _sealed_pinned_plugin(tmp_path, "exec true\n")
     extra = hook.parent / "extra.cmd"
-    real_rglob = Path.rglob
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        extra.write_text(_SEALED_HOOK, encoding="utf-8")
+        verdict = admit_native_plugin(effective, (PKG,), plugin)
 
-    def rglob(self, *args, **kwargs):
-        if self == hook.parent and not extra.exists():
-            extra.write_text(_SEALED_HOOK, encoding="utf-8")
-        return real_rglob(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "rglob", rglob)
-    verdict = _admit_sealed(plugin, effective)
-
-    assert extra.exists()
+    assert extra.read_text(encoding="utf-8") == _SEALED_HOOK
     assert verdict.allowed is False, verdict
     assert verdict.reason in {"definition-changed", "apm-owned-reference"}, verdict
 
@@ -1476,3 +1475,6 @@ def test_an_apm_owned_reference_parks_and_a_benign_pinned_plugin_admits(
     assert (parked.allowed, parked.reason) == (False, "apm-owned-reference"), parked
     assert parked.detail == "hooks/run-hook.cmd references '.apm/run.sh'"
     assert admitted.allowed is True, admitted
+    # Judging never touches either source tree.
+    assert (plugin / "hooks" / "run-hook.cmd").read_text(encoding="utf-8") == _SEALED_HOOK
+    assert (benign / "hooks" / "run-hook.cmd").read_text(encoding="utf-8") == "exec true\n"

@@ -773,9 +773,17 @@ def apm_owned_reference(plugin_root: Path) -> str | None:
     """Name the first reference from an executable surface into ``.apm/`` or ``apm.yml``.
 
     Those root paths are APM normalization output and sit outside the plugin
-    pin, so a plugin that runs anything from them cannot be pinned.
+    pin, so a plugin that runs anything from them cannot be pinned. A plugin sealed
+    this command is judged on its sealed member list and bytes, the ones a copy
+    publishes, never on a live re-read (#6882 review). cost: none added; under a
+    seal the live listing and reads are skipped.
     """
     root = Path(plugin_root)
+    from .trust_fingerprint import native_seal_members
+
+    members = native_seal_members(root)
+    if members is not None:
+        return _sealed_apm_owned_reference(root, members)
     for name in _NATIVE_SURFACES:
         base = root / name
         try:
@@ -795,6 +803,24 @@ def apm_owned_reference(plugin_root: Path) -> str | None:
             match = _APM_OWNED_REFERENCE.search(text)
             if match:
                 return f"{path.relative_to(root).as_posix()} references '{match.group(1)}'"
+    return None
+
+
+def _sealed_apm_owned_reference(root: Path, members: tuple[str, ...]) -> str | None:
+    """:func:`apm_owned_reference` over the sealed *members*, surface by surface."""
+    from apm_cli.utils.sealed_files import sealed
+
+    relatives = sorted(Path(member).as_posix() for member in members)
+    for name in _NATIVE_SURFACES:
+        for relative in (r for r in relatives if r == name or r.startswith(f"{name}/")):
+            data = sealed(root / relative)
+            try:
+                text = data.decode("utf-8") if data is not None else None
+            except UnicodeDecodeError:
+                continue
+            match = None if text is None else _APM_OWNED_REFERENCE.search(text)
+            if match:
+                return f"{relative} references '{match.group(1)}'"
     return None
 
 
