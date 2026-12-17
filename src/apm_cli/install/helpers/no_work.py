@@ -170,6 +170,12 @@ def settle_dependency_free(project_root: Path, scope: object, package, logger) -
     release_undeclared_marketplaces(project_root, scope, logger)
     if not is_user_scope(scope):
         report_lockless_leftovers(project_root, package, logger)
+        from apm_cli.install.overlay_pull_risk import personal_state_present
+
+        if personal_state_present(project_root):  # one stat; the last package's go (J34 S10)
+            from apm_cli.install.overlay_retire import retire_dead_at
+
+            retire_dead_at(project_root, logger)
 
 
 def is_no_work_install(

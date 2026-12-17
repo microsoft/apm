@@ -846,8 +846,7 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             continue
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
-    if remaining != receipt:  # a kept edit alone changes no byte: repeats converge (I2)
-        save_receipt(project_root, remaining)
+    save_receipt(project_root, remaining)
     return RetireResult(
         tuple(deleted), tuple(edited), kept_moved=tuple(moved), kept_denied=tuple(denied)
     )

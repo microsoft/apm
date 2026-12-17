@@ -104,6 +104,17 @@ def test_an_edited_personal_file_is_kept_alone_and_each_retired_file_is_named(
         assert len(left) == 1 and all(p in left[0] for p in _LIVE_PERSONAL), args
         kept = [ln for ln in result.stdout.splitlines() if f"edited personal file {_EDITED}" in ln]
         assert len(kept) == 1, args
+        # QL (b): `apm list` shows the kept edit as the developer's, never an APM copy.
+        listed = bob.apm("list")
+        rows = [ln.split() for ln in listed.stdout.splitlines() if ln.split()[:1] == ["review"]]
+        assert rows == [
+            ["review", "skill", "project", "kept", "-", "(was", "./packages/review)"]
+        ], _args(bob, listed)
+        flat = " ".join(listed.stdout.split())  # the console may wrap a long line
+        assert (
+            "[i] 1 edited file kept from a removed package (still excluded from git): "
+            "delete it, or keep it as yours." in flat
+        ), _args(bob, listed)
     # The kept edit keeps its bytes, its receipt row and its exclude line, so git
     # never shares it.
     assert (bob.project / _EDITED).read_bytes() == edited, args

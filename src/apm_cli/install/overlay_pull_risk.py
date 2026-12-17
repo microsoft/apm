@@ -141,6 +141,8 @@ def warn_personal_at_risk(ctx) -> None:
     for name in at_risk:
         owner = receipt[name].owner or "the package that deployed it"
         ctx.logger.warning(PERSONAL_OVERWRITE_RISK.format(path=name, owner=owner))
+    if at_risk and getattr(ctx, "diagnostics", None) is not None:
+        ctx.diagnostics.retract_skips(at_risk)  # this line is each one's name (#6972)
     others = {
         k: v
         for k, v in every.items()

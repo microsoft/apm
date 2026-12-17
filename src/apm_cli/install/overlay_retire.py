@@ -110,15 +110,20 @@ def retire_uninstalled(
 
 
 def retire_dead(ctx) -> None:
-    """After a committed install with no personal harness selected, retire and name the
+    """After a committed install that routed no personal records, retire and name the
     personal files of packages the lock dropped (J35 S5: the last dependency removed);
-    an install with personal harnesses retires them in its own publish."""
+    an install with personal records retires them in its own publish."""
+    retire_dead_at(ctx.project_root, getattr(ctx, "logger", None))
+
+
+def retire_dead_at(project_root: Path, logger) -> None:
+    """Retire and name *project_root*'s dead-owner personal files against the lock on
+    disk; an unreadable record is named and keeps every file."""
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
-    logger = getattr(ctx, "logger", None)
     try:
         notes = retire_uninstalled(
-            ctx.project_root,
+            project_root,
             None,
             named=logger.info if logger else None,
             counted=getattr(logger, "record_personal_changes", None),
@@ -152,6 +157,8 @@ def name_kept_personal(ctx, kept: Iterable[str]) -> None:
         for line in kept.unknown_lines():
             ctx.logger.warning(line)
         kept = kept.kept_edited
-    # An install's shared cleanup names each kept edit once (G4, J35 step 12).
-    for line in kept_edit_lines(kept) if getattr(ctx, "diagnostics", None) is None else ():
+    kept = tuple(kept)
+    for line in kept_edit_lines(kept):
         ctx.logger.warning(line)
+    if kept and getattr(ctx, "diagnostics", None) is not None:
+        ctx.diagnostics.retract_skips(kept)  # this line is its one name (G4, J35 step 12)
