@@ -231,6 +231,8 @@ def in_git_checkout(project_root: Path) -> bool:
 
 # How the exclude file is named to the developer (the transcript renders it).
 EXCLUDE_DISPLAY = ".git/info/exclude"
+# Overlay state section of compilation/personal_instructions.py, the only writer.
+PERSONAL_INSTRUCTIONS_KEY = "instructions"
 
 
 def _rev_parse(project_root: Path, *flags: str) -> Path | None:
@@ -279,8 +281,6 @@ def sync_exclude(
         if not _owned_by(entry, identity, offset)
     ]
     # The personal instruction files compile writes (#6672), kept by worktree path.
-    from apm_cli.compilation.personal_instructions import PERSONAL_INSTRUCTIONS_KEY
-
     section = _read_state(project_root).get(PERSONAL_INSTRUCTIONS_KEY)
     recorded = section.get("files") if isinstance(section, dict) else None
     instructions = set(recorded) if isinstance(recorded, dict) else set()
