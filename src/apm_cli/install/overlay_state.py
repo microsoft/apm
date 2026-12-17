@@ -794,6 +794,9 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
         for path, entry in previous.items()
         if not _owned_by(entry, identity, offset if recorded is None else recorded)
     }
+    from apm_cli.install.overlay_rehome import rehome_displaced  # a swapped sibling
+
+    roots, merged = rehome_displaced(project_root, roots, merged, identity, offset)
     unchanged = merged.copy()
     for name, entry in files.items():
         unchanged[prefix + name] = _receipt_row(

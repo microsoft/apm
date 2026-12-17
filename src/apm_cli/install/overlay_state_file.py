@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -48,13 +49,29 @@ def _aside_name(path: Path) -> str | None:
     return None
 
 
+def _obstruction(path: Path) -> Path:
+    """What to move aside: *path*, or the nearest existing parent that is not a folder
+    (a file where ``.git/apm`` should be), since a child of a file cannot be moved."""
+    for parent in path.parents:
+        try:
+            if not stat.S_ISDIR(os.lstat(parent).st_mode):
+                return parent
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return path
+        return path
+    return path
+
+
 def unreadable_remedy(error: OverlayStateUnreadable) -> str:
     """The fix for *error*: its own (a moved worktree's git repair), else move the
     record aside, so the next run starts a new one."""
     if error.remedy:
         return error.remedy
-    shown = shlex.quote(os.fspath(error.path))
-    aside = _aside_name(error.path)
+    target = _obstruction(error.path)
+    shown = shlex.quote(os.fspath(target))
+    aside = _aside_name(target)
     if aside is None:  # nothing beside it can be checked: no command is offered
         return f"move {shown} out of the way (APM found no free name beside it), then rerun"
     return f"move it aside with `mv {shown} {shlex.quote(aside)}`, then rerun"
