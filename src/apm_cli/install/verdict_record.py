@@ -657,9 +657,22 @@ def _trace(message: str) -> None:
     """Diagnostics only under APM_INSTALL_FAST_PATH=verdict (never in the trace contract)."""
     if _fast_path_mode() == "verdict":
         sys.stderr.write(f"[i] verdict record: {message}\n")
+    try:  # PROBE (do not merge): every verdict decision, into the world's own .git
+        with open(os.path.join(os.getcwd(), ".git", "l3207-trace.log"), "a") as fh:
+            fh.write("TRACE " + message + "\n")
+    except OSError:
+        pass
 
 
 class _Miss(Exception):
+    def __init__(self, *a):  # PROBE (do not merge): record every verdict miss reason
+        try:
+            with open(os.path.join(os.getcwd(), ".git", "l3207-trace.log"), "a") as fh:
+                fh.write("MISS " + repr(a) + "\n")
+        except OSError:
+            pass
+        super().__init__(*a)
+
     """The record does not prove this run; the message (if any) is the trace reason."""
 
 

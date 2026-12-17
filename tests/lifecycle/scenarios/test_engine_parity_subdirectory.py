@@ -23,6 +23,7 @@ from tests.lifecycle.scenarios._engine_parity import (
     DIFF,
     FULL,
     NOOP,
+    MissingDecision,
     Twin,
     _assert_decision,
     _deployed,
@@ -297,11 +298,33 @@ def test_a_switched_saved_target_is_never_replayed(twin: Twin, world_kind: str) 
     """#6370 review (red at 3130f569c, and at main for any row): with no manifest
     targets, a saved ``apm config target`` switch from cursor to opencode replayed the
     cursor deployment; the install must re-target exactly as the full pipeline does."""
+
+    def traces() -> list[Path]:  # PROBE (do not merge): each world's own trace
+        return [w.project / ".git" / "l3207-trace.log" for w in twin.worlds]
+
+    def mark(step: str) -> None:
+        for trace in traces():
+            if trace.parent.is_dir():
+                with trace.open("a") as fh:
+                    fh.write(f"STEP {step}\n")
+
+    def probed(step: str, *kinds: str) -> None:
+        mark(step)
+        decision = twin.ok("install")
+        try:
+            _assert_decision(decision, *kinds)
+        except MissingDecision as exc:
+            dump = "\n".join(
+                f"== {t}\n{t.read_text() if t.exists() else '(no trace file)'}" for t in traces()
+            )
+            raise MissingDecision(f"{exc}\n--- PROBE TRACE ---\n{dump}") from exc
+
     twin.ok("config", "set", "target", "cursor")
     SAVED_TARGET_WORLDS[world_kind](twin)
     twin.each(_drop_manifest_targets)
+    mark("303")
     twin.ok("install")
-    _assert_decision(twin.ok("install"), NOOP)  # converged on cursor: a hit is proven first
+    probed("304", NOOP)  # converged on cursor: a hit is proven first
     twin.ok("config", "set", "target", "opencode")
     _assert_decision(twin.ok("install"), FULL)  # parity: the full pipeline's bytes
     _assert_decision(twin.ok("install"), NOOP)  # converged on opencode

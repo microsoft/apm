@@ -253,7 +253,13 @@ def team_git_inputs(root) -> bytes:
         )
     except OSError:
         stamp = "no index"
-    return f"{stamp}|{_head_commit(git_dir)}".encode("utf-8", "surrogateescape")
+    key = f"{stamp}|{_head_commit(git_dir)}".encode("utf-8", "surrogateescape")
+    try:  # PROBE (do not merge)
+        with open(os.path.join(os.getcwd(), ".git", "l3207-trace.log"), "a") as fh:
+            fh.write("TEAMGIT " + key.decode() + "\n")
+    except OSError:
+        pass
+    return key
 
 
 def _head_commit(git_dir) -> str:

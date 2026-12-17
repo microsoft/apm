@@ -166,9 +166,15 @@ def _targets_settled(announced: str) -> bool:
 
     root = Path.cwd()
     try:
-        return announced_line(root, APMPackage.from_apm_yml(manifest_file(root))) == announced
-    except Exception:
-        return False
+        fresh = announced_line(root, APMPackage.from_apm_yml(manifest_file(root)))
+    except Exception as exc:  # PROBE (do not merge)
+        fresh = f"<{type(exc).__name__}: {exc}>"
+    try:  # PROBE (do not merge)
+        with open(root / ".git" / "l3207-trace.log", "a") as fh:
+            fh.write(f"SETTLED announced={announced!r} fresh={fresh!r}\n")
+    except OSError:
+        pass
+    return fresh == announced
 
 
 def _committed_lock() -> Any:
