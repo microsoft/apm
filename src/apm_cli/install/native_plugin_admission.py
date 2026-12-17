@@ -165,7 +165,7 @@ def finalize_native_plugin(
             parked_plugin_message(label, reason, verdict.detail, user_scope=user_scope),
             package=package_name,
         )
-        _record_parked_status(ctx, package_name)
+        _record_parked_status(ctx, package_name, verdict.exec_status)
         _record_rejected(ctx, package_info)
         return result
     result["native_plugin"] = True
@@ -206,15 +206,16 @@ def _saved_plugin_verdict(ctx: InstallContext | None, package_name: str, package
     return native_plugin_verdict(package_name, package_info, allow, ctx=ctx)
 
 
-def _record_parked_status(ctx: InstallContext | None, package_name: str) -> None:
-    """A plugin parked after the gate passed awaits approval: its lock status folds
-    to pending on the deny-wins ladder, never left ``deployed`` (#6802)."""
+def _record_parked_status(ctx: InstallContext | None, package_name: str, status: str) -> None:
+    """A plugin parked after the gate passed records the trust owner's *status* for its
+    final verdict (denied, or pending approval), folded on the deny-wins ladder and
+    never left ``deployed`` (#6802, #6825)."""
     if ctx is None:
         return
-    from apm_cli.security.executables import TRUST_GATED, more_severe_exec_status
+    from apm_cli.security.executables import more_severe_exec_status
 
     existing = ctx.package_exec_status.get(package_name)
-    ctx.package_exec_status[package_name] = more_severe_exec_status(existing, TRUST_GATED)
+    ctx.package_exec_status[package_name] = more_severe_exec_status(existing, status)
     allowed = getattr(ctx, "package_exec_allowed_types", None)
     if allowed is not None:
         allowed.pop(package_name, None)

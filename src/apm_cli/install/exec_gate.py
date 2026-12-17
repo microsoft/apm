@@ -176,13 +176,10 @@ def _native_approval(
     from dataclasses import replace
 
     from apm_cli.security.executables import (
-        TRUST_DENIED,
-        TRUST_DEPLOYED,
-        TRUST_GATED,
         closed_exec_map,
         scan_package_executables,
     )
-    from apm_cli.security.trust import REASON_DENIED, admit_native_plugin, native_declaration
+    from apm_cli.security.trust import admit_native_plugin, native_declaration
 
     install = Path(package_info.install_path)
     verdict = admit_native_plugin(
@@ -206,13 +203,7 @@ def _native_approval(
                 )
             )
         if getattr(ctx, "exec_trust_ctx", None) is not None:
-            ctx.package_exec_status[package_name] = (
-                TRUST_DEPLOYED
-                if verdict.allowed
-                else TRUST_DENIED
-                if verdict.reason == REASON_DENIED
-                else TRUST_GATED
-            )
+            ctx.package_exec_status[package_name] = verdict.exec_status
     return (verdict.allowed,) * 5
 
 

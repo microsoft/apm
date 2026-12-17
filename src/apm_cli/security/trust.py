@@ -107,6 +107,16 @@ class Admission:
     # The whole-plugin pin that admitted a native plugin; deploy re-checks it.
     pin: str | None = None
 
+    @property
+    def exec_status(self) -> str:
+        """The lockfile ``exec_status`` this verdict records: deployed, denied (an
+        explicit deny approval cannot lift) or gated pending approval (#6825)."""
+        from apm_cli.security.executables import TRUST_DENIED, TRUST_DEPLOYED, TRUST_GATED
+
+        if self.allowed:
+            return TRUST_DEPLOYED
+        return TRUST_DENIED if self.reason == REASON_DENIED else TRUST_GATED
+
 
 def trust_transitive_summary(count: int) -> str:
     """The audit headline for *count* transitive servers outside ``mcp.allow``."""
