@@ -989,8 +989,13 @@ def claude_native_mcp_servers(
     path outside the plugin, ``.mcpb``/``.dxt`` bundle, URL, non-object entry,
     unknown transport). Callers must not assume an unmodeled entry complies.
     *keys*, when given, collects every raw server key, modeled or not.
-    The loose (normalized) route keeps :func:`_extract_mcp_servers`.
+    Under a seal, which files exist and their bytes both come from the sealed image;
+    a member changed or deleted since raises the refusal (#6825 review). cost: one
+    extra read per sealed MCP file. The loose (normalized) route keeps
+    :func:`_extract_mcp_servers`.
     """
+    from apm_cli.utils.sealed_probe import sealed_member_present, verified_bytes
+
     servers: list[dict[str, Any]] = []
     unmodeled: list[str] = []
 
@@ -1020,7 +1025,9 @@ def claude_native_mcp_servers(
         candidate = plugin_path / rel_path
         try:
             inside = candidate.resolve().is_relative_to(plugin_path.resolve())
-            readable = inside and candidate.is_file() and not candidate.is_symlink()
+            # A sealed member is read from the seal (a change since raises the refusal).
+            sealed = inside and verified_bytes(candidate) is not None
+            readable = sealed or (inside and candidate.is_file() and not candidate.is_symlink())
             data = _bounded_read_json(candidate) if readable else None
         except (OSError, ValueError):
             data = None
@@ -1039,7 +1046,10 @@ def claude_native_mcp_servers(
         else:
             add_file(entry, f"'{entry}'")
 
-    if (plugin_path / ".mcp.json").exists() or (plugin_path / ".mcp.json").is_symlink():
+    # Membership comes from the seal too: a sealed .mcp.json deleted since raises the
+    # refusal instead of dropping out of the policy check (#6825 review).
+    implicit = plugin_path / ".mcp.json"
+    if implicit.exists() or implicit.is_symlink() or sealed_member_present(implicit):
         add_file(".mcp.json", "'.mcp.json'")
     declared = manifest.get("mcpServers")
     if declared is not None:
