@@ -62,6 +62,14 @@ class Remediation:
         """Return this remediation run through *command* (e.g. its ``-g`` scope form)."""
         return replace(self, command=command, _bound=self._bound and "{" not in command)
 
+    def for_scope(self, *, user_scope: bool) -> Remediation:
+        """Return this ``apm install`` remediation in the audited scope's form: user scope
+        installs with ``-g`` (an audit at user scope never prints a project command)."""
+        words = self.command.split()
+        if not user_scope or words[1:2] != ["install"] or "-g" in words or "--global" in words:
+            return self
+        return self.with_command(" ".join([*words[:2], "-g", *words[2:]]))
+
     def bind(self, **values: object) -> Remediation:
         """Return this remediation with its ``{placeholders}`` filled in."""
         text = {key: str(value) for key, value in values.items()}
