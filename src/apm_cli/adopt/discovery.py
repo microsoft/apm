@@ -266,6 +266,7 @@ def _finding_path(path: Path, root: Path, boundary: Path) -> str:
 
 _OUTSIDE_ROOTS = "outside"
 _CROSSES_LINK = "link"
+_ESCAPES_ITS_ROOT = "escapes"
 
 
 def _managed_paths(
@@ -306,7 +307,7 @@ def _claim_within(
     holds it: the scan root, or an outside root the inventory itself reads (#6941).
 
     A relative locator names a path under the scan root that wrote it and is never
-    re-anchored on another root. The holding root is chosen from the claim as written
+    re-anchored on another root (one that escapes it is named). The holding root is chosen from the claim as written
     and the claim is checked for links within it before it is resolved, never retried
     on another root. A claim under no read root, or one crossing a link inside an
     outside root, is returned as ``(path, why)``: skipped and named, never managed
@@ -315,9 +316,12 @@ def _claim_within(
     """
     raw = Path(locator.value)
     if locator.kind is LocatorKind.PROJECT_RELATIVE and not raw.is_absolute():
-        candidate = DeploymentLedgerCodec.resolve_locator(
-            locator, project_root=root, target=profile
-        )
+        try:
+            candidate = DeploymentLedgerCodec.resolve_locator(
+                locator, project_root=root, target=profile
+            )
+        except PathTraversalError:  # never re-anchored on another root: named, not managed
+            return (Path(os.path.normpath(root / raw)), _ESCAPES_ITS_ROOT)
         checked_path(candidate, root)
         return candidate
     lexical = raw
@@ -387,11 +391,10 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
         where = "the home folder" if user_scope else "the project"
         for claimed, why in skipped_claims:
             label = local_path_field(claimed, mode="text")  # CI logs never name its parents
-            place = (
-                "crosses a link"
-                if why == _CROSSES_LINK
-                else f"is outside {where} and every configured client root"
-            )
+            place = {
+                _CROSSES_LINK: "crosses a link",
+                _ESCAPES_ITS_ROOT: "points outside the folder that recorded it",
+            }.get(why, f"is outside {where} and every configured client root")
             findings.append(
                 {
                     "path": label,

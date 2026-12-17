@@ -735,7 +735,7 @@ def test_a_relative_claim_is_never_reanchored_on_a_client_root(
 ) -> None:
     """Copilot on #6941 (:317): a relative locator names a path under the scan root that
     wrote it. '../hermes/skills/demo' from HOME is never read as the same suffix under
-    HERMES_HOME (scenario/storage/hermes): discovery refuses it as on main, and the
+    HERMES_HOME (scenario/storage/hermes): the claim is named as escaping, and the
     unrelated HERMES_HOME skill is never suppressed as managed."""
     env, hermes, cwd, runner, with_root, steps = _global_hermes_install(
         tmp_path, apm_binary_path, ("storage", "hermes")
@@ -746,7 +746,7 @@ def test_a_relative_claim_is_never_reanchored_on_a_client_root(
     spellings = sorted({str(hermes), os.path.realpath(hermes)}, key=len, reverse=True)
     rewritten = []
 
-    def relative(value):  # every recorded HERMES_HOME path becomes '../hermes/...'
+    def relative(value):  # every recorded HERMES_HOME path becomes '../hermes/...' from HOME
         if isinstance(value, dict):
             return {key: relative(item) for key, item in value.items()}
         if isinstance(value, list):
@@ -759,11 +759,18 @@ def test_a_relative_claim_is_never_reanchored_on_a_client_root(
         return value
 
     lock = relative(lock)
+    for row in lock.get("deployments") or ():  # the canonical claims: skills/demo under hermes
+        if row.get("target") == "hermes" and row.get("kind") == "target-relative":
+            rewritten.append(row["value"])
+            row["kind"], row["value"] = "project-relative", "../hermes/" + row["value"]
     assert rewritten, lock
     lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
 
     again = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=with_root)
 
-    output = again.stdout + again.stderr
-    assert again.returncode != 0, output
-    assert '"status": "managed"' not in again.stdout, output
+    assert again.returncode == 0, again.stdout + again.stderr
+    findings = json.loads(again.stdout)["findings"]
+    demo = [f for f in findings if "demo" in f["path"] and "storage" in f["path"]]
+    assert demo and "managed" not in {f["status"] for f in demo}, findings
+    named = [f for f in findings if "outside the folder that recorded it" in f["reason"]]
+    assert named, findings
