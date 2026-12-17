@@ -331,10 +331,13 @@
       "pre_fix": "cd966c075c46d84bf22157df0b0029888fc32d6a",
       "fix": "TBD",
       "reference_cells": [],
-      "notes": "owner B2 (Law C); fix TBD (PGM seat P)",
+      "notes": "owner B2 (Law C); fix TBD (PGM seat P) | B2 23:0x: Law C cell filled (b2/law-c-refusal 79603062). RED on main db36bd5b by Law C alone: refused install --target cursor (exit 1) wrote ['project:.git/apm/harness-overlay.json', 'project:.git/info/exclude', ...] (the exclude block too, not only left_team). The cell carries a strict KnownFailure #5955 (raises LawCViolation) until P's fix lands: replay with --runxfail.",
       "status": "pending-law:C",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "cells": [
+        "tests/lifecycle/scenarios/test_law_c_refusals.py::test_a_policy_refused_target_install_writes_nothing"
+      ],
+      "oracle_ref": "79603062833083fcfde7766c616a00145e56893d",
+      "fires": "refused install --target cursor (exit 1) wrote"
     },
     {
       "id": "dry-17-legacy",
