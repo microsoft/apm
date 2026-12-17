@@ -388,6 +388,8 @@ def deployable_skill_dirs(package_path: Path) -> dict[str, Path]:
     found: dict[str, Path] = {}
     if skills.is_dir() and not skills.is_symlink():
         found = {child.name: child for child in sorted(skills.iterdir()) if child.is_dir()}
+    if not (package_path / ".apm" / _PLUGIN_SKILL_SOURCES_FILE).is_file():
+        return found  # not a normalized plugin: one stat, no path resolution
     sources, _ = normalized_plugin_skill_sources(package_path)
     return {**found, **sources}
 

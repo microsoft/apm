@@ -55,9 +55,19 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     subskills = root / ".apm" / "skills"
 
     def local_children() -> dict[str, Path]:
-        return {
+        from apm_cli.deps.plugin_parser import deployable_skill_dirs
+
+        # .apm/skills children, then a normalized plugin's receipt sources: a
+        # raw-hashed local install maps them with no .apm/skills copy (#5838).
+        found = {
             name: subskills / name for name in SkillIntegrator._skill_names_in_directory(subskills)
         }
+        if package_info.package_type is not PackageType.MARKETPLACE_PLUGIN:
+            return found  # only a normalized plugin has a receipt: no extra I/O
+        for name, source in deployable_skill_dirs(root).items():
+            if name not in found and (source / "SKILL.md").is_file():
+                found[name] = source
+        return found
 
     if not should_install_skill(package_info):
         return SkillSourceSelection("subskills", None, local_children())

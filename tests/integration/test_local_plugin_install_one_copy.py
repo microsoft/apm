@@ -162,3 +162,38 @@ def test_a_crafted_skill_scans_the_same_without_a_scratch_copy(
             assert "hidden character" not in out, out[-2000:]
         else:
             assert out.count(summary) == 1, out[-2000:]
+
+
+def test_a_root_skill_plugin_still_deploys_its_nested_skill(apm_engine_command) -> None:
+    """Copilot :325: a local plugin with a root SKILL.md and skills/child deploys the root
+    skill and the standalone child, as on main, though no .apm/skills copy is made."""
+    work = Path(os.path.realpath(tempfile.mkdtemp(prefix="apm-5838-root-")))
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        plugin = isolated.package_root / "plug"
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "plug"}\n', "utf-8")
+        (plugin / "SKILL.md").write_text(
+            "---\nname: plug\ndescription: root\n---\n# root\n", "utf-8"
+        )
+        child = plugin / "skills" / "child" / "SKILL.md"
+        child.parent.mkdir(parents=True)
+        child.write_text("---\nname: child\ndescription: child\n---\n# child\n", "utf-8")
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+
+        result = subprocess.run(
+            [*apm_engine_command, "install", "-g", "--target", "opencode", str(plugin)],
+            cwd=isolated.home,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+        skills = isolated.home / ".agents" / "skills"
+        assert (skills / "plug" / "SKILL.md").read_bytes() == (plugin / "SKILL.md").read_bytes()
+        assert (skills / "child" / "SKILL.md").read_bytes() == child.read_bytes()
+        modules = isolated.config_root / "apm_modules"
+        assert sorted(str(p) for p in modules.rglob(".apm/skills")) == []
