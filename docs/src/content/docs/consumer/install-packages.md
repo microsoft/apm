@@ -99,19 +99,14 @@ produced, with `plugin.json` at its root:
 apm install ./dist/review-skills-1.1.0.zip --target copilot
 ```
 
-A bundle folder made by `apm pack --format claude-plugin` and installed for
-Claude is installed exactly as if you declared it in `apm.yml`, and is
-recorded there, relative to the project (`./` or `../`). A bundle with
-`.claude-plugin/plugin.json` (the exporter writes it for a bundle with hooks)
-is registered as a native Claude plugin, so `${CLAUDE_PLUGIN_ROOT}` resolves.
-Without it, the bundle deploys loose at project scope and is parked with `-g`,
-as a declared one is. `apm uninstall <bundle>` removes it like any dependency.
-Any other bundle install, such as a `.zip` or another target, skips an MCP
-server that runs from `${CLAUDE_PLUGIN_ROOT}` and names the fix: unpack the
-archive with `apm unpack` and install the folder for Claude.
-
-Otherwise, APM checks the files against the hashes `apm pack` recorded in the bundle,
-deploys them and records them in `apm.lock.yaml`. Files are copied, except
+APM checks the files against the hashes `apm pack` recorded in the bundle,
+deploys them and records them in `apm.lock.yaml`. A bundle installs as files and
+registers no plugin, so nothing sets `${CLAUDE_PLUGIN_ROOT}` for it: a bundle
+MCP server or hook command that runs from that variable, and that APM cannot
+rewrite to a file it deploys, is skipped and named, never written broken. To
+load a bundle made by `apm pack --format claude-plugin` as a native Claude
+plugin, declare its folder under `dependencies.apm` in `apm.yml` (extract a
+`.zip` first) and install; the declared route registers it. Files are copied, except
 agents for Codex, which are rendered to TOML in `.codex/agents/`. It does not edit an existing `apm.yml`;
 in a project without one it creates the same minimal `apm.yml` that `apm install <pkg>` does, so
 `apm audit --ci` can check the install. A reinstall

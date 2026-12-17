@@ -1285,7 +1285,7 @@ def install(  # noqa: PLR0913
         # Every entry, before it writes: replay what a killed install left (#4863).
         replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
-        if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
+        if len(packages) == 1 and not mcp_name and (_probe := _source_root / packages[0]).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
 
             try:
@@ -1294,14 +1294,6 @@ def install(  # noqa: PLR0913
                 raise
             except ValueError as exc:
                 raise click.UsageError(f"Bundle security check failed: {exc}") from exc
-            from ..install.bundle_route import declared_bundle_spec
-
-            if _bundle_info is not None and (
-                _spec := declared_bundle_spec(
-                    _bundle_info, packages[0], target=target, user_scope=global_, logger=logger
-                )
-            ):
-                packages, _bundle_info = (_spec,), None  # the declared route installs it (#6823)
             if _bundle_info is not None:
                 clean_up_on_exit(ctx, _bundle_info)  # every exit, a refusal before the handler too
                 enforce_agent_plugin_deployment_boundary(bundle_info=_bundle_info)
