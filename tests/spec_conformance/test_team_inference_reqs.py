@@ -167,7 +167,7 @@ def test_the_inferred_team_is_what_the_committed_lock_records(tmp_path: Path) ->
     Cursor deploys as his personal harness and the lock records no Cursor row.
     (An untracked root marker in the checkout is #6607's own cell.)"""
     run = _inferred_team_with_personal_cursor(tmp_path)
-    lock_after = (run.world.lock_bytes(run.bob) or b"").decode("utf-8")
+    lock_after = (run.bob.project / "apm.lock.yaml").read_text(encoding="utf-8")
     personal_root = KNOWN_TARGETS[_PERSONAL].root_dir
 
     assert lock_after == (run.lock_before or b"").decode("utf-8")
