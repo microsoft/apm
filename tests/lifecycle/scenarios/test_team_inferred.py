@@ -77,7 +77,10 @@ def test_a_config_target_never_overrides_the_inferred_team(tmp_path: Path) -> No
     assert "Team harnesses inferred" not in again.stdout + again.stderr, again_args
 
 
-def test_without_a_committed_lock_a_config_target_keeps_todays_selection(tmp_path: Path) -> None:
+def test_without_any_lock_the_tracked_harness_folders_are_the_team(tmp_path: Path) -> None:
+    """INT on #6616 (7778116911): with no lock in HEAD or the clone (gitignored), the
+    lock part is empty, so the team is the harness folders git tracks (CLAUDE.md);
+    a config target stays this developer's personal default."""
     world = TeamWorld(tmp_path)
     _undeclared_team_project(world, commit_lock=False)
     bob = world.dev("bob", harness="cursor")
@@ -88,11 +91,44 @@ def test_without_a_committed_lock_a_config_target_keeps_todays_selection(tmp_pat
 
     args = _args(bob, result)
     assert result.returncode == 0, args
+    oracles.harness_receives(bob, "claude", ["review"], args=args)
     oracles.harness_receives(bob, "cursor", ["review"], args=args)
-    assert "Targets: cursor  (source: apm config target)" in result.stdout, args
-    assert "Team harnesses inferred" not in result.stdout + result.stderr, args
+    oracles.no_personal_files(bob, ["cursor"], team=["claude"], args=args)
+    output = f"{result.stdout}\n{result.stderr}"
+    notices = [line for line in output.splitlines() if "Team harnesses inferred" in line]
+    assert len(notices) == 1 and "claude" in notices[0], (notices, args)
     lock = (bob.project / "apm.lock.yaml").read_text(encoding="utf-8")
-    assert "target: cursor" in lock, args
+    assert "target: claude" in lock and "target: cursor" not in lock, args
+
+
+def test_a_checkout_with_no_harness_folder_installs_to_the_home_harness(tmp_path: Path) -> None:
+    """INT on #6616: no lock and no tracked harness folder (only AGENTS.md): the team
+    is empty, and the developer's home harness installs as theirs, never refused."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("AGENTS.md", "# Team\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("team setup")
+    dev = world.dev("dev", harness="claude")
+
+    result = dev.apm("install")
+
+    args = _args(dev, result)
+    assert "No harness detected" not in result.stdout + result.stderr, args
+    assert result.returncode == 0, args
+    oracles.harness_receives(dev, "claude", ["review"], args=args)
+    oracles.no_personal_files(dev, ["claude"], args=args)
+    lock_first = world.lock_bytes(dev)
+
+    again = dev.apm("install")
+
+    assert again.returncode == 0, _args(dev, again)
+    oracles.team_lock_stable(lock_first, world.lock_bytes(dev), who="dev", args=_args(dev, again))
 
 
 def test_a_config_target_all_never_overrides_or_enters_the_inferred_team(tmp_path: Path) -> None:
