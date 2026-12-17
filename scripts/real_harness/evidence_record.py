@@ -122,18 +122,31 @@ def build_record(
 def _session_status(cell: dict, *, session: bool) -> str:
     """The cell's status; a Copilot session load needs an authenticated model reply.
 
-    probe.check fails a Copilot LOADS without RH_PROBE_TOOL_OK when a token was
-    provided; such a cell proved startup signals only, never a full load.
+    probe.check fails a Copilot LOADS without that proof when a token was provided;
+    such a cell proved startup signals only, never a full load. The judgment is
+    probe's own (``unauthenticated_session``: auth blockers first, then the reply),
+    so a reply printed beside a rate-limit error is never credited (#5752).
     """
     status = status_of(cell.get("verdict"), session=session)
     if status != LOADS or cell.get("harness") != "copilot":
         return status
-    if (cell.get("signals") or {}).get("model_reply_tool_ok") is True:
-        return status
-    evidence = cell.get("evidence") or {}
-    output = str(evidence.get("headless_tail", "")) + str(evidence.get("screen_tail", ""))
-    blockers = ("could not be validated", "rate limit exceeded", "No authentication")
-    return "blocked" if any(marker in output for marker in blockers) else "partial"
+    why = _probe().unauthenticated_session(cell)
+    if why is not None:
+        return "blocked" if why.startswith("harness auth failed") else "partial"
+    signals = cell.get("signals") or {}
+    proven = (
+        signals.get("model_reply_tool_ok") is True or signals.get("session_authenticated") is True
+    )
+    return status if proven else "partial"
+
+
+def _probe():
+    """The probe module: one owner for what proves a session (stdlib only, like this one)."""
+    try:
+        from . import probe
+    except ImportError:  # run as scripts/real_harness/evidence_record.py
+        import probe  # type: ignore[no-redef]
+    return probe
 
 
 def missing_record(cell_id: str, *, artifact: dict, run: dict, pin: str, now: datetime) -> dict:

@@ -538,6 +538,19 @@ def test_a_copilot_session_load_without_a_model_reply_is_never_a_full_load(
     assert not er.is_full_load(record, now=NOW, pinned=PINNED)
 
 
+def test_a_model_reply_beside_a_rate_limit_is_never_credited() -> None:
+    """Copilot thread on #6822: the auth blockers are judged before the reply signal,
+    with probe's own predicate, so a durable record never credits a blocked session."""
+    cell = _cell("LOADS", harness="copilot")
+    cell["signals"] = {"mcp_initialized": True, "model_reply_tool_ok": True}
+    cell["evidence"] = {"screen_tail": "RH_PROBE_TOOL_OK\nError: rate limit exceeded"}
+
+    record = er.build_record(cell, artifact=ARTIFACT, run=RUN, pin="1.0.122", session=True, now=NOW)
+
+    assert record["status"] == "blocked"
+    assert not er.is_full_load(record, now=NOW, pinned=PINNED)
+
+
 def test_a_copilot_session_load_with_a_model_reply_is_a_full_load() -> None:
     cell = _cell("LOADS", harness="copilot")
     cell["signals"] = {"mcp_initialized": True, "model_reply_tool_ok": True}
