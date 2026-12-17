@@ -2954,6 +2954,11 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
 def _clause8_team(world: TeamWorld, case: str) -> None:
     """The clause 8 team: claude, plus (shared-root case) copilot on .agents/skills and a
     cursor-only package whose "solo" skill only a personal cursor writes there."""
+    if case == "tracked-mcp":
+        ana = _team_project(world)
+        ana.write(".cursor/mcp.json", '{"mcpServers": {}}\n')
+        ana.commit_push("the team's cursor MCP file")
+        return
     if case != "receipted-shared-root":
         _team_project(world)
         return
@@ -2991,6 +2996,7 @@ _PERSONAL_TARGET_POLICIES = {
         "receipted-by-flag",
         "receipted-by-flag-with-allowed-other",
         "receipted-shared-root",
+        "tracked-mcp",
         "cursor-file",
         "cursor-link",
     ],
@@ -3011,7 +3017,8 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     # harness the policy allows deploys. Copilot review (policy_target_check.py:61): a
     # project .cursor file or outside link must not fail the withheld harness's root.
     # Copilot review (receipt_orphans.py:411): a receipted cursor-only skill under the
-    # shared .agents/skills root is never team-orphan-cleaned through copilot.
+    # shared .agents/skills root is never team-orphan-cleaned through copilot. Copilot
+    # review (targets.py:527): a refused harness is named once and never recommended.
     other = case == "receipted-by-flag-with-allowed-other"
     world = TeamWorld(tmp_path)
     _clause8_team(world, case)
@@ -3046,6 +3053,12 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     args = _args(bob, result)
     output = result.stdout + result.stderr
     named = [ln for ln in result.stdout.splitlines() if "[!]" in ln and "cursor" in ln]
+    if case == "tracked-mcp":
+        assert result.returncode == 0, args
+        assert len(named) == 1 and "compilation.target" in named[0], args
+        assert "apm targets add cursor" not in output, args
+        assert (bob.project / ".cursor" / "mcp.json").read_bytes() == b'{"mcpServers": {}}\n'
+        return
     if case in ("cursor-file", "cursor-link"):
         assert result.returncode == 0, args
         assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
