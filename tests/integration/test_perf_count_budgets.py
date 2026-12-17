@@ -130,9 +130,14 @@ class TightenNote(UserWarning):
     """A counter is under its budget by more than the slack."""
 
 
+class DuplicateFillNote(UserWarning):
+    """Install workers computed one cache key more than once (a diagnostic, never a waiver)."""
+
+
 # Each journey's in-process ref listings that ran git instead, by reason: not a
 # budget row, named in an over-budget message so a +1 ls-remote says why.
 _FALLBACKS: dict[str, dict[str, int]] = {}
+_FILLS: dict[str, dict[str, int]] = {}
 
 
 @pytest.fixture(scope="module")
@@ -172,6 +177,7 @@ def _run_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             locked = (project / "apm.lock.yaml").is_file()
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
             _FALLBACKS[journey] = counts.get("fallbacks", {})
+            _FILLS[journey] = counts.get("fills", {})
 
         world.clear_cache()
         checkout()
@@ -895,6 +901,10 @@ def _assert_within_budget(
     over, tighten = compare(journey, observed, load_budgets().get(journey, {}))
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
+    fills = _FILLS.get(journey) or {}
+    if fills.get("refills"):
+        # A waiter recomputed after an unshared fill (an error or a rejected result).
+        warnings.warn(f"{journey} duplicate fills: {fills}", DuplicateFillNote, stacklevel=1)
     fallbacks = _FALLBACKS.get(journey)
     if over and fallbacks:
         over.append(f"{journey} in-process ref listings that ran git instead: {fallbacks}")

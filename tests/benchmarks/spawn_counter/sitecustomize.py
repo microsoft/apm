@@ -162,6 +162,9 @@ if _LOG:
             record["calls"] = _calls
         if _fallbacks:
             record["fallbacks"] = _fallbacks
+        flights = sys.modules.get("apm_cli.core.single_flight")
+        if flights is not None:  # duplicate-fill diagnostic (#5838), never a budget row
+            record["fills"] = flights.fill_counts()
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
