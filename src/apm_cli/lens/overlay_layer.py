@@ -6,7 +6,9 @@ apm.lock.yaml. Items come only from that receipt, read through its owner
 (:func:`apm_cli.install.overlay_state.load_receipt`); outside git there is no
 receipt and so no personal row. Each recorded file goes through the same
 layout grouping and hash check as a lockfile row, so a personal skill lists
-once, as its folder, exactly like a team one.
+once, as its folder, exactly like a team one. A path the team lock claims (its
+file or a folder above it, as after pulling a teammate's promotion before the
+next install) is the team's: the lock wins and the receipt row is not listed.
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
     if path is not None and path.is_symlink():
         return _unreadable("the overlay receipt is a symbolic link, which is not followed")
     try:
-        receipt = load_receipt(root)
+        receipt = _unclaimed(root, load_receipt(root))
     except OverlayStateUnreadable as error:  # this layer's cell names it once
         name_unreadable(error, None)
         return _unreadable(f"{error.path}: {error.reason}; {unreadable_remedy(error)}")
@@ -100,6 +102,17 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
         lock="absent",
         roots=tuple(sorted({str(entry.base) for entry in entries})),
     )
+
+
+def _unclaimed(root: Path, receipt: dict) -> dict:
+    """*receipt* without the paths the team lock claims, file or folder (#6608 FK1wk)."""
+    if not receipt:
+        return receipt
+    from ..install.overlay_state import lock_claims
+    from ..personal.apply import claim_keys, is_claimed
+
+    keys = claim_keys(set(lock_claims(root)))
+    return {path: entry for path, entry in receipt.items() if not is_claimed(path, keys)}
 
 
 def _unreadable(reason: str) -> ApmLayer:
