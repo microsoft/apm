@@ -353,6 +353,31 @@ def test_a_restart_never_reuses_a_staged_copy_for_another_selector(lifecycle_wor
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
 
 
+def test_a_commit_pin_to_a_bare_tag_resolves_beside_a_higher_prefixed_tag(
+    lifecycle_world,
+) -> None:
+    """#6809 (Copilot #6655 immutable_requirements:631): g-mix has a bare tag ``1.0.0``
+    and, at a later commit, a prefixed ``v2.0.0``; the root asks ``>=1.0.0`` and g-pin
+    pins g-mix to the commit of ``1.0.0``. Only that release satisfies the range and
+    the pin, so the install resolves to it instead of reporting conflicting ranges."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    _repo(lifecycle_world, "g-mix", {"1.0.0": (), "v2.0.0": ()}, labels)
+    bare = next(sha for sha, label in labels.items() if label == "g-mix:1.0.0")
+    _repo(lifecycle_world, "g-pin", {"v1.0.0": (f"lifecycle/g-mix#{bare}",)}, labels)
+
+    result = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-mix#>=1.0.0", "lifecycle/g-pin#v1.0.0")
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "conflicting version ranges" not in output, output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-mix" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-mix 1.0.0.\n"), output
+    assert f"resolved_commit: {bare}" in (lifecycle_world.project / "apm.lock.yaml").read_text()
+
+
 def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
     """Negative control for the commit oracle (QL): after a correct install, plant
     another release's bytes in a deployed skill file with no user step, so the bytes

@@ -1594,3 +1594,30 @@ def test_a_literal_lock_row_replayed_under_a_range_records_the_tags_version(
     assert node.dependency_ref.range_pick == "1.5.0", node.dependency_ref.range_pick
     shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.5.0"
+    assert graph.is_valid(), graph.resolution_errors
+    node = graph.dependency_tree.get_node("org/shared")
+    assert node.dependency_ref.range_pick == "1.5.0", node.dependency_ref.range_pick
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.5.0"
+
+
+@pytest.mark.parametrize("literal", ["1.0.0", "c" * 40], ids=["bare-tag", "commit"])
+def test_a_live_pin_to_a_bare_tag_selects_the_fallback_tier(tmp_path: Path, literal: str) -> None:
+    """#6655 Copilot (immutable_requirements:631): range ``>=1.0.0``, prefixed tag
+    ``v2.0.0`` at commit d, bare tag ``1.0.0`` at commit c, and org/other pinning c
+    (the bare tag or its commit). Only the bare-tier release satisfies both the range
+    and the pin, so the tier choice must honour the live literal: 1.0.0 installs."""
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "other", "other", [f"org/shared#{literal}"])
+    _manifest(tmp_path, "consumer", ["org/shared#>=1.0.0", "org/other"])
+    tags = (("v2.0.0", "d"), ("1.0.0", "c"))
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=_tag_download("v2.0.0", tags),
+        reference_resolver=_tag_resolver(tags),
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-1.0.0"
