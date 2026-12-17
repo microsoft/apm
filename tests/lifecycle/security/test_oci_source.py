@@ -37,7 +37,6 @@ from tests.lifecycle.world import World
 from tests.lifecycle.world.clone import clone
 from tests.lifecycle.world.oci_registry import (
     NGC_REPOSITORY,
-    NGC_SKILL,
     NGC_TAG,
     Signer,
     expired,
@@ -354,14 +353,6 @@ def _durable_text(cell: kit.OciCell) -> str:
     return "\n".join(chunks)
 
 
-def _record_paths(cell: kit.OciCell, needle: str) -> list[Path]:
-    return [
-        path
-        for path in sorted(cell.world.apm_home.rglob("*"))
-        if path.is_file() and needle.encode() in path.read_bytes()
-    ]
-
-
 def test_override_is_recorded_before_activation_and_a_second_client_still_blocks(
     cell: kit.OciCell, lifecycle_template: World, tmp_path: Path
 ) -> None:
@@ -384,16 +375,7 @@ def test_override_is_recorded_before_activation_and_a_second_client_still_blocks
     run = cell.install(*kit.override_argv("withdrawn", digest, REASON))
 
     kit.assert_deployed(cell, run, before, expected)
-    record = run.entry(digest).get("override") or {}
-    assert record.get("digest") == digest and record.get("reason") == REASON, record
-    assert record.get("who") and record.get("when"), record
-    # Recorded under APM_HOME before activation; never in apm.yml or the lockfile.
-    records = _record_paths(cell, REASON)
-    assert records, "no durable override record under APM_HOME"
-    skill = cell.world.project / kit.skill_roots()[0] / NGC_SKILL / "SKILL.md"
-    assert min(p.stat().st_mtime_ns for p in records) <= skill.stat().st_mtime_ns
-    for name in ("apm.yml", "apm.lock.yaml"):
-        assert REASON not in (cell.world.project / name).read_text(encoding="utf-8"), name
+    kit.assert_override_recorded(cell, run, "withdrawn", REASON)
 
     # A second machine: same apm.yml and lockfile, same trust, no override.
     second = clone(lifecycle_template, tmp_path / "second")

@@ -16,24 +16,35 @@ writes nothing, not apm_modules/, not a harness folder, not apm.yml, not the
 lockfile; I7); I1 lock rows against the deployed files; the registry request
 log as the egress oracle (no config or layer request before a refusal).
 
-ASSUMED CLI CONTRACT (the wiring is being built on danielmeppiel-oci-step5-wiring;
+CLI CONTRACT (ruled by the OCI VP on 17 Dec 2026 against the wiring at 6eedb056;
 re-key the constants and builders in the CONTRACT block below, nowhere else):
 
-- ``apm trust add <origin glob> --evidence manifest --key <pem> --scope user``;
-- ``apm install --format json`` prints ONE JSON document on stdout holding one
-  object per dependency (a list, or ``{"dependencies": [...]}``), each with
-  ``digest``, ``outcome``, ``pilot_code`` and ``status: {result, problem}``,
-  and ``override: {code, digest, reason, who, when}`` when one applied;
+- ``apm trust add <origin glob> --evidence manifest --key <pem> --scope user``
+  (src/apm_cli/commands/trust.py) appends a ``trust:`` rule to ``$APM_HOME/oci.yml``
+  and stores the key under ``$APM_HOME/oci-trust/keys/<hex>``;
+- ``apm install`` writes ONE JSON document per run to
+  ``<project>/.apm-local/oci-outcomes.json``: one object per dependency (a list
+  today, ``{"dependencies": [...]}`` ruled) with ``ref``, ``digest``,
+  ``outcome``, ``pilot_code``, ``decision``, ``status: {result, problem}``,
+  ``override`` and ``detail``; the kit clears it before each run;
+- override receipts are lines of ``<project>/.apm-local/oci-receipts.jsonl``
+  (``kind``, ``code``, ``digest``, ``who``, ``when``, ``why``), fsync'd before
+  the payload is materialized;
 - exit 0 allow, 1 block, 2 invalid input or configuration
   (``outcomes.CONFIGURATION_OUTCOMES``);
-- mirrors and the status source live in ``$APM_HOME/oci.yml``
-  (:func:`oci_settings_document`); status records are ECDSA P-256 / SHA-256
-  signatures over the payload bytes (status.py test format), checked against
-  the publisher and operator public keys named there;
+- ``$APM_HOME/oci.yml`` (src/apm_cli/deps/oci/config.py): ``mirrors:
+  {<registry>: [<endpoint>, ...]}``, top-level ``fallback_to_origin``, ``status:
+  {on_unknown, operator_keys, publisher_keys, records_dir, sources: [{match,
+  url}]}``; status key PEMs live under ``oci-trust/keys/<hex>`` too. Status
+  records are DER ECDSA signatures (the curve's hash, SHA-256 for P-256) over
+  the payload bytes (status.py test format). Until URL ``sources`` are read
+  (step5b), :data:`STATUS_VIA` ``records_dir`` mirrors the harness's served
+  status into ``records_dir`` before each run (an unreachable source is a
+  missing file: ``unavailable`` either way);
 - ``--frozen``, ``--offline`` and ``--override <code> --digest <d> --reason <r>``;
 - the lock row: ``source: oci``, ``resolved_hash`` the manifest digest,
-  ``resolved_url`` ``OciReference.resolved_url()``; a lock holding it declares a
-  lockfile_version an earlier APM does not read.
+  ``resolved_url`` ``OciReference.resolved_url()``; a lock holding it declares
+  lockfile_version 5, which an earlier APM does not read.
 """
 
 from __future__ import annotations
@@ -77,10 +88,17 @@ from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 
 # --------------------------------------------------------------------------- CONTRACT
 
-INSTALL = ("install", "--format", "json")
+INSTALL = ("install",)
 FROZEN = "--frozen"
 OFFLINE = "--offline"
 OCI_SETTINGS_FILE = "oci.yml"
+TRUST_MATERIAL = "oci-trust"
+LOCAL_STATE = ".apm-local"
+OUTCOMES_FILE = f"{LOCAL_STATE}/oci-outcomes.json"
+RECEIPTS_FILE = f"{LOCAL_STATE}/oci-receipts.jsonl"
+STATUS_RECORDS_DIR = "status-records"
+# How the CLI reads status: "records_dir" (6eedb056) or "url" (step5b sources).
+STATUS_VIA = "records_dir"
 LOCK_SOURCE = "oci"
 # What an APM without the OCI source reads (src/apm_cli/deps/lockfile.py
 # SUPPORTED_LOCKFILE_VERSIONS before #6989): an OCI lock must declare another.
@@ -97,32 +115,29 @@ def override_argv(code: str, digest: str, reason: str) -> list[str]:
     return ["--override", code, "--digest", digest, "--reason", reason]
 
 
-def oci_settings_document(cell: OciCell) -> dict:
-    document: dict = {}
+def oci_settings_document(cell: OciCell, current: Mapping) -> dict:
+    """*current* oci.yml (trust rules from ``apm trust add``) with the cell's settings."""
+    document = {k: v for k, v in current.items() if k not in ("mirrors", "status")}
+    document["fallback_to_origin"] = cell.fallback
     if cell.mirrors:
-        document["mirrors"] = {
-            registry: {"endpoints": list(endpoints), "fallback_to_origin": cell.fallback}
-            for registry, endpoints in cell.mirrors.items()
-        }
+        document["mirrors"] = {registry: list(eps) for registry, eps in cell.mirrors.items()}
+    status: dict = {
+        "on_unknown": cell.on_unknown,
+        "operator_keys": [cell.operator.fingerprint],
+        "publisher_keys": [cell.publisher.fingerprint],
+    }
     if cell.status_registry is not None:
-        document["status"] = {
-            "on_unknown": cell.on_unknown,
-            "sources": [
-                {
-                    "match": "*",
-                    "url": cell.status_registry.status_url_template,
-                    "publisher_key": str(cell.key_path(cell.publisher)),
-                    "operator_key": str(cell.key_path(cell.operator)),
-                }
-            ],
-        }
+        status["sources"] = [{"match": "*", "url": cell.status_registry.status_url_template}]
+        if STATUS_VIA == "records_dir":
+            status["records_dir"] = STATUS_RECORDS_DIR
+    document["status"] = status
     return document
 
 
-def dependency_entries(stdout: str) -> list[dict]:
-    """The per-dependency objects of an ``install --format json`` document."""
+def dependency_entries(text: str) -> list[dict]:
+    """The per-dependency objects of one ``oci-outcomes.json`` document."""
     try:
-        document = json.loads(stdout)
+        document = json.loads(text)
     except ValueError:
         return []
     if isinstance(document, dict):
@@ -132,6 +147,13 @@ def dependency_entries(stdout: str) -> list[dict]:
     else:
         items = document
     return [item for item in items or () if isinstance(item, dict)]
+
+
+def receipts(project: Path) -> list[dict]:
+    path = project / RECEIPTS_FILE
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 # --------------------------------------------------------------------------- verdicts
@@ -294,7 +316,7 @@ class OciCell:
         status: OciRegistry | None | bool = False,
         on_unknown: str | None = None,
     ) -> None:
-        """Write ``$APM_HOME/oci.yml``; ``status=None`` removes the status source."""
+        """Merge the cell's settings into ``$APM_HOME/oci.yml``; ``status=None`` drops the source."""
         if mirrors is not None:
             self.mirrors = {k: list(v) for k, v in mirrors.items()}
         if fallback is not None:
@@ -303,17 +325,40 @@ class OciCell:
             self.status_registry = status
         if on_unknown is not None:
             self.on_unknown = on_unknown
+        for signer in (self.publisher, self.operator):
+            material = self.world.apm_home / TRUST_MATERIAL / "keys"
+            material.mkdir(parents=True, exist_ok=True)
+            (material / signer.fingerprint.split(":", 1)[1]).write_bytes(signer.public_pem)
         path = self.world.apm_home / OCI_SETTINGS_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(yaml.safe_dump(oci_settings_document(self)), encoding="ascii")
+        current = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
+        document = oci_settings_document(self, current or {})
+        path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="ascii")
+
+    def _sync_status_records(self) -> None:
+        """Mirror the served status into ``records_dir`` (an outage is a missing file)."""
+        if STATUS_VIA != "records_dir":
+            return
+        root = self.world.apm_home / STATUS_RECORDS_DIR
+        if root.exists():
+            shutil.rmtree(root)
+        registry = self.status_registry
+        digest = self.declared.digest if self.declared else None
+        body = registry.status_body(digest) if registry is not None and digest else None
+        if body is not None:
+            root.mkdir(parents=True)
+            (root / f"{digest.split(':', 1)[1]}.json").write_bytes(body)
 
     # -- CLI and owner -----------------------------------------------------------
 
     def install(self, *flags: str, preload: str | None = None) -> OciRun:
         self._run_pending_trust()
+        self._sync_status_records()
+        outcomes = self.world.project / OUTCOMES_FILE
+        outcomes.unlink(missing_ok=True)
         self.reset_logs()
         result = driver.run(self.world, [*INSTALL, *flags], preload=preload)
-        return OciRun(result, dependency_entries(result.stdout))
+        text = outcomes.read_text(encoding="utf-8") if outcomes.is_file() else ""
+        return OciRun(result, dependency_entries(text))
 
     def owner(
         self,
@@ -499,7 +544,7 @@ def assert_verdict(run: OciRun, expected: Verdict, digest: str, *, problem: bool
     """The CLI's per-dependency JSON and exit code say what the owner decided."""
     got = reported(run, digest)
     assert got is not None, (
-        f"CONTRACT: install --format json reports no object for {digest[:19]} "
+        f"CONTRACT: {OUTCOMES_FILE} reports no object for {digest[:19]} "
         f"(owner says {expected}); {run.evidence()}"
     )
     assert got.pilot_code == expected.pilot_code, (got, expected, run.evidence())
@@ -515,7 +560,9 @@ def project_changes(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> 
     return sorted(
         p
         for p in changed_paths(before, after)
-        if p.startswith("project:") and p != "project:.gitattributes"
+        if p.startswith("project:")
+        and p
+        not in ("project:.gitattributes", f"project:{LOCAL_STATE}", f"project:{OUTCOMES_FILE}")
     )
 
 
@@ -583,12 +630,20 @@ def assert_deployed(
         any(path == d.rstrip("/") or path.startswith(d.rstrip("/") + "/") for d in deployed)
         for path in on_disk
     ), (sorted(deployed), sorted(on_disk))
+    # The install's file writes: lock, apm_modules, both harness folders, and APM's
+    # own bookkeeping (.gitignore naming apm_modules/, .apm-local/ install state).
     allowed = (
         "project:apm.lock.yaml",
-        "project:apm_modules",
-        *(f"project:{r}" for r in skill_roots()),
+        "project:apm_modules/",
+        "project:.gitignore",
+        f"project:{LOCAL_STATE}/",
+        *(f"project:{r}/{NGC_SKILL}/" for r in skill_roots()),
     )
-    extra = [p for p in project_changes(before, cell.snapshot()) if not p.startswith(allowed)]
+    extra = [
+        p
+        for p in project_changes(before, cell.snapshot())
+        if not p.startswith(allowed) and not (cell.world.project / p[len("project:") :]).is_dir()
+    ]
     assert extra == [], extra
 
 
@@ -600,3 +655,27 @@ def assert_token_stayed_at_origin(origin: OciRegistry, other: BlobHost, token: s
     assert leaked == [], leaked
     basic = [r.path for r in origin.requests if (r.authorization or "").startswith("Basic")]
     assert all(path.startswith("/token") for path in basic), basic
+
+
+def assert_override_recorded(cell: OciCell, run: OciRun, code: str, reason: str) -> None:
+    """One receipt (who, when, digest, why) fsync'd before activation; reported in the JSON."""
+    digest = cell.declared.digest
+    found = [r for r in receipts(cell.world.project) if r.get("kind") == "override"]
+    assert len(found) == 1, (found, run.evidence())
+    receipt = found[0]
+    assert (receipt.get("code"), receipt.get("digest"), receipt.get("why")) == (
+        code,
+        digest,
+        reason,
+    ), receipt
+    assert receipt.get("who") and receipt.get("when"), receipt
+    written = (cell.world.project / RECEIPTS_FILE).stat().st_mtime_ns
+    for root in skill_roots():
+        skill = cell.world.project / root / NGC_SKILL / "SKILL.md"
+        assert written <= skill.stat().st_mtime_ns, f"receipt written after {skill}"
+    for name in ("apm.yml", "apm.lock.yaml"):
+        assert reason not in (cell.world.project / name).read_text(encoding="utf-8"), name
+    entry = run.entry(digest) or {}
+    assert digest in json.dumps(entry.get("override")), (
+        f"CONTRACT: {OUTCOMES_FILE} names no override for {digest[:19]}: {entry}"
+    )

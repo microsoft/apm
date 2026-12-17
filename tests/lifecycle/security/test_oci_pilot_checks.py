@@ -127,9 +127,7 @@ def test_check_4_override_is_recorded_and_stays_local(
     run = cell.install(*kit.override_argv("withdrawn", digest, REASON))
 
     kit.assert_deployed(cell, run, before, expected)
-    record = run.entry(digest).get("override") or {}
-    assert (record.get("digest"), record.get("reason")) == (digest, REASON), record
-    assert record.get("who") and record.get("when"), record
+    kit.assert_override_recorded(cell, run, "withdrawn", REASON)
     second = clone(lifecycle_template, tmp_path / "second")
     second.services.reset()
     twin = kit.second_client(cell, second, tmp_path / "second-client")

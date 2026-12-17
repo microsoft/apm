@@ -508,6 +508,11 @@ class OciRegistry(_LoopbackServer):
         with self._lock:
             self._status[digest] = status_envelope(*entries)
 
+    def status_body(self, digest: str) -> bytes | None:
+        """The envelope the status route serves for *digest* now (None when down or absent)."""
+        with self._lock:
+            return None if self._status_down else self._status.get(digest)
+
     def clear_status(self, digest: str) -> None:
         with self._lock:
             self._status.pop(digest, None)
