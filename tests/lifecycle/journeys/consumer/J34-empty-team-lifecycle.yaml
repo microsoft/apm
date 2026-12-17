@@ -365,12 +365,6 @@ known_cells:
     tracking: "#6968"
     step: 26
     match: '''apm audit --ci'' exited 1'
-  # S9
-  - id: legacy-null-refusal-prints-no-error-line
-    law: O5
-    tracking: "#6976"
-    step: 28
-    match: 'without an \[x\] or error line'
   # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: uninstall-removes-a-personal-rule-unannounced
     law: O6
@@ -389,12 +383,6 @@ known_cells:
     tracking: "#6609"
     step: 32
     match: 'expected change \.claude/\* did not happen'
-  # S11: prune deletes the tracked empty team lockfile that uninstall kept
-  - id: teammate-prune-deletes-the-team-lockfile
-    law: O9
-    tracking: "#6976"
-    step: 33
-    match: 'apm\.lock\.yaml'
   # S12: the migration keeps the APM-compiled team CLAUDE.md (QL to classify)
   - id: migration-keeps-the-compiled-team-claude-md
     law: O9
