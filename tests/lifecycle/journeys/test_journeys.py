@@ -45,12 +45,17 @@ Journey YAML schema (``schema: 1``)
           - {drop_receipts: true}        # remove $APM_HOME's deployment receipts
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
+          - {rendered_by: 0.39.2, path: <path>, text: <text>}  # an older apm left
+                                 # <path> as <text>: its lock, ledger and receipt hashes
+                                 # follow the new bytes and the lock is restamped
         cold_cache: true         # empty APM_CACHE_DIR before run (a fresh machine)
         fresh_home: true         # empty APM_HOME before run: no receipts (a bot's runner)
         promises: [P-COMPAT-..]  # catalog ids the step proves (tests/quality/promise-catalog.json)
         seam: <name>             # a named fault (_SEAMS) its apm commands run under, on the engine
         user_writes: [<path>]    # with seam: exact paths whose seam-written bytes are the user's
         chdir: ../teammate       # after run the project is this directory ("cd")
+        cwd: $APM_HOME/          # this step's apm commands run there (the user-scope
+                                 # workspace for audit); the project is unchanged
         converged: true          # I2: the step starts converged, so it is a byte no-op
         drift: true              # a user edit of a deployed file is pending: I1 n/a
         git_clean: true          # O9: "git status --porcelain" is empty after the step
@@ -199,7 +204,7 @@ RECORD_ENV = "APM_JOURNEY_RECORD_DIR"
 SCHEMA = 1
 _JOURNEY_KEYS = {"schema", "id", "persona", "title", "docs", "steps"}
 _STEP_KEYS = {
-    "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
+    "n", "run", "exit", "edit", "cold_cache", "chdir", "cwd", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
     "promises", "hint", "seam", "user_writes", "advice_in_step",
@@ -799,6 +804,9 @@ class JourneyRun:
             if "reachable" in edit:
                 _unreachable(self.world.services).discard(edit["reachable"])
                 continue
+            if "rendered_by" in edit:
+                _rendered_by(self.world, edit)
+                continue
             path = _world_path(self.world, edit.get("append") or edit["replace"])
             text = path.read_text(encoding="utf-8") if path.exists() or "replace" in edit else ""
             if "append" in edit:
@@ -1028,7 +1036,10 @@ class JourneyRun:
         mutating = mutates(args)
         model = _JourneyModel(bool(step.get("converged")), cells, self.seen)
         before = self._observe(step)
-        command = self._execute(line, scope=scope)
+        world = None
+        if step.get("cwd"):
+            world = replace(self.world, project=_world_path(self.world, step["cwd"]))
+        command = self._execute(line, world, scope=scope)
         after = self._observe(step)
         model.allowed = self._allowed
         # The declared write set may depend on the outcome (a pin is recorded only on success).
@@ -1947,6 +1958,38 @@ def _edit_lockfile(path: Path, edit: Mapping) -> None:
         for row in rows:
             row.update(edit.get(section) or {})
     dump_yaml(data, path)
+
+
+def _rendered_by(world, edit: Mapping) -> None:
+    """Leave a deployed file as an older apm rendered it, its recorded hashes with it.
+
+    Every lock, ledger and receipt value equal to the file's current hash takes
+    the hash of the new bytes, and the lock records the older writer.
+    """
+    from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    path = _world_path(world, edit["path"])
+    old = compute_file_hash(path)
+    path.write_text(_sub(edit["text"]), encoding="utf-8")
+    new = compute_file_hash(path)
+
+    def swap(value):
+        if isinstance(value, dict):
+            return {key: swap(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [swap(item) for item in value]
+        return new if value == old else value
+
+    lock_root = world.apm_home if str(edit["path"]).startswith(("$HOME/", "$APM_HOME/")) else None
+    lock_path = (lock_root or world.project) / "apm.lock.yaml"
+    lock = swap(load_yaml(lock_path))
+    lock["apm_version"] = str(edit["rendered_by"])
+    dump_yaml(lock, lock_path)
+    for root in {world.home, world.apm_home}:
+        for receipt in root.rglob("deployment-receipts/*.json"):
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            receipt.write_text(json.dumps(swap(data), indent=2), encoding="utf-8")
 
 
 def _record_current_hash(world, relative: str) -> None:
