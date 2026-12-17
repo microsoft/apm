@@ -141,28 +141,39 @@ class TestInstallServiceInvocationScope:
         hook = tmp_path / "guard.json"
         hook.write_bytes(b"approved")
 
+        from apm_cli.models.results import InstallResult
+
+        served = []
+
         def pipeline(*_args, **_kwargs):
             bind_files({str(hook): b"approved"})
             hook.write_bytes(b"swapped")  # replaced after its pin was checked
-            return verified_bytes(hook)
+            served.append(verified_bytes(hook))
+            return InstallResult()
 
         with patch("apm_cli.install.pipeline.run_install_pipeline", side_effect=pipeline):
-            served = InstallService().run(_make_request(fake_apm_package))
+            InstallService().run(_make_request(fake_apm_package))
 
-        assert served == b"approved"
+        assert served == [b"approved"]
         assert hook.read_bytes() == b"swapped"
 
     def test_a_run_inside_the_cli_scope_reuses_it(self, fake_apm_package):
         from apm_cli.core.invocation_memo import invocation_active, invocation_scope
+        from apm_cli.models.results import InstallResult
+
+        active = []
+
+        def pipeline(*_args, **_kwargs):
+            active.append(invocation_active())  # a nested scope would switch memos off
+            return InstallResult()
 
         with (
             invocation_scope(),
-            patch(
-                "apm_cli.install.pipeline.run_install_pipeline",
-                side_effect=lambda *_a, **_k: invocation_active(),
-            ),
+            patch("apm_cli.install.pipeline.run_install_pipeline", side_effect=pipeline),
         ):
-            assert InstallService().run(_make_request(fake_apm_package)) is True
+            InstallService().run(_make_request(fake_apm_package))
+
+        assert active == [True]
 
 
 class TestClickWrapperUsesService:
