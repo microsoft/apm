@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import contextvars
 import os
+from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -477,15 +479,18 @@ def manifest_referent_workspace(folder: Path) -> Path | None:
     return None if referent == Path(os.path.realpath(manifest.parent)) else referent
 
 
-def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
-    """Whether an invocation may read the user workspace, from its raw arguments (#6649).
+# The parameter names a command's -g/--global flag parses to: the one list of them.
+USER_SCOPE_FLAGS = ("global_", "global", "global_scope")
 
-    The gate's pre-check runs before anything is parsed, so this over-approximates
-    ``install.unfinished_install.candidate_workspaces``: ``-g``/``--global`` (or a short
-    cluster holding ``g``), ``--all``, and the commands that read it without ``-g``
-    (``list`` outside CI, ``lifecycle``, ``approve``, ``deny``, and ``compile``, whose
-    pre-compile scripts read the user apm.yml). A project-only command never probes
-    APM home.
+
+def reads_user_workspace(verb: str | None, params: Mapping[str, Any] | None) -> bool:
+    """Whether an invocation may read the user workspace (#6649), from its parameters as
+    Click parsed them for the invoked command: ``-g``/``--global`` or ``--all``, and the
+    commands that read it without ``-g`` (``list`` outside CI, ``lifecycle``, ``approve``,
+    ``deny``, and ``compile``, whose pre-compile scripts read the user apm.yml). A token
+    after ``--``, an option's value or a group's flag never counts, so ``apm list -- -g``
+    in CI reads no APM home (#6342 review). ``None``: Click cannot parse the arguments
+    and the command reads nothing. A project-only command never probes APM home.
     """
     if verb in ("lifecycle", "approve", "deny", "compile"):
         return True
@@ -494,10 +499,9 @@ def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
 
         if not is_ci():
             return True
-    for arg in raw_args:  # past a "--" too: it may be an option's value (``--file --``)
-        if arg in ("--global", "--all") or (arg[:1] == "-" and arg[1:2] != "-" and "g" in arg):
-            return True
-    return False
+    if params is None:
+        return False
+    return any(params.get(flag) for flag in USER_SCOPE_FLAGS) or bool(params.get("show_all"))
 
 
 def workspace_marked(workspace: Path) -> bool:

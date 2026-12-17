@@ -150,8 +150,10 @@ def workspace_marked(scope: Any, workspace: Path | None) -> bool:
 
 def scope_and_root(params: Mapping[str, Any]) -> tuple[bool, str | None]:
     """``(-g/--global set, --root value)`` from a command's parameters, as Click parsed them."""
+    from apm_cli.core.scope import USER_SCOPE_FLAGS
+
     root = params.get("root")
-    scope = any(params.get(flag) for flag in ("global_", "global", "global_scope"))
+    scope = any(params.get(flag) for flag in USER_SCOPE_FLAGS)
     return scope, root if isinstance(root, str) and root else None
 
 
