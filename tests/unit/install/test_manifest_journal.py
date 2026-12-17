@@ -1459,6 +1459,51 @@ def test_a_same_bytes_save_after_the_ownership_read_keeps_a_created_apm_yml(
     assert "keeps the save" in warned, warned
 
 
+def test_a_kept_save_retires_only_its_record_and_the_deploy_journal_still_replays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (manifest_journal.py:940, QL per unit): the record a rollback marked
+    kept is single-unit, so the next process's replay retires it, names it and keeps the
+    user's save, while the deploy journal the same killed install left still replays on
+    its own: the file it deployed goes back to absent. Nothing is silently dropped."""
+    from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import forget_invocation_state, rollback_manifest
+    from apm_cli.install.transaction import replay_abandoned_deploys
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("APM_HOME", str(home))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    manifest = workspace / "apm.yml"
+    text = b"name: project\nversion: 1.0.0\n"
+    journal = ManifestJournal(manifest, workspace, None, ["./x"])
+    journal.publish(text.decode())  # a bootstrap writes it at once
+    deployed = workspace / "a.md"
+    deploy = DeployJournal(home / "install-snapshots", root=workspace)
+    deploy.record(deployed)
+    deployed.write_bytes(b"killed\n")
+    deploy.after_write(deployed)
+    fresh = workspace / ".apm.yml.saving"
+    fresh.write_bytes(text)
+    os.replace(fresh, manifest)  # the user's save: the same bytes, a new file
+    rollback_manifest(manifest, None, MagicMock(), False, journal=journal)
+    assert manifest.read_bytes() == text
+    forget_invocation_state()  # a fresh process: the killed one's state is gone
+    release_record_owner(journal.path)
+    (workspace / "apm_modules").mkdir(exist_ok=True)
+    logger = MagicMock()
+
+    replay_abandoned_deploys(workspace / "apm_modules", logger, manifest)
+
+    assert manifest.read_bytes() == text, "the replay touched the kept save"
+    assert not journal.path.exists(), "the kept record was never retired"
+    assert not deployed.exists(), "the deploy journal was dropped instead of replayed"
+    assert not list((home / "install-snapshots").glob("deploy-*"))
+    warned = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
+    assert "keeps the save" in warned, warned
+
+
 def test_a_save_made_after_a_rollbacks_ownership_check_is_kept_and_named(
     workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
