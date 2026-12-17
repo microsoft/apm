@@ -628,12 +628,10 @@ def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -
     }
 
 
-def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
-    """The personal files APM wrote in this project, by project-relative path.
-
-    A receipt recorded for another directory (a new project at a moved
-    clone's old path) is ignored, so it can never delete that project's files.
-    """
+def load_receipt(project_root: Path, *, strict: bool = False) -> dict[str, ReceiptEntry]:
+    """The personal files APM wrote in this project, by project-relative path. A receipt
+    recorded for another directory (a moved clone's old path) is ignored, so it never
+    deletes that project's files. *strict*: a malformed row raises, never reads as none."""
     data = _read_state(project_root).get("receipt")
     if not isinstance(data, dict):
         return {}  # no receipt: no identity to prove, so no second checkout walk
@@ -656,7 +654,9 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
             )
             for path, entry in owned_rows(data, identity, recorded).items()
         }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        if strict:
+            raise OverlayStateUnreadable(project_root, "a receipt row is malformed") from error
         return {}
 
 

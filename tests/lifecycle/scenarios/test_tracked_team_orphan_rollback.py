@@ -106,7 +106,9 @@ def test_install_and_both_gates_agree_on_a_tracked_team_orphan(tmp_path: Path) -
     assert all(_TRIAGE not in text for text in after), args
 
 
-@pytest.mark.parametrize("then", ["once", "reinstall", "harness-removed"])
+@pytest.mark.parametrize(
+    "then", ["once", "reinstall", "harness-removed", "harness-removed-replays"]
+)
 def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then: str) -> None:
     # Negative control (8eXZ): Bob's cursor-only skill on the shared .agents/skills
     # root is his personal output; force-added to git it is the team's, never retired,
@@ -138,7 +140,9 @@ def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then
         "once": [()],
         "reinstall": [(), ()],
         "harness-removed": [("targets", "remove", "cursor", "--local"), ()],
+        "harness-removed-replays": [("targets", "remove", "cursor", "--local"), (), ()],
     }
+    bob.env["APM_INSTALL_FAST_PATH"] = "trace"
 
     runs = [bob.apm(*(step or ("install",))) for step in steps[then]]
 
@@ -146,3 +150,7 @@ def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then
     assert all(run.returncode == 0 for run in runs), args
     assert solo.read_text(encoding="utf-8") == _skill("solo"), args
     assert bob.git("ls-files", "--error-unmatch", ".agents/skills/solo/SKILL.md").returncode == 0
+    if then == "harness-removed-replays":
+        # The adopted file's claim is not pending personal work: once cursor is
+        # retired, the next install replays fast (Copilot on #6923).
+        assert "full run (personal harness set changed)" not in runs[-1].stderr, args
