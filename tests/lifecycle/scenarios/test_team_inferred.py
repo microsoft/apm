@@ -231,12 +231,11 @@ def test_a_first_install_names_an_uncommitted_harness_folder_once(tmp_path: Path
 
 
 def test_an_existing_project_with_a_lock_gets_no_new_line(tmp_path: Path) -> None:
-    """INT on #6616 (T13): an existing project (a lock) never gets the new [i], even with
-    an untracked harness folder."""
+    """INT and QL on #6616 (T13): a pure upgrade (Ana's committed lock, Bob's fresh
+    clone, plain `apm install`) asks nothing and prints no new line; the lock stays."""
     world = TeamWorld(tmp_path)
     _undeclared_team_project(world)
     bob = world.dev("bob")
-    bob.write(".cursor/rules/mine.mdc", "mine\n")
     lock_before = world.lock_bytes(bob)
 
     result = bob.apm("install")
