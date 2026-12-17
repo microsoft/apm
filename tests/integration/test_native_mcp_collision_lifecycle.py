@@ -1568,6 +1568,46 @@ def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
         assert claude["notes"] == held, output
 
 
+@pytest.mark.parametrize("shape", ["proven", "edited"])
+def test_a_user_ledger_without_codex_never_retires_a_codex_entry_held_by_a_target_less_server(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    shape: str,
+) -> None:
+    """#6655 class cell, ledger axis (PGM r5 a): at user scope the ledger holds claude
+    and copilot, and codex's pending ``notes`` row is held again by a target-less
+    declaration rendering APM's original entry. With no targets anywhere the user
+    scope selects every runtime, codex included, whatever the ledger records: audit
+    --ci says "the next install removes it" exactly when the next install removes it,
+    and a proven (identical) held entry is never retired."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if not scenario.user_scope:
+        pytest.skip("the every-runtime default and its ledger are the user scope's")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL}, first="codex", second="claude")
+    _success(scenario.install(targets="claude,copilot"))  # the ledger: claude and copilot
+    assert scenario.lock()._pending_mcp_retirements.get("codex") == {"notes"}
+    if shape == "proven":
+        scenario.edit("codex", "notes", original)
+    scenario.declare([_http()])  # notes again, target-less: every selected runtime
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest.pop("targets", None)
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    held = scenario.servers("codex")["notes"]
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    codex = scenario.servers("codex")
+    removed = "notes" not in codex
+    assert (_REMOVES in reported) is removed, (reported, output)
+    if shape == "proven":
+        assert install.returncode == 0, output
+        assert not removed, output
+        assert dict(codex["notes"]) == dict(held), output
+
+
 def test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
