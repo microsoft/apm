@@ -340,7 +340,33 @@ def shape_command_line(text: str) -> str:
     words = text.split()
     if len(words) == 1 and (url := shape_url(words[0])) is not None:
         return url  # a lone URL (an http hook's url) is no command: scheme and host only
-    return redact_secrets(_allowlisted(words, True))
+    # A Windows path word (relative, drive- or UNC-anchored) is judged by its POSIX
+    # spelling and printed as written; redact_secrets and the output's by-value mask
+    # still run after this structural keep, never instead of it.
+    judged = [_posix_path_spelling(word) for word in words]
+    shown = _allowlisted(judged, True)
+    if shown == " ".join(judged):
+        shown = " ".join(words)
+    elif judged and judged[0] != words[0] and shown.startswith(f"{judged[0]} "):
+        shown = words[0] + shown[len(judged[0]) :]  # the program word as written
+    return redact_secrets(shown)
+
+
+# A Windows path: optional drive (``C:\``) or UNC (``\\server\``) anchor, then
+# plain segments joined by backslashes; at least one backslash separates segments.
+_WINDOWS_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:\\|\\\\[A-Za-z0-9._-]+\\)?(?:[A-Za-z0-9._-]+\\)*[A-Za-z0-9._-]+",
+    re.ASCII,
+)
+
+
+def _posix_path_spelling(word: str) -> str:
+    """*word* as the relative POSIX path the plain-operand rule judges, when it is a
+    backslash-separated Windows path; any other word unchanged (J13)."""
+    if "\\" not in word or _WINDOWS_PATH_RE.fullmatch(word) is None:
+        return word
+    rest = word[3:] if word[1:3] == ":\\" else word.lstrip("\\")
+    return rest.replace("\\", "/")
 
 
 def mask_known_values(text: str, values: Iterable[str]) -> str:

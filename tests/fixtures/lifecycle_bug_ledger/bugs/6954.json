@@ -1,0 +1,19 @@
+{
+  "issue": 6954,
+  "pr": 6955,
+  "fixed_in": "Unreleased",
+  "summary": "On Windows, apm preview printed cat [REDACTED] for cat .apm\\compiled\\review.txt: shape_command_line read any backslash or drive-anchored word as a value. A path-shaped word in either separator (relative, drive or UNC) is now judged as its POSIX spelling and printed as written; a declared secret inside such a path is still masked by value.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_hook_command_shape.py::test_a_windows_path_word_is_kept_like_its_posix_spelling",
+    "tests/unit/utils/test_hook_command_shape.py::test_a_masked_line_keeps_its_windows_program_word_as_written",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J13]"
+  ],
+  "why_missed": "the display oracle was only exercised with POSIX paths; journeys run on Windows post-land only",
+  "negative_control": "tests/unit/utils/test_hook_command_shape.py::test_a_declared_secret_inside_a_windows_path_is_still_masked (a declared secret inside a Windows path is still masked: the structural keep runs before the by-value mask, never instead of it)"
+}
