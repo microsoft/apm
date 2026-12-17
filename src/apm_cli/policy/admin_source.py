@@ -100,9 +100,12 @@ def is_admin_source(source: str) -> bool:
 
 
 def admin_failure_line(source: str, error: str) -> str:
-    """The one line for an admin layer that failed closed: the file and the way out."""
+    """The one line for an admin layer that failed closed: the file and the way out.
+
+    Both parts print as printable ASCII: a failure's text can repeat a seam path raw.
+    """
     return (
-        f"{source} could not be loaded ({error}). "
+        f"{_printable(source)} could not be loaded ({_printable(error)}). "
         "Only an administrator can change or remove that file."
     )
 
