@@ -1377,8 +1377,18 @@ def test_a_same_bytes_save_after_the_ownership_read_keeps_a_created_apm_yml(
     """#6649 review (manifest_journal.py:900 and :807): the install created apm.yml, then
     the editor saves it again (the same bytes, a new file) after the ownership read. Its
     removal re-checks the identity taken before that read, so the save stays and is named,
-    and the record stays as recovery evidence."""
-    from apm_cli.install.manifest_journal import replay_abandoned_manifest, rollback_manifest
+    and the record stays as recovery evidence. Where ctime is the creation time (Windows)
+    rollback's own ownership check already sees the editor's new file and keeps it without
+    naming it: the save is kept on every platform, only the naming is platform-bound.
+    The record is marked kept, so a fresh process's replay retires it and names it, and
+    never removes the save (#6649 review, manifest_journal.py:940)."""
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import (
+        forget_invocation_state,
+        replay_abandoned_manifest,
+        rollback_manifest,
+    )
+    from apm_cli.utils.stat_token import platform_ctime_is_change_time
 
     monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
     workspace = tmp_path / "project"
@@ -1434,8 +1444,19 @@ def test_a_same_bytes_save_after_the_ownership_read_keeps_a_created_apm_yml(
 
     assert saved, "the save was never injected"
     assert manifest.read_bytes() == text
-    assert str(manifest) in said and "kept" in said, said
+    if site == "replay" or platform_ctime_is_change_time():
+        assert str(manifest) in said and "kept" in said, said
     assert journal.path.exists(), "the record was retired with the file kept"
+
+    forget_invocation_state()  # a fresh process: the killed one's state is gone
+    release_record_owner(journal.path)
+    later = MagicMock()
+    replay_abandoned_manifest(workspace, later, manifest)
+
+    assert manifest.read_bytes() == text, "the next replay touched the kept save"
+    assert not journal.path.exists(), "the kept record was never retired"
+    warned = " ".join(str(call.args[0]) for call in later.warning.call_args_list)
+    assert "keeps the save" in warned, warned
 
 
 def test_a_save_made_after_a_rollbacks_ownership_check_is_kept_and_named(

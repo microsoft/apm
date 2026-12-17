@@ -862,6 +862,35 @@ def test_install_reads_and_writes_nothing_through_a_link_targets_linked_apm_modu
     assert not list(torn.parent.glob(f"{torn.name}.unreadable*")), result.output
 
 
+def test_unpack_stops_on_an_unfinished_install_in_its_output_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6649 review (cli.py:638): ``apm unpack B --output D`` reads D's state and writes
+    D's lockfile, so an install that died in D stops it before any read, whatever folder
+    it runs from, and D's lockfile keeps its bytes."""
+    from apm_cli.cli import cli
+    from apm_cli.install.unfinished_marker import marker_path
+
+    destination, _record = _unreadable_record(tmp_path, monkeypatch)
+    monkeypatch.setenv("CI", "true")
+    (destination / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    lock = destination / "apm.lock.yaml"
+    lock.write_bytes(b"lockfile_version: '1'\ndependencies: []\n")
+    marker_path(destination).parent.mkdir(parents=True)
+    marker_path(destination).touch()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    bundle = elsewhere / "bundle.tar.gz"
+    bundle.write_bytes(b"not read: the gate stops first")
+    monkeypatch.chdir(elsewhere)
+
+    result = CliRunner().invoke(cli, ["unpack", str(bundle), "--output", str(destination)])
+
+    assert result.exit_code == 1, result.output
+    assert "An interrupted" in result.output, result.output
+    assert lock.read_bytes() == b"lockfile_version: '1'\ndependencies: []\n"
+
+
 @pytest.mark.parametrize(
     ("argv", "stops"),
     [(["config"], True), (["config", "list"], False)],
