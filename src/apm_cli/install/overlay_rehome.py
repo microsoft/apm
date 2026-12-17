@@ -45,6 +45,8 @@ def rehome_displaced(
     kept = [o for o in orphans or () if isinstance(o, dict) and o.get("root") != identity]
     here = project_root.resolve().as_posix()
     displaced = [ident for root, ident in roots.items() if root == here and ident != identity]
+    if not displaced and (swap := _swap_after_move(project_root, roots, identity, offset)):
+        displaced, recorded = [swap[0]], swap[1]  # the checkout moved, then they swapped
     if not displaced:
         return dict(previous), dict(roots), kept
     moved = None
@@ -102,6 +104,46 @@ def rehomed_paths(project_root: Path) -> set[str]:
         writing=False,
     )
     return set(rows)
+
+
+def _swap_after_move(
+    project_root: Path, roots: Mapping[str, list], identity: list, offset: str
+) -> tuple[list, str] | None:
+    """``(the other identity, this project's old offset)`` when the whole checkout moved
+    and this project then swapped folders with another (#6853 review, FXrBz), else None.
+
+    The roots still name the old checkout (under the new one too, after a move up into
+    its parent folder, #6863 review), so neither absolute path matches. Under each
+    ancestor of this project's old root, another identity recorded at this project's
+    current offset is the candidate; only the folder at this project's old offset in
+    the current checkout holding that identity proves the swap (one stat per ancestor).
+    """
+    from apm_cli.install.overlay_state import _worktree_root
+
+    worktree = _worktree_root(project_root)
+    mine = [Path(root) for root, ident in roots.items() if ident == identity]
+    others = [(Path(root), ident) for root, ident in roots.items() if ident != identity]
+    for root in mine:
+        for base in root.parents:
+            here = [ident for path, ident in others if _under(path, base) == offset]
+            old = _under(root, base)
+            if not here or old in (None, offset):
+                continue
+            try:
+                status = os.stat(worktree if old == "." else worktree / old)
+            except OSError:
+                continue
+            for ident in here:
+                if list(ident)[:2] == [status.st_dev, status.st_ino]:
+                    return ident, old
+    return None
+
+
+def _under(path: Path, base: Path) -> str | None:
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:
+        return None
 
 
 def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
