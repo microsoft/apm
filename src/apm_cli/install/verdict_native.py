@@ -62,10 +62,16 @@ def _key_source_modes(digest: Any, root: str, row: dict) -> None:
 
 
 def _key_claude_rows(digest: Any, rows: list[tuple[str, str]], root: str) -> None:
-    """Key Claude's registry entries for each native row Claude may load in *root*."""
+    """Key Claude's registry entries for each native row Claude may load in *root*.
+
+    Every native row's full run reaches Claude's registry (registering, or
+    unregistering a row Claude does not load), and the registry owner refuses a
+    linked registry there (claude_marketplaces._refuse_linked), so its location is
+    checked first, for a Copilot-only row too; the entries are keyed for Claude rows.
+    """
+    plugins = _plugins_dir()
     if not rows:
         return
-    plugins = _plugins_dir()
     digest.put("claude-plugins", plugins.encode("utf-8", "surrogateescape"))
     # Folder trust gates the registration check (claude_marketplaces.claude_trusts); it
     # lives under CLAUDE_CONFIG_DIR when set, which the user surfaces do not cover.

@@ -809,6 +809,37 @@ def test_a_native_source_exec_bit_change_misses(project: Path, capsys) -> None:
     assert capsys.readouterr().out == ""
 
 
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_linked_claude_registry_misses_for_a_copilot_only_native_row(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot review on 5dda195e (QL FOLD, security; red at 5dda195e): the full run of a
+    Copilot-only native row reaches Claude's registry to unregister it, and refuses a
+    linked known_marketplaces.json there; the replay skipped that location check."""
+    from apm_cli.native_plugins import claude_marketplaces
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
+        handle.write(_CLAUDE_ROW.replace("- claude", "- copilot"))
+    plugins = project.parent / "user" / ".claude" / "plugins"
+    plugins.mkdir(parents=True)
+    registry = plugins / "known_marketplaces.json"
+    registry.write_text("{}", encoding="utf-8")
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    elsewhere = project.parent / "elsewhere.json"
+    registry.rename(elsewhere)
+    registry.symlink_to(elsewhere)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+    with pytest.raises(claude_marketplaces._Skip, match="symbolic link"):
+        claude_marketplaces._refuse_linked(registry, plugins.parent)
+
 _CLAUDE_ROW = (
     "  native_plugin:\n    name: x\n    root: .agents/plugins/x\n"
     f"    fingerprint: sha256:{'0' * 64}\n"
