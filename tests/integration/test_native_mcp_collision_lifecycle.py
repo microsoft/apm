@@ -968,15 +968,18 @@ def test_a_pending_row_keeps_its_original_native_key_across_a_declaration_change
     }
 
 
+@pytest.mark.parametrize("first", ["restored", "edited"])
 def test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
+    first: str,
 ) -> None:
-    """#6655 Copilot pending_retirement:282: the #4899 world, restored, where the user
-    also added the same entry under the self-defined key ``io.example/registered``.
-    Both keys match the pending fingerprint, so matching content cannot say which one
-    APM wrote: audit reports it unproven, and install keeps both entries and the
-    pending row. Once the copy is gone, the next install retires APM's entry."""
+    """#6655 Copilot pending_retirement:282 and :292: the #4899 world where the user
+    also added APM's render under the self-defined key ``io.example/registered``, with
+    the original ``registered`` restored or still edited. Two present keys cannot say
+    which one APM wrote: audit reports it unproven, and install keeps both entries and
+    the pending row. Once the copy is gone, the next install retires a restored entry
+    or keeps an edited one."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     with _registry(scenario) as registry:
         scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
@@ -997,7 +1000,8 @@ def test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key(
     )
     refused = scenario.install()
     assert refused.returncode == 1, refused.stdout + refused.stderr
-    scenario.edit("claude", "registered", original)
+    edited = {**original, "url": "http://127.0.0.1:9/personal"}
+    scenario.edit("claude", "registered", original if first == "restored" else edited)
     scenario.edit("claude", "io.example/registered", original)
     for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
         shutil.rmtree(receipts)
@@ -1010,7 +1014,8 @@ def test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key(
     assert _REMOVES not in reported and _PENDING_NOTE not in reported, reported
     assert "cannot confirm it is the entry APM wrote" in reported, reported
     assert scenario.servers("claude").get("io.example/registered") == original, output
-    assert scenario.servers("claude").get("registered") == original, output
+    kept = original if first == "restored" else edited
+    assert scenario.servers("claude").get("registered") == kept, output
     assert "Kept MCP server" in output, output
     assert scenario.lock()._pending_mcp_retirements.get("claude", set()) == {
         "io.example/registered"
@@ -1023,7 +1028,11 @@ def test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key(
     settled = scenario.install()
 
     _success(settled)
-    assert "registered" not in scenario.servers("claude"), settled.stdout + settled.stderr
+    said = settled.stdout + settled.stderr
+    if first == "edited":
+        assert scenario.servers("claude").get("registered") == edited, said
+        return
+    assert "registered" not in scenario.servers("claude"), said
     assert not scenario.lock()._pending_mcp_retirements.get("claude")
 
 
