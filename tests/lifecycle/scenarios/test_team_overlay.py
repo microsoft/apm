@@ -4757,3 +4757,23 @@ def test_a_frozen_dry_run_promises_no_withholding_the_frozen_run_skips(
     assert result.returncode == 0, args
     text = " ".join((result.stdout + result.stderr).split())
     assert text.count("MCP servers are not configured for cursor:") == (0 if frozen else 1), args
+
+
+def test_an_unreadable_record_is_named_once_when_a_quiet_preview_read_it_first(
+    tmp_path: Path,
+) -> None:
+    # #6926 review (dry_run.py:339): with a package, the hook-retirement preview reads
+    # the record first under a silent logger. It must not use up the "named once"
+    # latch: the dry run still names the unreadable record, exactly once.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=True)
+    bob = world.dev("bob", harness="cursor")
+    _corrupt_record(bob, _CORRUPT["invalid-json"])
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    unreadable = [ln for ln in _warned(result) if "harness-overlay.json" in ln]
+    assert result.returncode == 0, args
+    assert len(unreadable) == 1, (unreadable, args)
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args
