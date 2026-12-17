@@ -517,3 +517,38 @@ def test_the_record_inputs_open_each_admin_chain_file_once(tmp_path, monkeypatch
     assert len(identity) == 2 and governed == ("shared",), (identity, governed)
     assert first == ["parent.yml", "policy.yml"], first
     assert sorted(opened) == ["parent.yml", "policy.yml"], opened
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX directory links; Windows resolves '..' lexically before the filesystem",
+)
+def test_an_admin_extends_through_a_link_then_dotdot_reads_the_parent_the_os_reads(
+    tmp_path, monkeypatch
+) -> None:
+    """#6734 SECURITY (Copilot admin_source:402): ``alias/../parent.yml`` climbs from
+    the alias's real target, as the OS resolves it. A lexical collapse would read a
+    different policy than the one the path names."""
+    inner = tmp_path / "target" / "inner"
+    inner.mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(inner, target_is_directory=True)
+    for where, package in ((tmp_path / "target", "org/physical"), (tmp_path, "org/lexical")):
+        parent = where / "parent.yml"
+        parent.write_text(
+            f'name: parent\nversion: "1.0"\ndependencies:\n  deny: ["{package}"]\n',
+            encoding="utf-8",
+        )
+        parent.chmod(0o644)
+    leaf = tmp_path / "admin.yml"
+    leaf.write_text(
+        'name: admin\nversion: "1.0"\nextends: "./alias/../parent.yml"\n', encoding="utf-8"
+    )
+    leaf.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(leaf))
+
+    policy, failure = admin_source.discover_admin_layer(tmp_path, no_cache=False, cache_only=False)
+
+    assert failure is None, failure
+    denied = set(policy.policy.dependencies.deny or ())
+    assert "org/physical" in denied, denied
+    assert "org/lexical" not in denied, denied

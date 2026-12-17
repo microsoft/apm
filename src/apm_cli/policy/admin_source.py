@@ -399,8 +399,8 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
     directory holding it passed the check, so neither the link nor its target can be
     changed by anyone but an administrator.
     """
-    path = Path(os.path.abspath(path))
     if os.name == "nt":
+        path = Path(os.path.abspath(path))  # Win32 resolves '..' lexically, as abspath does
         from . import admin_windows
 
         _windows_folders(path, system=system)
@@ -437,6 +437,9 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
                 return handle.read()
         finally:
             os.close(descriptor)
+    # Absolute but never collapsed: the walk resolves each '..' from the real directory
+    # it reached, as the OS does, so 'alias/../x' never reads a lexical sibling (#6734).
+    path = path if path.is_absolute() else Path(os.getcwd()) / path
     try:
         # POSIX fast path (Windows checks squattable folders first): an absent file
         # costs one lstat and no open (lstat, so a dangling link is never absent). A
