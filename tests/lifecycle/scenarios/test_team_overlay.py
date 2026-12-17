@@ -2949,6 +2949,79 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
         assert "[compilation-target]" in result.stdout, args
 
 
+_PERSONAL_TARGET_POLICIES = {
+    "warn-control": 'name: claude-only\nversion: "1.0"\nenforcement: warn\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n",
+    "allowed-control": 'name: claude-cursor\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n      - cursor\n",
+}
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["detected", "stated", "runtime", "warn-control", "allowed-control", "receipted"],
+)
+def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_installs(
+    tmp_path: Path, case: str
+) -> None:
+    # #5955 SAFETY clause 8 (QL binding ruling): org policy judges PERSONAL output before
+    # any write. A DETECTED (or saved) personal harness a blocking target rule refuses is
+    # withheld with one [!] naming it and the rule, and the team install proceeds; no
+    # partial state is left (no personal files, receipt and exclude block untouched). A
+    # STATED (--target) or --runtime harness the org blocks still refuses the run as
+    # today: an explicit request never becomes a quiet withheld success. A previously
+    # receipted harness that is now withheld keeps its files and receipt byte for byte.
+    # Controls: a warn-only rule warns and deploys; a rule admitting cursor deploys it.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    if case == "receipted":
+        first = bob.apm("install")
+        assert first.returncode == 0, _args(bob, first)
+        assert _receipted(bob, "cursor"), _args(bob, first)
+    kept = {p: p.read_bytes() for p in _receipted(bob, "cursor")} if case == "receipted" else {}
+    receipt_before, exclude_before = _receipt_digests(bob), _exclude_block(bob)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(
+        _PERSONAL_TARGET_POLICIES.get(case, _ORG_TARGET_POLICIES["block"]), encoding="utf-8"
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+    selection = {"stated": ("--target", "cursor"), "runtime": ("--runtime", "cursor")}
+
+    result = bob.apm("install", *selection.get(case, ()))
+
+    args = _args(bob, result)
+    output = result.stdout + result.stderr
+    cursor_files = [p for p in (bob.project / ".cursor").rglob("*") if p.is_file()]
+    agents_copy = bob.project / ".agents" / "skills" / "review"
+    named = [ln for ln in result.stdout.splitlines() if "[!]" in ln and "cursor" in ln]
+    if case in ("stated", "runtime"):
+        assert result.returncode != 0, args
+        assert "blocked by org policy" in output, args
+        assert cursor_files == [] and not agents_copy.exists(), args
+        assert _receipt_digests(bob) == receipt_before, args
+        assert _exclude_block(bob) == exclude_before, args
+        return
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    if case in ("warn-control", "allowed-control"):
+        assert (agents_copy / "SKILL.md").is_file(), args
+        assert _receipted(bob, "cursor"), args
+        assert ("[compilation-target]" in result.stdout) is (case == "warn-control"), args
+        assert case == "warn-control" or named == [], args
+        return
+    assert len(named) == 1 and "compilation.target" in named[0], args
+    assert "[compilation-target]" not in result.stdout, args
+    if case == "detected":
+        assert cursor_files == [] and not agents_copy.exists(), args
+        assert _receipt_digests(bob) == receipt_before == {}, args
+        assert _exclude_block(bob) == exclude_before, args
+    else:
+        assert kept and {p: p.read_bytes() for p in kept if p.is_file()} == kept, args
+        assert _receipt_digests(bob) == receipt_before, args
+        assert _exclude_block(bob) == exclude_before, args
+
+
 def test_outside_git_an_undeclared_target_gets_its_mcp_servers_as_before(tmp_path: Path) -> None:
     # #6608 review :857: no overlay outside git, so MCP/LSP keep legacy semantics.
     world = TeamWorld(tmp_path)
