@@ -50,6 +50,7 @@ def ask_trust_before_deploying(
     *,
     read_only: bool,
     native: bool = False,
+    native_verdict: Any = None,
 ) -> Any:
     """Return the approval map to judge *package_name* by, asking first when it would park.
 
@@ -74,6 +75,11 @@ def ask_trust_before_deploying(
     pending = blocked[before:]
     del blocked[before:]  # the real verdict below records the package again
     if not pending:
+        return allow_executables
+    # An approved whole plugin whose pin still matches is not asked again (#6825); the
+    # plan's own verdict (*native_verdict*, computed once and reused) decides it.
+    verdict = native_verdict(allow_executables) if native and native_verdict else None
+    if verdict is not None and verdict.allowed:
         return allow_executables
     asked.add(package_name)
     if native:

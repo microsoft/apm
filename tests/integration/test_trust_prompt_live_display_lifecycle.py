@@ -395,10 +395,25 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
 
 
 def _claude_bin_world_after_a_yes(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, *, narrowed: bool = False
 ) -> tuple[Path, dict[str, str], Path, str]:
-    """A Claude-only plugin with bin/, installed with a yes to its whole-plugin pin."""
+    """A Claude-only plugin with bin/, installed with a yes to its whole-plugin pin.
+
+    *narrowed* deploys it in a Claude plus OpenCode workspace whose dependency
+    entry narrows it to ``targets: [claude]``: still a whole-only route.
+    """
     cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+    if narrowed:
+        dump_yaml(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["claude", "opencode"],
+                "executables": {"allow": {}},
+                "dependencies": {"apm": [{"path": str(plugin), "targets": ["claude"]}]},
+            },
+            cwd / "apm.yml",
+        )
     tool = plugin / "bin" / "clawd-tool"
     tool.parent.mkdir()
     tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
@@ -445,16 +460,21 @@ def test_a_yes_to_a_claude_only_plugin_with_bin_records_it_deployed_not_parked(
     assert "parked" not in text.lower(), text
 
 
+@pytest.mark.parametrize("narrowed", [False, True], ids=["claude-workspace", "dep-narrowed"])
 def test_a_frozen_replay_accepts_the_whole_claude_plugin_lock_it_wrote(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, narrowed: bool
 ) -> None:
-    """#6825 review (FcO7P): install and replay take ONE routing decision.
+    """#6825 review (FcO7P, Fc5MH): install and replay take ONE routing decision.
 
     The yes records the Claude-only plugin deployed; an unchanged ``--frozen``
-    replay must reach the same verdict and keep the lock byte for byte. A bin/
-    change after the pin is still stale: the pin stays bound to the content.
+    replay must reach the same verdict on the targets install deployed it to (a
+    dependency narrowed to claude in a Claude plus OpenCode workspace too) and keep
+    the lock byte for byte. Replacing only the saved whole-plugin pin, the source
+    unchanged, is refused as an executables decision the gate no longer makes.
     """
-    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(
+        tmp_path, apm_binary_path, narrowed=narrowed
+    )
     lock = cwd / "apm.lock.yaml"
     before = lock.read_bytes()
 
@@ -463,22 +483,31 @@ def test_a_frozen_replay_accepts_the_whole_claude_plugin_lock_it_wrote(
     assert frozen.returncode == 0, frozen.stdout + frozen.stderr
     assert lock.read_bytes() == before
 
-    (plugin / "bin" / "clawd-tool").write_text("#!/bin/sh\necho changed\n", encoding="ascii")
-    changed = _apm(apm_binary_path, cwd, env, "install", "--frozen")
+    store = Path(env["APM_HOME"]) / "config.json"
+    config = json.loads(store.read_text(encoding="utf-8"))
+    (entry,) = config["executables"]["allow"].values()
+    entry["plugin"] = "sha256:" + "0" * 64  # another approval; the source is unchanged
+    store.write_text(json.dumps(config), encoding="utf-8")
+    revoked = _apm(apm_binary_path, cwd, env, "install", "--frozen")
 
-    assert changed.returncode != 0, changed.stdout + changed.stderr
+    refusal = " ".join((revoked.stdout + revoked.stderr).split())
+    assert revoked.returncode != 0, refusal
+    assert "records an executables decision the gate no longer makes" in refusal, refusal
     assert lock.read_bytes() == before
 
 
+@pytest.mark.parametrize("narrowed", [False, True], ids=["claude-workspace", "dep-narrowed"])
 def test_audit_ci_accepts_the_whole_claude_plugin_lock_install_wrote(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, narrowed: bool
 ) -> None:
     """#6825 review (FcO7P): ``audit --ci`` is the other replay of the recorded verdict.
 
     Policy is consulted (no ``--no-policy``): only then does audit compare the
     locked exec status with the gate's decision now.
     """
-    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(
+        tmp_path, apm_binary_path, narrowed=narrowed
+    )
 
     audit = _apm(apm_binary_path, cwd, env, "audit", "--ci")
 
@@ -833,3 +862,153 @@ def test_a_migrated_question_prints_byte_for_byte_as_on_main(
     # Every prompt character and default as on main; ANSI styling follows the terminal.
     shown = _ANSI.sub(b"", run.output).replace(str(tmp_path).encode(), b"<TMP>")
     assert shown == golden
+
+
+_RESIDUAL_REPORT = re.compile(r"\b(withheld|withhold|parked|park|retired|retire)\b", re.IGNORECASE)
+
+
+def _native_tree(cwd: Path) -> dict[str, bytes]:
+    """Every file under the locked native plugin roots, with its bytes."""
+    lock = load_yaml(cwd / "apm.lock.yaml") or {}
+    roots = [
+        cwd / row["native_plugin"]["root"]
+        for row in lock.get("dependencies") or []
+        if row.get("native_plugin")
+    ]
+    return {
+        path.relative_to(cwd).as_posix(): path.read_bytes()
+        for root in roots
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("narrowed", [False, True], ids=["claude-workspace", "dep-narrowed"])
+def test_a_whole_claude_plugin_stays_whole_through_its_lifecycle(
+    tmp_path: Path, apm_binary_path: Path, narrowed: bool
+) -> None:
+    """#6825 residual probe (QL): five callers still judge a plugin's hooks with
+    ``whole=False`` (locked_hooks_retired, for_dependency, locked_withheld_hook_files,
+    _report_parked_hooks, _retired_kinds). A whole-loaded Claude plugin with bin/ and
+    a hook, approved once, goes through re-install, update and ``audit --ci``: every
+    step exits 0, reports nothing withheld, parked or retired, keeps every deployed
+    file and leaves the lock byte for byte; uninstall then removes it cleanly."""
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(
+        tmp_path, apm_binary_path, narrowed=narrowed
+    )
+    lock = cwd / "apm.lock.yaml"
+    before, deployed = lock.read_bytes(), _native_tree(cwd)
+    assert any(p.endswith("hooks/hooks.json") for p in deployed), sorted(deployed)
+    assert any(p.endswith("bin/clawd-tool") for p in deployed), sorted(deployed)
+
+    for step in (("install",), ("update", "--yes"), ("audit", "--ci")):
+        run = _apm(apm_binary_path, cwd, env, *step)
+        output = " ".join((run.stdout + run.stderr).split())
+        assert run.returncode == 0, (step, output)
+        assert not _RESIDUAL_REPORT.search(output), (step, output)
+        assert lock.read_bytes() == before, (step, output)
+        assert _native_tree(cwd) == deployed, (step, output)  # no hook retired or rewritten
+
+    gone = _apm(apm_binary_path, cwd, env, "uninstall", str(_plugin))
+    output = " ".join((gone.stdout + gone.stderr).split())
+    assert gone.returncode == 0, output
+    assert not _RESIDUAL_REPORT.search(output), output
+    assert not (load_yaml(lock) or {}).get("dependencies"), output  # the plugin is removed
+    assert [p for p in deployed if (cwd / p).exists()] == [], output
+
+
+@pytest.mark.parametrize("case", ["bin-changed", "no-trust-bin", "never-approved"])
+def test_a_whole_claude_plugin_without_matching_consent_still_parks(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """#6825 review (QL): only an approved pin that matches the sealed bytes trusts a
+    whole plugin's bin/ in a non-interactive run. A changed bin/ byte, an explicit
+    ``--no-trust-bin`` and a plugin never approved still park it."""
+    if case == "never-approved":
+        cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+        tool = plugin / "bin" / "clawd-tool"
+        tool.parent.mkdir()
+        tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
+        tool.chmod(0o755)
+        args: tuple[str, ...] = ("install",)
+    else:
+        cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+        args = ("install", "--no-trust-bin") if case == "no-trust-bin" else ("install",)
+        if case == "bin-changed":
+            (plugin / "bin" / "clawd-tool").write_text("#!/bin/sh\necho x\n", encoding="ascii")
+
+    run = _apm(apm_binary_path, cwd, env, *args)
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert "Parked native plugin" in output, output
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") != "deployed", row
+
+
+def _on_pty(binary: Path, args: tuple[str, ...], cwd: Path, env: dict[str, str]) -> _Run:
+    """Run the CLI on a pseudo-terminal; any trust question is answered "n"."""
+    controller, worker = pty.openpty()
+    proc = subprocess.Popen(
+        (str(binary), *args), cwd=cwd, env=env, stdin=worker, stdout=worker, stderr=worker
+    )
+    os.close(worker)
+    output, answered = bytearray(), 0
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([controller], [], [], 0.1)
+        if ready:
+            try:
+                chunk = os.read(controller, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+        if output.count(_QUESTION) > answered:
+            os.write(controller, b"n\n")
+            answered += 1
+        if not ready and proc.poll() is not None:
+            break
+    if proc.poll() is None:
+        proc.kill()
+    os.close(controller)
+    return _Run(proc.wait(timeout=30), b"", bytes(output))
+
+
+def test_an_approved_whole_claude_plugin_is_not_asked_again(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review (QL): an interactive re-install of a whole plugin whose approved
+    pin still matches its sealed bytes asks nothing and keeps it deployed."""
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    before = (cwd / "apm.lock.yaml").read_bytes()
+
+    run = _on_pty(apm_binary_path, ("install",), cwd, env)
+
+    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
+    assert run.code == 0, text
+    assert _QUESTION.decode() not in text, text
+    assert (cwd / "apm.lock.yaml").read_bytes() == before, text
+
+
+def test_uninstall_refuses_an_invalid_targets_entry_and_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review (QL rule e): update and uninstall read the manifest's targets
+    through install's one target owner, so an invalid entry refuses with install's
+    actionable error (the bad value and the valid targets) and changes nothing (I7)."""
+    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    manifest = cwd / "apm.yml"
+    data = load_yaml(manifest)
+    data["targets"] = ["claude", "not-a-harness"]
+    dump_yaml(data, manifest)
+    before = {p: p.read_bytes() for p in sorted(cwd.rglob("*")) if p.is_file()}
+
+    run = _apm(apm_binary_path, cwd, env, "uninstall", str(plugin))
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert run.returncode != 0, output
+    assert "not-a-harness" in output, output
+    assert "claude" in output, output  # the valid targets name the fix
+    assert "Traceback" not in output, output
+    assert {p: p.read_bytes() for p in sorted(cwd.rglob("*")) if p.is_file()} == before

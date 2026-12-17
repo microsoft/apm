@@ -49,8 +49,21 @@ _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
     # ONE native-vs-loose routing decision for install and the replay (#6825 review).
     "src/apm_cli/claude_plugins/admission.py": ("def loads_whole(",),
     "src/apm_cli/install/services.py": ("if loads_whole(",),
-    "src/apm_cli/install/exec_gate.py": ("whole = record is not None and loads_whole(",),
-    "src/apm_cli/install/plan_admission.py": ("native = whole or native_install(package_info)",),
+    "src/apm_cli/install/exec_gate.py": (
+        "locked_exec_decision(_trust_ctx, package_info, dep, targets)",
+    ),
+    "src/apm_cli/native_plugins/scopes.py": (
+        "effective = resolve_effective_package_targets(",
+        "return loads_whole(",
+    ),
+    "src/apm_cli/install/plan_admission.py": (
+        "native = whole or native_install(package_info)",
+        "whole = replays_whole(dep, package_info, targets, key)",
+    ),
+    "src/apm_cli/install/withheld_hooks.py": ("locked_exec_decision(trust_ctx, package_info, dep",),
+    "src/apm_cli/install/deployment_plan.py": (
+        "and loads_whole([t.name for t in selection.targets]",
+    ),
     _TRUST: (
         "def admit(",
         "def item_pin(",

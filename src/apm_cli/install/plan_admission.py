@@ -158,8 +158,53 @@ def _recorded_deployed_types(dep: Any, exec_types: tuple[str, ...]) -> tuple[str
     return tuple(exec_type for exec_type in exec_types if exec_type in dep.exec_allowed_types)
 
 
+def locked_exec_decision(
+    trust_ctx: Any, package_info: Any, dep: Any, targets: Any
+) -> tuple[str | None, tuple[str, ...]]:
+    """The gate's decision now for one locked row, routed whole or split by the one
+    routing owner (``replays_whole`` -> ``loads_whole``, #6825 review): every
+    re-judgement of a recorded exec status (replay, drift, retirement) asks this."""
+    from apm_cli.install.exec_gate import current_exec_decision
+    from apm_cli.native_plugins.scopes import replays_whole
+
+    key = dep.get_unique_key()
+    whole = replays_whole(dep, package_info, targets, key)
+    return current_exec_decision(trust_ctx, package_info, key, whole=whole)
+
+
+def manifest_targets(apm_package: Any, project_root: Path, *, user_scope: bool) -> list | None:
+    """The targets install deploys this manifest to, for a path without install's
+    target phase (update, uninstall); ``None`` when they cannot be resolved."""
+    from apm_cli.integration.targets import resolve_targets
+    from apm_cli.models.apm_package import package_target_declaration
+
+    try:
+        declared = package_target_declaration(apm_package).restriction()
+    except ValueError as exc:  # one target vocabulary: install's refusal (#6825 review)
+        from apm_cli.core.errors import TargetResolutionError, UnknownTargetError
+        from apm_cli.core.errors import render_unknown_target_error as render
+        from apm_cli.core.target_catalog import target_error_values
+        from apm_cli.core.target_detection import UnknownTargetValueError
+
+        if isinstance(exc, UnknownTargetValueError):
+            valid = list(target_error_values("install"))
+            raise UnknownTargetError(render(exc.token, valid)) from None
+        raise TargetResolutionError(str(exc)) from None
+    explicit = sorted(declared) if declared else None
+    try:
+        return resolve_targets(
+            project_root, user_scope=user_scope, explicit_target=explicit, create_config=False
+        )
+    except Exception:
+        return None
+
+
 def _retired_kinds(
-    dep: Any, package_info: Any, allowed: tuple[str, ...], withheld: tuple[str, ...]
+    dep: Any,
+    package_info: Any,
+    allowed: tuple[str, ...],
+    withheld: tuple[str, ...],
+    targets: Any = None,
 ) -> tuple[str, ...]:
     """Kinds a gate retirement's rebuild removes (#4567).
 
@@ -168,9 +213,12 @@ def _retired_kinds(
     :func:`~apm_cli.security.exec_kinds.rebuild_retired_kinds`; empty when
     none is a kind the rebuild removes.
     """
+    from apm_cli.native_plugins.scopes import replays_whole
     from apm_cli.security.exec_kinds import rebuild_retired_kinds
 
-    declared = _declared_exec_types(package_info, dep.get_unique_key())[3]
+    key = dep.get_unique_key()
+    whole = replays_whole(dep, package_info, targets, key)
+    declared = _declared_exec_types(package_info, key, whole=whole)[3]
     deployed = _recorded_deployed_types(dep, declared)
     retired = set(withheld) | {kind for kind in deployed if kind not in allowed}
     return rebuild_retired_kinds(deployed, retired, dep.deployed_files)
