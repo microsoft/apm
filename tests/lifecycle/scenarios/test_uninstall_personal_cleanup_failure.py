@@ -77,3 +77,43 @@ def test_a_failed_personal_cleanup_keeps_the_committed_uninstall(tmp_path: Path)
     folder = personal.parent.relative_to(bob.project).as_posix()
     named = [ln for ln in (result.stdout + result.stderr).splitlines() if folder in ln]
     assert named and "Traceback" not in result.stderr, args
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="a read-only folder stands in for an undeletable personal copy (root ignores it)",
+)
+def test_the_printed_retry_retires_the_last_packages_personal_files(tmp_path: Path) -> None:
+    # Copilot on #6913: uninstalling the LAST package leaves a dependency-free project.
+    # Its personal cleanup is denied, and the printed remedy (make it writable, then run
+    # the install again) must retire the personal copy: a dependency-free install still
+    # has that work to do.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _skill("review"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        "    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    personal = bob.project / next(p for p in state["receipt"]["files"] if "/review/" in p)
+    assert first.returncode == 0 and personal.is_file(), _args(first)
+    personal.parent.chmod(0o555)
+    try:
+        uninstalled = bob.apm("uninstall", "./packages/review")
+    finally:
+        personal.parent.chmod(0o755)
+    output = uninstalled.stdout + uninstalled.stderr
+    assert personal.is_file() and "then run the install again" in output, _args(uninstalled)
+
+    retried = bob.apm("install")
+
+    args = (_args(uninstalled), _args(retried))
+    assert retried.returncode == 0, args
+    assert not personal.exists(), args

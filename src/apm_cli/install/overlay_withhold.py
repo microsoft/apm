@@ -722,6 +722,19 @@ def personal_replay_refusal(
     )
 
 
+def personal_retirement_pending(project_root: Path) -> bool:
+    """Whether this clone's personal receipt still claims a package's file git does not
+    track: once apm.yml declares no dependency, each is retirement a plain install owes
+    (a retry after a denied cleanup, #6913). Git that cannot say counts as pending."""
+    from apm_cli.install.overlay_state import TrackingUnknownError, load_receipt, tracked_paths
+
+    owed = {path for path, entry in load_receipt(project_root).items() if entry.owner != "."}
+    try:
+        return bool(owed and owed - tracked_paths(project_root, owed))
+    except TrackingUnknownError:
+        return True
+
+
 def _readable_replay_refusal(
     project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
 ) -> str | None:
@@ -745,6 +758,8 @@ def _readable_replay_refusal(
         manifest = APMPackage.from_apm_yml(manifest_file(project_root))
     if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
         return "personal harness set changed"
+    if not manifest.get_all_apm_dependencies() and personal_retirement_pending(project_root):
+        return "personal retirement pending"
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import package_target_selection
 
