@@ -220,6 +220,12 @@ def install_targets(project_root: Path, manifest: Any) -> Any:
         auto_detect=False,
         create_config=False,  # deciding never writes APM_HOME/config.json
     )
+    if yaml_targets is None:
+        # The full install deploys the inferred team over a config default or detection
+        # (install/team_split.team_decision, #6616).
+        from apm_cli.install.team_split import manifest_split, reteamed
+
+        decision = reteamed(decision, manifest_split(project_root, manifest))
     if yaml_targets is None and decision.value is not None:
         return resolve_targets(
             project_root, flag=list(decision.canonical_targets or ()), flag_source=decision.source

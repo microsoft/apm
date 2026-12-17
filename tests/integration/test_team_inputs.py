@@ -20,6 +20,7 @@ from apm_cli.core.deployment_state import (
     DeploymentRecord,
     LocatorKind,
 )
+from apm_cli.core.target_detection import FLAG_TARGET_SOURCE, EffectiveTargetDecision
 from apm_cli.core.team_inference import (
     INFERRED_FROM_LOCK,
     INFERRED_FROM_LOCK_AND_MARKERS,
@@ -444,3 +445,31 @@ def test_every_manifest_only_split_sees_installs_inferred_team(tmp_path: Path, s
         assert [record.locator.target for record in added.values()] == ["claude"], added
 
     assert state.read_bytes() == state_before
+
+
+def test_the_service_stage_splits_against_the_lock_inferred_team(tmp_path: Path) -> None:
+    """#6616 (Copilot service_integration:100, T8): the MCP/LSP stage runs on the command
+    context, which carries no package or run split; a --target outside the lock-inferred
+    team stays outside, so its service config never enters the team lock."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.install.team_split import split_against_team
+    from apm_cli.models.apm_package import APMPackage
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.yml", "name: team\nversion: 1.0.0\n")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.yml", "apm.lock.yaml")
+    package = APMPackage.from_apm_yml(project / "apm.yml")
+    command_ctx = SimpleNamespace(project_root=project, scope=None)
+    before = _tree(project)
+
+    split = split_against_team(command_ctx, package, ["cursor"])
+    decision = team_service_decision(
+        command_ctx, EffectiveTargetDecision(["cursor"], FLAG_TARGET_SOURCE), package
+    )
+
+    assert (split.mode, split.outside) == ("inferred", ("cursor",))
+    assert "cursor" not in set(decision.canonical_targets or ())
+    _assert_tree_unchanged(project, before)
