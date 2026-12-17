@@ -1487,6 +1487,13 @@ def test_projects_moved_into_a_folder_named_like_the_checkout_keep_their_own_row
     rows = _receipt_files(alpha)
     assert "project/a/b/.cursor/x.mdc" not in rows, sorted(rows)
     assert rows["b/.cursor/x.mdc"]["sha256"] == b_entry.sha256, sorted(rows)
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "project/b/.cursor/x.mdc" not in status, status  # alpha's own file stays excluded
 
 
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
