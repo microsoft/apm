@@ -1802,9 +1802,15 @@ def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, list[
 
 def _denies_a_granted_type(entry: Any, denied: Any) -> bool:
     """Whether a saved deny refuses a type *entry* grants: a deny of another type
-    (a ``bin`` deny next to a hooks grant) does not conflict (#6940 review)."""
+    (a ``bin`` deny next to a hooks grant) does not conflict (#6940 review).
+
+    A whole-plugin pin (``plugin``) grants every type the plugin declares, so any
+    saved deny of the package conflicts with it: a contested pin is never saved.
+    """
     if not isinstance(denied, dict) or not isinstance(entry, dict):
         return bool(denied)
+    if entry.get(PLUGIN_GRANT_KEY) and any(denied.values()):
+        return True
     return any(value and denied.get(exec_type) for exec_type, value in entry.items())
 
 
