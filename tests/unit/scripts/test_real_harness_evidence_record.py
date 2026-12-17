@@ -689,3 +689,52 @@ def test_a_successful_cells_tar_survives_the_install_cleanup(tmp_path: Path) -> 
     staged = tar.relative_to(out).as_posix()
     globs = WORKFLOW.read_text(encoding="utf-8").split("for path in ", 1)[1].split("; do", 1)[0]
     assert any(fnmatch.fnmatch(staged, g) for g in globs.replace("\\", " ").split()), staged
+
+
+def test_the_records_file_digest_is_the_same_on_every_os(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copilot thread on #6822: the attested files are written as LF bytes, so a Windows
+    text-mode newline translation (emulated here at the pathlib boundary) changes nothing."""
+    import hashlib
+
+    real_write_text = Path.write_text
+
+    def windows_text_mode(self, data, encoding=None, errors=None, newline=None):
+        translated = data.replace("\n", "\r\n") if newline is None else data
+        return real_write_text(self, translated, encoding=encoding, errors=errors, newline="")
+
+    monkeypatch.setattr(Path, "write_text", windows_text_mode)
+    out, dest = tmp_path / "rh", tmp_path / "job"
+    _packed_cell(out, "claude-packed-project", "d" * 64)
+    er.write_bundle(
+        out,
+        dest,
+        harness="claude",
+        pin="2.1.326",
+        session=True,
+        expected=_expected(tmp_path),
+        token=_TOKEN,
+        now=NOW,
+    )
+    er.merge_bundles([dest], tmp_path / "merged")
+    negative = tmp_path / "negative-out"
+    negative.mkdir()
+    er.write_bundle(
+        negative,
+        tmp_path / "negative-job",
+        harness="claude",
+        pin="2.1.326",
+        session=True,
+        expected=_expected(tmp_path),
+        token=_TOKEN,
+        now=NOW,
+    )
+    er.merge_bundles([tmp_path / "negative-job"], tmp_path / "negative-merged")
+
+    for folder in ("job", "merged", "negative-job", "negative-merged"):
+        for name in ("records.json", "subjects.txt"):
+            assert b"\r\n" not in (tmp_path / folder / name).read_bytes(), (folder, name)
+    records = (tmp_path / "negative-merged" / "records.json").read_bytes()
+    subject = (tmp_path / "negative-merged" / "subjects.txt").read_text(encoding="utf-8")
+    assert subject == f"{hashlib.sha256(records).hexdigest()}  records.json\n"

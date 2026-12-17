@@ -420,12 +420,13 @@ def write_bundle(
             )
     text = public_text({"schema": SCHEMA, "records": records}, token)
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "records.json").write_text(text, encoding="utf-8")
+    _write_lf(dest / "records.json", text)
     subjects = sorted(
         {(r["artifact"]["sha256"], r["cell"]) for r in records if r["artifact"]["sha256"]}
     )
-    (dest / "subjects.txt").write_text(
-        "".join(f"{digest}  {cell}\n" for digest, cell in subjects), encoding="utf-8"
+    _write_lf(
+        dest / "subjects.txt",
+        "".join(f"{digest}  {cell}\n" for digest, cell in subjects),
     )
     return records
 
@@ -445,7 +446,7 @@ def merge_bundles(sources: list[Path], dest: Path) -> int:
         records += data["records"]
     text = public_text({"schema": SCHEMA, "records": records}, "")
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "records.json").write_text(text, encoding="utf-8")
+    _write_lf(dest / "records.json", text)
     subjects = sorted(
         {(r["artifact"]["sha256"], r["cell"]) for r in records if r["artifact"].get("sha256")}
     )
@@ -456,13 +457,19 @@ def merge_bundles(sources: list[Path], dest: Path) -> int:
         # A negative-only run (every packed cell missing or errored, no digest) still
         # leaves a durable record: the records file itself is the attested subject.
         subjects = [(records_file(json.loads(text), dest / RECORDS_SUBJECT), RECORDS_SUBJECT)]
-    (dest / "subjects.txt").write_text(
-        "".join(f"{digest}  {cell}\n" for digest, cell in subjects), encoding="utf-8"
+    _write_lf(
+        dest / "subjects.txt",
+        "".join(f"{digest}  {cell}\n" for digest, cell in subjects),
     )
     return len(subjects)
 
 
 RECORDS_SUBJECT = "records.json"
+
+
+def _write_lf(path: Path, text: str) -> None:
+    """Write *text* as UTF-8 bytes with LF only: an attested digest is the same on every OS."""
+    path.write_bytes(text.encode("utf-8"))
 
 
 def records_file(predicate: dict, out: Path) -> str:
@@ -474,7 +481,7 @@ def records_file(predicate: dict, out: Path) -> str:
     import hashlib
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(predicate, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _write_lf(out, json.dumps(predicate, indent=2, sort_keys=True) + "\n")
     return hashlib.sha256(out.read_bytes()).hexdigest()
 
 
