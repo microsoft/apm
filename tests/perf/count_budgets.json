@@ -2021,6 +2021,12 @@
         "measured": 2,
         "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
         "pr": "#6616"
+      },
+      "git.rev-parse": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "source: main's #6836 FWc55 exclude check, measured on the composed tree: a personal replay checks its exclude block is current (exclude_target: one --git-common-dir and --show-toplevel pair); Linux PR CI Lifecycle Smoke Shard 4 job 154283466173 (run 50046814501) at fe02f068",
+        "pr": "#6616"
       }
     }
   },

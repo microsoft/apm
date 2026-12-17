@@ -777,8 +777,10 @@ def _readable_replay_refusal(
         return None
     team = {*split.team, *(split.declared or ())}
     served = {name for entry in receipt.values() for name in entry.consumers}
-    if set(found) - team - served:
-        return "personal harness detected"
+    if unexplained := set(found) - team - served:
+        served |= _noted_served(project_root)  # served by a committed run, even with no file
+        if unexplained - served:
+            return "personal harness detected"
     if not (served or set(saved or ()) - team):
         return None
     if policy_constrains:
