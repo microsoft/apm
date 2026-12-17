@@ -969,3 +969,17 @@ def test_a_project_moved_onto_another_projects_path_never_takes_its_record(
     assert rows()[f"a/{_LOCAL}"]["root"] == recorded[f"a/{_LOCAL}"]["root"], (rows(), args)
     assert f"record for b/{_LOCAL} was kept" in " ".join(output.split()), args
     assert exclude_pattern(f"b/{_LOCAL}") in _exclude_block(bob), args
+
+    # #6761 review (personal_instructions.py:454): project b compiles at c/ next. Its
+    # row leaves b/, where project a now lives, so a's row follows a onto b/: both
+    # personal files stay out of git and each row stays on its own project.
+    in_c = compile_in("c")
+
+    args = (in_c.returncode, (in_c.stdout + in_c.stderr)[-3000:])
+    assert in_c.returncode == 0, args
+    block = _exclude_block(bob)
+    for folder in ("b", "c"):
+        assert exclude_pattern(f"{folder}/{_LOCAL}") in block, (folder, block, args)
+    assert not [line for line in bob.status() if _LOCAL in line], (bob.status(), args)
+    assert rows()[f"b/{_LOCAL}"]["root"] == recorded[f"a/{_LOCAL}"]["root"], (rows(), args)
+    assert rows()[f"c/{_LOCAL}"]["root"] == recorded[f"b/{_LOCAL}"]["root"], (rows(), args)
