@@ -1683,18 +1683,23 @@ def _bundle_serving(scenario: _Scenario, name: str, entry: dict[str, Any]) -> Pa
     return producer.parent / "out" / "mcp-bundle-1.0.0"
 
 
+@pytest.mark.parametrize("work", [False, True], ids=["no-op-world", "with-package-work"])
 @pytest.mark.parametrize("decoy", [False, True], ids=["no-decoy", "home-apm-yml-decoy"])
 def test_a_retained_only_install_holds_a_bundle_entry_only_where_it_writes(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
     decoy: bool,
+    work: bool,
 ) -> None:
     """#6655 class cell, retained-only run (QL r8): at user scope ~/.apm/apm.yml
     declares no MCP server (this install integrates none) while a local bundle owns
     ``notes`` (retained) rendering claude's proven pending entry. ~/.apm/apm.yml has
     no targets and its scripts name only kiro, so claude (installed) is filtered out
     of the write set: install removes the pending entry and audit --ci promises it.
-    A decoy $HOME/apm.yml selecting claude never changes that decision."""
+    A decoy $HOME/apm.yml selecting claude never changes that decision. The
+    with-package twin also declares a new local skill package, so the run has
+    package work to do and cannot take the no-op path: it reaches the retained-only
+    MCP retirement and pins its held check."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     if not scenario.user_scope:
         pytest.skip("the retained-only fallback misreads the user scope's manifest")
@@ -1707,6 +1712,9 @@ def test_a_retained_only_install_holds_a_bundle_entry_only_where_it_writes(
     manifest = load_yaml(scenario.root / "apm.yml")
     manifest.pop("targets", None)
     manifest["scripts"] = {"chat": "kiro chat"}
+    if work:  # package work for this run: never a no-op; no MCP in it
+        package = LocalPackageFactory(scenario.isolated.work_root / "packages").create("work")
+        manifest.setdefault("dependencies", {})["apm"] = [str(package.root)]
     dump_yaml(manifest, scenario.root / "apm.yml")
     if decoy:
         dump_yaml(
