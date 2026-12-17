@@ -858,8 +858,10 @@ def _stop_credential_children() -> None:
     started no credential child has nothing to stop.
     """
     owner = sys.modules.get("apm_cli.core.token_manager")
-    if owner is not None:
-        owner.stop_live_credential_children()
+    # Mid-import the helper may not exist yet: nothing to stop, never raise here.
+    stop = getattr(owner, "stop_live_credential_children", None)
+    if stop is not None:
+        stop()
 
 
 def _interrupt_on_sigterm(signum: int, frame: object) -> None:
