@@ -51,5 +51,13 @@ def remove_personal_target(
     from apm_cli.compilation.personal_instructions import retire_personal_instructions
 
     section = retire_personal_instructions(project_root, removed)
-    merged = RetireResult(retired.deleted, retired.kept_edited + section.kept_edited)
+    # Every field of both retirements: a file kept for any reason is named, and the
+    # instruction cleanup counts as a removal (#6761 review).
+    merged = RetireResult(
+        deleted=retired.deleted + section.deleted,
+        kept_edited=retired.kept_edited + section.kept_edited,
+        kept_unknown=retired.kept_unknown + section.kept_unknown,
+        unknown=retired.unknown or section.unknown,
+        kept_moved=retired.kept_moved + section.kept_moved,
+    )
     return updated, unchanged, merged
