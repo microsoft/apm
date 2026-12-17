@@ -845,6 +845,7 @@
         "modified": 0,
         "not_checked": 0,
         "orphaned": 0,
+        "personal": 0,
         "project_scope": 5,
         "total": 5,
         "untracked": 5,

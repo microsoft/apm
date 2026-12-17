@@ -1,0 +1,6 @@
+{
+  "id": "team.lock_follows_team_intent_only",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Your install never rewrites the team lockfile; only a change to the team's intent (apm.yml, or an explicit team command) does."
+}
