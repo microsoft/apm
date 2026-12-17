@@ -506,8 +506,10 @@ class TestRenderBundleResult:
         # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994); the
         # declared route is the one that loads a Claude plugin natively (#6823).
         share = next(i for i in logger.infos if i.startswith("Share with:"))
+        # #6826: dependencies at column zero, the path absolute (it resolves from any
+        # consumer's apm.yml, not only the producer's folder).
         assert share.endswith(
-            "apm.yml:\n  dependencies:\n    apm:\n      - ./build/my-bundle\n"
+            f"apm.yml:\ndependencies:\n  apm:\n    - {Path('build/my-bundle').resolve()}\n"
             "then run 'apm install' to install the bundle."
         )
         assert "Share with: apm install" not in share
@@ -521,14 +523,29 @@ class TestRenderBundleResult:
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
         block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
-        assert yaml.safe_load(block) == {"dependencies": {"apm": ["./build/release #1/my-bundle"]}}
+        entry = str(Path("build/release #1/my-bundle").resolve())
+        assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
+
+    def test_a_directory_named_like_an_archive_is_declared_not_extracted(self) -> None:
+        """#6826 FZzvp: a version such as 1.2.3-rc.zip names a directory without --archive;
+        the renderer reads the --archive decision, never the suffix."""
+        import yaml
+
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path="build/pkg-1.2.3-rc.zip")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        assert not share.startswith("Share with: extract"), share
+        block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
+        entry = str(Path("build/pkg-1.2.3-rc.zip").resolve())
+        assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
 
     @pytest.mark.parametrize("archive", ["build/my-bundle.zip", "build/my-bundle.tar.gz"])
     def test_an_archive_share_line_extracts_before_it_declares(self, archive: str) -> None:
         """The declared route reads a folder, so an archive is never printed as an entry (#6823)."""
         logger = _RecordingLogger()
         result = _pack_result(files=["file.md"], bundle_path=archive)
-        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False, archive=True)
         share = next(i for i in logger.infos if i.startswith("Share with:"))
         assert share.startswith(f"Share with: extract ./{archive} with an archive tool, then ")
         assert "the extracted folder that holds plugin.json under dependencies.apm" in share

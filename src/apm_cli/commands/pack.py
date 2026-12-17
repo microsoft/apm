@@ -726,6 +726,7 @@ def pack_cmd(  # noqa: C901, PLR0912, PLR0913 -- Click handler, one param per CL
                 bundle_format,
                 target,
                 effective_dry_run,
+                archive=archive,
                 show_zip_migration_notice=(
                     archive
                     and archive_format == "zip"
@@ -861,9 +862,14 @@ def _render_bundle_result(
     target,
     dry_run,
     *,
+    archive: bool = False,
     show_zip_migration_notice: bool = False,
 ):
-    """Mirror the legacy ``apm pack`` output for the bundle producer."""
+    """Mirror the legacy ``apm pack`` output for the bundle producer.
+
+    *archive* is the run's ``--archive`` decision: a directory whose name ends in
+    ``.zip`` (a version such as ``1.2.3-rc.zip``) is still a directory (#6826).
+    """
     if pack_result is None:
         return
 
@@ -934,7 +940,7 @@ def _render_bundle_result(
             share_arg = str(share) if share.is_absolute() else f"./{share.as_posix()}"
             # The declared route loads a Claude plugin bundle natively; `apm install
             # <bundle>` registers no plugin (#6823). The lines below are pasted as is.
-            if fmt == BundleFormat.CLAUDE_PLUGIN and share.name.endswith((".zip", ".tar.gz")):
+            if fmt == BundleFormat.CLAUDE_PLUGIN and archive:
                 # The declared route reads a folder, never an archive (#6823).
                 logger.info(
                     f"Share with: extract {share_arg} with an archive tool, then declare "
@@ -944,9 +950,12 @@ def _render_bundle_result(
             elif fmt == BundleFormat.CLAUDE_PLUGIN:
                 from ..utils.yaml_io import yaml_flow_scalar
 
+                # Absolute: install resolves a local entry from the consumer's apm.yml,
+                # which may sit anywhere (#6826).
+                entry = yaml_flow_scalar(str(share.resolve()))
                 logger.info(
                     "Share with: declare the bundle in the consumer's apm.yml:\n"
-                    f"  dependencies:\n    apm:\n      - {yaml_flow_scalar(share_arg)}\n"
+                    f"dependencies:\n  apm:\n    - {entry}\n"
                     f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
                 )
             elif fmt == BundleFormat.AGENT_PLUGIN:

@@ -404,7 +404,7 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
 
 
 _SHARE = re.compile(
-    r"apm\.yml:\n(?P<block>  dependencies:\n    apm:\n      - [^\n]+)\n"
+    r"apm\.yml:\n(?P<block>dependencies:\n  apm:\n    - [^\n]+)\n"
     r"then run '(?P<command>apm install)' to install the bundle\.$",
     re.MULTILINE,
 )
@@ -415,18 +415,19 @@ _ARCHIVE_SHARE = re.compile(
 )
 
 
-@pytest.mark.parametrize("out_dir", ["shared", "release #1"])
+@pytest.mark.parametrize("out_dir", [None, "shared", "release #1"], ids=["default", "o", "hash"])
 def test_the_pack_share_line_runs_verbatim_to_a_native_plugin(
-    tmp_path: Path, apm_binary_path: Path, out_dir: str
+    tmp_path: Path, apm_binary_path: Path, out_dir: str | None
 ) -> None:
     """#6823: `apm pack --format claude-plugin` prints the declared route. Its apm.yml lines,
-    pasted as printed, and its command, run as printed, load a native, listed plugin; a
-    path YAML would cut at `#` is printed quoted (#6873)."""
+    pasted as printed into a consumer in another folder, and its command, run as printed,
+    load a native, listed plugin; a path YAML would cut at `#` is printed quoted (#6873);
+    the default ./build output resolves from the consumer too (#6826)."""
     world = _World(tmp_path / "world", apm_binary_path)
     source = world.work / "source"
     world.pack(hooked=True)  # writes the source project
-    shared = world.work / out_dir
-    packed = world.apm(source, "pack", "--format", "claude-plugin", "-o", str(shared))
+    output = () if out_dir is None else ("-o", str(world.work / out_dir))
+    packed = world.apm(source, "pack", "--format", "claude-plugin", *output)
     assert packed.returncode == 0, _evidence(packed)
     share = _SHARE.search(packed.stdout + packed.stderr)
     assert share, _evidence(packed)
@@ -434,9 +435,8 @@ def test_the_pack_share_line_runs_verbatim_to_a_native_plugin(
     assert Path(entry).is_dir(), entry
     consumer = world.project("consumer")
     manifest = consumer / "apm.yml"
-    manifest.write_text(
-        manifest.read_text(encoding="utf-8") + share["block"].replace("\n  ", "\n")[2:] + "\n",
-        encoding="utf-8",
+    manifest.write_text(  # pasted exactly as printed (#6826: no re-indent)
+        manifest.read_text(encoding="utf-8") + share["block"] + "\n", encoding="utf-8"
     )
 
     installed = world.apm(consumer, *share["command"].split()[1:])
