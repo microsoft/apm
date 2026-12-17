@@ -163,19 +163,34 @@ function Test-BasicCommand {
 
 # --- Test: runtime setup ---
 
+# The pinned Copilot CLI's test-owned package cache (COPILOT_PKG_CACHE_HOME).
+$script:CopilotPkgCache = $null
+
+function Remove-CopilotPkgCache {
+    if ($script:CopilotPkgCache -and (Test-Path -LiteralPath $script:CopilotPkgCache)) {
+        Remove-Item -Recurse -Force -LiteralPath $script:CopilotPkgCache -ErrorAction SilentlyContinue
+    }
+    $script:CopilotPkgCache = $null
+}
+
 function Test-RuntimeSetup {
     Write-TestHeader "README Step 2: apm runtime setup"
 
     # Install GitHub Copilot CLI. CI may pin it via
     # APM_RELEASE_VALIDATION_COPILOT_VERSION (see test-release-validation.sh);
-    # the version check still runs and must report the pinned version.
+    # the version check still runs and must report the pinned version. The pin
+    # runs on a test-owned package cache that Remove-CopilotPkgCache deletes: the
+    # user's ~/.copilot/pkg is never read or deleted.
     $copilotArgs = @('runtime', 'setup', 'copilot')
     if ($env:APM_RELEASE_VALIDATION_COPILOT_VERSION) {
         $copilotArgs += @('--version', $env:APM_RELEASE_VALIDATION_COPILOT_VERSION)
         $env:COPILOT_AUTO_UPDATE = 'false'
-        if ($env:CI) {
-            Remove-Item -Recurse -Force (Join-Path $HOME '.copilot\pkg') -ErrorAction SilentlyContinue
+        if (-not $script:CopilotPkgCache) {
+            $name = 'apm-release-copilot-' + [guid]::NewGuid().ToString('N')
+            $script:CopilotPkgCache = Join-Path ([System.IO.Path]::GetTempPath()) $name
+            New-Item -ItemType Directory -Path $script:CopilotPkgCache -Force | Out-Null
         }
+        $env:COPILOT_PKG_CACHE_HOME = $script:CopilotPkgCache
     }
     Write-Host "Running: $script:BINARY_PATH $($copilotArgs -join ' ')"
     Write-Host "--- Command Output Start ---"
@@ -671,5 +686,9 @@ function Main {
 
 # Run main function (a test dot-sources this file to call one step)
 if ($MyInvocation.InvocationName -ne '.') {
-    Main
+    try {
+        Main
+    } finally {
+        Remove-CopilotPkgCache
+    }
 }

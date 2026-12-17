@@ -17,7 +17,7 @@ import pytest
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I5")]
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 BASH_SCRIPT = ROOT / "scripts" / "test-release-validation.sh"
 PS_SCRIPT = ROOT / "scripts" / "windows" / "test-release-validation.ps1"
 PIN = "1.0.122"
