@@ -1661,75 +1661,149 @@
     },
     "install-noop-native-plugin": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 12,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 3,
+        "measured": 3,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "fs.hash_objects": {
-        "budget": 790,
-        "measured": 790,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 769,
+        "measured": 769,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 181072,
-        "measured": 181072,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 180612,
+        "measured": 180612,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "fs.lockfile_reads": {
-        "budget": 18,
-        "measured": 18,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 1,
+        "measured": 1,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "fs.lstat_calls": {
-        "budget": 633,
-        "measured": 633,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 226,
+        "measured": 226,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "fs.open_reads": {
-        "budget": 184,
-        "measured": 184,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 75,
+        "measured": 75,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "fs.realpath_calls": {
-        "budget": 90,
-        "measured": 90,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 25,
+        "measured": 25,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "fs.scandir_calls": {
-        "budget": 111,
-        "measured": 111,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 48,
+        "measured": 48,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "fs.stat_calls": {
-        "budget": 602,
-        "measured": 602,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 58,
+        "measured": 58,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "git.remote": {
-        "budget": 2,
-        "measured": 2,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "http.connects": {
         "budget": 0,
         "measured": 0,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
         "pr": "#6824"
       },
       "http.requests": {
         "budget": 0,
         "measured": 0,
-        "reason": "#6824: native rows now record a verified-state no-op, so the counted repeat is the proving no-op that writes the record (as install-noop-loose-plugin since #6346); clock pinned to one width (QL ruling A); two fresh worlds count identically (test_the_native_count_row_is_deterministic_under_the_pinned_clock); the next install is a record hit (test_the_native_journey_s_next_install_is_a_verified_state_record_hit); the stat-token follow-up cuts both; installed wheel, Lifecycle Smoke Shard 4 Linux job 153974564349 at d4329f3a",
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
+        "pr": "#6824"
+      }
+    },
+    "install-noop-native-plugin-record-write": {
+      "fs.files_written": {
+        "budget": 12,
+        "measured": 12,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "fs.hash_objects": {
+        "budget": 790,
+        "measured": 790,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "fs.hashed_bytes": {
+        "budget": 181028,
+        "measured": 181028,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "fs.lockfile_reads": {
+        "budget": 18,
+        "measured": 18,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "fs.lstat_calls": {
+        "budget": 633,
+        "measured": 633,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "fs.open_reads": {
+        "budget": 184,
+        "measured": 184,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "fs.realpath_calls": {
+        "budget": 90,
+        "measured": 90,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "fs.scandir_calls": {
+        "budget": 111,
+        "measured": 111,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "fs.stat_calls": {
+        "budget": 602,
+        "measured": 602,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "git.remote": {
+        "budget": 2,
+        "measured": 2,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "http.connects": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "pr": "#6824"
+      },
+      "http.requests": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
         "pr": "#6824"
       }
     }
