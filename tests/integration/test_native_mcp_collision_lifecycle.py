@@ -2357,13 +2357,16 @@ def test_audit_and_frozen_read_a_pending_retirement_with_or_without_a_write_rece
     assert lock_path.read_bytes() == lock_before
 
 
+@pytest.mark.parametrize("stored", [None, "", "garbage"], ids=["absent", "empty", "malformed"])
 def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
+    stored: str | None,
 ) -> None:
-    """Negative control for the pending note: a claude row with no fingerprint outside
-    the claims is no pending retirement, config-consistency fails on it, and the
-    printed remedy converges without touching the claude entry."""
+    """Negative control for the pending note: a claude row outside the claims with no
+    usable fingerprint (none, empty or malformed; Copilot _deployment_legacy:167) is no
+    pending retirement, config-consistency fails on it, and the printed remedy converges
+    without touching the claude entry."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
     for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
@@ -2373,6 +2376,8 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     for row in document["deployments"]:
         if row.get("runtime") == "claude":
             row.pop("content_hash")
+            if stored is not None:
+                row["content_hash"] = stored
     dump_yaml(document, lock_path)
 
     audit = scenario.audit("--no-fail-fast")
