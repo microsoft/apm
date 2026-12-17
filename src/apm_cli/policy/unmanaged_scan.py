@@ -284,3 +284,21 @@ def scan_governed_files(project_root: Path, directories: Sequence[str] | None) -
             continue
         scan.files.append((rel, file_path))
     return scan
+
+
+def absolute_claims(
+    project_root: Path, deployed: set[str], dir_prefixes: tuple[str, ...], files
+) -> set[str]:
+    """The absolute labels (files under a client root outside the scope root, #3703
+    slice 3) that a lock entry claims, judged by the same absolute path."""
+    wanted = [rel for rel, _ in files if Path(rel).is_absolute()]
+    if not wanted:
+        return set()
+    import posixpath
+
+    def absolute(entry: str) -> str:
+        return posixpath.normpath((project_root / entry).as_posix())
+
+    claimed = {absolute(entry) for entry in deployed}
+    prefixes = tuple(absolute(prefix) + "/" for prefix in dir_prefixes)
+    return {rel for rel in wanted if rel in claimed or rel.startswith(prefixes)}

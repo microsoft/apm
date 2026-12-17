@@ -1,0 +1,18 @@
+{
+  "issue": 6780,
+  "pr": 6783,
+  "fixed_in": "Unreleased",
+  "summary": "apm install wrote a Codex agent from an installed package with description = \"\" (or no description key) when the agent declared none, which Codex rejects; only the local-bundle path derived one. Every Codex agent now gets the derived description (first heading, else name), and a declared one is written unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_codex_agent_description.py::test_an_agent_without_a_description_gets_the_derived_one",
+    "tests/unit/integration/test_agent_integrator.py::TestCodexAgentIntegration::test_agent_md_to_toml_derives_missing_description"
+  ],
+  "why_missed": "the derivation only ran on the strict local-bundle path, and no test rendered a package agent without a description",
+  "negative_control": "tests/lifecycle/scenarios/test_codex_agent_description.py::test_an_agent_with_a_description_is_written_byte_for_byte_as_before"
+}

@@ -52,7 +52,7 @@
       "decision": "Discovery inventory and consented consumer dependency delta; never source or deployment mutation",
       "owner": "adopt/discovery.py + adopt/materialize.py + adopt/manifest_edit.py",
       "selectors": ["src/apm_cli/adopt/*.py", "src/apm_cli/commands/discover.py", "src/apm_cli/commands/init.py"],
-      "guards": ["onboarding-metadata-only"]
+      "guards": ["onboarding-metadata-only", "registry-delegation-init-discovery-user-profiles"]
     },
     {
       "id": "dependency-identity-materialization",
@@ -158,9 +158,9 @@
     {
       "id": "frontmatter-bom-bounded-yaml",
       "decision": "Frontmatter delimiter detection, BOM decoding, and bounded YAML parsing",
-      "owner": "utils/yaml_io.py (load_frontmatter, loads_frontmatter, _BoundedYAMLHandler)",
+      "owner": "utils/yaml_io.py (load_frontmatter, loads_frontmatter, _BoundedYAMLHandler, yaml_roundtrip_for)",
       "selectors": ["src/apm_cli/utils/yaml_io.py"],
-      "guards": ["contracts-tooling-frontmatter-yaml"]
+      "guards": ["contracts-tooling-frontmatter-yaml", "contracts-tooling-yaml-roundtrip-bom"]
     },
     {
       "id": "deterministic-atomic-text-writes",

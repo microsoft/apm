@@ -60,10 +60,10 @@ native YAML type are rejected; for example, `cache` must be a mapping and
 `$schema` (optional) pins the published policy schema the file targets. This
 APM reads policy major 0 (`policy-v0.1`, any 0.1.x revision; the revision `policy-v0.1.92.schema.json` documents both fields) and policy major 1 (`policy-1.0.0-rc.2`, published ids only). With no `$schema`,
 `policy-v0.1` or `policy-1.0.0-rc.2`, the policy is enforced exactly as without the pin. A later version of a known
-major (`policy-v0.2`, `policy-1.1.0`) is enforced under the newest rules this APM reads, and every command that enforces policy warns once. Any
+major (`policy-v0.2`, `policy-1.1.0`) is enforced under the newest rules this APM reads, and every command that enforces policy warns once, naming a published schema to pin instead. Any
 other major, an unpublished major-1 id (`policy-1.0.0-rc.1`), a major-1 id with a `v` prefix or without PATCH,
 or a value outside the schema identity grammar, gives outcome `unsupported_schema`, which always blocks. The message names
-the supported majors. `apm policy status` shows the pin as `Schema pin`
+the supported majors and a published schema URL of each major this APM reads. `apm policy status` shows the pin as `Schema pin`
 (`schema_pin` in JSON). Add `schema_required: true` (only with `$schema`) to require that
 version: an older APM refuses the policy (`unsupported_schema`, always blocks,
 offline) and names the APM release to install, and any unknown top-level or

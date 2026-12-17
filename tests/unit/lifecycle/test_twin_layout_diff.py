@@ -74,3 +74,20 @@ def test_the_runner_o10_without_a_served_twin_is_red() -> None:
     assert JourneyRun._o10(run, facts) == [
         "no served content twin has a recorded upstream layout to compare"
     ]
+
+
+@pytest.mark.parametrize(
+    ("served", "drift"),
+    [
+        (["a", "b", "twin-only"], []),
+        (["a", "b", "twin-only", "extra"], ["the twin serves 'extra'; upstream lacks it"]),
+        (["b", "twin-only"], ["upstream has 'a'; the twin lacks it"]),
+    ],
+    ids=["upstream-plus-declared", "undeclared-extra", "missing-upstream"],
+)
+def test_catalog_drift_names_each_entry_unlike_the_recorded_upstream(
+    served: list[str], drift: list[str]
+) -> None:
+    """Killing control for the marketplace twin (#6511): an undeclared entry, or a
+    missing real one, is reported, so the page count cannot silently follow the twin."""
+    assert twins.catalog_drift(served, ("a", "b"), ("twin-only",)) == drift
