@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5", "P-INV-I7")]
@@ -903,14 +902,6 @@ def test_removing_the_recorded_harness_after_a_hand_edit_migrates(tmp_path: Path
     assert not any(_harness_records(ana).values()), f"the lock kept harness records: {args}"
 
 
-_PERSONAL_COMPILE_GATE = KnownFailure(
-    "#6885",
-    "compile under targets: [] leaves CLAUDE.md and AGENTS.md stageable (req-mf-030 (e))",
-    r"a personal compile left stageable files",
-)
-
-
-@_PERSONAL_COMPILE_GATE.mark()
 def test_a_personal_compile_under_an_empty_team_is_never_stageable(tmp_path: Path) -> None:
     """req-mf-030 (e): with targets: [], `apm compile --local-only --target claude` compiles
     for ana's own claude only; nothing it writes is stageable for the team (withheld, or
