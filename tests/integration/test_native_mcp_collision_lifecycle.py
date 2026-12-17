@@ -1670,8 +1670,8 @@ def test_a_user_ledger_without_codex_never_retires_a_codex_entry_held_by_a_targe
 ) -> None:
     """#6655 class cell, ledger axis (PGM r5 a): at user scope the ledger holds claude
     and copilot, and codex's pending ``notes`` row is held again by a target-less
-    declaration rendering APM's original entry. With no targets anywhere the user
-    scope selects every runtime, codex included, whatever the ledger records: audit
+    declaration rendering APM's original entry. With no targets anywhere and codex
+    installed, the run writes codex's MCP config whatever the ledger records: audit
     --ci says "the next install removes it" exactly when the next install removes it,
     and a proven (identical) held entry is never retired."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
@@ -1687,6 +1687,14 @@ def test_a_user_ledger_without_codex_never_retires_a_codex_entry_held_by_a_targe
     manifest.pop("targets", None)
     dump_yaml(manifest, scenario.root / "apm.yml")
     _pin_path(scenario)
+    # codex is installed on this machine (an APM-managed runtime), so the run writes
+    # codex's MCP config (QL r6: held only within install's write set). The
+    # not-written twin is test_a_target_less_entry_is_held_only_where_install_writes_
+    # mcp_config[user-undetected].
+    runtime = scenario.isolated.config_root / "runtimes" / "codex"
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    runtime.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    runtime.chmod(0o755)
     held = scenario.servers("codex")["notes"]
 
     audit = scenario.audit("--no-fail-fast")
