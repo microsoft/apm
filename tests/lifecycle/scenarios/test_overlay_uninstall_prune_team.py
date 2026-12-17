@@ -164,7 +164,7 @@ def _edit(dev: Dev, relative: str) -> None:
 
 @pytest.mark.parametrize(
     "edited",
-    [pytest.param(False, id="clean"), pytest.param(True, id="edited", marks=_WITHHELD.mark())],
+    [pytest.param(False, id="clean"), pytest.param(True, id="edited", marks=())],
 )
 def test_a_teammates_uninstall_retires_my_personal_copies_on_pull(
     tmp_path: Path, edited: bool
@@ -244,7 +244,6 @@ def test_uninstall_keeps_my_edited_personal_file_names_it_once_and_shrinks_the_e
     assert not (ci.project / edited).exists(), "the personal file reached the team commit"
 
 
-@_UNINSTALL_SWEEPS.mark()
 def test_uninstall_retires_only_the_named_packages_personal_files(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     _team(world, tmp_path, "copilot")
@@ -315,7 +314,6 @@ def test_prune_dry_run_after_a_pull_writes_nothing(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "edited", [pytest.param(False, id="clean"), pytest.param(True, id="edited")]
 )
-@_PRUNE_SKIPS.mark()
 def test_prune_after_a_pull_retires_my_personal_outputs_and_install_converges(
     tmp_path: Path, edited: bool
 ) -> None:

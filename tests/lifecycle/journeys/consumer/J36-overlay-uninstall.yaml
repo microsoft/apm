@@ -91,7 +91,7 @@ steps:
       - .claude/skills/triage/SKILL.md
     key_lines:
       - "[i] Removed acme/release-kit from dependencies.apm in apm.yml"
-      - "[!] Kept your edited personal file .claude/skills/review/SKILL.md: "
+      - "[!] Kept your edited personal file .claude/skills/review/SKILL.md: edited since APM deployed it."
     forbidden_lines: ["[x]"]
     note: the team copilot outputs go as a git change, the personal claude copies retire, the edited one stays
   - n: 8
@@ -108,11 +108,14 @@ steps:
     run: [apm list]
     exit: 0
     files: []
-    key_lines: ["[+] 1 copy from APM packages checked: 0 locked, 1 modified, 0 missing."]
-    forbidden_lines: ["[x]", triage, live]
+    key_lines:
+      - "- (was release-kit)"
+      - "[+] 0 copies from APM packages checked: 0 locked, 0 modified, 0 missing."
+      - "[i] 1 edited file kept from a removed package (still excluded from git): delete it, or keep it as yours."
+    forbidden_lines: ["[x]", "personal:release-kit", "1 copy from APM packages", triage, live]
     note: >-
-      only the kept edited copy is listed (as modified); no retired personal row
-      (triage, live) is left behind
+      QL ruling (b): the kept edited file of a removed package is listed as kept and
+      yours, never as an APM copy of the removed package; no retired row is left
   # Steps 10-13: a shared root. The team declares agent-skills and commits its
   # .agents/skills outputs; A's personal pi reads the same folder. Nothing there
   # is personal, so uninstall removes only the uninstalled package's team copies
@@ -168,23 +171,3 @@ steps:
     note: the team state A committed after the uninstall passes the CI gate, with no personal trace
 known_cells:
   # Group (triage deputy): #6972 G-PERSONAL-DEAD-OWNER (F1b #6985).
-  - id: overlay-edit-withholds-harness-skips-retire
-    law: O9
-    tracking: "#6972"
-    step: 6
-    match: 'expected change \.claude/(rules/live\.md|skills/live/SKILL\.md) did not happen'
-  - id: overlay-edit-withholds-whole-harness
-    law: FORBID
-    tracking: "#6972"
-    step: 6
-    match: Not deploying your claude
-  - id: uninstall-retires-another-packages-personal-orphan
-    law: O9
-    tracking: "#6972"
-    step: 7
-    match: 'unexpected change \.claude/(rules/live\.md|skills/live/SKILL\.md)'
-  - id: uninstall-retires-another-packages-personal-orphan-unannounced
-    law: O6
-    tracking: "#6972"
-    step: 7
-    match: '\.claude/(rules/live\.md|skills/live/SKILL\.md) changed but no output line announces it'
