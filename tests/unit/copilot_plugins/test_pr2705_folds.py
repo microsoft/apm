@@ -380,25 +380,21 @@ def test_a_late_native_refusal_records_its_verdict_in_the_lock_status(
     assert {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} == before
 
 
-def test_a_late_native_deny_records_denied_never_pending(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_late_native_deny_records_denied_never_pending(tmp_path: Path) -> None:
     """#6825 FaJQs: the final whole-plugin verdict is an explicit deny and planning
-    recorded nothing, so the lock says ``denied``: approval cannot lift a deny, and
-    ``gated_pending_approval`` would claim it could."""
-    import apm_cli.install.native_plugin_admission as admission
-
-    root = write_agent_plugin(tmp_path / "plugin", name="plugin")
-    monkeypatch.setattr(admission, "record_native_exec_status", lambda *a, **k: None)
+    recorded nothing (a hooks-only plugin has no MCP or bin surface to record), so the
+    lock says ``denied``: approval cannot lift a deny, and ``gated_pending_approval``
+    would claim it could. A deny never touches the source it judged."""
+    root = write_agent_plugin(tmp_path / "plugin", name="plugin", with_mcp=False)
+    (root / "hooks").mkdir()
+    (root / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "x"}]}]}}),
+        encoding="utf-8",
+    )
+    before = {path: path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
     ctx = SimpleNamespace(
         exec_trust_ctx=build_exec_trust_context(
-            policy=None,
-            project_data={
-                "executables": {
-                    "allow": {"owner/plugin": {"bin": True}},
-                    "deny": {"owner/plugin": {"mcp": True}},
-                }
-            },
+            policy=None, project_data={"executables": {"deny": {"owner/plugin": {"hooks": True}}}}
         ),
         package_exec_status={},
         package_exec_allowed_types={},
@@ -430,6 +426,7 @@ def test_a_late_native_deny_records_denied_never_pending(
     assert finalized["native_plugin"] is False
     assert ctx.claude_native_plugins == {}
     assert ctx.package_exec_status["owner/plugin"] == TRUST_DENIED
+    assert {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} == before
 
 
 @pytest.mark.parametrize(
