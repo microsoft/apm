@@ -4003,3 +4003,56 @@ def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_pa
     (bob.home / ".cursor").mkdir()
 
     assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
+
+
+def test_a_personal_harness_never_writes_into_a_team_harness_deploy_root(
+    tmp_path: Path,
+) -> None:
+    # #6608 thread 9 (#6705): a personal harness never writes into a team harness's
+    # own deploy root. The oracle is the targets owner, read here (not through the
+    # overlay's helper): team cursor's root folder and every primitive deploy root.
+    # Cross-harness reads (a team cursor also reads .claude/skills) are a separate,
+    # pinned known cell in tests/unit/install/test_harness_overlay_rules.py.
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    cursor = KNOWN_TARGETS["cursor"]
+    roots = {cursor.root_dir.rstrip("/")} | {
+        p.deploy_root.rstrip("/")
+        for p in cursor.primitives.values()
+        if getattr(p, "deploy_root", None)
+    }
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("cursor",))
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    personal = sorted(json.loads(state.read_text("utf-8"))["receipt"]["files"])
+    assert personal, args
+    assert {".cursor", ".agents"} <= roots, roots
+    inside = [p for p in personal if any(p == r or p.startswith(r + "/") for r in roots)]
+    assert inside == [], (inside, args)
+
+
+def test_a_package_update_refreshes_an_unedited_personal_copy(tmp_path: Path) -> None:
+    # #6608 thread 11 (follow-up): an update reaches the personal harness's unedited copy.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    mine = bob.project / next(p for p in state["receipt"]["files"] if "/review/" in p)
+    ana.write("packages/review/SKILL.md", _SKILL.replace("Review the change.", "Review it twice."))
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("update the skill")
+    bob.pull()
+
+    result = bob.apm("install")
+
+    args = (_args(bob, first), _args(bob, result))
+    assert result.returncode == 0, args
+    assert "Review it twice." in mine.read_text(encoding="utf-8"), args

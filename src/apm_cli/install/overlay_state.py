@@ -672,17 +672,18 @@ def _recorded_offset(project_root: Path, roots: Mapping, identity: list[int]) ->
     return None
 
 
-_WARNED_FOREIGN: set[str] = set()
-
-
 def _warn_foreign_receipt(project_root: Path) -> None:
     """Fail closed: a receipt recorded at this folder's inode by another project (a
-    reused inode, another worktree) is never applied; nothing it lists is retired."""
-    key = project_root.resolve().as_posix()
-    if key in _WARNED_FOREIGN:
-        return
-    _WARNED_FOREIGN.add(key)
+    reused inode, another worktree) is never applied; nothing it lists is retired.
+    Named once per command, so a later command in the same process names it again."""
+    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.utils.console import _rich_warning
+
+    key, warned = project_root.resolve().as_posix(), invocation_memo("overlay-foreign-receipt")
+    if warned is not None and warned.setdefault(key, False):
+        return
+    if warned is not None:
+        warned[key] = True
 
     _rich_warning(
         "Personal files recorded for another project at this folder were kept, not "

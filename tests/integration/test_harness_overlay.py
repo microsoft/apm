@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.install import harness_overlay as overlay
 from apm_cli.install.harness_overlay import PersonalChoice, PlannedOutput
 
@@ -106,6 +107,8 @@ def test_the_saved_choice_lives_in_this_worktrees_git_dir(tmp_path: Path, home: 
 
 
 def _exclude(root: Path) -> Path:
+    # A git template dir without info/ (host config) must not fail the setup.
+    (root / ".git" / "info").mkdir(parents=True, exist_ok=True)
     return root / ".git" / "info" / "exclude"
 
 
@@ -937,12 +940,31 @@ def test_a_reused_inode_in_a_new_worktree_of_the_same_repo_retires_nothing(
     overlay.save_receipt(linked, {".cursor/a.mdc": _written(linked, ".cursor/a.mdc")})
     _reuse_inode_of(monkeypatch, store.find_checkout(linked).git_dir)
 
-    result = overlay.retire_personal(linked, keep=[])
-    overlay.retire_personal(linked, keep=[])
+    with invocation_scope():
+        result = overlay.retire_personal(linked, keep=[])
+        overlay.retire_personal(linked, keep=[])
 
     assert result.deleted == () and (linked / ".cursor/a.mdc").is_file()
     assert _recorded_files(linked) == [".cursor/a.mdc"]
     assert capsys.readouterr().out.count("were kept, not removed") == 1
+
+
+def test_each_command_in_one_process_names_a_foreign_receipt_once(
+    tmp_path: Path, home: Path, monkeypatch, capsys
+) -> None:
+    """QL (#6608 follow-up): the partial-match warning is scoped per command, so a
+    second command in the same process (a watcher) names it again, once."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    _reuse_inode_of(monkeypatch, project / ".git")
+
+    for _command in range(2):
+        with invocation_scope():
+            overlay.retire_personal(project, keep=[])
+            overlay.retire_personal(project, keep=[])
+
+    assert capsys.readouterr().out.count("were kept, not removed") == 2
+    assert (project / ".cursor/a.mdc").is_file()
 
 
 def test_a_reused_inode_with_another_project_retires_nothing(
