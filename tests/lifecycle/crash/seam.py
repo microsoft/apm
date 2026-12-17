@@ -15,7 +15,10 @@ journal phase"), and ``APM_TEST_EDIT_PHASE`` (``<phase>:<side>``) writes the
 bytes of ``APM_TEST_EDIT_FROM`` to ``APM_TEST_EDIT_PATH`` once, as a user saving
 a file while the command runs (or re-points that link to ``APM_TEST_EDIT_LINK``,
 or, with ``APM_TEST_EDIT_INPLACE``, rewrites it in place at the same size and
-mtime and records the bytes in ``APM_TEST_EDIT_FROM``) (#6664). Every hit is appended to ``APM_TEST_KILL_LOG``.
+mtime and records the bytes in ``APM_TEST_EDIT_FROM``) (#6664). With ``APM_TEST_EDIT_WRITES`` (JSON ``[path, change]`` pairs) the same seam
+is the Law B actor: it appends each text save, or merges each JSON entry, into
+user-owned files and logs ``wrote <path>`` per save it made
+(:mod:`tests.lifecycle.crash.edit_seam`). Every hit is appended to ``APM_TEST_KILL_LOG``.
 """
 
 from __future__ import annotations
@@ -89,6 +92,9 @@ def _apm_test_arm():
                 return
             edited[0] = True
             _apm_test_log("edit " + edit)
+            if os.environ.get("APM_TEST_EDIT_WRITES"):  # the Law B actor: many saves
+                _apm_test_actor_write()
+                return
             path = os.environ["APM_TEST_EDIT_PATH"]
             relink = os.environ.get("APM_TEST_EDIT_LINK", "")
             if os.environ.get("APM_TEST_EDIT_INPLACE"):
@@ -142,6 +148,17 @@ def _apm_test_arm():
             return result
 
         setattr(owner, method, killing)
+
+
+def _apm_test_actor_write():
+    # The actor: a user saving user-owned files mid-command (Law B). Each write
+    # appends its bytes, so the oracle can tell the actor's save from APM's write.
+    import json
+
+    for path, text in json.loads(os.environ["APM_TEST_EDIT_WRITES"]):
+        target = os.path.expanduser(path)
+        with open(target, "a", encoding="utf-8", newline="") as handle:
+            handle.write(text)
 
 
 _apm_test_arm()
