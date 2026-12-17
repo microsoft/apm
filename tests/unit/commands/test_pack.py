@@ -554,8 +554,9 @@ class TestRenderBundleResult:
 
         monkeypatch.setenv("COLUMNS", "40")
         buffer = io.StringIO()
+        # The console takes its width from COLUMNS, as the product's does: no column count
+        # is asserted (Rich drops one on a legacy Windows console), only the promise.
         narrow = Console(file=buffer, force_terminal=True, color_system=None)
-        assert narrow.width == 40
         long_path = "build/" + "a-very-long-folder-name/" * 4 + "my-bundle"
         result = _pack_result(files=["file.md"], bundle_path=long_path)
         with patch("apm_cli.utils.console._get_console", return_value=narrow):
@@ -564,7 +565,7 @@ class TestRenderBundleResult:
             )
         block = buffer.getvalue().split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
         entry = str(Path(long_path).resolve())
-        assert block.splitlines()[-1] == f"    - {entry}", block
+        assert f"\n    - {entry}\n" in f"\n{block}\n", block  # the scalar is one unbroken line
         assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
 
     @pytest.mark.parametrize("archive", ["build/my-bundle.zip", "build/my-bundle.tar.gz"])

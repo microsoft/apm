@@ -95,17 +95,30 @@ def test_a_bundle_mcp_server_the_route_cannot_read_is_named(
         "dependencies:\n  apm: []\n",
         encoding="utf-8",
     )
-    entry = {"url": "https://example.com/mcp"}
-    (source / ".mcp.json").write_text(json.dumps({"mcpServers": {"url-only": entry}}), "utf-8")
+    servers = {
+        "url-only": {"url": "https://example.com/mcp"},
+        "frag": {"type": "sse", "url": "http://example.com/#frag"},
+        "no-url": {"type": "http"},
+    }
+    (source / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), "utf-8")
     for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
         assert world.apm(source, *args).returncode == 0
     (bundle,) = sorted((source / "dist").glob("rh-url-*"))
-    assert "url-only" in (bundle / ".mcp.json").read_text(encoding="utf-8")
+    assert set(json.loads((bundle / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]) == set(
+        servers
+    )
     project = world.project("consumer")
 
     result = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
 
     assert result.returncode == 0, _evidence(result)
-    named = [ln for ln in result.stdout.splitlines() if "Skipped MCP server 'url-only'" in ln]
-    assert len(named) == 1, _evidence(result)
-    assert 'declares a url without a type; add "type": "http"' in named[0], named
+    # Each server the bundle declares but the route cannot read is named once, with why.
+    reasons = {
+        "url-only": 'it declares a url without a type; add "type": "http" to it',
+        "frag": "its url carries credentials or a fragment",
+        "no-url": "its http url is missing or not an http(s) URL",
+    }
+    for name, why in reasons.items():
+        named = [ln for ln in result.stdout.splitlines() if f"Skipped MCP server '{name}'" in ln]
+        assert len(named) == 1, _evidence(result)
+        assert why in named[0], named
