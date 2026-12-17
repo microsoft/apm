@@ -1,7 +1,9 @@
 # APM x OCI: code map, prior art, UX proposal (Deliverable 1)
 
 Author: [OCI] Expert, Package Managers and APM Install. 17 Dec 2026, 21:50 CET; rev 2 22:00 CET
-(C.4-C.7 rewritten per VP rulings: pilot codes verbatim, fail-closed withdrawal, mirrors).
+(C.4-C.7 rewritten per VP rulings: pilot codes verbatim, fail-closed withdrawal, mirrors);
+rev 3 22:15 CET: section D (D4 rulings) SUPERSEDES the parts of C.4, C.5, C.6 marked below.
+Evidence of record: run_final.out (sha256 in run_final.sha256). Older run_*.out are superseded.
 Repo state: microsoft/apm main at db36bd5b (worktree danielmeppiel-ideal-couscous, read only).
 Live artifact: nvcr.io/nvidia/skills/openfold3-nim:0.1.0 ->
 sha256:00a7cce11baaea7b0153285d570aac4462117cda21b35a073b1a6901ab6f6a81 (pulled anonymously 21:36).
@@ -292,6 +294,8 @@ $ apm install --frozen
 ```
 
 ### C.4 Outcome codes, severity, exit codes (rev 2, 22:00: VP rulings applied)
+> SUPERSEDED IN PART by D.3 (JSON shape) and D.4 (status-invalid mapping). The code list
+> and exit table below still hold.
 The five cncf/toc#2377 pilot codes are used VERBATIM (issuecomment-7816997544): `verified`,
 `withdrawn`, `unknown`, `missing-evidence`, `override-recorded`. APM-specific codes cover the
 rest. Every dependency emits ONE JSON object `{"code","severity","digest","ref"}` (`--format
@@ -323,6 +327,9 @@ The per-dependency `code` is the contract for tooling; the exit code only says "
 not", so CI gates read the JSON, not the exit code, to tell `withdrawn` from `digest-mismatch`.
 
 ### C.5 Local override (gap 2)
+> SUPERSEDED by D.2: flag is `--override <code> --digest <d> --reason`; only `withdrawn` and
+> genuine (soft) `unknown` are overridable; missing-evidence and signer-untrusted are NOT;
+> the receipt is written BEFORE deploy and a failed write blocks.
 `apm install --allow <code> --reason "<text>"` waives exactly one of {withdrawn, unknown,
 missing-evidence, signer-untrusted} for the digests in this install; never digest-mismatch,
 unsafe-archive or any integrity code. It writes a ledger receipt `{kind: override, code,
@@ -331,6 +338,8 @@ outcome is `override-recorded`. A second client without the override still fails
 (prototype C4). Org policy can forbid overrides.
 
 ### C.6 Withdrawal (gap 1) (rev 2: VP ruling, thread pilot check 1)
+> SUPERSEDED IN PART by D.4: persisted effective state, conflict and skew rules, operator vs
+> publisher authority, and status-invalid -> withdrawn|unknown, non-overridable.
 - Semantics are NOT PEP 592 / cargo yank. A `withdrawn` digest fails closed even when pinned,
   `--frozen` included. `deprecated` is the soft state (warn, install). Only `--allow withdrawn
   --reason` proceeds, and it leaves a ledger receipt.
@@ -372,3 +381,57 @@ policy names a cosign key); warm --frozen 0 requests; status check 1 request (0 
 record is cached); a withdrawn digest blocks after 0 blob downloads. Mirror fallback in the
 prototype retries a dead mirror per blob (3 x connect); faster: mark a source dead for the
 rest of the run.
+
+## D. D4 rulings (rev 3, 22:15 CET) -- supersede C.4/C.5/C.6 where marked
+
+### D.1 Evidence policy: manifest-level vs payload
+- `evidence: manifest` (policy): accept only an OCI 1.1 referrer of artifactType
+  `application/vnd.dev.cosign.artifact.sig.v1+json` whose `subject` is the digest, whose
+  simplesigning payload binds `docker-manifest-digest` = the digest, signed by a pinned key.
+  Checked right after the manifest and BEFORE config/layer download (run_final M1 http_log:
+  referrers -> sig manifest -> sig payload -> config -> layer). Anything else (other
+  artifactType, unknown key, no referrers) -> `missing-evidence`, zero blob downloads (M2, P2, C3).
+- `evidence: oms` (payload): OpenSSF Model Signing bundle inside the layer, verified in memory
+  before any write (the only evidence NGC ships today).
+- Promotion: a copy that follows referrers (`oras cp -r`) keeps manifest evidence (P1
+  verified via the promoted registry with the origin stopped); a copy without -r loses it (P2
+  missing-evidence). Payload evidence survives both (S8A).
+
+### D.2 Overrides
+`--override <code> --digest <sha256> --reason <text>`; default profile overridable set =
+{withdrawn, genuine unknown}. missing-evidence, signer-untrusted and every integrity code are
+NOT overridable (usage error, exit 2: O1, O2). The override applies only to the named digest
+(O4). The receipt `{kind, code, digest, ref, who, when, why}` is fsync'd to the ledger BEFORE
+deploy; if it cannot be written the install blocks with `ledger-write-failed` and nothing
+is deployed (O3).
+
+### D.3 Per-dependency JSON (one object per dependency)
+`{ref, digest, integrity: verified|failed|not-checked, authenticity: {result, evidence:
+manifest|payload-oms|null, detail}, withdrawal: clear|deprecated|withdrawn|unknown|not-checked,
+decision: allow|block, override: receipt|null, codes: [...], detail}`. Exit: 0 allow
+(including warn), 1 block, 2 usage. HTTPS only; plain http only for loopback (tests): a
+non-loopback `--plain-http` is a usage error (T1), a non-loopback http mirror is
+`insecure-transport` (T2).
+
+### D.4 Withdrawal state machine
+Persisted per digest in the client cache: `{sequence, status, authority, ever_withdrawn}`.
+1. Source unconfigured or unavailable: if the persisted status is withdrawn -> `withdrawn`
+   (remembered; W1, W1U), overridable as a genuine withdrawal (W1O); else `unknown` (soft,
+   policy on_unknown decides: C2B/C2W).
+2. Record invalid -> `status-invalid: <reason>` in detail; code `withdrawn` if a withdrawal
+   was ever seen for this digest, else `unknown`; decision block; NOT overridable (C5O).
+   Invalid = bad signature, claimed authority != signing key, other subject, unknown status,
+   future issued_at > 5 min (W3), rollback (sequence below persisted: C5B), same-sequence
+   conflict (W2), stale (issued_at older than max-age: C5A).
+3. Authority split: two pinned keys. Operator may set any status; publisher may withdraw or
+   deprecate but can never clear a withdrawal (W4 rejected); only an operator record with a
+   higher sequence clears it (W4C -> verified, clear).
+4. Status is evaluated first, keyed by digest: a blocked digest costs 0 blob downloads.
+- Signer revocation (D4.7a "remembered signer revocation"): NOT modeled in the prototype
+  [gap]. Q1 shows the NGC leaf has a live OCSP responder (cert status good, response
+  signature verified, delegated responder "NVIDIA OCSP Resp L2 Ext NVCARPS ICA01 Prod",
+  thisUpdate/nextUpdate 24 h apart): a client could persist a `revoked` result the same way.
+
+cost (run_final): status check 0-1 request; manifest evidence +3 requests (referrers, sig
+manifest, sig payload), all before the 2 data blobs; OCSP 1 request (~0.4 s), cacheable until
+nextUpdate (24 h); payload evidence 0 requests.

@@ -48,6 +48,9 @@ REF_RE = re.compile(
     r"^oci://(?P<host>[A-Za-z0-9.-]+(?::[0-9]+)?)/(?P<repo>[a-z0-9]+(?:[._/-][a-z0-9]+)*)"
     r"(?::(?P<tag>[A-Za-z0-9_][A-Za-z0-9._-]{0,127}))?(?:@(?P<digest>sha256:[0-9a-f]{64}))?$"
 )
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+COSIGN_SIG_AT = "application/vnd.dev.cosign.artifact.sig.v1+json"
+SIMPLESIGNING_MT = "application/vnd.dev.cosign.simplesigning.v1+json"
 SKILL_TARGETS = {"copilot": ".agents/skills", "claude": ".claude/skills"}  # APM copilot skills: targets.py:990-995
 
 
@@ -97,6 +100,8 @@ class Registry:
 
     def __init__(self, host: str, repo: str, allow_hosts: set[str], stats: Stats, scheme: str = "https"):
         self.host, self.repo, self.allow, self.stats, self.scheme = host, repo, allow_hosts, stats, scheme
+        if scheme != "https" and host.rsplit(":", 1)[0].strip("[]") not in LOOPBACK:
+            raise Fail("insecure-transport", f"plain http to {host} refused: HTTPS only (loopback test carve-out only)")
         self.token: str | None = None
         self.opener = urllib.request.build_opener(_NoRedirect())
 
@@ -195,6 +200,9 @@ class Registry:
     def referrers(self, digest: str) -> list[dict]:
         _, body = self._get(f"{self.base()}/referrers/{digest}", INDEX_MT, MAX_MANIFEST)
         return json.loads(body).get("manifests", [])
+
+    def get_manifest_raw(self, digest: str) -> bytes:
+        return self._get(f"{self.base()}/manifests/{digest}", f"{MANIFEST_MT},{INDEX_MT}", MAX_MANIFEST)[1]
 
     def tag_exists(self, tag: str) -> bool:
         try:
@@ -514,9 +522,82 @@ def read_lock(project: str, repo_url: str) -> dict:
     raise Fail("profile-invalid", f"--frozen but {repo_url} not in lockfile")
 
 
-# --------------------------------------------------------------------------- status (withdrawal)
+# --------------------------------------------------------------------------- manifest-level evidence
 
-OVERRIDABLE = {"withdrawn", "unknown", "missing-evidence", "signer-untrusted"}
+
+def _verify_ecdsa(openssl: str, pubkey: str, data: bytes, sig: bytes, work: str, algo: str = "-sha256") -> bool:
+    w = tempfile.mkdtemp(dir=work)
+    try:
+        dp, sp = os.path.join(w, "d"), os.path.join(w, "s")
+        with open(dp, "wb") as f:
+            f.write(data)
+        with open(sp, "wb") as f:
+            f.write(sig)
+        return _openssl(openssl, ["dgst", algo, "-verify", pubkey, "-signature", sp, dp]).returncode == 0
+    finally:
+        shutil.rmtree(w, ignore_errors=True)
+
+
+def verify_manifest_evidence(sources: list, digest: str, a: argparse.Namespace, work: str) -> tuple[str, str]:
+    """OCI 1.1 referrer signature over the MANIFEST digest, checked before config/layer download.
+
+    Accepts only artifactType cosign sig, subject == digest, a simplesigning payload binding
+    docker-manifest-digest == digest, signed by the pinned key. Anything else is ignored, so an
+    unrelated referrer or a signature by an unknown key yields missing-evidence.
+    """
+    if not sources:
+        return "missing-evidence", "no source to query referrers (offline)"
+    refs, src, errs = None, None, []
+    for reg in sources:
+        try:
+            refs, src = reg.referrers(digest), reg
+            break
+        except Fail as e:
+            errs.append(f"{reg.host}: {e.code}")
+    if refs is None:
+        return "missing-evidence", f"referrers unavailable ({'; '.join(errs)})"
+    notes = []
+    for r in refs:
+        at = r.get("artifactType")
+        if at != COSIGN_SIG_AT:
+            notes.append(f"ignored referrer {r.get('digest', '')[:19]} artifactType={at}")
+            continue
+        try:
+            raw = src.get_manifest_raw(r["digest"])
+            if "sha256:" + sha256_hex(raw) != r["digest"]:
+                notes.append(f"referrer {r['digest'][:19]} digest mismatch")
+                continue
+            m = json.loads(raw)
+            if (m.get("subject") or {}).get("digest") != digest:
+                notes.append(f"referrer {r['digest'][:19]} subject is not this digest")
+                continue
+            lay = (m.get("layers") or [{}])[0]
+            if lay.get("mediaType") != SIMPLESIGNING_MT:
+                notes.append(f"referrer {r['digest'][:19]} layer {lay.get('mediaType')}")
+                continue
+            payload = src.blob(lay["digest"], 65536)
+            if "sha256:" + sha256_hex(payload) != lay["digest"] or len(payload) != lay.get("size"):
+                notes.append(f"referrer {r['digest'][:19]} payload digest/size mismatch")
+                continue
+            crit = json.loads(payload).get("critical", {})
+            if crit.get("image", {}).get("docker-manifest-digest") != digest or crit.get("type") != "cosign container image signature":
+                notes.append(f"referrer {r['digest'][:19]} payload does not bind this digest")
+                continue
+            sig = base64.b64decode((lay.get("annotations") or {}).get("dev.cosignproject.cosign/signature", ""))
+            if not _verify_ecdsa(a.openssl, a.manifest_key, payload, sig, work):
+                notes.append(f"referrer {r['digest'][:19]} signature does not verify with the pinned key")
+                continue
+            return "verified", (f"cosign-style referrer {r['digest'][:19]}... via {src.host} binds {digest[:19]}..., "
+                                f"pinned key sha256:{sha256_hex(open(a.manifest_key, 'rb').read())[:12]}")
+        except (Fail, ValueError, KeyError) as e:
+            notes.append(f"referrer {r.get('digest', '')[:19]} unusable: {e}")
+    return "missing-evidence", f"{len(refs)} referrer(s) via {src.host}, none acceptable" + (f": {'; '.join(notes)}" if notes else "")
+
+
+# --------------------------------------------------------------------------- status (withdrawal) state machine
+
+OVERRIDABLE = {"withdrawn", "unknown"}  # default profile (D1 ruling): never integrity or authenticity
+SKEW_S = 300
 
 
 def _parse_ts(s: str) -> float:
@@ -524,111 +605,165 @@ def _parse_ts(s: str) -> float:
     return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
 
 
-def check_status(a: argparse.Namespace, digest: str, cache_root: str, st: Stats) -> tuple[str, str, bool]:
-    """Return (status, detail, hard). status in clear|deprecated|withdrawn|unknown. Never raises.
+class Status:
+    def __init__(self, state: str, detail: str, invalid: bool = False, source: str = ""):
+        self.state, self.detail, self.invalid, self.source = state, detail, invalid, source
 
-    hard=True: a record WAS served but cannot be trusted now (stale, rolled back, bad signature,
-    wrong subject). Hard unknown always blocks (pilot check 5: never install), whatever on_unknown.
 
-    Record = {"payload": b64(json), "sig": b64(DER ECDSA over payload bytes)}; payload =
-    {subject, status, sequence, issued_at}. Trust: a pinned status-authority public key
-    (registry operator, distinct from the publisher signing root). Freshness: issued_at within
-    --status-max-age. Rollback: sequence below the high-water mark cached for this digest.
-    """
-    if not a.status_source:
-        return "unknown", "no status source configured (registry publishes none)", False
+def _state_path(cache_root: str) -> str:
+    return os.path.join(cache_root, "status-state.json")
+
+
+def _load_state(cache_root: str) -> dict:
+    p = _state_path(cache_root)
+    return json.load(open(p)) if os.path.isfile(p) else {}
+
+
+def _save_state(cache_root: str, allst: dict) -> None:
+    p = _state_path(cache_root)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(allst, f, sort_keys=True)
+    os.replace(tmp, p)
+
+
+def _fetch_status(a: argparse.Namespace, digest: str, st: Stats) -> tuple[bytes | None, str]:
     url = a.status_source.replace("{digest}", digest)
+    if url.startswith(("http://", "https://")):
+        u = urllib.parse.urlsplit(url)
+        h = u.hostname or ""
+        if u.scheme == "http" and h not in LOOPBACK:
+            return None, f"status source {h} over plain http refused (HTTPS only)"
+        if h not in set(a.allow_host):
+            return None, f"status host {h!r} not in allowlist"
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                st.requests.append(("GET", h + u.path[:40], r.status))
+                return r.read(65536), ""
+        except (urllib.error.URLError, OSError) as e:
+            st.requests.append(("GET", h + u.path[:40], 0))
+            return None, f"status source unreachable: {getattr(e, 'reason', e)}"
+    if not os.path.isfile(url):
+        return None, f"status source unreachable: {os.path.basename(url)} missing"
+    return open(url, "rb").read(65536), ""
+
+
+def check_status(a: argparse.Namespace, digest: str, cache_root: str, st: Stats, work: str) -> Status:
+    """Effective withdrawal state for `digest`. Never raises.
+
+    Persisted per-digest state {sequence, status, authority, ever_withdrawn} survives an
+    unavailable or unconfigured source (a remembered withdrawal stays withdrawn). Records are
+    signed by the OPERATOR key or the PUBLISHER key (pinned separately); the publisher can
+    withdraw or deprecate but can never clear a withdrawal. Invalid records (bad signature,
+    wrong subject, rollback, same-sequence conflict, future skew > 5 min, stale) are
+    status-invalid: decision block, not overridable, code withdrawn if a withdrawal was ever
+    seen for this digest, else unknown.
+    """
+    allst = _load_state(cache_root)
+    prev = allst.get(digest)
+    was_withdrawn = bool(prev and (prev.get("ever_withdrawn") or prev.get("status") == "withdrawn"))
+
+    def invalid(reason: str) -> Status:
+        return Status("withdrawn" if was_withdrawn else "unknown", f"status-invalid: {reason}", True, "record")
+
+    def unavailable(reason: str) -> Status:
+        if prev and prev.get("status") == "withdrawn":
+            return Status("withdrawn", f"remembered withdrawal (seq {prev['sequence']}, {prev['authority']}); {reason}", False, "remembered")
+        return Status("unknown", reason, False, "none")
+
+    if not a.status_source:
+        return unavailable("no status source configured (registry publishes none)")
+    raw, why = _fetch_status(a, digest, st)
+    if raw is None:
+        return unavailable(why)
     try:
-        if url.startswith(("http://", "https://")):
-            h = urllib.parse.urlsplit(url).hostname or ""
-            if h not in set(a.allow_host):
-                return "unknown", f"status host {h!r} not in allowlist", False
-            try:
-                with urllib.request.urlopen(url, timeout=3) as r:
-                    st.requests.append(("GET", h + urllib.parse.urlsplit(url).path[:40], r.status))
-                    raw = r.read(65536)
-            except (urllib.error.URLError, OSError) as e:
-                st.requests.append(("GET", h + urllib.parse.urlsplit(url).path[:40], 0))
-                return "unknown", f"status source unreachable: {getattr(e, 'reason', e)}", False
-        else:
-            if not os.path.isfile(url):
-                return "unknown", f"status source unreachable: {url} missing", False
-            raw = open(url, "rb").read(65536)
         rec = json.loads(raw)
         payload, sig = base64.b64decode(rec["payload"]), base64.b64decode(rec["sig"])
-        w = tempfile.mkdtemp(dir=os.path.join(cache_root, "work"))
-        try:
-            pp, sp = os.path.join(w, "p"), os.path.join(w, "s")
-            open(pp, "wb").write(payload)
-            open(sp, "wb").write(sig)
-            r = _openssl(a.openssl, ["dgst", "-sha256", "-verify", a.status_key, "-signature", sp, pp])
-        finally:
-            shutil.rmtree(w, ignore_errors=True)
-        if r.returncode:
-            return "unknown", "status record signature does not verify against the pinned status authority", True
         p = json.loads(payload)
     except (ValueError, KeyError, TypeError) as e:
-        return "unknown", f"status record unparsable: {e}", True
+        return invalid(f"unparsable record ({e})")
+    signer = None
+    if a.status_operator_key and _verify_ecdsa(a.openssl, a.status_operator_key, payload, sig, work):
+        signer = "operator"
+    elif a.status_publisher_key and _verify_ecdsa(a.openssl, a.status_publisher_key, payload, sig, work):
+        signer = "publisher"
+    if signer is None:
+        return invalid("signature does not verify with the pinned operator or publisher key")
+    if p.get("authority") != signer:
+        return invalid(f"record claims authority {p.get('authority')!r} but is signed by the {signer} key")
     if p.get("subject") != digest:
-        return "unknown", "status record is for another digest", True
-    seen_path = os.path.join(cache_root, "status-seen.json")
-    seen = json.load(open(seen_path)) if os.path.isfile(seen_path) else {}
-    hw = seen.get(digest)
-    seq = int(p.get("sequence", -1))
-    if hw and seq < hw["sequence"]:
-        if hw["status"] == "withdrawn":
-            return "withdrawn", f"rollback: served sequence {seq} < seen {hw['sequence']} (last seen: withdrawn)", True
-        return "unknown", f"rollback: served sequence {seq} < seen {hw['sequence']}", True
-    age = time.time() - _parse_ts(p["issued_at"])
-    if age > a.status_max_age:
-        return "unknown", f"stale status record: issued_at {p['issued_at']} is {int(age)}s old > max-age {a.status_max_age}s", True
-    seen[digest] = {"sequence": seq, "status": p.get("status")}
-    os.makedirs(cache_root, exist_ok=True)
-    json.dump(seen, open(seen_path, "w"))
-    s = p.get("status")
-    if s not in ("active", "deprecated", "withdrawn"):
-        return "unknown", f"unrecognised status {s!r}", True
-    return ("clear" if s == "active" else s), f"signed status seq {seq} issued_at {p['issued_at']}", False
+        return invalid("record is for another digest")
+    status = p.get("status")
+    if status not in ("active", "deprecated", "withdrawn"):
+        return invalid(f"unrecognised status {status!r}")
+    try:
+        seq, issued = int(p["sequence"]), _parse_ts(p["issued_at"])
+    except (KeyError, ValueError, TypeError) as e:
+        return invalid(f"bad sequence/issued_at ({e})")
+    now = time.time()
+    if issued > now + SKEW_S:
+        return invalid(f"issued_at {p['issued_at']} is {int(issued - now)}s in the future (> {SKEW_S}s skew bound)")
+    if prev:
+        if seq < prev["sequence"]:
+            return invalid(f"rollback: sequence {seq} < remembered {prev['sequence']}")
+        if seq == prev["sequence"] and status != prev["status"]:
+            return invalid(f"conflict: sequence {seq} already seen with status {prev['status']!r}, now {status!r}")
+        if was_withdrawn and status != "withdrawn" and signer == "publisher":
+            return invalid("publisher key cannot clear a withdrawal (operator authority required)")
+    if now - issued > a.status_max_age:
+        return invalid(f"stale: issued_at {p['issued_at']} is {int(now - issued)}s old > max-age {a.status_max_age}s")
+    allst[digest] = {"sequence": seq, "status": status, "authority": signer,
+                     "ever_withdrawn": was_withdrawn or status == "withdrawn"}
+    _save_state(cache_root, allst)
+    state = "clear" if status == "active" else status
+    return Status(state, f"signed by {signer}, seq {seq}, issued_at {p['issued_at']}", False, "record")
 
 
-def record_override(project: str, a: argparse.Namespace, code: str, digest: str, repo_url: str) -> dict:
-    """Ledger receipt for a local override (stand-in for core/deployment_ledger.py)."""
-    rec = {"kind": "override", "code": code, "digest": digest, "ref": repo_url, "who": a.actor,
-           "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "why": a.reason}
-    return write_receipt(project, rec)
+# --------------------------------------------------------------------------- ledger
 
 
 def write_receipt(project: str, rec: dict) -> dict:
     d = os.path.join(project, "apm_modules", ".apm-ledger")
-    os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "receipts.jsonl"), "a") as f:
-        f.write(json.dumps(rec, sort_keys=True) + "\n")
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "receipts.jsonl"), "a") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        raise Fail("ledger-write-failed", f"cannot write audit receipt ({e}); override not applied")
     return rec
 
 
-# --------------------------------------------------------------------------- main
+# --------------------------------------------------------------------------- install
 
 
-def gate(a: argparse.Namespace, code: str, detail: str, overrides: list, sym_block: str = "x") -> None:
-    """Block on `code` unless --allow names it (then queue an override receipt)."""
-    if code in a.allow:
-        if not a.reason:
-            raise Fail("profile-invalid", f"--allow {code} requires --reason")
-        emit("!", f"{code}: {detail} -> OVERRIDDEN locally (--allow {code})")
-        overrides.append(code)
-        return
-    raise Fail(code, detail)
+OTHER: dict = {}
 
 
-def install(a: argparse.Namespace, st: Stats) -> dict:
+class Dep:
+    """Per-dependency outcome object (the machine-readable contract)."""
+
+    def __init__(self, ref: str):
+        self.d = {"ref": ref, "digest": None, "integrity": "not-checked",
+                  "authenticity": {"result": "not-checked", "evidence": None, "detail": ""},
+                  "withdrawal": "not-checked", "decision": None, "override": None, "codes": [], "detail": ""}
+
+    def code(self, c: str) -> None:
+        if c not in self.d["codes"]:
+            self.d["codes"].append(c)
+
+
+def install(a: argparse.Namespace, st: Stats, dep: Dep) -> None:
     m = REF_RE.match(a.ref)
     if not m:
         raise Fail("profile-invalid", f"not an oci:// reference: {a.ref!r}")
     host, repo, tag, pinned = m.group("host"), m.group("repo"), m.group("tag"), m.group("digest")
     repo_url = f"{host}/{repo}"
     cache = Cache(a.cache)
-    os.makedirs(os.path.join(a.cache, "work"), exist_ok=True)
-    hostname = host.split(":")[0]
+    work = os.path.join(a.cache, "work")
+    os.makedirs(work, exist_ok=True)
+    hostname = host.rsplit(":", 1)[0]
     mcfg = load_mirror_config(a)
     plain = set(mcfg.get("plain_http", [])) | set(a.plain_http)
     reg = None if a.offline else Registry(host, repo, set(a.allow_host), st, "http" if hostname in plain else "https")
@@ -641,129 +776,170 @@ def install(a: argparse.Namespace, st: Stats) -> dict:
         if mirror.get("fallback_to_origin", True):
             sources.append(reg)
     if mirror:
-        emit("i", f"mirror map ({a.mirror_config}): {host} -> {mirror.get('endpoints')} fallback_to_origin={mirror.get('fallback_to_origin', True)}")
+        emit("i", f"mirror map: {host} -> {mirror.get('endpoints')} fallback_to_origin={mirror.get('fallback_to_origin', True)}")
     project = os.path.abspath(a.project)
     snapshot = sorted(os.listdir(project)) if os.path.isdir(project) else None
-    overrides: list = []
-    codes: list = []
 
     if a.frozen:
-        locked = read_lock(project, repo_url)
-        digest = locked["resolved_hash"]
+        digest = read_lock(project, repo_url)["resolved_hash"]
         if pinned and pinned != digest:
             raise Fail("digest-mismatch", f"apm.yml pins {pinned} but lockfile has {digest}")
         emit("*", f"--frozen: installing locked {digest}; tag {tag!r} in the ref is NOT consulted")
     else:
-        if not pinned and not a.allow_tag_only:
+        if not pinned:
             raise Fail("profile-invalid", "reference has no @sha256 digest (mutable refs are out of scope, #879)")
-        digest = reg.resolve_tag(tag) if (tag and reg) else pinned
-        if tag and reg:
-            emit("i", f"tag {tag} -> {digest}")
-        if pinned and digest != pinned:
-            emit("!", f"tag-moved: tag {tag} now -> {digest}; the pinned digest wins: installing {pinned}")
-            digest = pinned
-    CURRENT["digest"] = digest
+        digest = pinned
+        if tag and sources and not a.skip_tag_check:
+            try:
+                now_d = sources[0].resolve_tag(tag)
+                if now_d != pinned:
+                    emit("!", f"tag-moved: tag {tag} now -> {now_d}; the pinned digest wins")
+                    dep.code("tag-moved")
+                else:
+                    emit("i", f"tag {tag} -> {now_d} (matches pin)")
+            except Fail as e:
+                emit("i", f"tag {tag} not checked ({e.code})")
+    dep.d["digest"] = digest
     st.step("resolve")
 
-    # Status first: keyed by digest only, so a withdrawn digest costs no blob downloads.
-    status, sdetail, hard = check_status(a, digest, a.cache, st)
-    if status == "withdrawn":
-        gate(a, "withdrawn", f"{digest} is withdrawn ({sdetail}); pinned and --frozen do not bypass this", overrides)
-        codes.append("withdrawn")
-    elif status == "unknown":
-        if hard or a.on_unknown == "block":
-            why = "untrusted status record: never install" if hard else "policy on_unknown=block"
-            gate(a, "unknown", f"withdrawal status unknown ({sdetail}); {why}", overrides)
+    # 1. Withdrawal status: keyed by digest only, before any blob download.
+    stt = check_status(a, digest, a.cache, st, work)
+    dep.d["withdrawal"] = stt.state
+    if stt.state == "withdrawn":
+        dep.code("withdrawn")
+        if stt.invalid:
+            raise Fail("withdrawn", f"{stt.detail} (not overridable)")
+        gate(a, dep, "withdrawn", digest, f"{digest} withdrawn ({stt.detail}); pinned and --frozen do not bypass this")
+    elif stt.state == "unknown":
+        dep.code("unknown")
+        if stt.invalid:
+            raise Fail("unknown", f"{stt.detail} (served-but-untrusted record: never install, not overridable)")
+        if a.on_unknown == "block":
+            gate(a, dep, "unknown", digest, f"withdrawal status unknown ({stt.detail}); policy on_unknown=block")
         else:
-            emit("!", f"unknown: withdrawal status unknown ({sdetail}); policy on_unknown=warn")
-        codes.append("unknown")
-    elif status == "deprecated":
-        emit("!", f"deprecated: {sdetail}; installing (soft state)")
+            emit("!", f"unknown: withdrawal status unknown ({stt.detail}); policy on_unknown=warn")
+    elif stt.state == "deprecated":
+        dep.code("deprecated")
+        emit("!", f"deprecated: {stt.detail}; installing (soft state)")
     else:
-        emit("+", f"status clear: {sdetail}")
+        emit("+", f"status clear: {stt.detail}")
     st.step("status")
 
+    # 2. Manifest.
     raw_m = fetch_verified(sources, cache, digest, None, MAX_MANIFEST, "manifest")
     man = check_manifest(raw_m)
     st.step("manifest")
 
-    evidence: dict = {"referrers": "skipped (frozen/offline)", "cosign_tag_sig": "skipped (frozen/offline)"}
-    if reg and (not a.frozen or a.evidence == "referrers"):
-        refs = reg.referrers(digest)
-        evidence["referrers"] = f"{len(refs)} referrer(s)" if refs else "none"
-        sig_tag = digest.replace(":", "-") + ".sig"
-        evidence["cosign_tag_sig"] = ("present, unverifiable (no publisher key)" if reg.tag_exists(sig_tag) else "none")
-        emit("i", f"referrers API: {evidence['referrers']}; cosign tag-scheme .sig: {evidence['cosign_tag_sig']}")
-    st.step("referrers")
-    if a.evidence == "referrers":
-        # Policy wants manifest-level evidence (referrer signature). Decided BEFORE any layer
-        # download or decompression; an unverifiable .sig counts as missing evidence.
-        if not evidence["referrers"].endswith("referrer(s)"):
-            gate(a, "missing-evidence", f"no verifiable manifest signature (referrers: {evidence['referrers']}; "
-                 f"tag .sig: {evidence['cosign_tag_sig']}); layer NOT downloaded or unpacked", overrides)
-            codes.append("missing-evidence")
+    # 3. Manifest-level evidence (policy evidence=manifest): BEFORE config/layer download.
+    if a.evidence == "manifest":
+        res, det = verify_manifest_evidence(sources, digest, a, work)
+        dep.d["authenticity"] = {"result": res, "evidence": "manifest" if res == "verified" else None, "detail": det}
+        if res != "verified":
+            dep.code("missing-evidence")
+            raise Fail("missing-evidence", f"{det}; config and layer NOT downloaded, nothing unpacked")
+        emit("+", f"manifest evidence verified: {det}")
+    elif sources and not a.frozen:
+        try:
+            nref = len(sources[0].referrers(digest))
+            sig = sources[0].tag_exists(digest.replace(":", "-") + ".sig")
+            OTHER["manifest_side"] = (f"referrers: {nref or 'none'}; cosign tag-scheme .sig: "
+                                      f"{'present, unverifiable (no publisher key)' if sig else 'none'} (via {sources[0].host})")
+            emit("i", OTHER["manifest_side"])
+        except Fail as e:
+            OTHER["manifest_side"] = f"not probed ({e.code})"
+    st.step("evidence")
 
+    # 4. Config + layer, integrity, in-memory unpack.
     cfg_d, lay_d = man["config"], man["layers"][0]
-    raw_c = fetch_verified(sources, cache, cfg_d["digest"], cfg_d["size"], MAX_CONFIG, "config")
-    cfg = check_config(raw_c, man)
-    st.step("config")
-    layer = fetch_verified(sources, cache, lay_d["digest"], lay_d["size"], MAX_LAYER, "layer")
-    st.step("layer")
-    files = unpack_in_memory(layer, cfg)
-    emit("+", f"digests verified: manifest, config, 1 layer, {len(files)} files (in memory, nothing on disk)")
-    st.step("verify-files")
+    try:
+        raw_c = fetch_verified(sources, cache, cfg_d["digest"], cfg_d["size"], MAX_CONFIG, "config")
+        cfg = check_config(raw_c, man)
+        layer = fetch_verified(sources, cache, lay_d["digest"], lay_d["size"], MAX_LAYER, "layer")
+        files = unpack_in_memory(layer, cfg)
+    except Fail as e:
+        if e.code in ("digest-mismatch", "unsafe-archive", "profile-invalid", "limit-exceeded", "media-type-rejected"):
+            dep.d["integrity"] = "failed"
+        raise
+    dep.d["integrity"] = "verified"
+    emit("+", f"integrity verified: manifest, config, 1 layer, {len(files)} files (in memory, nothing on disk)")
+    st.step("layer+files")
 
+    # 5. Payload evidence (policy evidence=oms).
     if a.evidence == "oms":
         try:
-            oms = verify_oms(files, cfg["payload"]["id"], a.trust_root, a.trust_root_sha256, a.openssl, os.path.join(a.cache, "work"))
-            evidence["oms"] = oms
-            emit("+", f"signature verified: OpenSSF Model Signing, {oms['signer']} -> pinned root (tlog entries: {oms['tlog_entries']})")
+            oms = verify_oms(files, cfg["payload"]["id"], a.trust_root, a.trust_root_sha256, a.openssl, work)
+            det = f"OpenSSF Model Signing, {oms['signer']} -> pinned root, tlog entries {oms['tlog_entries']}"
+            if OTHER.get("manifest_side"):
+                det += f"; manifest-side evidence: {OTHER['manifest_side']}"
+            dep.d["authenticity"] = {"result": "verified", "evidence": "payload-oms", "detail": det}
+            emit("+", f"payload evidence verified: {det}")
         except Fail as e:
-            code = "missing-evidence" if e.code == "missing-evidence" else e.code
-            gate(a, code, e.detail, overrides)
-            codes.append(code)
-    st.step("signature")
+            dep.d["authenticity"] = {"result": e.code, "evidence": None, "detail": e.detail}
+            dep.code(e.code)
+            raise
+    st.step("evidence-payload")
 
+    # 6. Overrides are recorded BEFORE any project write; a failed receipt write blocks.
     if snapshot is not None and sorted(os.listdir(project)) != snapshot:
         raise Fail("unsafe-archive", "project changed during verification")
-    os.makedirs(project, exist_ok=True)
+    if dep.d["override"]:
+        dep.d["override"] = write_receipt(project, dep.d["override"])
+        dep.code("override-recorded")
+        emit("!", f"override-recorded: {dep.d['override']['code']} for {digest[:19]}... by {dep.d['override']['who']} "
+             f"why {dep.d['override']['why']!r} (receipt written before deploy)")
     written = deploy(project, cfg["payload"]["id"], files)
-    receipts = [record_override(project, a, c, digest, repo_url) for c in overrides]
-    mirrors_used = sorted({h for h in SERVED_BY.values() if h not in ("cache", host)})
-    if mirrors_used:
-        mr = write_receipt(project, {"kind": "mirror-fetch", "origin": host, "served_by": mirrors_used, "digest": digest,
-                                     "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-        emit("i", f"mirror-fetch: {digest[:19]}... served by {mirrors_used} for origin {host}; ledger receipt written, lockfile identity unchanged")
+    used = sorted({h for h in SERVED_BY.values() if h not in ("cache", host)})
+    if used:
+        write_receipt(project, {"kind": "mirror-fetch", "origin": host, "served_by": used, "digest": digest,
+                                "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        emit("i", f"mirror-fetch: served by {used} for origin {host}; ledger receipt written, lockfile identity unchanged")
     st.step("deploy")
-    entry = {
-        "repo_url": repo_url, "source": "oci", "resolved_ref": tag, "version": (man.get("annotations") or {}).get("org.opencontainers.image.version"),
-        "resolved_url": f"oci://{repo_url}@{digest}", "resolved_hash": digest, "content_hash": tree_hash(files),
-        "package_type": "claude_skill", "deployed_files": [w + "/" for w in written[1:]],
-    }
+    entry = {"repo_url": repo_url, "source": "oci", "resolved_ref": tag,
+             "version": (man.get("annotations") or {}).get("org.opencontainers.image.version"),
+             "resolved_url": f"oci://{repo_url}@{digest}", "resolved_hash": digest, "content_hash": tree_hash(files),
+             "package_type": "claude_skill", "deployed_files": [w + "/" for w in written[1:]]}
     if not a.frozen:
         write_lock(project, entry)
-    st.step("lock")
     for w in written:
         emit("+", f"deployed {cfg['payload']['id']} -> {w}/")
-    for r in receipts:
-        emit("!", f"override-recorded: {r['code']} for {r['digest'][:19]}... by {r['who']} at {r['when']} why {r['why']!r} "
-             f"(apm_modules/.apm-ledger/receipts.jsonl)")
-    emit("+", ("lockfile unchanged (--frozen)" if a.frozen else f"apm.lock.yaml: recorded {digest}"))
-    if receipts:
-        code = "override-recorded"
-    elif "unknown" in codes:
-        code = "unknown"
-    else:
-        code = "verified"
-    sev = "warn" if (code in ("unknown", "override-recorded") or status == "deprecated") else "ok"
-    return {"code": code, "severity": sev, "status": status, "digest": digest, "ref": a.ref, "skill": cfg["payload"]["id"],
-            "served_by": dict(SERVED_BY), "evidence": evidence, "overrides": receipts, "lock": entry}
+    emit("+", "lockfile unchanged (--frozen)" if a.frozen else f"apm.lock.yaml: recorded {digest}")
+    if "unknown" not in dep.d["codes"] and "withdrawn" not in dep.d["codes"]:
+        dep.code("verified")
+    dep.d["decision"] = "allow"
+    dep.d["detail"] = f"served_by={dict(SERVED_BY)}"
+    st.step("lock")
+
+
+def gate(a: argparse.Namespace, dep: Dep, code: str, digest: str, detail: str) -> None:
+    """Block on `code` unless a matching --override (code AND digest AND reason) applies."""
+    if a.override == code:
+        if a.override_digest != digest:
+            raise Fail(code, f"{detail}; --override {code} given for {a.override_digest}, not this digest")
+        emit("!", f"{code}: {detail} -> override requested (--override {code} --digest {digest[:19]}...)")
+        dep.d["override"] = {"kind": "override", "code": code, "digest": digest, "ref": a.ref, "who": a.actor,
+                             "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "why": a.reason}
+        return
+    raise Fail(code, detail)
 
 
 def load_mirror_config(a: argparse.Namespace) -> dict:
     p = a.mirror_config or os.path.join(os.environ.get("HOME", ""), ".apm", "oci-mirrors.json")
     a.mirror_config = p
-    return json.load(open(p)) if os.path.isfile(p) else {}
+    if not os.path.isfile(p):
+        return {}
+    cfg = json.load(open(p))
+    for host, mm in (cfg.get("mirrors") or {}).items():
+        for ep in mm.get("endpoints", []):
+            u = urllib.parse.urlsplit(ep)
+            if u.scheme != "https" and (u.hostname or "") not in LOOPBACK:
+                raise Fail("insecure-transport", f"mirror endpoint {ep} for {host}: HTTPS only (loopback test carve-out only)")
+    return cfg
+
+
+def usage_error(msg: str) -> int:
+    emit("x", f"usage: {msg}")
+    print("DEP " + json.dumps({"decision": "block", "codes": ["usage"], "detail": msg}, sort_keys=True))
+    return 2
 
 
 def main() -> int:
@@ -777,35 +953,50 @@ def main() -> int:
     ap.add_argument("--allow-host", action="append", default=None)
     ap.add_argument("--frozen", action="store_true")
     ap.add_argument("--offline", action="store_true")
-    ap.add_argument("--allow-tag-only", action="store_true", help="CLI 'add' convenience: resolve tag once, then pin")
-    ap.add_argument("--evidence", choices=["oms", "referrers"], default="oms", help="policy: which signature evidence is required")
+    ap.add_argument("--skip-tag-check", action="store_true")
+    ap.add_argument("--evidence", choices=["oms", "manifest"], default="oms", help="policy: required signature evidence")
+    ap.add_argument("--manifest-key", help="pinned public key for manifest-level (referrer) signatures")
     ap.add_argument("--status-source", help="URL or path of a signed status record; {digest} is substituted")
-    ap.add_argument("--status-key", help="pinned status-authority public key (PEM)")
+    ap.add_argument("--status-operator-key", help="pinned registry-operator status key (PEM)")
+    ap.add_argument("--status-publisher-key", help="pinned publisher status key (PEM)")
     ap.add_argument("--status-max-age", type=int, default=86400)
-    ap.add_argument("--on-unknown", choices=["warn", "block"], default="warn", help="policy for status unknown")
-    ap.add_argument("--allow", action="append", default=[], choices=sorted(OVERRIDABLE))
+    ap.add_argument("--on-unknown", choices=["warn", "block"], default="warn")
+    ap.add_argument("--override", help="waive ONE code for ONE digest; default profile: withdrawn or unknown only")
+    ap.add_argument("--digest", dest="override_digest")
     ap.add_argument("--reason", default="")
     ap.add_argument("--actor", default="unknown-actor")
-    ap.add_argument("--mirror-config", help="user/policy mirror map (default $HOME/.apm/oci-mirrors.json)")
-    ap.add_argument("--plain-http", action="append", default=[], help="hostnames reached over plain http (local test registry)")
+    ap.add_argument("--mirror-config")
+    ap.add_argument("--plain-http", action="append", default=[], help="loopback hosts reached over http (tests only)")
     a = ap.parse_args()
     a.allow_host = a.allow_host or ["nvcr.io", "layers.nvcr.io"]
+    if a.override:
+        if a.override not in OVERRIDABLE:
+            return usage_error(f"--override {a.override} is not overridable in the default profile "
+                               f"(overridable: {sorted(OVERRIDABLE)}; integrity and authenticity never are)")
+        if not (a.override_digest and DIGEST_RE.match(a.override_digest) and a.reason.strip()):
+            return usage_error("--override needs --digest sha256:<64 hex> and a non-empty --reason")
+    bad = [h for h in a.plain_http if h not in LOOPBACK]
+    if bad:
+        return usage_error(f"--plain-http {bad}: only loopback hosts are allowed (HTTPS only otherwise)")
+    if a.evidence == "manifest" and not a.manifest_key:
+        return usage_error("--evidence manifest needs --manifest-key")
     st = Stats()
+    dep = Dep(a.ref)
     t0 = time.perf_counter()
     try:
-        out = install(a, st)
+        install(a, st, dep)
         rc = 0
     except Fail as e:
         emit("x", f"{e.code}: {e.detail} (nothing written)")
-        mm = REF_RE.match(a.ref)
-        out, rc = {"code": e.code, "severity": "block", "detail": e.detail, "ref": a.ref,
-                   "digest": CURRENT.get("digest") or (mm.group("digest") if mm else None)}, 1
-    out["timings_ms"] = dict(st.steps)
-    out["total_ms"] = round((time.perf_counter() - t0) * 1000, 1)
-    out["http_requests"] = len(st.requests)
-    out["http_log"] = [f"{m} {u} {s}" for m, u, s in st.requests]
-    dep = {k: out.get(k) for k in ("code", "severity", "digest", "ref")}
-    print("DEP " + json.dumps(dep, sort_keys=True))
+        dep.code(e.code)
+        dep.d["decision"] = "block"
+        dep.d["detail"] = e.detail
+        rc = 1
+    layer_dl = any("/blobs/sha256:d0a18f6b" in u or "/d0a18f6bfdb0" in u for _, u, _s in st.requests)
+    print("DEP " + json.dumps(dep.d, sort_keys=True))
+    out = {"dep": dep.d, "exit": rc, "timings_ms": dict(st.steps), "total_ms": round((time.perf_counter() - t0) * 1000, 1),
+           "http_requests": len(st.requests), "http_log": [f"{m} {u} {s}" for m, u, s in st.requests],
+           "layer_fetched_from_network": layer_dl}
     print("RESULT " + json.dumps(out, sort_keys=True))
     return rc
 

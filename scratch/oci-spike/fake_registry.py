@@ -16,6 +16,9 @@ import json
 import os
 import re
 import sys
+import base64
+import subprocess
+import urllib.parse
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -64,10 +67,12 @@ def make_handler(root: str):
                 return self._send(200, open(bp, "rb").read(), {"Docker-Content-Digest": m.group("d")}, head)
             m = re.match(rf"^/v2/{NAME}/referrers/(?P<d>sha256:[0-9a-f]{{64}})$", p)
             if m:
+                q = dict(x.split("=", 1) for x in self.path.partition("?")[2].split("&") if "=" in x)
+                want_at = urllib.parse.unquote(q["artifactType"]) if "artifactType" in q else None
                 out = []
                 for d in os.listdir(os.path.join(root, "manifests-of", m.group("name"))) if os.path.isdir(os.path.join(root, "manifests-of", m.group("name"))) else []:
                     man = json.loads(open(self._blob_path("sha256:" + d), "rb").read())
-                    if (man.get("subject") or {}).get("digest") == m.group("d"):
+                    if (man.get("subject") or {}).get("digest") == m.group("d") and (want_at is None or man.get("artifactType") == want_at):
                         out.append({"mediaType": man["mediaType"], "digest": "sha256:" + d, "artifactType": man.get("artifactType")})
                 body = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": out}).encode()
                 return self._send(200, body, {"Content-Type": "application/vnd.oci.image.index.v1+json"}, head)
@@ -162,6 +167,89 @@ def push(cache: str, manifest_digest: str, to: str, tag: str | None) -> int:
     return 0
 
 
+MANIFEST_MT = "application/vnd.oci.image.manifest.v1+json"
+EMPTY_MT = "application/vnd.oci.empty.v1+json"
+COSIGN_SIG_AT = "application/vnd.dev.cosign.artifact.sig.v1+json"
+SIMPLESIGNING_MT = "application/vnd.dev.cosign.simplesigning.v1+json"
+
+
+def _split(url):
+    return re.match(r"^(https?://[^/]+)/(.+)$", url.rstrip("/")).groups()
+
+
+def _put_blob(host, name, data):
+    d = "sha256:" + hashlib.sha256(data).hexdigest()
+    loc = urllib.request.urlopen(urllib.request.Request(f"{host}/v2/{name}/blobs/uploads/", method="POST")).headers["Location"]
+    req = urllib.request.Request(f"{host}{loc}?digest={d}", data=data, method="PUT")
+    req.add_header("Content-Type", "application/octet-stream")
+    urllib.request.urlopen(req)
+    return d
+
+
+def _put_manifest(host, name, ref, raw, mt):
+    req = urllib.request.Request(f"{host}/v2/{name}/manifests/{ref}", data=raw, method="PUT")
+    req.add_header("Content-Type", mt)
+    return urllib.request.urlopen(req).headers["Docker-Content-Digest"]
+
+
+def _get(url, accept=None):
+    req = urllib.request.Request(url)
+    if accept:
+        req.add_header("Accept", accept)
+    return urllib.request.urlopen(req).read()
+
+
+def sign(to, subject, key, docker_ref, artifact_type, openssl):
+    """Push a cosign-style signature as an OCI 1.1 referrer (subject = the signed manifest)."""
+    host, name = _split(to)
+    subj_raw = _get(f"{host}/v2/{name}/manifests/{subject}", MANIFEST_MT)
+    payload = json.dumps({"critical": {"identity": {"docker-reference": docker_ref},
+                                       "image": {"docker-manifest-digest": subject},
+                                       "type": "cosign container image signature"}, "optional": None},
+                         separators=(",", ":")).encode()
+    sig = subprocess.run([openssl, "dgst", "-sha256", "-sign", key], input=payload, capture_output=True, check=True).stdout
+    cfg_d = _put_blob(host, name, b"{}")
+    pay_d = _put_blob(host, name, payload)
+    man = {"schemaVersion": 2, "mediaType": MANIFEST_MT, "artifactType": artifact_type,
+           "config": {"mediaType": EMPTY_MT, "digest": cfg_d, "size": 2},
+           "layers": [{"mediaType": SIMPLESIGNING_MT, "digest": pay_d, "size": len(payload),
+                       "annotations": {"dev.cosignproject.cosign/signature": base64.b64encode(sig).decode()}}],
+           "subject": {"mediaType": MANIFEST_MT, "digest": subject, "size": len(subj_raw)}}
+    raw = json.dumps(man, separators=(",", ":")).encode()
+    d = _put_manifest(host, name, "sha256:" + hashlib.sha256(raw).hexdigest(), raw, MANIFEST_MT)
+    print(f"  referrer {d[:19]}... artifactType={artifact_type} subject={subject[:19]}... key={os.path.basename(key)}")
+    return 0
+
+
+def _copy_one(src, dst, digest, tag=None):
+    sh, sn = _split(src)
+    dh, dn = _split(dst)
+    raw = _get(f"{sh}/v2/{sn}/manifests/{digest}", MANIFEST_MT)
+    assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest
+    man = json.loads(raw)
+    for desc in [man["config"]] + man.get("layers", []):
+        data = _get(f"{sh}/v2/{sn}/blobs/{desc['digest']}")
+        assert "sha256:" + hashlib.sha256(data).hexdigest() == desc["digest"]
+        _put_blob(dh, dn, data)
+    for ref in [digest] + ([tag] if tag else []):
+        _put_manifest(dh, dn, ref, raw, man["mediaType"])
+    return man
+
+
+def copy(src, dst, digest, tag, referrers):
+    """Copy by digest. --referrers follows the OCI referrers API (like `oras cp -r`)."""
+    _copy_one(src, dst, digest, tag)
+    n = 0
+    if referrers:
+        sh, sn = _split(src)
+        idx = json.loads(_get(f"{sh}/v2/{sn}/referrers/{digest}", "application/vnd.oci.image.index.v1+json"))
+        for r in idx.get("manifests", []):
+            _copy_one(src, dst, r["digest"])
+            n += 1
+    print(f"  copied {digest[:19]}... {src} -> {dst} referrers_copied={n} ({'-r' if referrers else 'no -r'})")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -173,7 +261,24 @@ def main():
     p.add_argument("--manifest", required=True)
     p.add_argument("--to", required=True)
     p.add_argument("--tag")
+    g = sp.add_parser("sign")
+    g.add_argument("--to", required=True)
+    g.add_argument("--subject", required=True)
+    g.add_argument("--key", required=True)
+    g.add_argument("--docker-ref", required=True)
+    g.add_argument("--artifact-type", default=COSIGN_SIG_AT)
+    g.add_argument("--openssl", default="/usr/bin/openssl")
+    c = sp.add_parser("copy")
+    c.add_argument("--from", dest="src", required=True)
+    c.add_argument("--to", required=True)
+    c.add_argument("--digest", required=True)
+    c.add_argument("--tag")
+    c.add_argument("--referrers", action="store_true")
     a = ap.parse_args()
+    if a.cmd == "sign":
+        sys.exit(sign(a.to, a.subject, a.key, a.docker_ref, a.artifact_type, a.openssl))
+    if a.cmd == "copy":
+        sys.exit(copy(a.src, a.to, a.digest, a.tag, a.referrers))
     if a.cmd == "serve":
         srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.root))
         print(f"registry listening on 127.0.0.1:{a.port}", flush=True)
