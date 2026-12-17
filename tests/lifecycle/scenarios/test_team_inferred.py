@@ -23,8 +23,13 @@ pytestmark = [
 _SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
 
 
-def _undeclared_team_project(world: TeamWorld, *, commit_lock: bool = True) -> Dev:
-    """Ana (Claude Code) shares a project with no ``targets:`` in apm.yml."""
+def _undeclared_team_project(
+    world: TeamWorld, *, commit_lock: bool = True, commit_marker_first: bool = True
+) -> Dev:
+    """Ana (Claude Code) shares a project with no ``targets:`` in apm.yml.
+
+    By default she commits CLAUDE.md before her first install, so claude is the
+    team's from the start (an untracked folder is her own, INT on #6616)."""
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n" + ("" if commit_lock else "apm.lock.yaml\n"))
     ana.write("CLAUDE.md", "# Team\n")
@@ -33,6 +38,8 @@ def _undeclared_team_project(world: TeamWorld, *, commit_lock: bool = True) -> D
         "apm.yml",
         "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
     )
+    if commit_marker_first:
+        ana.commit_push("team harness")
     setup = ana.apm("install")
     assert setup.returncode == 0, setup.stdout + setup.stderr
     ana.commit_push("team setup")
@@ -169,3 +176,26 @@ def test_an_inferred_run_says_which_harness_is_the_teams_and_which_is_yours(
     assert len(selection) == 1, (selection, args)
     assert "claude from apm.lock.yaml (team)" in selection[0], (selection, args)
     assert "cursor yours" in selection[0] and "not in apm.lock.yaml" in selection[0], args
+
+
+def test_committing_a_harness_folder_converges_every_clone_to_one_lock(tmp_path: Path) -> None:
+    """INT on #6616: Ana installs before committing CLAUDE.md (claude is hers then), then
+    commits it. That reviewed commit changes the team set, so each clone's next install
+    converges the lock once, to the same bytes on every clone, and then it is stable."""
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world, commit_marker_first=False)
+    bob, carol = world.dev("bob"), world.dev("carol")
+
+    bob_run, carol_run = bob.apm("install"), carol.apm("install")
+
+    args = (_args(bob, bob_run), _args(carol, carol_run))
+    assert bob_run.returncode == 0 and carol_run.returncode == 0, args
+    converged = world.lock_bytes(bob)
+    assert converged is not None and converged == world.lock_bytes(carol), args
+    assert "target: claude" in converged.decode("utf-8"), args
+    oracles.harness_receives(bob, "claude", ["review"], args=args)
+
+    again = bob.apm("install")
+
+    assert again.returncode == 0, _args(bob, again)
+    oracles.team_lock_stable(converged, world.lock_bytes(bob), who="bob", args=_args(bob, again))
