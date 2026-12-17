@@ -177,11 +177,29 @@ def repository_root(base: Path) -> Path | None:
 
 @functools.lru_cache(maxsize=256)
 def _repository_root(resolved: Path, home: Path | None) -> Path | None:
+    candidate = nearest_git_entry(resolved)
+    if candidate is not None and home is not None and is_home_or_above(candidate, home):
+        return None
+    return candidate
+
+
+@functools.lru_cache(maxsize=256)
+def nearest_git_entry(resolved: Path) -> Path | None:
+    """The nearest folder of resolved *resolved* (itself included) holding a ``.git``
+    entry of any kind, or ``None``: one lstat per folder, walked once per process.
+
+    Callers that act on the entry lstat it again (it may be a link to refuse, or gone).
+    Only a missing entry is absent: a ``.git`` that cannot be examined stops the walk
+    here, so the caller's own lstat names why instead of reaching a parent checkout.
+    """
     for candidate in (resolved, *resolved.parents):
-        if os.path.lexists(candidate / ".git"):
-            if home is not None and is_home_or_above(candidate, home):
-                return None
-            return candidate
+        try:
+            os.lstat(candidate / ".git")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            pass
+        return candidate
     return None
 
 

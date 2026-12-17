@@ -294,6 +294,30 @@ def local_deployment_plan(ctx: InstallContext, local: Any) -> PackageDeploymentP
     return plan
 
 
+def _personal_claimed(ctx, skill) -> frozenset[str]:
+    """This clone's unedited personal files, and those of a harness promoted to the team
+    this run, claimed from its overlay receipt (core.deployment_personal): APM's own,
+    like the files the lock claims (#6608)."""
+    promoted = getattr(ctx, "promoted_claims", None) or {}
+    if not getattr(ctx, "personal_targets", ()) and not promoted:
+        return frozenset(getattr(ctx, "personal_claimed", ()) or ())
+    from apm_cli.core.deployment_personal import adopt_personal_receipts, refuse_personal_edits
+    from apm_cli.install.overlay_state import personal_claims
+
+    claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
+    session = getattr(skill, "_materialization_session", None)
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    kept: set[str] | None = None if denied else set()  # deny: an edit refuses, any route
+    refused: set[str] = set()
+    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept, refused)
+    refuse_personal_edits(session, refused)
+    if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
+        ctx.logger.record_kept_edited(kept)  # the deploy keeps and names each one (#6608)
+    ctx.managed_files |= ctx.personal_claimed  # the deploy writes them as APM's, too
+    return ctx.personal_claimed
+
+
 def preflight_skill_materializations(
     ctx: InstallContext,
     prepared: list[tuple[DependencySource, Materialization]],
@@ -314,7 +338,7 @@ def preflight_skill_materializations(
     conflicts = []
     skill = ctx.integrators["skill"]
     managed = BaseIntegrator.normalize_managed_files(
-        set(ctx.managed_files) | set(ctx.old_local_deployed)
+        set(ctx.managed_files) | set(ctx.old_local_deployed) | _personal_claimed(ctx, skill)
     )
 
     def check(package_info, plan: PackageDeploymentPlan, skill_pairing=None) -> None:
@@ -354,6 +378,11 @@ def preflight_skill_materializations(
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
         local_plan = local_deployment_plan(ctx, local)
         check(local, local_plan)
+    from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
+
+    if withhold_conflicting_personal(ctx, conflicts):
+        return preflight_skill_materializations(ctx, prepared)
+    conflicts = keep_edited_promoted(ctx, conflicts)
     unmanaged = [conflict for conflict in conflicts if not conflict.untrusted]
     if unmanaged:
         raise DirectDependencyError(format_skill_conflicts(unmanaged))
@@ -609,11 +638,16 @@ def _agent_plugin_target_skip_message(
 ) -> str:
     """Return the diagnostic for one materialized package a real install skips."""
     ctx = source.ctx
+    from apm_cli.install.harness_overlay import is_personal_target
+
+    # The recovery command names the team's targets: a personal one (#6608)
+    # would be written into the run as if the team had chosen it.
+    team = [t for t in getattr(ctx, "targets", None) or () if not is_personal_target(ctx, t.name)]
     return agent_plugin_target_skip_message(
         source.dep_ref,
         materialization.package_info,
         error,
-        targets=getattr(ctx, "targets", None),
+        targets=team,
         skill_subset=getattr(ctx, "skill_subset", None),
     )
 

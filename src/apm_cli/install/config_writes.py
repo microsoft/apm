@@ -180,10 +180,14 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
         prepare_lsp_integration,
     )
     from apm_cli.install.mcp.collision_preflight import _Silent
+    from apm_cli.install.overlay_services import service_preflight_decision
     from apm_cli.install.template import effective_allow_map
 
     filters = getattr(ctx, "lsp_preflight", None)
-    if not isinstance(filters, LspPreflight) or ctx.target_decision is None:
+    if not isinstance(filters, LspPreflight):
+        return ()
+    decision = service_preflight_decision(ctx)
+    if decision is None:
         return ()
     user_scope = is_user_scope(ctx.scope)
     prepared = prepare_lsp_integration(
@@ -197,8 +201,8 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
         user_scope=user_scope,
         runtime=filters.runtime,
         exclude=filters.exclude,
-        target_context=(lsp_target_config(ctx.apm_package), ctx.target_decision.value, ctx.scope),
-        target_decision=ctx.target_decision,
+        target_context=(lsp_target_config(ctx.apm_package), decision.value, ctx.scope),
+        target_decision=decision,
         executable_context=(effective_allow_map(ctx), True),
         no_policy=ctx.no_policy,
         # A native plugin this run declares loads its servers itself (#4956).
@@ -223,8 +227,12 @@ def _pipeline_mcp_config_files(ctx: Any) -> tuple[str, ...]:
     """MCP config files the install pipeline's MCP stage would write for *ctx*."""
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
+    from apm_cli.install.overlay_services import service_preflight_decision
 
-    if not ctx.preview_mcp_dependencies or ctx.target_decision is None:
+    if not ctx.preview_mcp_dependencies:
+        return ()
+    decision = service_preflight_decision(ctx)
+    if decision is None:
         return ()
     filters = ctx.lsp_preflight
     return projected_mcp_config_files(
@@ -233,8 +241,8 @@ def _pipeline_mcp_config_files(ctx: Any) -> tuple[str, ...]:
         runtime=filters.runtime if filters else getattr(ctx, "runtime", None),
         exclude=filters.exclude if filters else getattr(ctx, "exclude", None),
         apm_config=lsp_target_config(ctx.apm_package),
-        explicit_target=ctx.target_decision.value,
-        target_decision=ctx.target_decision,
+        explicit_target=decision.value,
+        target_decision=decision,
         scope=ctx.scope,
         mcp_deps=ctx.preview_mcp_dependencies,
         lockfile=getattr(ctx, "existing_lockfile", None),
