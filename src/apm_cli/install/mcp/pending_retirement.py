@@ -107,12 +107,13 @@ def retire_pending_mcp_rows(
             if content_hash is None:
                 continue
             row = _judged_row(reading, name, written.mcp_configs.get(name), content_hash)
-            if row is not None and row.destination in claimed:
+            if row is not None and row.ambiguous:
+                # Two present keys: never settled away, even where a peer holds one.
+                _warn_kept(name, runtime, content_hash, project_root, user_scope, logger)
+            elif row is not None and row.destination in claimed:
                 # An active claim (any runtime writing that file, this one included) now
                 # owns the entry at that key: only the row is obsolete (#6655).
                 settled.setdefault(runtime, set()).add(name)
-            elif row is not None and row.ambiguous:
-                _warn_kept(name, runtime, content_hash, project_root, user_scope, logger)
             elif _retire(
                 name, runtime, content_hash, written, project_root, user_scope, logger, row
             ):
@@ -173,7 +174,7 @@ def pending_mcp_verdicts(
         for name in sorted(names):
             content_hash = hashes.get(runtime, {}).get(name)
             row = _judged_row(reading, name, lock.mcp_configs.get(name), content_hash)
-            if row is None or row.destination in claimed:
+            if row is None or (row.destination in claimed and not row.ambiguous):
                 continue
             with judging_pending_rows({runtime: {name}}):
                 conflicts = mcp_removal_conflicts(
