@@ -961,9 +961,10 @@ def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferre
     tmp_path: Path, team: tuple[str, ...]
 ) -> None:
     """#6616 Copilot overlay_services:49 and LS3b (QL): when every harness the run names
-    is personal, the MCP/LSP decision falls back to the inferred team set, possibly
-    empty, never to config or detection again: an untracked .cursor/ is this developer's
-    and must never reach a shared MCP file or the team lock (nor make detection ambiguous)."""
+    is personal, the MCP/LSP decision falls back to the run's team part (the inferred team
+    narrowed by --target, here empty), never to config or detection again: an untracked
+    .cursor/ is this developer's and must never reach a shared MCP file or the team lock,
+    nor make detection ambiguous."""
     from types import SimpleNamespace
 
     from apm_cli.core.target_detection import (
@@ -993,6 +994,6 @@ def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferre
         ctx, EffectiveTargetDecision("cursor", FLAG_TARGET_SOURCE), package
     )
 
-    assert result is not None and result.value == list(team)
-    assert result.canonical_targets == team
+    assert result is not None and result.value == []
+    assert result.canonical_targets == ()
     assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
