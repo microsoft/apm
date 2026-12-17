@@ -182,6 +182,31 @@ def test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers(tmp_path
     assert [server.get("name") for server in servers] == ["approved"], servers
 
 
+def test_a_sealed_mcp_json_deleted_after_the_seal_is_refused_not_skipped(tmp_path) -> None:
+    """#6825 review FY0Hl: which files Claude's MCP policy checks comes from the seal.
+
+    The sealed ``.mcp.json`` is deleted after the seal: discovery never treats the
+    sealed member as absent (that would leave its servers out of the policy check
+    while the approved fingerprint still covers them); it raises the sealed-image refusal.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.deps.plugin_parser import claude_native_mcp_servers, parse_plugin_manifest
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    plugin = tmp_path / "clawd"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "clawd"}', encoding="utf-8")
+    sealed = {"mcpServers": {"sealed": {"command": "sealed-server"}}}
+    (plugin / ".mcp.json").write_text(json.dumps(sealed), encoding="utf-8")
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        manifest = parse_plugin_manifest(plugin / ".claude-plugin" / "plugin.json")
+        (plugin / ".mcp.json").unlink()
+        with pytest.raises(SealedImageChangedError):
+            claude_native_mcp_servers(plugin, manifest)
+
+
 @pytest.mark.parametrize("level", ["package-root", "bundle-root"])
 def test_a_package_json_created_after_the_seal_never_changes_the_module_type(
     tmp_path, level: str
