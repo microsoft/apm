@@ -180,6 +180,26 @@ def candidate_workspaces(
     return [*selected, *(entry for entry in extra if entry[1] not in named)]
 
 
+def _named_destination(
+    verb: str, params: Mapping[str, Any], cwd: Path, root: str | None
+) -> list[tuple[Any, Path | None, bool]] | None:
+    """The workspaces of a command that names its destination, else ``None``:
+    ``unpack``'s ``--output`` (default: the current one), or ``--root DIR``."""
+    from apm_cli.core.scope import InstallScope
+
+    if verb == "unpack":  # it reads and writes its --output destination, not cwd (#6649)
+        output = Path(str(params.get("output") or "."))
+        return [(InstallScope.PROJECT, Path(os.path.abspath(cwd / output)), True)]
+    if not root:
+        return None
+    # install reads only its source apm.yml there; compile also its installed packages.
+    source = (
+        [(InstallScope.PROJECT, cwd, verb == "compile")] if verb in ("install", "compile") else []
+    )
+    deploy = Path(os.path.realpath(cwd / root))  # as Click resolves it (resolve_path)
+    return [(InstallScope.PROJECT, deploy, True), *source]
+
+
 def _selected_workspaces(
     command: tuple[str, ...],
     params: Mapping[str, Any],
@@ -204,19 +224,9 @@ def _selected_workspaces(
     from apm_cli.core.scope import InstallScope, manifest_file
 
     verb = command[0] if command else ""
-    if verb == "unpack":  # it reads and writes its --output destination, not cwd (#6649)
-        output = Path(str(params.get("output") or "."))
-        return [(InstallScope.PROJECT, Path(os.path.abspath(cwd / output)), True)]
     global_scope, root = scope_and_root(params)
-    if root:
-        # install reads only its source apm.yml there; compile also its installed packages.
-        source = (
-            [(InstallScope.PROJECT, cwd, verb == "compile")]
-            if verb in ("install", "compile")
-            else []
-        )
-        deploy = Path(os.path.realpath(cwd / root))  # as Click resolves it (resolve_path)
-        return [(InstallScope.PROJECT, deploy, True), *source]
+    if (named := _named_destination(verb, params, cwd, root)) is not None:
+        return named
     if command[:2] == ("deps", "list") and params.get("show_all"):
         return [(InstallScope.PROJECT, None, True), (InstallScope.USER, None, True)]
     if global_scope:
