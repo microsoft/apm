@@ -495,6 +495,9 @@
       "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm update --dry-run --format json",
       "command": "apm update --dry-run --format json",
       "placeholders": [],
+      "catalog": [
+        "update-json-project-required"
+      ],
       "step": "J33:2",
       "outcome": "the JSON preview lists acme/release-kit moving to v1.1.0 and applies nothing: apm.lock.yaml keeps the v1.0.0 commit"
     },
