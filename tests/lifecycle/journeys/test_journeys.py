@@ -164,7 +164,7 @@ from tests.lifecycle.oracles import (
     operation_for,
 )
 from tests.lifecycle.snapshot import LifecycleSurfaceRoots
-from tests.lifecycle.world.clone import clone, remove_tree
+from tests.lifecycle.world.clone import clone, remove_tree, restored
 from tests.lifecycle.world.revisions import snapshot_refs
 from tests.lifecycle.world.scopes import use_policy
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -640,7 +640,7 @@ class JourneyRun:
             self.world.apm_home.mkdir(parents=True)
         for edit in step.get("edit") or ():
             if "lockfile" in edit:
-                _edit_lockfile(self.world.project / edit["lockfile"], edit)
+                _edit_lockfile(_world_path(self.world, edit["lockfile"]), edit)
                 continue
             if "record" in edit:
                 _record_current_hash(self.world, edit["record"])
@@ -882,7 +882,8 @@ class JourneyRun:
         writes = bool(step.get("files")) or bool(step.get("chdir")) or bool(user_writes)
         op = operation_for(
             args,
-            scope=scope,
+            # A command run from APM_HOME acts on the user scope (#6635).
+            scope="user" if scope == "apm-home" else scope,
             forbidden={"home": ("*",)} if scope == "project" else {},
             allowed={"home": (*_HOME_ALLOWED, *user_writes)},
             mutating=mutating,
@@ -1173,7 +1174,9 @@ class JourneyRun:
                 ("stderr", self._normalize(command.result.stderr)),
             )
             for name, text in streams:
-                lines = [] if helps else text.splitlines()
+                # A whole-stdout JSON document is machine output, not human lines (#6734).
+                machine = name == "stdout" and norm.is_json_document(command.result.stdout)
+                lines = [] if helps or machine else text.splitlines()
                 found += [
                     f"{command.line!r} {name} repeats {d!r}"
                     for d in norm.duplicate_lines(lines, allow)
@@ -1290,7 +1293,8 @@ class JourneyRun:
         return self._experimental
 
     def _o8a(self, facts: _StepFacts) -> list[str]:
-        """Remediation: follow the printed advice in a copy; the failing command then passes."""
+        """Remediation: follow the printed advice in place, then restore the world exactly;
+        the failing command then passes."""
         step = facts.step
         if step.get("advice_in_step"):
             return self._o8a_in_step(facts)
@@ -1301,15 +1305,16 @@ class JourneyRun:
                 return ["the red step prints no 'apm ...' advice to follow"]
             return ["red step names O8a but has no remediate actions"]
         # The advice runs where the step failed, under the step's own environment (CI=true),
-        # in a full clone of the world: advice such as 'apm lifecycle trust' writes
+        # in place at the world's own paths: APM keys user-scope state (receipts, released
+        # records) by a hash of the resolved root, which a clone at another path orphans.
+        # The world is then restored exactly: advice such as 'apm lifecycle trust' writes
         # APM_HOME, which a later step must not inherit (#6510).
         env = {**self.world.env, **{k: str(v) for k, v in (step.get("env") or {}).items()}}
-        destination = self.world.root.parent / f"o8a-{self.world.root.name}-{step['n']}"
-        probe = clone(replace(self.world, env=env), destination)
+        probe = replace(self.world, env=env)
         # A warning step exits 0 already: the advice must also clear the warning (#6510).
         red = any(c.result.returncode for c in facts.apm)
         warned = [] if red else _advice_lines(facts.text, step["remediate"])
-        try:
+        with restored(self.world.root):
             found = self._remediate(probe, step["remediate"], facts.text)
             if not red and not warned:
                 found.append("the warning step prints no line carrying its advice")
@@ -1327,9 +1332,6 @@ class JourneyRun:
                     for w in _advice_lines(printed, step["remediate"])
                 ]
                 facts.record("O8a", Evidence(exit=0), result)
-        finally:
-            with contextlib.suppress(OSError):
-                remove_tree(probe.root)
         return found
 
     def _o8a_hint(self, facts: _StepFacts) -> list[str]:
@@ -2438,8 +2440,7 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
 
     assert len(problems) == expected, problems
     assert all("still warns" in problem for problem in problems), problems
-    assert live_trust.read_bytes() == b'{"projects": {}}\n', "the advice runs in a clone"
-    assert not (tmp_path / "o8a-world-3").exists(), "the clone is removed"
+    assert live_trust.read_bytes() == b'{"projects": {}}\n', "the probe is restored"
 
 
 def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:

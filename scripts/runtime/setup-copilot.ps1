@@ -141,7 +141,7 @@ function Test-CopilotInstallation {
 
     $copilot = Get-Command copilot -ErrorAction SilentlyContinue
     if ($copilot) {
-        Assert-Runnable -Binary $copilot.Source -Name "Copilot CLI" -Expected $ExpectedVersion -Remedy "Reinstall it with 'npm install -g @github/copilot', or install a known-good release with 'npm install -g @github/copilot@<version>'."
+        Assert-Runnable -Binary $copilot.Source -Name "Copilot CLI" -Expected $ExpectedVersion -Remedy "Set up a Copilot CLI release that runs on this machine: apm runtime setup copilot --version <version>"
     } else {
         Write-ErrorText "Copilot CLI not found in PATH after installation"
         Write-Info "You may need to restart your terminal or check your npm global installation path"

@@ -61,12 +61,14 @@ steps:
     forbidden_lines: ["[x]"]
   # Steps 6-8 (#6460): a trust change run from a lifecycle script is refused at
   # once (its runner holds the lifecycle lock), and the commands the refusal
-  # names succeed after the script ends (#6277 lane 3).
+  # names succeed after the script ends (#6277 lane 3). Each trust change is its
+  # own post-install script: command scripts run through the platform shell
+  # (cmd.exe on Windows), which has no ";" separator.
   - n: 6
     edit:
       - replace: apm.yml
-        old: "command: touch lifecycle-ran"
-        new: "command: apm lifecycle trust > nested.log 2>&1; apm lifecycle untrust >> nested.log 2>&1"
+        old: "command: touch lifecycle-ran\n    timeoutSec: 30\n"
+        new: "command: apm lifecycle trust > nested.log 2>&1\n    timeoutSec: 30\n  - type: command\n    command: apm lifecycle untrust >> nested.log 2>&1\n    timeoutSec: 30\n"
     run: [apm lifecycle trust, apm install, cat nested.log, apm lifecycle test post-install, rm nested.log]
     exit: 0
     files: []
