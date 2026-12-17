@@ -496,10 +496,15 @@ def test_the_aside_name_of_an_unreadable_record_never_reads_the_clock(
 
     first, second = unreadable_remedy(error), unreadable_remedy(error)
 
+    def aside(remedy: str) -> str:  # the mv target as a shell reads it, on any OS
+        import shlex
+
+        return Path(shlex.split(remedy.split("`")[1])[2]).name
+
     assert first == second
-    assert first.endswith(f"{record.name}.bak`, then rerun"), first
+    assert aside(first) == f"{record.name}.bak", first
     (tmp_path / f"{record.name}.bak").write_text("{", encoding="utf-8")
-    assert unreadable_remedy(error).endswith(f"{record.name}.bak-2`, then rerun")
+    assert aside(unreadable_remedy(error)) == f"{record.name}.bak-2"
 
 
 def test_an_unmoved_project_reads_its_receipt_back(tmp_path: Path) -> None:
