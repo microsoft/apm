@@ -1128,6 +1128,182 @@ def test_two_monorepo_projects_that_swap_folders_each_keep_rows_identity_and_exc
     assert (p_now / name).is_file() and (q_now / name).read_text(encoding="utf-8") == "theirs\n"
 
 
+def test_an_empty_save_right_after_a_folder_swap_still_rehomes_the_other_project(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6841 review, FXl-h): P (a/) and Q (b/) swap folders, then Q retires its
+    last personal output, so its first save is empty. The swap is still verified and P's
+    rows move with P to b/: P's file stays git-excluded and loads there."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    p_entry = _written(p_dir, name)
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(p_dir, {name: p_entry})
+    overlay.save_receipt(q_dir, {name: q_entry})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    p_now, q_now = repo / "b", repo / "a"
+    (q_now / name).unlink()  # Q retired its last personal output
+
+    overlay.save_receipt(q_now, {})  # Q's first save after the swap is empty
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/x.mdc" not in status, status
+    assert {k: v.sha256 for k, v in overlay.load_receipt(p_now).items()} == {name: p_entry.sha256}
+    assert overlay.load_receipt(q_now) == {}
+
+
+def test_the_pre_write_cover_after_a_folder_swap_keeps_the_other_projects_file_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6841 review, FXl_B): P (a/) and Q (b/) swap folders, and Q's next install
+    covers its paths before writing them (the pre-write exclude sync, no projected rows).
+    Until Q's receipt is published, P's file at b/ keeps its exclude line, so a run that
+    stops there leaves nothing personal stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    p_entry = _written(p_dir, name)
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(p_dir, {name: p_entry})
+    overlay.save_receipt(q_dir, {name: q_entry})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install: the cover is established, then grown
+        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert cover_personal(q_now, [name, ".cursor/new.mdc"]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/x.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
+def test_the_pre_write_cover_after_a_folder_swap_excludes_the_other_projects_own_files(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYHAh): P (a/) and Q (b/) swap folders, and P holds a file Q
+    never had. Q's pre-write cover keeps the old lines and also covers the rows the save
+    will re-home, so P's own file at its new folder is excluded before Q's receipt is
+    published, and a run that stops there leaves nothing personal stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_entries = {name: _written(p_dir, name), only_p: _written(p_dir, only_p, "p only\n")}
+    overlay.save_receipt(p_dir, p_entries)
+    overlay.save_receipt(q_dir, {name: _written(q_dir, name, "theirs\n")})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install: the cover is established, then grown
+        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert cover_personal(q_now, [name, ".cursor/new.mdc"]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/only-p.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+
+
+def test_an_interrupted_install_then_a_checkout_move_keeps_the_covered_file_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6858 review, FYXRF): an install covers a new personal file, writes it and
+    stops before publishing its receipt; the checkout then moves. The next install's
+    pre-write cover keeps the lines of the block the receipt was saved under, so that
+    file stays excluded at the new location if this run stops before publishing too."""
+    old = _repo(tmp_path / "old" / "repo")
+    p_dir = old / "a"
+    p_dir.mkdir()
+    name, extra = ".cursor/x.mdc", ".cursor/extra.mdc"
+    overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # the first install covers and writes extra, then stops
+        assert establish_exclude(SimpleNamespace(project_root=p_dir)) is None
+        assert cover_personal(p_dir, [extra]) is None
+        _written(p_dir, extra, "extra\n")
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    p_now = repo / "a"
+
+    with invocation_scope():  # the next install covers its paths, then stops too
+        assert establish_exclude(SimpleNamespace(project_root=p_now)) is None
+        assert cover_personal(p_now, [name, ".cursor/new.mdc"]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/extra.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
+def test_a_displaced_projects_note_never_claims_its_moved_files_are_excluded(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5955 (#6841 review, FXmuQ): P moves a/ -> c/ and Q takes a/. Q's save keeps P's
+    rows at their recorded a/ paths, but P's files now sit under c/, where APM does not
+    know them. The note says the recorded paths stay excluded and asks for a rerun of
+    install in the moved project before staging; it never claims the moved files are
+    excluded."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(q_dir, {name: q_entry})
+    p_dir.rename(repo / "c")
+    q_dir.rename(repo / "a")
+    capsys.readouterr()
+
+    overlay.save_receipt(repo / "a", {name: q_entry})
+
+    out = capsys.readouterr()
+    said = " ".join((out.out + out.err).split())
+    assert "run install again in the moved project before staging" in said, said
+    assert "that project's next install reclaims them" not in said, said
+
+
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

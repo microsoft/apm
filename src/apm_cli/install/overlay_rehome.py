@@ -31,9 +31,12 @@ def rehome_displaced(
     project's rows and root move there, so this save neither overwrites its row
     nor drops its root or exclude line.
 
+    A verified swap re-homes the other project even when this save is empty (its last
+    output retired), so that project's files never drop out of the exclude block.
     A displaced project found anywhere else is never dropped: when this save is
     *writing* rows (so it takes that root), its rows and root become *orphans*, kept with their exclude lines (over-excluding is the safe
-    side) and named once; its own next save reclaims them by root identity.
+    side) and named once; its own next save reclaims them by root identity. An empty
+    save claims no root, so it leaves an unverified displacement as it is.
 
     cost: one stat, only on the first save after a move into a recorded folder.
     """
@@ -42,7 +45,7 @@ def rehome_displaced(
     kept = [o for o in orphans or () if isinstance(o, dict) and o.get("root") != identity]
     here = project_root.resolve().as_posix()
     displaced = [ident for root, ident in roots.items() if root == here and ident != identity]
-    if not displaced or not writing:  # an empty save claims no root (it keeps theirs)
+    if not displaced:
         return dict(previous), dict(roots), kept
     moved = None
     if recorded is not None and recorded != offset:
@@ -55,6 +58,8 @@ def rehome_displaced(
         except OSError:
             moved = None
     if moved is None:
+        if not writing:  # an empty save claims no root (it keeps theirs)
+            return dict(previous), dict(roots), kept
         return _orphaned(previous, roots, displaced, kept, here)
     old = "" if offset == "." else offset + "/"
     new = "" if recorded == "." else recorded + "/"
@@ -66,6 +71,37 @@ def rehome_displaced(
     rehomed = {root: ident for root, ident in roots.items() if ident != moved}
     rehomed[vacated.as_posix()] = moved
     return rows, rehomed, kept
+
+
+def rehomed_paths(project_root: Path) -> set[str]:
+    """Worktree paths of every receipt row once this project's save re-homes a verified
+    swap: a pre-write cover excludes them before that save publishes (#6858 review).
+    An unverified displacement is left as it is (no orphaning and no note here).
+
+    cost: one state read and one identity stat per run's cover; the re-home's own stat
+    only when this project moved into a recorded folder."""
+    from apm_cli.install.overlay_state import (
+        _offset,
+        _read_state,
+        _receipt_files,
+        _recorded_offset,
+        _root_identity,
+    )
+
+    data = _read_state(project_root).get("receipt")
+    roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
+    identity = _root_identity(project_root)
+    recorded = _recorded_offset(project_root, roots, identity)
+    rows, _, _ = rehome_displaced(
+        project_root,
+        _receipt_files(project_root),
+        roots,
+        identity,
+        recorded,
+        _offset(project_root),
+        writing=False,
+    )
+    return set(rows)
 
 
 def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
@@ -81,7 +117,8 @@ def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[
         note = kept_note(
             f"personal files another project recorded at {names}",
             "that project moved and was not found where this one came from",
-            "They stay excluded from git; that project's next install reclaims them.",
+            "Their recorded paths stay excluded from git, but where that project moved is "
+            "not known: run install again in the moved project before staging its files.",
         )
         _rich_info(note, symbol="info")
     remaining = {root: ident for root, ident in roots.items() if ident not in lost}
