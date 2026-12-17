@@ -182,3 +182,66 @@ def test_a_mode_entry_without_its_added_directory_is_not_the_empty_directory_cel
     message = "\n".join(law_problems(cell))
     assert "(vs pre: files or removals," in message, message
     assert not re.search(KNOWN_RED[(_RESTORE, "after")][0].match, message), message
+
+
+_VERDICT_CACHE = (".apm/verdict.key", ".apm/verdicts/0a1b2c.json")
+_HOME_STATE = (
+    ".apm/verdicts/0a1b2c.json.tmp",
+    ".apm/verdicts/old/0a1b2c.json",
+    ".apm/verdict.key.bak",
+    ".apm/verdicts.json",
+    ".apm/config.json",
+)
+
+
+def test_only_the_verified_state_cache_is_left_out_of_home(tmp_path: Path) -> None:
+    """QL ruling (DeployJournal.discard cells): the verdict key and the *.json records
+    directly in its folder are a cache; every other HOME write, a stray file in that
+    folder included, is still durable state the law compares."""
+    home = tmp_path / "home"
+    for rel in _VERDICT_CACHE + _HOME_STATE:
+        (home / rel).parent.mkdir(parents=True, exist_ok=True)
+        (home / rel).write_text("{}\n", encoding="ascii")
+
+    state = snapshot({"home": home})
+
+    files = sorted(key for key in state if not key.endswith(("@dir", "@mode")))
+    assert files == sorted(f"home/{rel}" for rel in _HOME_STATE)
+    assert "home/.apm/verdicts@dir" not in state
+    assert "home/.apm/verdicts/old@dir" in state
+
+
+def _next_install_cell(tmp: Path, mine: str, control: str, code: int = 0) -> Cell:
+    """A converged cell whose next install printed *mine*, the control's *control*."""
+    state = _state(tmp / "state", {})
+    done = SimpleNamespace(returncode=0, stdout="", stderr="")
+    own, other = str(tmp / "killed"), str(tmp / "control")
+    return Cell(
+        point=_POINT,
+        side="before",
+        pre=state,
+        killed=SimpleNamespace(returncode=KILLED[0], stdout="", stderr=""),
+        after=state,
+        reached=True,
+        rerun=done,
+        converged_after_rerun=state,
+        control=done,
+        converged=state,
+        roots=(own, other),
+        next_install=SimpleNamespace(returncode=code, stdout=mine.format(root=own), stderr=""),
+        next_state=state,
+        control_next=SimpleNamespace(returncode=0, stdout=control.format(root=other), stderr=""),
+        control_next_state=state,
+    )
+
+
+def test_the_next_install_must_match_the_controls(tmp_path: Path) -> None:
+    """The cache oracle: the excluded cache may change no outcome. The same output
+    (its root and timing aside) keeps the law; another line or exit code breaks it."""
+    same = "[i] {root}/project is up to date in 0.4s.\n"
+    assert law_problems(_next_install_cell(tmp_path / "a", same, same.replace("0.4", "1.2"))) == []
+
+    other = law_problems(_next_install_cell(tmp_path / "b", "[+] Installed 1\n", same))
+    assert any("prints otherwise than the control's" in p for p in other), other
+    failed = law_problems(_next_install_cell(tmp_path / "c", same, same, code=1))
+    assert any("the next install exits 1, the control's 0" in p for p in failed), failed

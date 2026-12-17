@@ -17,6 +17,7 @@ journal phase"). Every hit is appended to ``APM_TEST_KILL_LOG``.
 from __future__ import annotations
 
 import os
+import re
 import signal
 import stat
 import sysconfig
@@ -132,10 +133,29 @@ _NOISE_DIRS = (
 )
 
 
+# The verified-state record (#4977) is a cache, not durable state (QL ruling on the
+# DeployJournal.discard cells): a run that verifies the install writes its key and
+# one record per verdict; the next run reads one or recomputes it, so it never
+# changes what is deployed (the next-install oracle in law_problems holds that).
+# Exact paths: the key file, the records folder and the *.json records directly in
+# it. Any other HOME write, a stray file in that folder included, is still compared.
+_VERDICT_KEY = "home/.apm/verdict.key"
+_VERDICT_RECORDS = "home/.apm/verdicts"
+
+
+def _verdict_cache(path: str) -> bool:
+    folder, _sep, name = path.rpartition("/")
+    return path in (_VERDICT_KEY, _VERDICT_RECORDS) or (
+        folder == _VERDICT_RECORDS and name.endswith(".json")
+    )
+
+
 def is_record(key: str) -> bool:
     """Whether the snapshot key names APM bookkeeping or a cache, by exact path."""
     path = key.removesuffix(_MODE).removesuffix(_LINK).removesuffix(_DIR)
-    return path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS)
+    return (
+        path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS) or _verdict_cache(path)
+    )
 
 
 # The lockfile write fails after every file is deployed and before apm.lock.yaml
@@ -265,6 +285,11 @@ class Cell:
     control: CommandResult
     converged: dict[str, bytes]
     roots: tuple[str, str]
+    # One more `apm install` in each world: what the cache excluded above must not change.
+    next_install: CommandResult | None = None
+    next_state: dict[str, bytes] | None = None
+    control_next: CommandResult | None = None
+    control_next_state: dict[str, bytes] | None = None
 
 
 def _env(world: World, env: Mapping[str, str]) -> dict[str, str]:
@@ -324,6 +349,8 @@ def run_kill_cell(
         after = snapshot(world.roots)
         rerun = _run(command, world, world.command, env)
         converged_after_rerun = snapshot(world.roots)
+        next_install = _run(command, world, ("install",), env)
+        next_state = snapshot(world.roots)
     reached = log.is_file() and f"{point.phase}:{side}" in log.read_text(encoding="ascii")
     control = build(tmp / "control", point.scenario)
     with control.sel.serve() as served:
@@ -332,6 +359,8 @@ def run_kill_cell(
         require_setup(control.setup, control_setup)
         finished = _run(command, control, control.command, env)
         converged = snapshot(control.roots)
+        control_next = _run(command, control, ("install",), env)
+        control_next_state = snapshot(control.roots)
     return Cell(
         point,
         side,
@@ -344,6 +373,10 @@ def run_kill_cell(
         finished,
         converged,
         (world.root, control.root),
+        next_install,
+        next_state,
+        control_next,
+        control_next_state,
     )
 
 
@@ -380,4 +413,37 @@ def law_problems(cell: Cell) -> list[str]:
     after_rerun = differences(cell.converged, control, cell.converged_after_rerun, own)
     if after_rerun:
         problems.append(f"one rerun does not converge: {after_rerun[:6]}")
+    problems += _next_install_problems(cell)
+    return problems
+
+
+_SECONDS = re.compile(rb"\b\d+(?:\.\d+)?s\b")
+
+
+def _shown(result: CommandResult, root: str) -> bytes:
+    """*result*'s stdout with the world root and timings neutral."""
+    text = result.stdout.encode("utf-8", "surrogateescape").replace(root.encode(), b"<ROOT>")
+    return _SECONDS.sub(b"<T>s", text)
+
+
+def _next_install_problems(cell: Cell) -> list[str]:
+    """The cache oracle: one more install in the killed world and in the control gives
+    the same exit code, the same output and the same deployed bytes."""
+    if cell.next_install is None or cell.control_next is None:
+        return []
+    own, control = cell.roots
+    problems = []
+    if cell.next_install.returncode != cell.control_next.returncode:
+        problems.append(
+            f"the next install exits {cell.next_install.returncode}, "
+            f"the control's {cell.control_next.returncode}"
+        )
+    if _shown(cell.next_install, own) != _shown(cell.control_next, control):
+        problems.append(
+            "the next install prints otherwise than the control's: "
+            f"{cell.next_install.stdout[-600:]!r} vs {cell.control_next.stdout[-600:]!r}"
+        )
+    drift = differences(cell.control_next_state or {}, control, cell.next_state or {}, own)
+    if drift:
+        problems.append(f"the next install leaves other bytes than the control's: {drift[:6]}")
     return problems
