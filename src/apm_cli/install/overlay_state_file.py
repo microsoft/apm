@@ -124,7 +124,23 @@ def load_state(path: Path) -> tuple[dict, bytes | None]:
         raise OverlayStateUnreadable(path, "not valid JSON") from error
     if not isinstance(data, dict):
         raise OverlayStateUnreadable(path, "not a JSON object")
+    if not _receipt_rows_well_formed(data.get("receipt")):
+        # A row read as none would drop its claim on the next write (Copilot on #6934).
+        raise OverlayStateUnreadable(path, "a receipt row is malformed")
     return data, raw
+
+
+def _receipt_rows_well_formed(receipt: object) -> bool:
+    """Whether every receipt file row names its harness and its recorded hash."""
+    files = receipt.get("files") if isinstance(receipt, dict) else None
+    if not isinstance(files, dict):
+        return True  # no rows: the receipt readers treat it as none
+    return all(
+        isinstance(row, dict)
+        and isinstance(row.get("harness"), str)
+        and isinstance(row.get("sha256"), str)
+        for row in files.values()
+    )
 
 
 def unreadable_state(project_root: Path) -> OverlayStateUnreadable | None:
