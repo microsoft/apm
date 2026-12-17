@@ -104,6 +104,7 @@ POLICY_VARIANTS = (
     "garbage_response",
     "cached_stale",
     "deny-all-deps",
+    "deny-p-skill-tree",
     "mcp-deny-all",
     "allow-list",
     "scripts-deny",
@@ -200,6 +201,12 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
                 ]
             },
             "mcp": {"deny": ["**"]},
+        },
+        # Denies p-skill and every subdirectory a catalog entry selects in it (#6332).
+        "deny-p-skill-tree": {
+            "name": "deny-p-skill-tree",
+            **base,
+            "dependencies": {"deny": ["**/p-skill", "**/p-skill/**"]},
         },
         "scripts-deny": {"name": "scripts-deny", **base, "manifest": {"scripts": "deny"}},
         "unmanaged-deny": {
