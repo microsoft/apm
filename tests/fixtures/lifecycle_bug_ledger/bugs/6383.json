@@ -9,7 +9,9 @@
   "regression_tests": [
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_at_the_deploy_commit_mark_leaves_the_converged_install",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_the_rollback_of_a_failed_commit_leaves_the_converged_install",
-    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_killed_bootstrap_add_stops_every_reader_until_one_rerun",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_audit_fails_when_an_unfinished_bootstrap_is_the_only_problem",
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_an_add_commits_leaves_apm_yml_as_it_was",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_the_commit_intent_before_the_lockfile_write_rolls_back",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_before_the_mark_of_a_removal_only_install_settles",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_changed_lockfile_claiming_part_of_a_journal_keeps_the_copies",

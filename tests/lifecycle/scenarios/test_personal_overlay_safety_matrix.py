@@ -18,7 +18,11 @@ Invariants checked after every row:
 A red row is a strict known failure naming its review thread, so it turns
 green only when the owner fold lands (the fixing PR removes the mark). The
 inferred rows run on the inferred team #6616 wires; the ``targets: []`` mode
-crosses at compose with #6613, which admits it.
+crosses at compose with #6613, which admits it: EMPTIED rows are a team that
+committed claude outputs, then hand-edited apm.yml to ``targets: []``
+(req-mf-030 (c)), met by a developer with claude in HOME, so the formerly
+team-owned tracked claude files fall under TRACKED too (but for uninstall:
+removing their dependency may delete them, req-mf-030 (c)).
 POLICY rows run in a policy-capable world (``base=lifecycle_world``): a denied
 personal target is refused exactly like a denied team target (targets.py:455).
 """
@@ -48,7 +52,8 @@ _PERSONAL_SKILL = ".agents/skills/review/SKILL.md"
 
 OPS = ("apply", "update", "retire", "uninstall")
 PATHS = ("untracked", "tracked", "symlink-out", "hook-config", "apm-local")
-MODES = ("declared", "inferred")
+MODES = ("declared", "inferred", "emptied")
+COMPOSED_MODES = ("declared", "inferred")  # the rows that predate the empty team
 
 
 # (op, path, mode) -> the known failure each red row proves (none open since #6608 landed).
@@ -57,7 +62,7 @@ _KNOWN: dict[tuple[str, str, str], KnownFailure] = {}
 
 def _team(world: TeamWorld, mode: str, path: str) -> Dev:
     ana = world.dev("ana", harness="claude")
-    targets = "targets: [claude]\n" if mode == "declared" else ""
+    targets = "targets: [claude]\n" if mode in ("declared", "emptied") else ""
     ana.write(".gitignore", "apm_modules/\n")
     ana.write("CLAUDE.md", "# Team\n")
     ana.write("packages/review/SKILL.md", _SKILL)
@@ -76,7 +81,16 @@ def _team(world: TeamWorld, mode: str, path: str) -> Dev:
         # The team commits the exact bytes the personal harness would write.
         ana.write(_PERSONAL_SKILL, _SKILL)
     ana.commit_push("team setup")
+    if mode == "emptied":  # a hand edit preserves every prior team record (req-mf-030 (c))
+        manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+        ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+        ana.commit_push("team declares no harness by hand")
     return ana
+
+
+def _developer(world: TeamWorld, mode: str) -> Dev:
+    """Bob: cursor is his; in an EMPTIED team claude in his HOME is his too."""
+    return world.dev("bob", harness=("cursor", "claude") if mode == "emptied" else "cursor")
 
 
 # Team outputs, the team's own sources and manifests change with the team's
@@ -85,7 +99,11 @@ _TEAM_OWNED = oracles._owned(["claude"])
 _TEAM_FILES = frozenset({"apm.yml", "apm.lock.yaml", ".gitattributes", "CLAUDE.md"})
 
 
-def _tracked_bytes(dev: Dev) -> dict[str, bytes]:
+def _tracked_bytes(dev: Dev, mode: str = "declared", op: str = "apply") -> dict[str, bytes]:
+    # An emptied team's committed claude files are guarded too, except from the removal
+    # of their dependency, which req-mf-030 (c) lets delete them (as a declared team).
+    guarded = mode == "emptied" and op != "uninstall"
+    team_owned = (set(), set()) if guarded else _TEAM_OWNED
     listed = dev.git("ls-files", "-z").stdout.split("\0")
     return {
         p: (dev.project / p).read_bytes()
@@ -94,7 +112,7 @@ def _tracked_bytes(dev: Dev) -> dict[str, bytes]:
         and (dev.project / p).is_file()
         and p not in _TEAM_FILES
         and not p.startswith("packages/")
-        and not oracles._in(p, _TEAM_OWNED)
+        and not oracles._in(p, team_owned)
     }
 
 
@@ -207,9 +225,9 @@ def test_a_personal_overlay_mutation_keeps_every_safety_invariant(
 ) -> None:
     world = TeamWorld(tmp_path)
     ana = _team(world, mode, path)
-    bob = world.dev("bob", harness="cursor")
+    bob = _developer(world, mode)
     (_outside(world) / "sentinel.md").write_text(_SKILL, encoding="utf-8")
-    tracked_before = _tracked_bytes(bob)
+    tracked_before = _tracked_bytes(bob, mode, op)
     _prepare(world, bob, path)
     outside_before = _snapshot_tree(_outside(world))
 
@@ -251,7 +269,7 @@ def test_a_failed_commit_rolls_personal_state_back(tmp_path: Path, mode: str) ->
     assert not violations, "\n".join([*violations, repr(args)])
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", COMPOSED_MODES)
 def test_user_scope_has_no_personal_overlay(tmp_path: Path, mode: str) -> None:
     """At -g there is no team and no overlay: no receipt, no exclude block, project untouched."""
     world = TeamWorld(tmp_path)

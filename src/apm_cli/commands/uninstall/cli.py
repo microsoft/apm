@@ -332,11 +332,12 @@ def _persist_uninstall_lockfile(
     and a teammate's pull keeps a baseline to clean up against (#3188).
     """
     from ...deps.lockfile import LockfileSymlinkError, ensure_lockfile_writable
+    from ...deps.lockfile_write_authority import persist_retired_lockfile
     from .lockfile_state import lockfile_has_persisted_state
 
     try:
         if keep_empty or lockfile_has_persisted_state(lockfile):
-            lockfile.write(lockfile_path)
+            persist_retired_lockfile(lockfile, lockfile_path)
         else:
             ensure_lockfile_writable(lockfile_path)
             remove_lockfile(lockfile_path)

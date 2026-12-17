@@ -23,7 +23,7 @@ family for Copilot is still spelled "vscode".
 """
 
 import warnings
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import cached_property
 from pathlib import Path
 from typing import Literal, Union
@@ -1033,19 +1033,31 @@ def lock_records_for(split: TargetSplit, records: dict, prior: Iterable = ()) ->
     (S4 routes those to personal receipts). A record the prior lockfile already
     held stays: dropping it silently would orphan its files, so an existing lock's
     per-developer records wait for the explicit migration. Records of non-harness
-    owners (MCP, LSP, legacy) always stay.
+    owners (MCP, LSP, legacy) always stay. An empty team set (``targets: []``,
+    amendment 0.1.89 req-mf-030 (c)) keeps every record the prior lockfile holds,
+    taken from *prior* when it maps keys to records, even one this run did not
+    make (its harness is now the developer's own), and adds none. The prior
+    harness record wins over one this run made for the same key (a source update):
+    clause (c) keeps it unchanged until the migration.
     """
     if split.mode != "declared" or "all" in split.declared:
         return dict(records)
     team = set(split.declared)
     held = set(prior)
-    return {
+    kept = {
         key: record
         for key, record in records.items()
         if key in held
         or record.locator.target in _NON_HARNESS_LEDGER_TARGETS
         or canonical_target_token(record.locator.target) in team
     }
+    if not team and isinstance(prior, Mapping):
+        for key, record in prior.items():
+            if record.locator.target in _NON_HARNESS_LEDGER_TARGETS:
+                kept.setdefault(key, record)  # MCP/LSP state stays this run's
+            else:
+                kept[key] = record
+    return kept
 
 
 def resolve_effective_target_decision(
@@ -1065,10 +1077,12 @@ def resolve_effective_target_decision(
     remains unrestricted in that final case because it probes user-capable
     runtimes rather than project harness markers.
     """
+    if user_scope:
+        reject_user_scope_empty_team(manifest_target)
     if explicit_target is not None:
         return EffectiveTargetDecision(explicit_target, FLAG_TARGET_SOURCE)
 
-    if manifest_target:
+    if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
 
     from apm_cli.config import get_install_target
@@ -1093,6 +1107,27 @@ def resolve_effective_target_decision(
             raise
         return EffectiveTargetDecision(None, "auto-detect")
     return EffectiveTargetDecision(list(resolved.targets), resolved.source)
+
+
+def reject_user_scope_empty_team(manifest_target: str | list[str] | None) -> None:
+    """Reject ``targets: []`` read from the user manifest (req-mf-030 (g)), before any write.
+
+    The one check for every user-scope reader: ``apm install -g`` and ``apm compile -g``.
+    """
+    if manifest_target != []:
+        return
+    from apm_cli.core.errors import TargetResolutionError
+
+    raise TargetResolutionError(
+        "'targets: []' in the user manifest (~/.apm/apm.yml) declares no harness, "
+        "which has no meaning at user scope.\n"
+        "Name the harnesses to install into, or remove 'targets:' to detect them."
+    )
+
+
+def declares_empty_team(decision: EffectiveTargetDecision) -> bool:
+    """Whether *decision* is apm.yml ``targets: []``: the team commits no harness files."""
+    return decision.value == [] and decision.source == MANIFEST_TARGET_SOURCE
 
 
 def resolve_package_target_decision(
@@ -1132,7 +1167,7 @@ def resolve_deployment_target_decision(
     deployment; *fallback* (default: unrestricted ``auto-detect``) runs only
     when nothing is declared or recorded.
     """
-    if manifest_target:
+    if manifest_target is not None:
         return EffectiveTargetDecision(manifest_target, MANIFEST_TARGET_SOURCE)
     if recorded_targets:
         return EffectiveTargetDecision(list(recorded_targets), "deployment ledger")

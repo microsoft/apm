@@ -7,6 +7,7 @@ and never sealed.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ from apm_cli.install.deploy_state import ensure_listable as _ensure_listable
 from apm_cli.install.deploy_state import entry_matches_expected as _entry_matches_expected
 from apm_cli.install.deploy_state import interrupted_staging as _interrupted_staging
 from apm_cli.install.deploy_state import path_state as _state
-from apm_cli.utils.path_security import PathTraversalError, user_link_policy_active
+from apm_cli.utils.path_security import PathTraversalError, unlink_in, user_link_policy_active
 
 if TYPE_CHECKING:
     from apm_cli.install.deploy_snapshot import _Replay
@@ -494,7 +495,8 @@ def put_back_lock(workspace: Any, prior: bytes | None) -> None:
     if prior is not None:
         restore_lockfile_bytes(path, prior)
         return
-    path.unlink(missing_ok=True)
+    with contextlib.suppress(FileNotFoundError):
+        unlink_in(None, path)
     forget_lockfile_read(path)
 
 
@@ -584,3 +586,52 @@ def ledger_hashes(apm_dir: Path, *prior: bytes | None) -> dict[str, str | None]:
     )
     ledger.update(DeploymentLedgerCodec.deployed_file_hashes(lockfile))
     return ledger
+
+
+def unfinished_deploy(store_parent: Path, root: Path, workspace: Path) -> list[Path]:
+    """The deploy journals for *root* a killed install left, whatever their marks.
+
+    Only an install entry decides whether one settles or rolls back (#6383, #6649 G2):
+    a reader never weighs commit evidence, so it never parses a lockfile. The caller
+    asks whether each one's owner still runs.
+    """
+    from apm_cli.install import deploy_snapshot as journal
+    from apm_cli.utils.path_security import entries_named, status_or_none
+
+    try:  # only a missing folder holds no journal: an unlistable one is evidence (#6649)
+        stores = entries_named(store_parent, journal._STORE_PREFIX)
+    except OSError:
+        return [store_parent]
+    left: list[Path] = []
+    for store in stores:
+        # Replay's own filter (#6383): the stores replay would act on for this root.
+        if store.is_symlink() or not store.is_dir():
+            continue
+        try:  # only a missing entry is absent: an unsearchable store stays evidence (#6649)
+            retained = status_or_none(store / journal._RETAINED_MARKER) is not None
+            journaled = status_or_none(store / journal._MANIFEST) is not None
+        except OSError:
+            left.append(store)
+            continue
+        if retained:
+            continue
+        if not journaled:
+            continue  # an in-memory journal: replay reclaims it, nothing to stop for
+        if journal._replays_for(store, root, workspace):
+            left.append(store)
+    return left
+
+
+def report_deploy_restore(logger: Any, issues: list[tuple[Path, str]]) -> None:
+    """Name each path a rollback could not restore and where its copies are kept."""
+    if logger is None:
+        return
+    if not issues:
+        logger.progress("Deployed files restored to their previous state.")
+        return
+    logger.warning(
+        "Some deployed files could not be restored. Close programs using them, "
+        "then copy them back from the retained pre-install copies before retrying."
+    )
+    for path, reason in issues:
+        logger.warning(f"Deploy restore path {path}: {reason}")
