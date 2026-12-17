@@ -1088,7 +1088,13 @@ def test_a_rollback_keeps_a_created_directory_the_user_filled_during_the_kill_wi
         APM_TEST_FAIL_PHASE=_FAILED_LOCK_WRITE,
         APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
     )
-    filled = next(rel for rel in created if (world.project / rel).is_dir())
+    left = [rel for rel in created if (world.project / rel).is_dir()]
+    # Once deploy writes are staged (#6403) this kill window leaves no created folder:
+    # the control then moves to the publish-rename-rollback fault point.
+    assert left, (
+        "no created directory in this kill window; move this control to the publish-rename-rollback fault point"
+    )
+    filled = left[0]
     note = world.project / filled / "user-notes.md"
     note.write_text("mine\n", encoding="utf-8")
     _failed_lock_write(world)  # replays the killed journal, then rolls its own attempt back
