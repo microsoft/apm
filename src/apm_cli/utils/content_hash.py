@@ -234,7 +234,8 @@ def _package_files(
     """Select canonical payload paths without following publisher symlinks."""
     regular_files: list[Path] = []
     walk_budget = _NATIVE_WALK_BUDGET.get() if native else None
-    for item in package_path.rglob("*"):
+    items = package_path.rglob("*") if walk_budget is None else _entries_as_read(package_path)
+    for item in items:
         rel = relative_to(item, package_path)
         if walk_budget is not None:
             _spend_walk(walk_budget, item, rel)
@@ -251,6 +252,19 @@ def _package_files(
         if item.is_file() and not (len(rel.parts) == 1 and rel.name in _EXCLUDED_ROOT_FILES):
             regular_files.append(rel)
     return sorted(regular_files, key=lambda path: path.as_posix())
+
+
+def _entries_as_read(root: Path) -> Iterator[Path]:
+    """Every entry under *root*, yielded as each directory is read (never listed whole
+    first, unlike ``Path.rglob``), so a walk budget stops a wide directory early. A
+    linked directory is yielded, never entered, as ``rglob("*")`` does."""
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                yield Path(entry.path)
 
 
 def package_payload_paths(package_path: Path) -> frozenset[str]:
