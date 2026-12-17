@@ -178,6 +178,10 @@ from scripts.architecture_linter.checks.install_manifest_text_read import (
     GUARD_MANIFEST_TEXT_READ,
     check_manifest_text_read,
 )
+from scripts.architecture_linter.checks.install_oci_digest_identity import (
+    GUARD_OCI_DIGEST_IDENTITY,
+    check_oci_digest_identity,
+)
 from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
@@ -565,6 +569,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_REGISTRY_URL_SCHEME,
         "Registry URL scheme acceptance stays owned by deps/registry/url_scheme.py.",
         check_registry_url_scheme,
+    ),
+    _rule(
+        GUARD_OCI_DIGEST_IDENTITY,
+        "OCI dependencies are identified only by manifest digest, in deps/oci/reference.py.",
+        check_oci_digest_identity,
     ),
     _rule(
         GUARD_POLICY_CACHE_PIN,

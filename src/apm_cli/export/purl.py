@@ -20,6 +20,7 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from apm_cli.deps.lockfile import LockedDependency
+from apm_cli.deps.oci.reference import is_oci_reference
 from apm_cli.utils.credential_rendering import redact_url_userinfo
 
 # host_type values that have a dedicated purl type. Anything else falls back to
@@ -100,7 +101,7 @@ def scrub_url(url: str) -> str:
 
 
 def _is_oci(dep: LockedDependency) -> bool:
-    return bool(dep.resolved_url and dep.resolved_url.startswith("oci://"))
+    return bool(dep.resolved_url and is_oci_reference(dep.resolved_url))
 
 
 def _is_local(dep: LockedDependency) -> bool:

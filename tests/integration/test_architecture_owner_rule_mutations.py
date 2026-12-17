@@ -3866,6 +3866,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
     ),
     MutationCase(
+        guard_id="install-deployment-oci-digest-identity",
+        rule_id="install-deployment-oci-digest-identity",
+        path="src/apm_cli/deps/oci/reference.py",
+        old='_DIGEST_RE = re.compile(r"^sha256:[a-f0-9]{64}$")\n',
+        new='_DIGEST_RE = re.compile(r"^sha256:[a-f0-9]*$")\n',
+        intent="An oci:// reference accepts an empty or truncated digest as its identity.",
+    ),
+    MutationCase(
         guard_id="install-deployment-orphan-selection",
         rule_id="install-deployment-orphan-selection",
         path="src/apm_cli/commands/prune.py",

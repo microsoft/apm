@@ -13,6 +13,7 @@ from apm_cli.core.remediation import (
 
 from ..constants import APM_LOCK_FILENAME
 from ..deps.lockfile import LockedDependency, LockFile
+from ..deps.oci.reference import is_oci_reference
 from ..deps.why_walker import compute_why
 from ..utils.console import _rich_error
 from ..utils.credential_rendering import display_ref
@@ -78,7 +79,7 @@ def _format_origin(dep: LockedDependency) -> str:
     5. Git commit: resolved_commit (first 12 chars)
     6. Fallback: repo_url
     """
-    if dep.resolved_url and dep.resolved_url.startswith("oci://"):
+    if dep.resolved_url and is_oci_reference(dep.resolved_url):
         return dep.resolved_url
     if dep.source == "local" and dep.local_path:
         return dep.local_path
