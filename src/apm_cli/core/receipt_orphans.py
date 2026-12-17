@@ -259,11 +259,9 @@ def _live_personal(session: DeploymentMaterializationSession) -> frozenset[str]:
     (#5955 (c)). A personal output whose receipt, exclude line or bytes no longer
     prove it is not excluded, so prune still cleans it.
     """
-    if session.scope.value == "user":
-        return frozenset()
-    from apm_cli.install.overlay_state import excluded_personal_files
+    from apm_cli.install.overlay_pull_risk import live_personal  # the one ownership owner
 
-    return excluded_personal_files(session.root)
+    return live_personal(session.root, user_scope=session.scope.value == "user")
 
 
 def receipt_orphans(

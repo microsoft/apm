@@ -68,3 +68,14 @@ def test_every_deleter_consults_the_one_ownership_predicate() -> None:
     assert skipping == [], (
         f"these modules delete deployed files without {_PREDICATE_OWNER}::{_PREDICATE}: {skipping}"
     )
+
+
+# Overlay-receipt ownership reads: only the predicate owner makes them (QL, #6916 move).
+_RECEIPT_READS = frozenset({"load_receipt", "excluded_personal_files", "_proven_personal"})
+
+
+def test_no_deleter_reads_the_personal_receipt_itself() -> None:
+    reading = sorted(rel for rel, called in _deleters().items() if called & _RECEIPT_READS)
+    assert reading == [], (
+        f"these deleters read the personal receipt outside {_PREDICATE_OWNER}: {reading}"
+    )
