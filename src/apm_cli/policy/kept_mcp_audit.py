@@ -142,6 +142,8 @@ def kept_mcp_entries(
     claimed_kept = claims.kept if claims is not None else []
     if not details and not claimed_kept:
         return ()
+    # The audited scope's form: a user-scope audit never prints a project command.
+    kept_entries = remediation.KEPT_MCP_ENTRIES.for_scope(user_scope=user_scope)
     if claimed_kept:
         # The lockfile's kept claims: the remedy frozen install prints, byte for byte;
         # findings from this machine's records get their own sentence.
@@ -149,15 +151,15 @@ def kept_mcp_entries(
         if details:
             message += (
                 f"; {len(details)} more MCP finding(s) from this machine's records -- "
-                f"{remediation.KEPT_MCP_ENTRIES.clause()}"
+                f"{kept_entries.clause()}"
             )
         fix = kept_fix(user_scope=user_scope)
     else:
         message = (
             f"{len(details)} MCP finding(s): APM kept entries it wrote and no longer deploys -- "
-            f"{remediation.KEPT_MCP_ENTRIES.clause()}"
+            f"{kept_entries.clause()}"
         )
-        fix = remediation.KEPT_MCP_ENTRIES
+        fix = kept_entries
     check = CheckResult(
         name="kept-mcp-entries",
         passed=False,
