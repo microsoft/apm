@@ -1,0 +1,18 @@
+{
+  "issue": 6927,
+  "pr": 6927,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g --dry-run of a local bundle whose hooks are approved left each hook script out of the preview (Would deploy 0 file(s)) while the real install deploys it under the harness hooks folder: the user-scope preview planned hook configs read-only and never filled the scripts. It now plans the scripts through the scratch hook run for roots inside HOME that the planner says the writer reaches, without copying HOME.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_lists_an_approved_hook_script",
+    "tests/integration/test_install_unmanaged_bundle_roots_lifecycle.py::test_user_scope_bundle_dry_run_still_skips_an_unapproved_hook_script"
+  ],
+  "why_missed": "Every user-scope dry-run cell shipped an inline command hook with no script file, so the preview only had configs to plan and the empty scripts list was never compared with what the real install deploys; #4956's scratch preview, which plans scripts, ran at project scope only.",
+  "negative_control": "The listing cell fails on main 8ed0aa2b (red commit 86edfae1): the preview plans 0 files while the real install in a copy of HOME deploys 1 (.claude/hooks/.../run.sh). The control passes before and after: an unapproved hook is named as Skipped 2 bundle hook file(s) and nothing is planned under .claude/hooks/."
+}
