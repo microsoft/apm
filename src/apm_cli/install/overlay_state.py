@@ -272,19 +272,24 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
 
 
 def sync_exclude(
-    project_root: Path, files: Iterable[str], located=None, rows: Mapping | None = None
+    project_root: Path,
+    files: Iterable[str],
+    located=None,
+    rows: Mapping | None = None,
+    keep: Iterable[str] = (),
 ) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
     the worktree root. The file is rewritten only when its bytes change. Other
     projects' lines come from *rows*, the receipt about to be saved, if given.
+    *keep* are block patterns a pre-write cover holds until its receipt publishes.
     """
     located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
         return None
     exclude, worktree = located
-    existing, updated, previous = _rendered_exclude(project_root, files, located, rows)
+    existing, updated, previous = _rendered_exclude(project_root, files, located, rows, keep)
     name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
     if updated != existing:
         from apm_cli.utils.atomic_io import atomic_write_text
@@ -309,7 +314,11 @@ def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
 
 
 def _rendered_exclude(
-    project_root: Path, files: Iterable[str], located, rows: Mapping | None = None
+    project_root: Path,
+    files: Iterable[str],
+    located,
+    rows: Mapping | None = None,
+    keep: Iterable[str] = (),
 ) -> tuple[str, str, list]:
     """The exclude file's text now, its text with this worktree's block set to *files*,
     and the worktree roots this checkout was saved under before a move."""
@@ -334,7 +343,7 @@ def _rendered_exclude(
     except FileNotFoundError:
         existing = ""
     previous = _moved_worktrees(project_root, identity, worktree)
-    return existing, render_exclude(existing, worktree, rooted, previous), previous
+    return existing, render_exclude(existing, worktree, rooted, previous, keep), previous
 
 
 # --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --

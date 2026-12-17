@@ -53,9 +53,16 @@ def _span(stripped: list[str], key: str) -> tuple[int, int] | None:
 
 
 def render_exclude(
-    existing: str, worktree: Path, files: Iterable[str], previous: Iterable[Path] = ()
+    existing: str,
+    worktree: Path,
+    files: Iterable[str],
+    previous: Iterable[Path] = (),
+    keep: Iterable[str] = (),
 ) -> str:
     """*existing* with this worktree's block set to *files*; every other byte kept.
+
+    *keep* are block patterns that stay as they are (a pre-write cover keeps every line
+    the block held until the receipt is published, #6841 review).
 
     An empty *files* removes the block. *previous* are the worktree paths this same
     checkout's verified receipt was saved under before a move (FQ6YE): their blocks
@@ -65,7 +72,7 @@ def render_exclude(
     key = block_key(worktree)
     lines = existing.splitlines(keepends=True)
     stripped = [line.rstrip("\r\n") for line in lines]
-    patterns = sorted({exclude_pattern(path) for path in files})
+    patterns = sorted({exclude_pattern(path) for path in files} | set(keep))
     block = (
         [f"{BLOCK_START}{key}\n", *(f"{p}\n" for p in patterns), f"{BLOCK_END}{key}\n"]
         if patterns
