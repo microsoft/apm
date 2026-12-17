@@ -95,8 +95,16 @@ def _drop_handlers(document: Any, pointers: list[str]) -> None:
 
 
 def _warn(logger: Any, message: str) -> None:
+    """Emit a skip line with every credential value in it masked (#6826 FfdD).
+
+    The command is masked by :func:`_shown`; the event, file and bundle labels are
+    not command text, so the whole line goes through the by-value owner too.
+    """
     if logger is False:
         return
+    from ..utils.credential_rendering import credential_env_values, mask_known_values
+
+    message = mask_known_values(message, credential_env_values(os.environ))
     if logger is None:
         from ..utils.console import _rich_warning
 
@@ -147,19 +155,20 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
     selects. *logger* ``False`` filters without naming (a preview the real
     install repeats).
     """
-    # Normalization copies a source hook file under .apm/hooks/: the same handler is
-    # dropped from both, but named once.
-    named: set[tuple[str, str]] = set()
+    # Normalization copies a source hook file under .apm/hooks/ (same file name, same
+    # handler): it is dropped from both but named once. Separate files are each named.
+    named: set[tuple[str, str, str, str]] = set()
     for config in _hook_configs(stage):
         try:
             data = json.loads(read_package_text(config))
         except (OSError, ValueError):
             continue  # the hook contract reports a malformed file itself
         doomed = _unrewritable_handlers(data, stage)
-        for event, command in doomed.values():
-            if (event, command) in named:
+        for pointer, (event, command) in doomed.items():
+            key = (event, command, config.name, pointer)
+            if key in named:
                 continue
-            named.add((event, command))
+            named.add(key)
             shown = _shown(command)
             hook = (
                 f"Skipped hook command '{shown}' "

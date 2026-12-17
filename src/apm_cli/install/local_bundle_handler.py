@@ -34,7 +34,7 @@ from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
 from ..utils.diagnostics import printable_ascii_text
 from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
-from .local_bundle_native import guarded_servers, plan_bundle_native, publish_or_refuse
+from .local_bundle_native import guarded_servers, plan_native_route, publish_or_refuse
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
 from .skill_read_overlap import report_skill_read_overlap
@@ -266,7 +266,7 @@ def install_local_bundle(  # noqa: PLR0913
             require_lsp_capable_target(
                 LSPIntegrator.supported_target_runtimes(target_names), bundle=True
             )
-        native, targets = _plan_native(
+        native, targets = plan_native_route(
             bundle_info,
             targets,
             slug=str(alias or bundle_info.package_id),
@@ -484,13 +484,6 @@ def install_local_bundle(  # noqa: PLR0913
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
 
 
-def _plan_native(bundle_info, targets, **plan):
-    """A native-eligible Claude bundle goes to the trust owner's native side (#6823):
-    ``(native plan, loose targets)``, so Claude gets no loose copy."""
-    native = plan_bundle_native(bundle_info, targets, **plan)
-    return native, (targets if native is None else native.loose_targets)
-
-
 def _warn_target_mismatch(bundle_info, targets, logger) -> None:
     """Warn on a bundle/install target mismatch."""
     from ..bundle.local_bundle import check_target_mismatch
@@ -576,15 +569,21 @@ def _parse_legacy_bundle_mcp_servers(
         return []
 
     out: list[MCPDependency] = []
+    drop = dropped or (lambda _name, _why: None)
     for name, cfg in servers.items():
-        if not isinstance(name, str) or not isinstance(cfg, dict):
+        if not isinstance(name, str):
+            continue
+        if not isinstance(cfg, dict):
+            drop(name, "its declaration must be an object")
             continue
         spec = dict(cfg)
-        drop = dropped or (lambda _name, _why: None)
         transport = str(spec.get("type") or spec.get("transport") or "").strip().lower()
         if transport in {"http", "sse", "streamable-http"}:
             url = spec.get("url")
-            parsed = urlparse(url) if isinstance(url, str) and url else None
+            try:
+                parsed = urlparse(url) if isinstance(url, str) and url else None
+            except ValueError:  # a malformed URL names this server, not the install
+                parsed = None
             if parsed is None or parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 drop(name, f"its {transport} url is missing or not an http(s) URL")
                 continue

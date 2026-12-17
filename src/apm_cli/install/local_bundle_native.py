@@ -76,6 +76,12 @@ class NativeBundlePlan:
 # -- planning ----------------------------------------------------------------
 
 
+def plan_native_route(bundle_info: Any, targets: list[Any], **plan: Any) -> tuple[Any, list[Any]]:
+    """``(native plan, loose targets)``: a native Claude bundle gets no loose copy (#6823)."""
+    native = plan_bundle_native(bundle_info, targets, **plan)
+    return native, (targets if native is None else native.loose_targets)
+
+
 def plan_bundle_native(
     bundle_info: Any,
     targets: list[Any],

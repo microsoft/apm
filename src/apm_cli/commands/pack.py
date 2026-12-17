@@ -851,11 +851,11 @@ def _bundle_size_suffix(bundle_path) -> str:
 
 
 def _ships_plugin_manifest(pack_result) -> bool:
-    """Whether the bundle carries ``.claude-plugin/plugin.json`` (the declared route's anchor)."""
-    return any(
-        str(path).replace("\\", "/").endswith(".claude-plugin/plugin.json")
-        for path in pack_result.files
-    )
+    """Whether the bundle carries Claude's plugin manifest (the declared route's anchor)."""
+    from ..core.plugin_manifest import PLUGIN_ECOSYSTEM_PATHS
+
+    manifest = PLUGIN_ECOSYSTEM_PATHS["claude"]
+    return any(str(path).replace("\\", "/").endswith(manifest) for path in pack_result.files)
 
 
 def _lock_note(pack_result) -> str:
