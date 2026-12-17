@@ -1162,6 +1162,44 @@ def test_an_empty_save_right_after_a_folder_swap_still_rehomes_the_other_project
     assert overlay.load_receipt(q_now) == {}
 
 
+def test_the_pre_write_cover_after_a_folder_swap_keeps_the_other_projects_file_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6841 review, FXl_B): P (a/) and Q (b/) swap folders, and Q's next install
+    covers its paths before writing them (the pre-write exclude sync, no projected rows).
+    Until Q's receipt is published, P's file at b/ keeps its exclude line, so a run that
+    stops there leaves nothing personal stageable."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    p_entry = _written(p_dir, name)
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(p_dir, {name: p_entry})
+    overlay.save_receipt(q_dir, {name: q_entry})
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    q_now = repo / "a"
+    from types import SimpleNamespace
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import cover_personal, establish_exclude
+
+    with invocation_scope():  # Q's install: the cover is established, then grown
+        assert establish_exclude(SimpleNamespace(project_root=q_now)) is None
+        assert cover_personal(q_now, [name, ".cursor/new.mdc"]) is None
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "b/.cursor/x.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
