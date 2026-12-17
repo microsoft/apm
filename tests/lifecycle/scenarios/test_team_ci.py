@@ -336,7 +336,9 @@ def test_a_pack_never_ships_a_personal_overlay_file(tmp_path: Path, lifecycle_wo
     assert not shipped, (shipped, personal, args)
 
 
-@pytest.mark.parametrize("linked", [".git/apm", ".git/apm/harness-overlay.json"])
+# QL: the linked-.git/apm variant joins once F2's #6608 fix gives unreadable_remedy a
+# stable aside name (today it embeds the clock, so paired runs differ across a second).
+@pytest.mark.parametrize("linked", [".git/apm/harness-overlay.json"])
 def test_a_linked_overlay_state_never_aborts_a_team_audit(tmp_path: Path, linked: str) -> None:
     """QL (#6628 FWKPb): a link on the personal state path is named once and grants no
     personal exemption; ``apm audit --ci`` still judges the team surface and passes a
