@@ -64,7 +64,8 @@ class LockfileWriter(StrEnum):
     ``apm mcp install`` forwards to ``apm install --mcp`` (``INSTALL_MCP``);
     ``apm deps update`` is an ``UPDATE``; ``apm lock`` runs the install
     service in lockfile-only mode under ``LOCK``; ``apm unpack`` records the
-    files it wrote under ``UNPACK``.
+    files it wrote under ``UNPACK``; ``apm init --discover --apply`` pins the
+    skills it declares in place under ``INIT`` (#6550).
     """
 
     INSTALL = "install"
@@ -76,6 +77,7 @@ class LockfileWriter(StrEnum):
     PRUNE = "prune"
     COMPILE = "compile"
     UNPACK = "unpack"
+    INIT = "init"
 
 
 class _Removed:
@@ -648,7 +650,7 @@ def _commit(scope: _WriteScope) -> None:
             mark()
     rendered = []
     for key, document in scope.pending.items():
-        prior, on_disk = None, True
+        prior, on_disk = None, False  # a removal is what the command left: noted below
         if not isinstance(document, _Removed):
             prior = _disk_bytes(key)  # one read: compared as text, put back as bytes
             text = None if prior is None else decode_lockfile_bytes(prior)
