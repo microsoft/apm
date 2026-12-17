@@ -938,6 +938,8 @@ def warn_personal_at_risk(ctx) -> None:
         return
     from apm_cli.integration.write_seam import is_previewing
 
+    if is_previewing():  # a preview spawns no git (exclude, tracked) and writes nothing
+        return
     receipt = load_receipt(root)
     changed = {  # a deleted file is missing, not edited: the install restores it
         name: entry
@@ -948,8 +950,7 @@ def warn_personal_at_risk(ctx) -> None:
     }
     if not changed:
         return
-    previewing = is_previewing()  # a preview runs no git and writes nothing (#6840)
-    replaced = [] if previewing else sorted(tracked_if_known(root, changed))
+    replaced = sorted(tracked_if_known(root, changed))
     for name in replaced:
         ctx.logger.warning(PERSONAL_REPLACED.format(path=name))
     located = exclude_target(root)
