@@ -809,10 +809,10 @@
     },
     "uninstall-50-skills": {
       "fs.files_written": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "27 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -821,10 +821,10 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8064,
-        "measured": 7680,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 50311,
+        "measured": 47916,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
         "budget": 12,
@@ -883,10 +883,10 @@
     },
     "uninstall-g-50-skills": {
       "fs.files_written": {
-        "budget": 13,
-        "measured": 13,
-        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
-        "pr": "#6717"
+        "budget": 18,
+        "measured": 17,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -895,16 +895,16 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8027,
-        "measured": 7644,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 49944,
+        "measured": 47566,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lstat_calls": {
         "budget": 7218,
@@ -913,10 +913,10 @@
         "pr": "#5720"
       },
       "fs.open_reads": {
-        "budget": 345,
-        "measured": 328,
-        "reason": "328 -> 328 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
-        "pr": "#5847"
+        "budget": 363,
+        "measured": 346,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.realpath_calls": {
         "budget": 959,
@@ -951,10 +951,10 @@
     },
     "uninstall-g-50-skills-linked": {
       "fs.files_written": {
-        "budget": 13,
-        "measured": 13,
-        "reason": "12 -> 13 (measured 11 -> 13, +2): #6717 (#6330) keeps the previous user-scope apm.yml and apm.lock.yaml under ~/.apm/previous/ when uninstall -g changes the user lockfile, the record's two writes (one mkstemp each); measured on composed T-A2 f621b33f + #6717 bbb11dd5, --no-editable",
-        "pr": "#6717"
+        "budget": 18,
+        "measured": 17,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -963,16 +963,16 @@
         "pr": "#5720"
       },
       "fs.hashed_bytes": {
-        "budget": 8027,
-        "measured": 7644,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 51473,
+        "measured": 49022,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lockfile_reads": {
-        "budget": 12,
-        "measured": 11,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 14,
+        "measured": 13,
+        "reason": "#6970: uninstall stages apm.yml under the install manifest journal: one journal record write (plus its folder marks under -g) and one lockfile read and hash for the record's lock identity, which replay needs to tell whether a killed uninstall's record still applies; CI run 50178713469 (Lifecycle Smoke, PR merge with main). cost: one lockfile read and hash per uninstall (about 40 KB at 50 skills) and 1-4 small writes; faster design: a stat-token lock identity in install/deploy_snapshot.lockfile_identity (no read, no hash), owner install-commit-order.",
+        "pr": "#6970"
       },
       "fs.lstat_calls": {
         "budget": 13880,

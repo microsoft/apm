@@ -1,6 +1,6 @@
 {
   "id": "transaction.failed_command_progress_converges",
-  "phase": 1,
+  "phase": 0,
   "oracle_tier": "open-world",
   "law": "A command that fails after it changed only APM-owned outputs keeps apm.yml and the lockfile, names one remedy, and that remedy run once converges."
 }
