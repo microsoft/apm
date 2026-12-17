@@ -46,6 +46,7 @@ from apm_cli.install import journal_modes as _modes
 from apm_cli.install.deploy_replay_state import LedgerUnavailable as LedgerUnavailable
 from apm_cli.install.deploy_replay_state import lockfile_identity as lockfile_identity
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
+from apm_cli.install.deploy_state import _absent_ancestors
 from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
 from apm_cli.install.deploy_state import tree_hashes as _tree_hashes
@@ -83,16 +84,6 @@ class _Unit:
     link: str | None
     absent_ancestors: tuple[Path, ...]
     resolved: str | None = None  # where a -g write through a link landed (#5648)
-
-
-def _absent_ancestors(path: Path) -> tuple[Path, ...]:
-    """Return the missing parents of *path*, deepest first."""
-    missing = []
-    parent = path.parent
-    while parent != parent.parent and not os.path.lexists(parent):
-        missing.append(parent)
-        parent = parent.parent
-    return tuple(missing)
 
 
 def remove_empty_directories(directories: Iterable[Path]) -> None:
