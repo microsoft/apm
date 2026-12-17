@@ -4063,8 +4063,19 @@ def test_an_apm_config_target_switch_retargets_the_next_install(tmp_path: Path) 
     # so `apm config set target X` re-targets the next install as on main: the old
     # personal files are retired and X deploys. Red at f340e0c2: the first install
     # saved cursor for the clone, and the saved choice outranked the config switch.
+    # Cursor and opencode share the skills root, so a shared file stays and changes
+    # owner, while a Cursor-only file (the rule) is retired (J, QL on #6616).
     world = TeamWorld(tmp_path)
-    _team_project(world)
+    ana = _team_project(world)
+    ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
+    ana.write("packages/p/.apm/instructions/p.instructions.md", _RULE)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        "    - path: ./packages/review\n    - path: ./packages/p\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team adds a rule package")
     bob = world.dev("bob", harness=())
     assert bob.apm("config", "set", "target", "cursor").returncode == 0
 
@@ -4085,8 +4096,19 @@ def test_an_apm_config_target_switch_retargets_the_next_install(tmp_path: Path) 
     args = _args(bob, second)
     assert second.returncode == 0, args
     oracles.harness_receives(bob, "opencode", ["review"], args=args)
-    assert not [p for p, used in _receipt_harnesses(bob).items() if "cursor" in used], args
-    assert not [p for p in cursor_files if (bob.project / p).exists()], args
+    after = _receipt_harnesses(bob)
+    assert not [p for p, used in after.items() if "cursor" in used], args
+    shared = [p for p in cursor_files if p in after]
+    cursor_only = [p for p in cursor_files if p.startswith(".cursor/")]
+    assert shared and cursor_only and sorted(shared + cursor_only) == sorted(cursor_files), (
+        cursor_files,
+        after,
+        args,
+    )
+    # (i) a path opencode shares stays, and its receipt owner is now opencode alone.
+    assert all(after[p] == {"opencode"} and (bob.project / p).is_file() for p in shared), args
+    # (ii) a path only Cursor reads is retired from disk and receipt.
+    assert not [p for p in cursor_only if (bob.project / p).exists() or p in after], args
     selection = [line for line in second.stdout.splitlines() if "Targets:" in line]
     assert len(selection) == 1 and "opencode yours" in selection[0], (selection, args)
     assert "your APM config default" in selection[0], (selection, args)
