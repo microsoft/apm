@@ -75,6 +75,19 @@ class HostQualifiedReference:
         return segments[-1] if segments else None
 
 
+class LegacyAzureDevOpsOrganizationMismatchError(ValueError):
+    """A ``*.visualstudio.com`` shorthand names an organization its host does not serve."""
+
+    def __init__(self, host: str, named: str, organization: str) -> None:
+        self.host = host
+        super().__init__(
+            f"'{host}' serves the Azure DevOps organization '{organization}', but the "
+            f"package path names '{named}'. Write it as "
+            f"'{host}/{organization}/<project>/<repo>[/<path>]' or "
+            f"'{host}/<project>/_git/<repo>[/<path>]'."
+        )
+
+
 class UnsupportedHostQualifiedVirtualPackageError(ValueError):
     """Raised when a host-qualified package path uses an unconfigured host."""
 
@@ -170,6 +183,14 @@ def parse_host_qualified_reference(
             if is_visualstudio_legacy_hostname(host) and (had_git_marker or len(ado_segments) == 2)
             else 3
         )
+        if repo_count == 3 and is_visualstudio_legacy_hostname(host):
+            # The host names the organization; a path that names another one would
+            # identify a repository the clone never reads.
+            organization = bare_host(host).split(".", 1)[0]
+            if ado_segments and ado_segments[0].lower() != organization.lower():
+                raise LegacyAzureDevOpsOrganizationMismatchError(
+                    host, ado_segments[0], organization
+                )
         if len(ado_segments) < repo_count:
             return None
         repo_url = "/".join(ado_segments[:repo_count])

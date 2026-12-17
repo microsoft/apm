@@ -38,6 +38,16 @@ class _DependencyPolicySubject(Protocol):
         """Return the effective host for host-qualified patterns, or ``None``."""
         ...
 
+    @property
+    def is_virtual(self) -> bool:
+        """Return whether the package sits at a virtual path inside its repository."""
+        ...
+
+    @property
+    def virtual_path(self) -> str | None:
+        """Return the in-repository path of a virtual package, else ``None``."""
+        ...
+
     def get_canonical_dependency_string(self) -> str:
         """Return the dependency identity used by policy checks."""
         ...
@@ -256,13 +266,8 @@ def _policy_identities(dependency: _DependencyPolicySubject, *, deny: bool) -> t
     repository denies every package in it. ``allow`` matches the full path only.
     """
     full = dependency.get_canonical_dependency_string()
-    subpath = getattr(dependency, "virtual_path", None)
-    if (
-        deny
-        and getattr(dependency, "is_virtual", False)
-        and subpath
-        and full.endswith(f"/{subpath}")
-    ):
+    subpath = dependency.virtual_path
+    if deny and dependency.is_virtual and subpath and full.endswith(f"/{subpath}"):
         return full, full[: -len(subpath) - 1]
     return (full,)
 
