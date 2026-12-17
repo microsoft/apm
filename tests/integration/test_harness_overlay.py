@@ -1219,18 +1219,25 @@ def test_an_edit_saved_between_the_read_and_the_write_is_kept(
     (project / ".apm" / "instructions" / "team.instructions.md").write_text(
         '---\napplyTo: "**"\ndescription: Team rule\n---\nA newer team rule.\n', "utf-8"
     )
-    from apm_cli.utils import path_security
-
-    real_read = path_security.read_regular_file
     saved = b"# My notes, saved while compile ran\n"
+    real_open, real_close = os.open, os.close
+    reading: set[int] = set()
 
-    def read_then_editor_saves(path, *args, **kwargs):
-        data = real_read(path, *args, **kwargs)
+    def tracking_open(path, *args, **kwargs):
+        descriptor = real_open(path, *args, **kwargs)
         if os.fspath(path) == os.fspath(local):
-            local.write_bytes(data + saved)
-        return data
+            reading.add(descriptor)
+        return descriptor
 
-    monkeypatch.setattr(path_security, "read_regular_file", read_then_editor_saves)
+    def close_then_editor_saves(descriptor):
+        real_close(descriptor)
+        if descriptor in reading:  # compile has read the file; the editor saves now
+            reading.discard(descriptor)
+            monkeypatch.setattr(os, "open", real_open)
+            local.write_bytes(local.read_bytes() + saved)
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    monkeypatch.setattr(os, "close", close_then_editor_saves)
     warned: list[str] = []
     written = _compile_personal(project, warned)
     monkeypatch.undo()

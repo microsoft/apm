@@ -310,6 +310,7 @@ def stageable_reason(project_root: Path, relative: str) -> str | None:
 def _write(project_root: Path, harness: str, name: str, section: str, warn) -> bool:
     path = project_root / name
     rows = _rows(project_root)
+    seen = _token(path)  # the file as read: publication is refused if it changes
     existing = _read(path)
     block = f"{MARK_START}\n{section}{MARK_END}\n"
     if existing is None and os.path.lexists(path):
@@ -342,8 +343,17 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             return False
         content = parts[0] + block + parts[2]
         created = bool((rows.get(name) or {}).get("created"))
+    from apm_cli.compilation.build_id import stabilize_build_id
+
+    # The section is hashed as published: the writer stabilizes a Build ID line.
+    content = stabilize_build_id(content)
+    published = _split(content)
     previous = dict(rows)
-    rows[name] = {"harness": harness, "section_sha256": _digest(block), "created": created}
+    rows[name] = {
+        "harness": harness,
+        "section_sha256": _digest(published[1] if published else block),
+        "created": created,
+    }
     try:  # git excludes the file before it exists, so git add -A never stages it
         _save(project_root, rows)
     except (OSError, UnicodeError) as exc:
@@ -353,10 +363,29 @@ def _write(project_root: Path, harness: str, name: str, section: str, warn) -> b
             f"updated to keep it out of git ({type(exc).__name__})"
         )
         return False
+    stored = _rows(project_root).get(name) or {}
+    if stored.get("section_sha256") != rows[name]["section_sha256"]:
+        warn(
+            f"Not writing {name} for your {harness}: another project's record holds this "
+            "path, so APM could not retire what it wrote"
+        )
+        return False
     stageable = stageable_reason(project_root, name)
     if stageable is not None:
         _save(project_root, previous)
         warn(f"Not writing {name} for your {harness}: {stageable}")
+        return False
+    if content != existing and _token(path) != seen:
+        from apm_cli.core.remediation import kept_note
+
+        _save(project_root, previous)
+        warn(
+            kept_note(
+                f"your {name}",
+                "it changed while compile ran, so the team's instructions were not written there",
+                "Your edit is kept; the next compile writes the team's instructions there.",
+            )
+        )
         return False
     if content != existing:
         try:
@@ -391,6 +420,16 @@ def _write_file(project_root: Path, path: Path, content: str) -> None:
     from apm_cli.compilation.output_writer import CompiledOutputWriter
 
     CompiledOutputWriter(project_root).write(path, content, preserve_line_endings=True)
+
+
+def _token(path: Path) -> tuple[int, ...] | None:
+    """The stat token of *path* as it is now, or None when nothing is there."""
+    from apm_cli.utils.stat_token import stamp_of
+
+    try:
+        return stamp_of(os.lstat(path))
+    except FileNotFoundError:
+        return None
 
 
 def _digest(text: str) -> str:

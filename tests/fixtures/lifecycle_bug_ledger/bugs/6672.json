@@ -36,8 +36,11 @@
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_no_personal_file_is_written_when_git_cannot_say_what_it_tracks",
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_edited_section_kept_when_no_instruction_is_left_is_named",
     "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_personal_file_carries_the_constitution_as_the_team_compile_does",
-    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_moved_project_keeps_only_its_new_path_out_of_git"
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_moved_project_keeps_only_its_new_path_out_of_git",
+    "tests/integration/test_harness_overlay.py::test_an_edit_saved_between_the_read_and_the_write_is_kept",
+    "tests/integration/test_harness_overlay.py::test_a_section_with_a_build_id_line_is_retired_by_targets_remove",
+    "tests/integration/test_harness_overlay.py::test_a_path_recorded_for_another_project_is_never_published"
   ],
-  "why_missed": "no cell compiled for a personal harness at all, and the first owner cut kept its section rows in a bare overlay-state map that the state writer drops as empty (it stores only sections holding files): a cloud run at f743b80b was red on exactly these three cells (no exclude line, removal found nothing to retire) while the write itself looked right",
+  "why_missed": "no cell compiled for a personal harness at all, and the first owner cut kept its section rows in a bare overlay-state map that the state writer drops as empty (it stores only sections holding files): a cloud run at f743b80b was red on exactly these three cells (no exclude line, removal found nothing to retire) while the write itself looked right; no cell edited the personal file between compile's read and write, compiled an instruction holding a Build ID line, or compiled where another project's record held the path",
   "negative_control": "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_claude_local_md_without_apms_markers_is_never_overwritten; control pin, green before the fold: tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_target_flag_writes_only_its_personal_file[tracked] (root_context_protection already refused a hand-authored tracked CLAUDE.md; the red-first param is [absent], where compile created CLAUDE.md)"
 }
