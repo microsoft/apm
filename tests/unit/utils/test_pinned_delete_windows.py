@@ -209,3 +209,63 @@ def test_only_a_name_surrogate_reparse_point_is_refused(tag: int, refused: bool)
     receipted file itself and still retires. 0x400 is FILE_ATTRIBUTE_REPARSE_POINT."""
     assert pinned_delete._name_surrogate(0x400 | 0x20, tag) is refused
     assert pinned_delete._name_surrogate(0x20, tag) is False  # not a reparse point at all
+
+
+def test_a_recheck_whose_metadata_query_fails_keeps_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6911 review: the recheck's handle opened but its stat failed. The file is kept
+    ('edited'), never an error that aborts the whole retirement."""
+    import os
+
+    target = tmp_path / "SKILL.md"
+    target.write_bytes(b"receipted bytes\n")
+    with open(target, "rb") as handle:
+        token = pinned_delete.stamp_of(os.fstat(handle.fileno()))
+
+    def failing_fstat(descriptor):
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(os, "fstat", failing_fstat)
+    outcome = pinned_delete._changed_since(target, token)
+    monkeypatch.undo()
+
+    assert outcome == "edited"
+    assert target.read_bytes() == b"receipted bytes\n"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the native handle exists on Windows only")
+def test_a_failed_handle_conversion_closes_the_native_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6911 review: when the CreateFileW handle cannot become a descriptor, it is
+    closed, not leaked, and the file is kept ('edited')."""
+    import ctypes
+    import msvcrt
+    import os
+
+    target = tmp_path / "SKILL.md"
+    target.write_bytes(b"receipted bytes\n")
+    with open(target, "rb") as handle:
+        token = pinned_delete.stamp_of(os.fstat(handle.fileno()))
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.GetProcessHandleCount.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+
+    def handles() -> int:
+        count = ctypes.c_ulong()
+        kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(count))
+        return count.value
+
+    def failing_conversion(handle, flags):
+        raise OSError(24, "too many open files")
+
+    monkeypatch.setattr(msvcrt, "open_osfhandle", failing_conversion)
+    before = handles()
+    outcome = pinned_delete._changed_since(target, token)
+    after = handles()
+    monkeypatch.undo()
+
+    assert outcome == "edited"
+    assert after <= before, (before, after)
+    assert target.read_bytes() == b"receipted bytes\n"
