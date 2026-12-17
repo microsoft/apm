@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apm_cli.install.overlay_policy import save_unwithheld
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     is_personal_target,
     policy_decision,
@@ -644,7 +645,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     if not personal.harnesses:
         return ()
     if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
-        _after_commit(ctx, lambda h=personal.harnesses: save_choice(ctx.project_root, h))
+        _after_commit(ctx, lambda h=personal.harnesses: save_unwithheld(ctx, h))
     harnesses = _withhold_tracked_merges(ctx, personal.harnesses)
     if not harnesses:
         return ()

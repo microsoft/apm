@@ -1,0 +1,95 @@
+"""Org target policy over this run's detected personal harnesses (#5955 SAFETY clause 8).
+
+A detected or saved personal harness that a blocking ``compilation.target`` rule
+refuses is withheld before any write: one [!] names it and the rule, and the
+team install proceeds. A harness the command states (``--target``/``--runtime``)
+is judged with the team decision and refuses the run as before (QL). Judged by
+the compilation-target check itself (policy/policy_checks.py), never a copy.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+
+def withhold_refused_personal(ctx, policy) -> tuple[str, ...]:
+    """Drop from ``ctx`` each detected personal harness a blocking target rule refuses.
+
+    Each is judged next to the team's targets, so ``enforce`` still reads the
+    whole selection; a refused team set is left to the team check, which blocks.
+    Returns the harnesses withheld (also kept on ``ctx.policy_withheld``).
+    """
+    from apm_cli.install.harness_overlay import SOURCE_FLAG
+
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    if not personal or policy.enforcement != "block" or ctx.personal_source == SOURCE_FLAG:
+        return ()
+    decision = ctx.target_decision
+    value = decision.value if decision is not None else None
+    named = [] if value is None else ([value] if isinstance(value, str) else list(value))
+    team = [name for name in named if name not in personal]
+    if _refused(team, policy):
+        return ()
+    withheld = tuple(name for name in personal if _refused([*team, name], policy))
+    if not withheld:
+        return ()
+    ctx.personal_targets = tuple(name for name in personal if name not in withheld)
+    ctx.personal_source = ctx.personal_source if ctx.personal_targets else ""
+    _drop_created_roots(ctx, [t for t in ctx.targets if t.name in withheld])
+    ctx.targets = [t for t in ctx.targets if t.name not in withheld]
+    ctx.policy_withheld = withheld
+    if ctx.logger:
+        source = getattr(ctx.policy_fetch, "source", None) or "org policy"
+        for name in withheld:
+            ctx.logger.warning(
+                f"Not deploying personal harness {name}: org policy compilation.target "
+                f"{_rule(policy)} (source: {source})"
+            )
+    return withheld
+
+
+def save_unwithheld(ctx, harnesses: Iterable[str]) -> None:
+    """Save the detected choice once the install commits, unless policy withheld part of it:
+    a refused harness leaves no personal state behind (#6608 FDbGS)."""
+    if getattr(ctx, "policy_withheld", ()):
+        return
+    from apm_cli.install.harness_overlay import save_choice
+
+    save_choice(ctx.project_root, harnesses)
+
+
+def _drop_created_roots(ctx, profiles) -> None:
+    """Remove the empty target roots the targets phase created for withheld *profiles*,
+    so a withheld harness leaves no folder behind."""
+    created = list(getattr(ctx, "created_target_roots", None) or ())
+    if not created or not profiles:
+        return
+    roots = {profile.deploy_path(ctx.project_root) for profile in profiles}
+    mine = [root for root in created if root in roots]
+    if not mine:
+        return
+    from apm_cli.install.deploy_snapshot import remove_empty_directories
+
+    remove_empty_directories(mine)
+    ctx.created_target_roots[:] = [root for root in created if root not in mine]
+
+
+def _refused(names: list[str], policy) -> bool:
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.policy.policy_checks import _check_compilation_target
+
+    targets = EffectiveTargetDecision(names, "personal").canonical_targets if names else ()
+    return not _check_compilation_target(targets, policy.compilation).passed
+
+
+def _rule(policy) -> str:
+    from apm_cli.core.target_detection import (
+        canonical_policy_target_name,
+        canonical_policy_target_names,
+    )
+
+    target = policy.compilation.target
+    enforce = canonical_policy_target_name(target.enforce)
+    if enforce:
+        return f"enforces {enforce}"
+    return f"allows only {', '.join(canonical_policy_target_names(target.allow) or ())}"
