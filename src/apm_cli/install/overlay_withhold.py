@@ -314,6 +314,10 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
         if getattr(ctx, "logger", None):
             ctx.logger.warning(f"Not writing your personal files: {refused}.")
         ctx.personal_exclude_refused = refused
+        try:  # git itself may be what cannot answer: an existing file is named by why
+            protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
+        except TrackingUnknownError as unknown:
+            protect_tracked_personal((), harnesses, unknown=str(unknown))
         protect_tracked_personal((), harnesses, refused=refused)
         ctx.personal_missing = frozenset()
         return tuple(harnesses)

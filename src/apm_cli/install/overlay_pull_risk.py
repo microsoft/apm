@@ -85,7 +85,6 @@ def warn_personal_at_risk(ctx) -> None:
     recorded edit; one ``git ls-files`` only when some file changed; +1 state write only
     when the recorded set changes.
     """
-    from apm_cli.install.frozen_withdrawal import after_frozen_verdict
     from apm_cli.install.harness_overlay import _after_commit
     from apm_cli.install.overlay_state import (
         _bytes_held,
@@ -131,7 +130,9 @@ def warn_personal_at_risk(ctx) -> None:
     replaced = sorted(tracked_if_known(root, changed | lost)) if changed | lost else []
     for name in replaced:
         ctx.logger.warning(PERSONAL_REPLACED.format(path=name))
-    at_risk = sorted(_excluded(root, changed - set(replaced)))
+    # A harness promoted to the team this run is named by the promotion path (one line).
+    promoted = set(getattr(ctx, "promoted_claims", None) or ())
+    at_risk = sorted(_excluded(root, changed - set(replaced) - promoted))
     for name in at_risk:
         owner = receipt[name].owner or "the package that deployed it"
         ctx.logger.warning(PERSONAL_OVERWRITE_RISK.format(path=name, owner=owner))
@@ -148,8 +149,7 @@ def warn_personal_at_risk(ctx) -> None:
         def record() -> None:
             _write_state(root, _WARNED, {"files": named})
 
-        if not after_frozen_verdict(record):  # a refused --frozen run records nothing
-            record()
+        _after_commit(ctx, record)  # a refused install records nothing (I7)
     if replaced:
 
         def forget() -> None:
