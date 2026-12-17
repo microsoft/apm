@@ -59,6 +59,14 @@ def withhold_before_roots(ctx) -> tuple[str, ...]:
     return withhold_refused_personal(ctx, fetch.policy) if fetch.policy is not None else ()
 
 
+def policy_admitted(ctx, choice) -> tuple[str, ...]:
+    """*choice*'s harnesses once policy withholds the refused ones: judged before any
+    tracked-output check or advice, so a refused harness is named once, never recommended."""
+    ctx.personal_targets, ctx.personal_source = choice.harnesses, choice.source
+    withhold_before_roots(ctx)
+    return ctx.personal_targets
+
+
 def save_unwithheld(ctx, harnesses: Iterable[str]) -> None:
     """Save the detected choice once the install commits, unless policy withheld part of it:
     a refused harness leaves no personal state behind (#6608 FDbGS)."""
