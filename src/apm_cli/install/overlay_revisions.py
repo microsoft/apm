@@ -17,11 +17,28 @@ _RENDERED = "rendered"  # overlay state: the revision each package's personal fi
 
 def package_revision(dep, personal=()) -> str:
     """The locked revision a package's personal outputs are rendered from: commit and
-    content, and the personal harnesses they were rendered for (#6616), so a note left
-    by another selection never proves this one's files."""
+    content, the package's own selection (its skill and target subsets and their
+    pairings) and the personal harnesses they were rendered for (#6616), so a note left
+    by another selection of either kind never proves this one's files."""
     commit = getattr(dep, "resolved_commit", None) or ""
-    selection = ",".join(sorted({str(name) for name in personal}))
-    return f"{commit}:{getattr(dep, 'content_hash', None) or ''}|{selection}"
+    harnesses = ",".join(sorted({str(name) for name in personal}))
+    return f"{commit}:{getattr(dep, 'content_hash', None) or ''}|{harnesses}|{_selected(dep)}"
+
+
+def _selected(dep) -> str:
+    """A digest of *dep*'s canonical selection; empty when it selects everything."""
+    import hashlib
+    import json
+
+    chosen = {
+        "skills": sorted(getattr(dep, "skill_subset", None) or ()),
+        "targets": sorted(getattr(dep, "target_subset", None) or ()),
+        "pairings": getattr(dep, "subset_pairings", None) or [],
+    }
+    if not any(chosen.values()):
+        return ""
+    canonical = json.dumps(chosen, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
 def note_rendered(project_root: Path, dependencies, personal=()) -> None:
