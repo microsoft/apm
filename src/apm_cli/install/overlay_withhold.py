@@ -289,10 +289,13 @@ def linked_exclude(exclude: Path) -> str | None:
 
 
 def exclude_bytes(exclude: Path) -> bytes:
-    """git's exclude file, read only when :func:`linked_exclude` finds no link."""
+    """git's exclude file, read only when :func:`linked_exclude` finds no link, and only
+    as a regular file opened non-blocking: a FIFO there never hangs a run (#6608 C3i)."""
+    from apm_cli.utils.path_security import read_regular_file
+
     if (linked := linked_exclude(exclude)) is not None:
         raise ValueError(linked)
-    return exclude.read_bytes()
+    return read_regular_file(exclude)
 
 
 def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
@@ -322,10 +325,11 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     return tuple(harnesses)
 
 
-def withhold_unreadable_state(ctx) -> bool:
+def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
     """Whether this clone's overlay record cannot be read (#6608): then it is named once
     and kept byte for byte, and every personal write is withheld as an exclude block
-    APM cannot establish withholds them (FN7M0), so the team targets run as usual."""
+    APM cannot establish withholds them (FN7M0), so the team targets run as usual.
+    *harnesses* (a stated --target outside the team) stay personal, every write refused."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
     from apm_cli.install.overlay_state_file import (
         name_unreadable,
@@ -340,7 +344,7 @@ def withhold_unreadable_state(ctx) -> bool:
     else:
         name_unreadable(error)
     ctx.personal_exclude_refused = unreadable_line(error)
-    protect_tracked_personal((), (), refused=ctx.personal_exclude_refused)
+    protect_tracked_personal((), harnesses, refused=ctx.personal_exclude_refused)
     ctx.personal_missing = frozenset()
     return True
 
@@ -356,9 +360,9 @@ def establish_exclude(ctx) -> str | None:
     if located is None:
         return None
     exclude = located[0]
-    if (linked := linked_exclude(exclude)) is not None:
-        return linked
-    try:
+    try:  # an unsearchable info folder is a refusal too, never an aborted run (C3i)
+        if (linked := linked_exclude(exclude)) is not None:
+            return linked
         try:
             data = exclude_bytes(exclude)
         except FileNotFoundError:

@@ -658,11 +658,14 @@ def warn_deprecated_target_alias_flag(
 def canonical_runtime_option(
     ctx: click.Context | None, param: click.Parameter | None, value: str | None
 ) -> str | None:
-    """Click callback: read a deprecated alias passed as ``--runtime`` as its target."""
+    """Click callback: read a deprecated alias passed as ``--runtime`` as its target, and
+    refuse an unknown name exactly as ``--target`` does (exit 2, #6608 C3i S4)."""
     if value is None:
         return value
     warn_deprecated_target_alias_flag(value, flag="--runtime")
-    return canonical_target_token(value.strip().lower())
+    token = canonical_target_token(value.strip().lower())
+    TargetParamType().convert(token, param, ctx)
+    return token
 
 
 def install_runtime_option(func):
