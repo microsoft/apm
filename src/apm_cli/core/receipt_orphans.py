@@ -420,20 +420,11 @@ def receipt_cleanup_pending(
     # unless the personal layer claims it, which names its own edits.
     if changes_only or not orphans:
         return False
-    personal = _personal_claims(project_root)
+    from apm_cli.install.overlay_pull_risk import personal_claims  # the owner reads it
+
+    personal = personal_claims(project_root)
     edited = [orphan for orphan in orphans if orphan.path not in personal]
     return bool(edited and _untracked(project_root, False, edited))
-
-
-def _personal_claims(project_root: Path) -> frozenset[str]:
-    """Paths this clone's personal receipt claims; an unreadable record claims none."""
-    from apm_cli.install.overlay_state import load_receipt
-    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
-
-    try:
-        return frozenset(load_receipt(project_root))
-    except OverlayStateUnreadable:
-        return frozenset()
 
 
 def remove_receipt_orphans(

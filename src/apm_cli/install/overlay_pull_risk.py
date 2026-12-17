@@ -229,6 +229,20 @@ def live_personal(project_root: Path, *, user_scope: bool = False) -> frozenset[
     return excluded_personal_files(project_root)
 
 
+def personal_claims(project_root: Path) -> frozenset[str]:
+    """Paths this clone's personal receipt claims, for receipt cleanup's pending-work count
+    (#6923). Not a keep decision; deleters use cleanup_keeps. An unreadable record claims
+    none here, which can only ADD pending work (fail-safe), while cleanup_keeps claims
+    every path on an unreadable record and keeps it."""
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        return frozenset(load_receipt(project_root))
+    except OverlayStateUnreadable:
+        return frozenset()
+
+
 def proven_personal(project_root: Path) -> frozenset[str]:
     """This clone's personal copies whose bytes are still the ones APM recorded (#6608 I7):
     each is the developer's own, not the team deploy's to withdraw or to name. The second
