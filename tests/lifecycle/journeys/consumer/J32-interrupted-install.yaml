@@ -1,0 +1,100 @@
+# J32 An install killed after it wrote apm.yml: readers stop and name the rerun,
+# nightly (#6617, #6277 lane 3). Schema: test_journeys.py. The kill is a named
+# seam (engine preload) at the manifest seal, as a SIGKILL there would leave it.
+schema: 1
+id: J32
+persona: consumer
+title: Interrupted install recovery
+docs: [consumer/install-packages.md]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target claude"
+steps:
+  - n: 1
+    edit:
+      - {append: pkg/apm.yml, text: "name: pkg\nversion: 1.0.0\n"}
+      - {append: pkg/.apm/skills/s1/SKILL.md, text: "---\nname: s1\ndescription: S1.\n---\nS1.\n"}
+    seam: killed-after-manifest-seal
+    run: [apm install ./pkg]
+    exit: 137
+    files: [apm.yml]
+  # Step 2: a reader stops on the record the kill left and names the rerun.
+  - n: 2
+    run: [apm list]
+    exit: 1
+    files: []
+    key_lines: ["Run 'apm install ./pkg' to add it again."]
+  # Step 3 runs step 2's rerun as printed: the package installs and locks.
+  - n: 3
+    hint:
+      from: 2
+      advice: apm install <packages>
+      values: {<packages>: ./pkg}
+      outcome:
+        has: {.claude/skills/s1/SKILL.md: [S1.], apm.lock.yaml: [_local/pkg]}
+    run: [apm install ./pkg]
+    exit: 0
+    files: [apm.lock.yaml, .gitattributes, .gitignore, apm_modules/, .claude/skills/s1/SKILL.md]
+  # Step 4: an install killed while its record was being written leaves it torn.
+  - n: 4
+    edit:
+      - {append: pkg2/apm.yml, text: "name: pkg2\nversion: 1.0.0\n"}
+      - {append: pkg2/.apm/skills/s2/SKILL.md, text: "---\nname: s2\ndescription: S2.\n---\nS2.\n"}
+    seam: killed-record-torn
+    run: [apm install ./pkg2]
+    exit: 137
+    files: [apm.yml]
+  - n: 5
+    run: [apm list]
+    exit: 1
+    files: []
+    key_lines: ["An interrupted install left a record APM cannot read:"]
+  # Step 6 runs step 5's install as printed: apm.yml's declarations lock and deploy.
+  - n: 6
+    hint:
+      from: 5
+      advice: apm install
+      values: {}
+      outcome:
+        has: {.claude/skills/s2/SKILL.md: [S2.], apm.lock.yaml: [_local/pkg2]}
+    run: [apm install]
+    exit: 0
+    files: [apm.lock.yaml, .gitattributes, apm_modules/, .claude/skills/s2/SKILL.md]
+known_cells:
+  # #6649: _stop_on_unfinished_install prints its stop as plain text (no [x]),
+  # so the exit-1 stop is unannounced to I7 and O5; #6649 fixes it and removes the marks.
+  - id: unfinished-install-stop-unmarked-i7
+    law: I7
+    tracking: "#6649"
+    step: 2
+    match: "without announcing why"
+  - id: unfinished-install-stop-unmarked-o5
+    law: O5
+    tracking: "#6649"
+    step: 2
+    match: "without an \\[x\\] or error line"
+  - id: unfinished-install-stop-unmarked-o5-step5
+    law: O5
+    tracking: "#6649"
+    step: 5
+    match: "without an \\[x\\] or error line"
+  # #6649: the reader's 'apm install' (interrupted-add-orphaned) cannot continue:
+  # install refuses the same unreadable record and asks to delete it first; #6649
+  # fixes the remedy and removes the marks.
+  - id: orphaned-record-install-refuses-key
+    law: KEY
+    tracking: "#6649"
+    step: 6
+    match: "after 'apm install' "
+  - id: orphaned-record-install-refuses-o5
+    law: O5
+    tracking: "#6649"
+    step: 6
+    match: "'apm install' exited 1, step expects 0"
+  - id: orphaned-record-install-refuses-o9
+    law: O9
+    tracking: "#6649"
+    step: 6
+    match: "expected change .* did not happen"

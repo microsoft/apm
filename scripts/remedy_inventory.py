@@ -109,6 +109,16 @@ NOT_COMMANDS: Mapping[tuple[str, str], str] = {
         "from",
     ): "launch apm from outside it",
 }
+# Rows whose command is named in prose that never tells the user to run it,
+# keyed by the exact row id and read in the code; an unused entry is stale (#6617).
+NOT_ADVICE: Mapping[str, str] = {
+    "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update": (
+        "JSON output never forwards to 'apm self-update' (says what it does not do)"
+    ),
+    "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update --check": (
+        "--check forwards to 'apm self-update --check' in text mode only (says what it refuses)"
+    ),
+}
 _STEP = re.compile(r"(?P<journey>[A-Z]\d+):(?P<n>\d+)")
 
 
@@ -458,6 +468,11 @@ def scan(
                 for value in resolutions[key]:
                     site = f"{path}::{qualname}"
                     _add(rows, site, command.replace(word, value, 1))["catalog"].add(ident)
+    if src == SRC:  # NOT_ADVICE describes the shipped source tree only
+        unresolved += [
+            f"stale NOT_ADVICE entry {key!r}" for key in sorted(set(NOT_ADVICE) - set(rows))
+        ]
+        rows = {key: row for key, row in rows.items() if key not in NOT_ADVICE}
     for row in rows.values():
         row["catalog"] = sorted(row["catalog"])
         if not row["catalog"]:
