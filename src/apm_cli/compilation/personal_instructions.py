@@ -295,8 +295,8 @@ def stageable_reason(project_root: Path, relative: str) -> str | None:
     git ignores it (``git check-ignore``).
 
     A repository ``.gitignore`` rule that un-ignores the path (``!<name>``) beats
-    ``info/exclude``; APM never edits the team's ``.gitignore``, so the caller
-    does not write the file.
+    APM's exclude line, which overlay_state owns; APM never edits the team's
+    ``.gitignore``, so the caller does not write the file.
     """
     done = git_run(project_root, "check-ignore", "-q", "--", relative)
     if done is not None and done.returncode == 0:
