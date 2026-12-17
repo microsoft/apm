@@ -51,6 +51,54 @@ KILL_POINTS: dict[str, KillPoint] = {
 
 SIDES = ("before", "after")
 
+
+@dataclass(frozen=True)
+class CommitPoint:
+    """A durable write a command makes outside any ``*Journal`` (no journal phase to
+    name): the lockfile commit, an ``apm.yml`` write, the personal overlay record.
+    Killed like a journal phase; the crash law is the same."""
+
+    module: str
+    qualname: str
+    scenario: str
+
+    @property
+    def phase(self) -> str:
+        return f"{self.module}:{self.qualname}"
+
+
+_LOCK_AUTHORITY = "apm_cli.deps.lockfile_write_authority"
+
+# G8 (R9): the commands that had no kill point. Each scenario is killed on both
+# sides of the phases it reaches (measured with a phase tracer): targets remove of
+# the last team harness and update with a personal overlay run DeployJournal
+# phases; uninstall, approve and targets add --local journal nothing, so their
+# commit write is the point. Keyed "<scenario>/<phase>".
+COMMAND_KILL_POINTS: dict[str, KillPoint | CommitPoint] = {
+    f"{point.scenario}/{point.phase}": point
+    for point in (
+        KillPoint(_DEPLOY, "DeployJournal.after_write", "targets-remove-last"),
+        KillPoint(_DEPLOY, "DeployJournal.discard", "targets-remove-last"),
+        KillPoint(_DEPLOY, "DeployJournal.record", "targets-remove-last"),
+        KillPoint(_DEPLOY, "DeployJournal.after_write", "update-with-overlay"),
+        KillPoint(_DEPLOY, "DeployJournal.mark_commit", "update-with-overlay"),
+        KillPoint(_DEPLOY, "DeployJournal.record", "update-with-overlay"),
+        CommitPoint(_LOCK_AUTHORITY, "_commit", "uninstall-with-overlay"),
+        CommitPoint("apm_cli.utils.atomic_io", "atomic_write_text", "approve"),
+        CommitPoint("apm_cli.install.overlay_state_file", "_write_state", "targets-add-local"),
+    )
+}
+# The PR-smoke subset (lifecycle_smoke): one cell per journal or commit kind; the
+# nightly runs every cell.
+COMMAND_SMOKE = frozenset(
+    {
+        (f"targets-remove-last/{_DEPLOY}:DeployJournal.record", "before"),
+        (f"update-with-overlay/{_DEPLOY}:DeployJournal.mark_commit", "after"),
+        (f"uninstall-with-overlay/{_LOCK_AUTHORITY}:_commit", "before"),
+        ("approve/apm_cli.utils.atomic_io:atomic_write_text", "after"),
+    }
+)
+
 # Cells that break the law on a filed bug. Strict: a fix turns them green and
 # the entry must go. Never credited. Growing this set needs QL's ruling, and
 # tests/unit/test_kill_point_registry.py ratchets its size. The #6383 cells share
