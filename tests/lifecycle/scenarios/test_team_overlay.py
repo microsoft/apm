@@ -767,6 +767,8 @@ def test_a_refused_first_install_never_saves_the_detected_choice(tmp_path: Path)
     # #6608 QL FDbGS (I7): a claude-only policy refuses the first install that detected
     # cursor (installed in Bob's home); the detected choice is saved only when an
     # install commits, so a refused run leaves no saved choice behind.
+    # Rule (e) pending QL (#5955 clause 8): a detected harness the policy refuses is now
+    # withheld and the team install commits (rc 0); the withheld choice is still not saved.
     world = TeamWorld(tmp_path)
     _team_project(world)
     bob = world.dev("bob", harness="cursor")
@@ -781,7 +783,7 @@ def test_a_refused_first_install_never_saves_the_detected_choice(tmp_path: Path)
     result = bob.apm("install")
 
     args = _args(bob, result)
-    assert result.returncode != 0, args
+    assert result.returncode == 0, args
     state = bob.project / ".git" / "apm" / "harness-overlay.json"
     saved = json.loads(state.read_text("utf-8")).get("choice") if state.is_file() else None
     assert not saved, (saved, args)
