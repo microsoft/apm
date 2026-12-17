@@ -66,6 +66,8 @@ def test_adding_a_harness_is_one_apm_yml_diff_and_the_next_install_deploys_it(
     world = TeamWorld(tmp_path)
     ana = _team(world, "[claude]")
     lock_before = world.lock_bytes(ana)
+    before = ana.snapshot()
+    claude_rows = _rows(lock_before, "claude")
 
     added = ana.apm("targets", "add", "cursor")
 
@@ -81,6 +83,26 @@ def test_adding_a_harness_is_one_apm_yml_diff_and_the_next_install_deploys_it(
     assert installed.returncode == 0, args
     oracles.harness_receives(ana, "cursor", ["review"], args=args)
     assert _recorded_targets(world.lock_bytes(ana)) >= {"claude", "cursor"}, args
+    # The added harness is the only deployment change: the team's claude outputs and
+    # their lock rows keep their bytes (#6683 review).
+    after = ana.snapshot()
+    claude = {path: digest for path, digest in before.items() if path.startswith(".claude/")}
+    assert {path: after.get(path) for path in claude} == claude, args
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    cursor = [row["value"] for row in _rows(world.lock_bytes(ana), "cursor")]
+    # apm.yml, the lock, the generated-file marks, and what the lock records for cursor.
+    stray = {
+        path
+        for path in changed - {"apm.yml", "apm.lock.yaml", ".gitattributes"}
+        if not any(path == value or path.startswith(f"{value}/") for value in cursor)
+    }
+    assert stray == set(), (sorted(changed), cursor, args)
+    assert _rows(world.lock_bytes(ana), "claude") == claude_rows, args
+
+
+def _rows(lock: bytes | None, target: str) -> list[dict]:
+    rows = (yaml.safe_load(lock or b"") or {}).get("deployments") or []
+    return [row for row in rows if isinstance(row, dict) and row.get("target") == target]
 
 
 def test_removing_a_harness_cleans_its_team_outputs_and_lock_rows(tmp_path: Path) -> None:
