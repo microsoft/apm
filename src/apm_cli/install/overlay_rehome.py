@@ -1,0 +1,200 @@
+"""Re-home a displaced project's personal receipt after a folder swap (#5955, #6608).
+
+The overlay receipt (``install/overlay_state.py``) keys its rows and roots by
+worktree path and proves ownership by folder identity. Split from that owner
+(its 1000-line cap), which calls :func:`rehome_displaced` from ``save_receipt``
+and stays the receipt's only writer.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from pathlib import Path
+
+
+def rehome_displaced(
+    project_root: Path,
+    previous: Mapping[str, dict],
+    roots: Mapping[str, list],
+    identity: list,
+    recorded: str | None,
+    offset: str,
+    orphans: object = None,
+    writing: bool = True,
+) -> tuple[dict[str, dict], dict[str, list], list[dict]]:
+    """``(rows, roots, orphans)`` with a project this one displaced moved to the folder it left.
+
+    When this project moved (its recorded offset is not its current one) into a
+    folder another identity's root still names, and that identity's folder now
+    sits at the folder this project left (two projects swapped folders), that
+    project's rows and root move there, so this save neither overwrites its row
+    nor drops its root or exclude line.
+
+    A displaced project found anywhere else is never dropped: when this save is
+    *writing* rows (so it takes that root), its rows and root become *orphans*, kept with their exclude lines (over-excluding is the safe
+    side) and named once; its own next save reclaims them by root identity.
+
+    cost: one stat, only on the first save after a move into a recorded folder.
+    """
+    from apm_cli.install.overlay_state import _worktree_root
+
+    kept = [o for o in orphans or () if isinstance(o, dict) and o.get("root") != identity]
+    here = project_root.resolve().as_posix()
+    displaced = [ident for root, ident in roots.items() if root == here and ident != identity]
+    if not displaced or not writing:  # an empty save claims no root (it keeps theirs)
+        return dict(previous), dict(roots), kept
+    moved = None
+    if recorded is not None and recorded != offset:
+        worktree = _worktree_root(project_root)
+        vacated = (worktree if recorded == "." else worktree / recorded).resolve()
+        try:
+            status = os.stat(vacated)
+            pair = [status.st_dev, status.st_ino]
+            moved = next((i for i in displaced if list(i)[:2] == pair), None)
+        except OSError:
+            moved = None
+    if moved is None:
+        return _orphaned(previous, roots, displaced, kept, here)
+    old = "" if offset == "." else offset + "/"
+    new = "" if recorded == "." else recorded + "/"
+    rows = {key: row for key, row in previous.items() if row.get("root") != moved}
+    for key, row in previous.items():
+        if row.get("root") == moved:
+            name = key[len(old) :] if key.startswith(old) else key
+            rows[new + name] = {**row, "project": recorded}
+    rehomed = {root: ident for root, ident in roots.items() if ident != moved}
+    rehomed[vacated.as_posix()] = moved
+    return rows, rehomed, kept
+
+
+def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
+    """Move *displaced* identities' rows and roots out of the keyed maps into orphans."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_info
+
+    lost = list(displaced)
+    rows = {key: row for key, row in previous.items() if row.get("root") not in lost}
+    new = [{"path": key, **row} for key, row in previous.items() if row.get("root") in lost]
+    if new:
+        names = ", ".join(sorted(o["path"] for o in new))
+        note = kept_note(
+            f"personal files another project recorded at {names}",
+            "that project moved and was not found where this one came from",
+            "They stay excluded from git; that project's next install reclaims them.",
+        )
+        _rich_info(note, symbol="info")
+    remaining = {root: ident for root, ident in roots.items() if ident not in lost}
+    return rows, remaining, [*kept, *new]
+
+
+def receipt_payload(
+    project_root: Path,
+    files: Mapping,
+    previous: Mapping[str, dict],
+    roots: Mapping[str, list],
+    identity: list,
+    recorded: str | None,
+    offset: str,
+    prefix: str,
+    orphans: list[dict] = (),
+) -> tuple[dict[str, dict], dict]:
+    """``(rows, payload)`` that ``save_receipt`` writes: this project's *files* replace
+    only its own rows; every other project's rows and roots stay (moved verbatim from
+    ``overlay_state.save_receipt``, its 1000-line cap)."""
+    from apm_cli.install.overlay_state import (
+        _owned_by,
+        _receipt_row,
+        _root_offset,
+        _settled_token,
+    )
+
+    merged = {
+        path: entry
+        for path, entry in previous.items()
+        if not _owned_by(entry, identity, offset if recorded is None else recorded)
+    }
+    unchanged = merged.copy()
+    for name, entry in files.items():
+        unchanged[prefix + name] = _receipt_row(
+            _settled_token(entry, previous.get(prefix + name), refresh=False), offset, identity
+        )
+    refresh = unchanged != previous  # the receipt is written anyway: settle racy tokens
+    for name, entry in files.items():
+        entry = _settled_token(entry, previous.get(prefix + name), refresh=refresh)
+        merged[prefix + name] = _receipt_row(entry, offset, identity)
+    roots = {root: ident for root, ident in roots.items() if ident != identity}
+    if files:
+        # An empty receipt claims no root: another identity's root at this folder (a
+        # reused inode) keeps its receipt, never overwritten by an empty save.
+        roots[project_root.resolve().as_posix()] = identity
+    live = {entry.get("project", ".") for entry in merged.values()}
+    payload = {
+        # A project whose receipt is empty leaves the map; the others keep theirs.
+        "roots": {
+            root: identity
+            for root, identity in sorted(roots.items())
+            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
+        },
+        "files": dict(sorted(merged.items())),
+        **({"orphans": sorted(orphans, key=lambda o: o["path"])} if orphans else {}),
+    }
+    # Orphans keep their exclude lines: the rows the exclude block is written from.
+    return {**{o["path"]: o for o in orphans}, **merged}, payload
+
+
+def owned_rows(data: Mapping, identity: list, recorded: str | None) -> dict[str, dict]:
+    """This identity's receipt rows by worktree path: its own files, or, when it has no
+    root yet (it is back after its folder moved), its orphans (QL on #6841, FVv27)."""
+    from apm_cli.install.overlay_state import _owned_by
+
+    if recorded is not None:
+        return {p: e for p, e in data["files"].items() if _owned_by(e, identity, recorded)}
+    return {
+        o["path"]: o
+        for o in data.get("orphans") or ()
+        if isinstance(o, dict) and o.get("root") == identity and isinstance(o.get("path"), str)
+    }
+
+
+def keep_orphaned(project_root: Path, unwanted: set[str]) -> set[str]:
+    """The *unwanted* names a retire keeps because they are this project's orphans: their
+    files stay (still excluded, now re-recorded here) and are named once (FVv27)."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.install.overlay_state import _read_state, _recorded_offset, _root_identity
+    from apm_cli.utils.console import _rich_info
+
+    data = _read_state(project_root).get("receipt")
+    if not unwanted or not isinstance(data, dict) or not data.get("orphans"):
+        return set()
+    identity = _root_identity(project_root)
+    if _recorded_offset(project_root, data.get("roots", {}), identity) is not None:
+        return set()
+    kept = sorted(unwanted)
+    _rich_info(
+        kept_note(
+            ", ".join(kept),
+            "they were recorded before this project moved, so they are not removed",
+            "Delete them yourself if you no longer need them.",
+        ),
+        symbol="info",
+    )
+    return set(kept)
+
+
+def orphan_paths(project_root: Path, identity: list, offset: str) -> list[str]:
+    """Every orphan's worktree path as recorded, plus this identity's own orphans at its
+    current folder (it is back after a move): the exclude block keeps them all, so no
+    kept file becomes committable before a receipt is published (#6841 :280)."""
+    from apm_cli.install.overlay_state import _entry_name, _read_state
+
+    data = _read_state(project_root).get("receipt")
+    paths: list[str] = []
+    for orphan in (data.get("orphans") or ()) if isinstance(data, dict) else ():
+        if not isinstance(orphan, dict) or not isinstance(orphan.get("path"), str):
+            continue
+        paths.append(orphan["path"])  # over-excluding is the safe side
+        if orphan.get("root") == identity:
+            name = _entry_name(orphan["path"], orphan)
+            paths.append(name if offset == "." else f"{offset}/{name}")
+    return paths

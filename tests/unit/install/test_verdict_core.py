@@ -86,6 +86,35 @@ def test_an_absent_input_never_keys_like_an_empty_one(tmp_path: Path) -> None:
     assert absent.hexdigest() != present.hexdigest()
 
 
+def test_a_hit_digest_retains_no_input_bytes() -> None:
+    """A hit MACs every keyed input but keeps none of them (#6578): what it retains
+    grows with the number of inputs, never with their bytes (a 5 MB governed file)."""
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        digest = verdict_core.Digest(b"k" * 32)
+        before = tracemalloc.get_traced_memory()[0]
+        digest.put("governed:big", b"x" * (5 << 20))
+        digest.put("governed:small", b"y")
+        retained = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+
+    assert retained < 64 << 10, f"a hit digest retained {retained} bytes"
+    assert digest.tags == []  # no per-input digest on a hit
+
+
+def test_a_recording_digest_keeps_one_short_tag_per_input() -> None:
+    """A record (or a miss's explanation) keys each input by a 16-hex-digit tag."""
+    digest = verdict_core.Digest(b"k" * 32, tagged=True)
+    digest.put("governed:big", b"x" * (5 << 20))
+    digest.put("governed:small", b"y")
+
+    assert [tag for tag, _ in digest.tags] == ["governed:big", "governed:small"]
+    assert all(len(value) == 16 for _, value in digest.tags)
+
+
 def test_the_output_tee_records_text_and_forwards_every_write() -> None:
     """Click's ``write(b"")`` probe never reaches the record; bytes are kept as text (#6802)."""
 

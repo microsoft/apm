@@ -1850,6 +1850,7 @@ journeys:
   docs:
   - getting-started/coming-from.md
   - reference/cli/init.md
+  - reference/cli/targets.md
   fixtures: null
   steps:
   - n: 1
@@ -1936,6 +1937,77 @@ journeys:
     files: []
     oracles:
     - I3
+  - n: 7
+    cmd: git init ../bob; cd ../bob (a teammate's own clone)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles: []
+  - n: 8
+    cmd: write a team project with a tracked .cursor/mcp.json; apm install
+    kind: edit
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 9
+    cmd: commit; apm targets add cursor --local
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 10
+    cmd: codex appears in the home folder; apm install
+    kind: edit
+    exit: 0
+    key_lines:
+    - found-harness hint and tracked-MCP share hint
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 11
+    cmd: apm targets add codex --local (step 10's hint, as printed)
+    argv:
+    - - apm
+      - targets
+      - add
+      - codex
+      - --local
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 12
+    cmd: apm targets add cursor (step 10's hint, as printed)
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
 - id: P01
   persona: producer
   title: Create and release a package

@@ -49,7 +49,12 @@ def run(ctx: InstallContext) -> None:
     # Skip if there is no local content (current or previous). Root hooks that
     # only merge into shared configs still need a lockfile so that
     # `apm audit --ci` replays them (#4033).
+    from apm_cli.install.overlay_withhold import name_stageable_personal, publish_established
+
+    # The run's lockfile is staged: personal state now waits for its commit (S4).
+    publish_established(ctx)
     if not ctx.local_deployed_files and not ctx.old_local_deployed and not ctx.local_hooks_merged:
+        name_stageable_personal(ctx)  # after every personal publish (#6608 C3d)
         return
 
     diagnostics = ctx.diagnostics
@@ -97,6 +102,12 @@ def run(ctx: InstallContext) -> None:
     }
     # Members this run skipped keep their prior rows and hashes (#4230).
     _kept = kept_prior_values(ctx, _prior_files)
+    if is_user_scope(getattr(ctx, "scope", None)):
+        # A stale -g legacy copy in a folder a link reaches stays, claimed (#6453).
+        from apm_cli.install.phases.cleanup import linked_user_legacy_paths
+
+        _stale = set(_prior_files) - set(ctx.local_deployed_files) - set(_kept)
+        _kept += sorted(linked_user_legacy_paths(ctx, _stale))
     # A kept edited local output never hashes the edit (#4873), as for dependencies,
     # and a kept path the project did not already claim gains no local claim.
     _retained = getattr(ctx, "package_cleanup_retained", {}).get(".", {})
@@ -148,6 +159,12 @@ def run(ctx: InstallContext) -> None:
         user_scope=is_user_scope(getattr(ctx, "scope", None)),
     )
 
+    from apm_cli.install.harness_overlay import route_personal_local
+
+    # A personal harness's local outputs go to the per-clone receipt (S4, T1).
+    _files, _hashes, _ledger = route_personal_local(
+        ctx, list(_files), dict(_hashes), _ledger, _prior_ledger
+    )
     DeploymentLedgerCodec.replace_context_local_files(ctx, sorted(_files))
     DeploymentLedgerCodec.replace_legacy_owner(
         _persist_lock,
@@ -164,6 +181,8 @@ def run(ctx: InstallContext) -> None:
     _existing_for_cmp = _LF.read(_lock_path)
     if not _existing_for_cmp or not _persist_lock.is_semantically_equivalent(_existing_for_cmp):
         _persist_lock.save(_lock_path)
+    publish_established(ctx)
+    name_stageable_personal(ctx)
 
 
 def _dependency_claimed_paths(ctx: InstallContext) -> frozenset[str]:

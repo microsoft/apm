@@ -45,9 +45,17 @@ def _lsp_bundle(world: _World) -> Path:
         "args": [f"{_VARIABLE}/skills/s/server.js"],
         "extensionToLanguage": {".fixture": "fixture"},
     }
+    # A valid server beside it, so the install parks for a real approval (#6826 FcJIw).
+    valid = {
+        "name": "ok-lsp",
+        "command": "node",
+        "args": ["ok-server.js"],
+        "extensionToLanguage": {".okfixture": "okfixture"},
+    }
     (source / "apm.yml").write_text(
         "name: rh-lsp\nversion: 1.0.0\nlicense: MIT\ndescription: d\ntargets: [claude]\n"
-        f"dependencies:\n  apm: []\n  lsp:\n    - {json.dumps(server)}\n",
+        f"dependencies:\n  apm: []\n  lsp:\n    - {json.dumps(server)}\n"
+        f"    - {json.dumps(valid)}\n",
         encoding="utf-8",
     )
     for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
@@ -64,19 +72,29 @@ def test_an_approved_plugin_root_lsp_server_is_skipped_and_named(
     world = _World(tmp_path / "world", apm_binary_path)
     bundle = _lsp_bundle(world)
     project = world.project("consumer")
+    # The executables gate is opt-in (executables: {} turns it on), so the valid
+    # server parks for a real approval instead of deploying with the gate off.
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "executables: {}\n", "utf-8")
     argv = ("install", "--no-policy", "--target", "claude", str(bundle))
 
     first = world.apm(project, *argv)
     assert first.returncode == 0, _evidence(first)
-    for key in _APPROVE.findall(first.stdout + first.stderr):  # approve whatever it parks
+    keys = _APPROVE.findall(first.stdout + first.stderr)
+    assert keys, _evidence(first)  # the valid server parks: the approval is real
+    for key in keys:
         approved = world.apm(project, "approve", key)
         assert approved.returncode == 0, _evidence(approved)
     result = world.apm(project, *argv)
 
     assert result.returncode == 0, _evidence(result)
-    said = first.stdout + first.stderr + result.stdout + result.stderr
+    said = result.stdout + result.stderr  # the approved install alone
     assert "Skipped LSP server 'pack-lsp'" in said, _evidence(result)
     assert f"it runs from {_VARIABLE}, which only a registered Claude plugin sets" in said
+    written = project / ".claude" / "skills" / "apm-lsp" / ".claude-plugin" / "plugin.json"
+    config = written.read_text(encoding="utf-8")
+    assert "ok-lsp" in config, (config, _evidence(result))
+    assert "pack-lsp" not in config, config
     assert _unresolved(project) == [], (_unresolved(project), _evidence(result))
     assert (project / ".claude" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
 

@@ -7,6 +7,7 @@ compatibility.
 """
 
 import logging
+import os
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -106,9 +107,19 @@ _apm_yml_cache_lock = threading.Lock()
 # read paths), and a per-path map would reintroduce the
 # iteration/mutation problem the lock exists to solve.
 _apm_yml_cache_generation = 0
-# Resolved file names of parses in flight, so a rewrite that lands while one
+# Each cached parse's stat token (st_dev, st_ino, st_size, st_mtime_ns), taken
+# before the read. A hit is served only while the file's current token matches,
+# so a write under any name (a symlink, a hard link, another casing) is caught on
+# read, whatever wrote it (#6826).
+_apm_yml_cache_tokens: dict[tuple[Path, Path | None, bool], tuple[int, int, int, int]] = {}
+# Normcased resolved names of parses in flight, so a rewrite that lands while one
 # parses still bumps the generation (caches_manifest_named) before it caches.
 _apm_yml_in_flight: dict[str, int] = {}
+
+
+def _stat_token(st: os.stat_result) -> tuple[int, int, int, int]:
+    """What a cached parse of a file is valid for: its identity, size and mtime."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def clear_apm_yml_cache() -> None:
@@ -117,16 +128,19 @@ def clear_apm_yml_cache() -> None:
     with _apm_yml_cache_lock:
         _apm_yml_cache_generation += 1
         _apm_yml_cache.clear()
+        _apm_yml_cache_tokens.clear()
 
 
 def caches_manifest_named(name: str) -> bool:
-    """Whether a cached parse's resolved path has this file *name* (cheap, no I/O).
-
-    Cache keys are resolved paths, so a write through a symlinked apm.yml lands
-    on a referent whose name the key carries; any other write skips the resolve.
+    """Whether a cached or in-flight parse's resolved path has this normcased file
+    *name* (cheap, no I/O); any other write skips the resolve. A write under another
+    name for the same file is caught on read by the stat token instead.
     """
+    folded = os.path.normcase(name)
     with _apm_yml_cache_lock:
-        return name in _apm_yml_in_flight or any(key[0].name == name for key in _apm_yml_cache)
+        if folded in _apm_yml_in_flight:
+            return True
+        return any(os.path.normcase(key[0].name) == folded for key in _apm_yml_cache)
 
 
 def invalidate_apm_yml_cache_entry(apm_yml_path: Path) -> None:
@@ -149,6 +163,7 @@ def invalidate_apm_yml_cache_entry(apm_yml_path: Path) -> None:
         _apm_yml_cache_generation += 1
         for key in [k for k in _apm_yml_cache if k[0] == resolved]:
             _apm_yml_cache.pop(key, None)
+            _apm_yml_cache_tokens.pop(key, None)
 
 
 _REGISTRY_KEYS = ("insecure", "url")
@@ -1025,24 +1040,30 @@ class APMPackage:
         """
         from apm_cli.utils.realpath import resolve_path
 
-        if not apm_yml_path.exists():
-            raise FileNotFoundError(f"apm.yml not found: {apm_yml_path}")
+        # The one existence check is a stat: the file's token comes with it.
+        try:
+            token = _stat_token(apm_yml_path.stat())
+        except (FileNotFoundError, NotADirectoryError):
+            raise FileNotFoundError(f"apm.yml not found: {apm_yml_path}") from None
 
         resolved = resolve_path(apm_yml_path)
         resolved_source = resolve_path(source_path) if source_path is not None else None
         cache_key = (resolved, resolved_source, create_config)
         cached = _apm_yml_cache.get(cache_key)
-        if cached is not None:
+        # Served only while the file is the one parsed: a write under any name since
+        # then (a symlink, a hard link) changed its token, so it is parsed again.
+        if cached is not None and _apm_yml_cache_tokens.get(cache_key) == token:
             return cached
 
         # Snapshot BEFORE reading the file: if an invalidation lands while
         # this thread parses (a concurrent rewrite of the manifest), the
         # insert below is skipped so pre-rewrite bytes cannot re-poison
-        # the cache. The name is registered as in flight under the same lock,
-        # so a writer of this file bumps the generation (#6826).
+        # the cache. The name is registered as in flight under the same lock, so a
+        # writer of this file bumps the generation (#6826).
+        marker = os.path.normcase(resolved.name)
         with _apm_yml_cache_lock:
             generation_snapshot = _apm_yml_cache_generation
-            _apm_yml_in_flight[resolved.name] = _apm_yml_in_flight.get(resolved.name, 0) + 1
+            _apm_yml_in_flight[marker] = _apm_yml_in_flight.get(marker, 0) + 1
         try:
             from .manifest_io import load_manifest
 
@@ -1066,13 +1087,14 @@ class APMPackage:
             with _apm_yml_cache_lock:
                 if _apm_yml_cache_generation == generation_snapshot:
                     _apm_yml_cache[cache_key] = result
+                    _apm_yml_cache_tokens[cache_key] = token
         finally:
             with _apm_yml_cache_lock:
-                left = _apm_yml_in_flight[resolved.name] - 1
+                left = _apm_yml_in_flight[marker] - 1
                 if left:
-                    _apm_yml_in_flight[resolved.name] = left
+                    _apm_yml_in_flight[marker] = left
                 else:
-                    del _apm_yml_in_flight[resolved.name]
+                    del _apm_yml_in_flight[marker]
         return result
 
     def get_apm_dependencies(self) -> list[DependencyReference]:

@@ -125,7 +125,8 @@ def _console_install(world: World, *argv: str) -> None:
 
 
 def _record_on(world: World) -> None:
-    # A CA directory turns the record off (verdict_record._NO_HIT_ENV); these cells need it on.
+    # The record keys SSL_CERT_DIR by value (#6578); a stable world without one keeps
+    # these cells independent of the runner's CA directory.
     world.env.pop("SSL_CERT_DIR", None)
 
 

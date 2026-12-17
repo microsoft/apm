@@ -190,16 +190,21 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
             if (event, command) in named:
                 continue
             named.add((event, command))
+            shown = _shown(command)
             hook = (
-                f"Skipped hook command '{_shown(command)}' "
+                f"Skipped hook command '{shown}' "
                 f"({_shown_name(event)} in {_shown_name(config.name)}) from {bundle_arg}: "
             )
             missing = _missing_asset(command, stage)
             if missing is not None:
-                # Declaring the bundle natively would not ship the script either.
+                # Declaring the bundle natively would not ship the script either. The
+                # path is repeated only where the masked command already shows it: a
+                # literal credential the command formatter hid never prints (#6826).
+                path = _shown_name(missing)
+                runs = f"it runs {path}" if path in shown else "it runs a script"
                 _warn(
                     logger,
-                    f"{hook}it runs {_shown_name(missing)} from ${{CLAUDE_PLUGIN_ROOT}}, "
+                    f"{hook}{runs} from ${{CLAUDE_PLUGIN_ROOT}}, "
                     "which the bundle does not ship. Get a bundle that includes it, or "
                     "ask its publisher to repack it.",
                 )

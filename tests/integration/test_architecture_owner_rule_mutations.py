@@ -3546,6 +3546,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Uninstall keeps servers the gates no longer allow by admitting every recorded one.",
     ),
     MutationCase(
+        guard_id="install-deployment-harness-overlay-owner",
+        rule_id="install-deployment-harness-overlay-owner",
+        path="src/apm_cli/commands/targets.py",
+        old="_LOCAL_HELP = (",
+        new='_EXCLUDE = Path(".git") / "info" / "exclude"\n_LOCAL_HELP = (',
+        intent="A second module names the git exclude file the overlay owner keeps its block in.",
+    ),
+    MutationCase(
         guard_id="install-deployment-hook-pin-frozen-audit-parity",
         rule_id="install-deployment-hook-pin-frozen-audit-parity",
         path="src/apm_cli/install/service.py",
@@ -3958,6 +3966,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An install policy phase reports the check name as the dependency (#3835).",
     ),
     MutationCase(
+        guard_id="install-deployment-pre-install-deferral",
+        rule_id="install-deployment-pre-install-deferral",
+        path="src/apm_cli/install/service.py",
+        old="        with marketplace_scope, runner.hold_pre_install(request):\n",
+        new="        with marketplace_scope:\n",
+        intent="apm install fires pre-install before the root declaration checks again (#6448).",
+    ),
+    MutationCase(
         guard_id="install-deployment-primitive-classification",
         rule_id="install-deployment-primitive-classification",
         path="src/apm_cli/install/primitive_classification.py",
@@ -4221,6 +4237,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="source_plan = DeployableSourcePlan.create(",
         new="source_plan_x = DeployableSourcePlan.create(",
         intent="Deployment preparation stops binding the shared deployable source plan.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-stat-token-racy",
+        rule_id="install-deployment-stat-token-racy",
+        path="src/apm_cli/core/deployment_personal.py",
+        old="    if not trusted(stamp, verified_at):\n",
+        new="    if max(stamp[3], stamp[4]) > verified_at - RACY_NS:\n",
+        intent="A personal-file token judges the racy window itself, trusting ctime on Windows.",
     ),
     MutationCase(
         guard_id="install-deployment-target-file-contraction",
@@ -4911,6 +4935,27 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The Build ID owner loses its canonical verification entry point.",
     ),
     MutationCase(
+        guard_id="registry-delegation-checkout-state-owner",
+        rule_id="registry_delegation.checkout_state_owner",
+        path="src/apm_cli/install/overlay_state.py",
+        old="    if checkout is None:\n        return None\n    try:\n",
+        new=(
+            "    if checkout is None:\n"
+            "        return None\n"
+            '    (checkout.git_dir / "apm").mkdir(parents=True, exist_ok=True)\n'
+            "    try:\n"
+        ),
+        intent="The overlay makes the per-clone <git-dir>/apm folder itself, beside the store.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-checkout-state-owner-released-sources",
+        rule_id="registry_delegation.checkout_state_owner",
+        path="src/apm_cli/core/released_sources.py",
+        old='            return checkout_state_file(\n                checkout.git_dir, f"released-sources/{key}", refuse_links=refuse_links\n            )\n',
+        new='            return checkout.git_dir / "apm" / "released-sources" / f"{key}.json"\n',
+        intent="The released-sources record builds its own <git-dir>/apm path again.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-cli-startup-import-budget",
         rule_id="registry_delegation.cli_startup_imports",
         path="src/apm_cli/cli.py",
@@ -4947,6 +4992,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='_rich_echo(f"  [x] {error}", color="red")',
         new='click.echo(f"  [x] {error}")',
         intent="A command prints an error line on stdout outside the console stream owner.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-deny-refusal-owner",
+        rule_id="registry_delegation.deny_refusal_owner",
+        path="src/apm_cli/install/harness_overlay.py",
+        old="    return replace(conflict, reason=deny_edit_refusal(conflict.path))",
+        new=(
+            '    return replace(conflict, reason=f"Refused {conflict.path}: policy "\n'
+            '        "unmanaged_files: deny does not let the team\'s install keep it.")'
+        ),
+        intent="A second module spells the deny refusal of an edited file by hand (R17c).",
     ),
     MutationCase(
         guard_id="registry-delegation-deprecation-catalog",
@@ -5177,6 +5233,18 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    request_termination()\n",
         new="    raise KeyboardInterrupt\n",
         intent="The SIGTERM handler stops recording the request, so a dropped interrupt is lost.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-skill-copy-collision",
+        rule_id="registry_delegation.skill_copy_collision",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old=(
+            "                    if force and BaseIntegrator.check_collision(\n"
+            "                        target, rel_path, set(), True, diagnostics=diagnostics\n"
+            "                    ):\n"
+        ),
+        new="                    if False:\n",
+        intent="A sub-skill copy skips the writer-keyed tracked-file keep under --force (F-E).",
     ),
     MutationCase(
         guard_id="registry-delegation-target-vocabulary",
@@ -8429,8 +8497,8 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
         ),
         pytest.param(
             "src/apm_cli/install/phases/policy_target_check.py",
-            "    target_decision = ctx.target_decision\n",
-            "    target_decision = ctx.target_decision\n"
+            "    target_decision = policy_decision(ctx, ctx.target_decision)\n",
+            "    target_decision = policy_decision(ctx, ctx.target_decision)\n"
             '    config_target = getattr(ctx.apm_package, "target", None)\n',
             id="install-gate-getattr",
         ),

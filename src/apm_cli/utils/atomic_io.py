@@ -320,9 +320,11 @@ def forget_manifest_parse(path: Path) -> None:
 
     The cache (``APMPackage.from_apm_yml``) holds a manifest for the process
     lifetime and requires every rewrite to invalidate it; the writers do it here,
-    so a read after any write sees the new file (#6823). Keyed by the resolved
-    path, never the name: a symlinked apm.yml is written through its referent,
-    whose name may differ (#6826). Nothing is cached before the parser loads.
+    so a read after any write sees the new file (#6823). Matched by the written
+    file's normcased name, with no I/O; a write under any other name for the
+    same file (a symlink, a hard link) is caught on the next read instead, which
+    validates each cached parse against the file's current stat (#6826).
+    Nothing is cached before the parser loads.
     """
     parser = sys.modules.get("apm_cli.models.apm_package")
     # Only a file a cached parse was read from pays the resolve and the
@@ -348,8 +350,11 @@ def atomic_write_text(
     create_only: bool = False,
     before_publish: Callable[[], bool] | None = None,
     file_mode: int | None = None,
+    errors: str = "strict",
 ) -> bool:
     """Atomically write ``data`` (UTF-8) to ``path``; return whether it was published.
+
+    ``errors="surrogateescape"`` writes back bytes a ``surrogateescape`` read kept.
 
     The temp file is created in ``path.parent`` so the eventual
     ``os.replace`` is a same-filesystem rename. Caller is responsible
@@ -401,7 +406,7 @@ def atomic_write_text(
         if mode is not None and hasattr(os, "fchmod"):
             with contextlib.suppress(OSError):
                 os.fchmod(fd, mode)
-        fh = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        fh = os.fdopen(fd, "w", encoding="utf-8", errors=errors, newline="")
         fd_wrapped = True
         with fh:
             fh.write(normalize_crlf_to_lf(data) if normalize_line_endings else data)
