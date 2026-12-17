@@ -328,43 +328,69 @@ def shape_command_line(text: str) -> str:
     shows only its program word and the placeholder. At most
     :data:`COMMAND_DISPLAY_CAP` characters are read; a longer line is never
     shown as written and ends in ``(truncated)``.
+
+    A Windows path word is judged by its POSIX spelling on every branch (J13): a
+    relative one (``.apm\\x``) prints as written, a drive- or UNC-anchored one is
+    absolute and masks like ``/x/y``. Credential masking still applies after this.
     """
     if len(text) > COMMAND_DISPLAY_CAP:
         # The last word read may be cut: it never shows, even as the program word.
         head = text[:COMMAND_DISPLAY_CAP].split(None, 2)
-        return f"{_masked(head[0] if len(head) > 1 else None)} {COMMAND_TRUNCATED}"
+        return f"{_masked_as_written(head[0] if len(head) > 1 else None)} {COMMAND_TRUNCATED}"
     head = text.split(None, 1)[:1]
     first = head[0] if head else None
     if any(char.isspace() and char not in " \t" for char in text):
-        return _masked(first)
+        return _masked_as_written(first)
     words = text.split()
     if len(words) == 1 and (url := shape_url(words[0])) is not None:
         return url  # a lone URL (an http hook's url) is no command: scheme and host only
-    # A Windows path word is judged by its POSIX spelling: a relative one prints as
-    # written, a drive- or UNC-anchored one is absolute and masks like ``/x/y``.
-    # redact_secrets and the output's by-value mask still run after this keep.
     judged = [_posix_path_spelling(word) for word in words]
     shown = _allowlisted(judged, True)
     if shown == " ".join(judged):
         shown = " ".join(words)
-    elif judged and judged[0] != words[0] and shown.startswith(f"{judged[0]} "):
-        shown = words[0] + shown[len(judged[0]) :]  # the program word as written
+    else:
+        shown = _program_as_written(shown, judged[0], words[0])
     return redact_secrets(shown)
 
 
-# A Windows path: optional drive (``C:\``) or UNC (``\\server\``) anchor, then
-# plain segments joined by backslashes; at least one backslash separates segments.
+def _masked_as_written(first: str | None) -> str:
+    """:func:`_masked` judged on *first*'s POSIX spelling, the program word as written."""
+    if first is None:
+        return _masked(None)
+    judged = _posix_path_spelling(first)
+    return _program_as_written(_masked(judged), judged, first)
+
+
+def _program_as_written(shown: str, judged: str, written: str) -> str:
+    """*shown* (a masked form) with its judged program word back in its written spelling."""
+    if shown.startswith(f"{judged} "):
+        return written + shown[len(judged) :]
+    return shown
+
+
+# A Windows path: an optional drive (``C:\\``) or UNC (``\\\\server\\``) anchor, then
+# plain segments joined by either separator, with an optional trailing separator.
 _WINDOWS_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:\\|\\\\[A-Za-z0-9._-]+\\)?(?:[A-Za-z0-9._-]+\\)*[A-Za-z0-9._-]+",
+    r"(?:[A-Za-z]:[\\/]|[\\/]{2}[A-Za-z0-9._-]+[\\/])?"
+    r"(?:[A-Za-z0-9._-]+[\\/])*[A-Za-z0-9._-]*",
     re.ASCII,
 )
 
 
 def _posix_path_spelling(word: str) -> str:
-    """*word* with ``/`` for ``\\`` when it is a backslash-separated Windows path, so
-    the plain-operand rule judges it as POSIX would; the anchor is kept (``C:/x``,
-    ``//srv/x``), so an absolute path stays absolute. Any other word unchanged (J13)."""
+    """*word* with ``/`` for ``\\`` when it is a Windows path, so the plain-operand rule
+    judges it as POSIX would; the anchor is kept (``C:/x``, ``//srv/x``), so an absolute
+    path stays absolute. Any other word unchanged (J13).
+
+    A POSIX shell reads ``to\\ken`` as ``token``: a word whose unescaped spelling holds
+    a credential label or a known secret prefix is never a path, so it stays unchanged
+    and masks. Token shape is judged on the path segments, as for POSIX.
+    """
     if "\\" not in word or _WINDOWS_PATH_RE.fullmatch(word) is None:
+        return word
+    unescaped = word.replace("\\", "")
+    parts = [part for part in re.split(r"[/.]", unescaped) if part]
+    if SECRET_RE.search(unescaped) or any(map(_CREDENTIAL_WORD_RE.fullmatch, parts)):
         return word
     return word.replace("\\", "/")
 

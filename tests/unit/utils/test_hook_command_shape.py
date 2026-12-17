@@ -1004,37 +1004,58 @@ def test_a_token_shaped_basename_with_an_extension_is_masked(command: str, shown
     assert _HOST_TOKEN not in printed and "a1b2c3d4e5f6g7h8i9j0k" not in printed
 
 
-def test_a_relative_windows_path_word_is_kept_like_its_posix_spelling() -> None:
-    """J13 on Windows: `apm preview` printed `cat [REDACTED]` for `cat .apm\\compiled\\...`.
-    A relative backslash path is judged as its POSIX spelling and prints as written."""
-    command = r"cat .apm\compiled\review.txt"
-
-    assert display_hook_command(command) == command
+_LONG_TAIL = "a " * (COMMAND_DISPLAY_CAP // 2)
 
 
 @pytest.mark.parametrize(
-    ("command", "posix"),
+    ("command", "shown"),
     [
-        (r"cat C:\x\y", "cat /x/y"),
-        (r"cat \\srv\share\x", "cat /srv/share/x"),
-        (r"C:\tools\run.ps1 --x", "/tools/run.ps1 --x"),
+        (r"cat .apm\compiled\review.txt", r"cat .apm\compiled\review.txt"),
+        (r"ls .apm\compiled" "\\", r"ls .apm\compiled" "\\"),
+        (r"cat .apm\compiled/review.txt", r"cat .apm\compiled/review.txt"),
+        (r"cat .apm\compiled\agents1\review.txt", r"cat .apm\compiled\agents1\review.txt"),
+        (r"cat C:\x\y", f"cat {R}"),
+        (r"cat \\srv\share\x", f"cat {R}"),
+        (r"C:\tools\run.ps1 --x", R),
+        (rf"tools\run.ps1 --key={S}", rf"tools\run.ps1 {R}"),
+        (rf"tools\run.ps1 {_LONG_TAIL}", rf"tools\run.ps1 {R} (truncated)"),
+        ("tools\\run.ps1 a\nb", rf"tools\run.ps1 {R}"),
+        ("a\\" * COMMAND_DISPLAY_CAP, f"{R} (truncated)"),
     ],
-    ids=["drive", "unc", "drive-program"],
+    ids=[
+        "relative",
+        "trailing-sep",
+        "mixed-sep",
+        "long-relative",
+        "drive",
+        "unc",
+        "drive-program",
+        "masked-rest",
+        "long-line",
+        "whitespace-arg",
+        "cut-word",
+    ],
 )
-def test_an_anchored_windows_path_masks_like_its_absolute_posix_spelling(
-    command: str, posix: str
-) -> None:
-    """S-1 parity: a drive- or UNC-anchored path is absolute and can carry a user or
-    host name, so it masks exactly as its absolute POSIX spelling does."""
-    assert display_hook_command(command) == display_hook_command(posix)
-    assert "srv" not in display_hook_command(command)
+def test_a_windows_path_renders_like_its_posix_spelling(command: str, shown: str) -> None:
+    """J13 parity property: a backslash path renders exactly like its POSIX spelling
+    with the anchor kept (only ``\\`` becomes ``/``), on every branch of the shaper.
+    A relative path prints as written; a drive- or UNC-anchored one is absolute and
+    masks like ``/x/y``, since it can carry a user or host name."""
+    printed = display_hook_command(command)
+
+    assert printed == shown
+    assert printed.replace("\\", "/") == display_hook_command(command.replace("\\", "/"))
+    assert "srv" not in printed
 
 
-def test_a_masked_line_keeps_its_relative_windows_program_word_as_written() -> None:
-    """A relative Windows script path as the program word shows as written when the
-    rest masks, as its POSIX spelling would."""
-    assert display_hook_command(rf"tools\run.ps1 --key={S}") == rf"tools\run.ps1 {R}"
-    assert display_hook_command(f"tools/run.ps1 --key={S}") == f"tools/run.ps1 {R}"
+@pytest.mark.parametrize("label", [r"to\ken", r"pass\word", r"pa\ssword"])
+def test_an_escaped_credential_label_masks_like_its_shell_reading(label: str) -> None:
+    """A POSIX shell reads ``to\\ken`` as ``token``: a backslash word whose unescaped
+    spelling names a credential is never taken as a path, so the line masks."""
+    command = f"tool {label} lowersecret123"
+
+    assert display_hook_command(command) == f"tool {R}"
+    assert display_hook_command(command.replace("\\", "")) == f"tool {R}"
 
 
 def test_a_declared_secret_inside_a_windows_path_is_still_masked() -> None:
