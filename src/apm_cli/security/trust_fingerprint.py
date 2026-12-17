@@ -232,22 +232,77 @@ def seal_native_plugin(plugin_root: Path) -> None:
     Its whole-plugin pin, the lock fingerprint and the staged copy are then all
     taken from these bytes, so the copy published is the content approved.
     """
+    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.utils.content_hash import native_plugin_files
     from apm_cli.utils.path_security import PathTraversalError
     from apm_cli.utils.sealed_files import bind_files
 
+    snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
     try:
         listed = native_plugin_files(plugin_root)
     except (OSError, PathTraversalError):
+        if snapshots is not None:
+            snapshots[_snapshot_key(plugin_root)] = None  # nothing verifiable was sealed
         return  # unlistable (a link, a missing root): the native admission refuses it
     files: dict[str, bytes] = {}
+    sealed: dict[str, str] = {}
     for relative in listed:
         path = plugin_root / relative
         if path.is_symlink() or not path.is_file():
             continue  # never followed: the native admission refuses a linked plugin
         data = path.read_bytes()
         files.update({str(path): data, str(path.resolve()): data})
+        sealed[str(relative)] = hashlib.sha256(data).hexdigest()
     bind_files(files)
+    if snapshots is not None:
+        snapshots[_snapshot_key(plugin_root)] = sealed
+
+
+_NATIVE_SNAPSHOTS = "native-plugin-seal-snapshots"
+
+
+def _snapshot_key(plugin_root: Path) -> str:
+    return str(Path(plugin_root).resolve())
+
+
+def native_seal_changed(plugin_root: Path) -> str | None:
+    """Why the live plugin tree no longer equals the snapshot sealed this command, or
+    ``None`` when it does or nothing was sealed (#6802, #6825 FY0II).
+
+    The trust checks classify the live tree while the copy publishes the sealed
+    bytes; they agree only while every listed file still holds its sealed bytes.
+
+    cost: none when nothing was sealed (planning, gate off); otherwise one listing
+    and one read and sha256 of each listed file, the same work as the plugin's
+    whole-plugin fingerprint, paid once per admission of a sealed plugin (the
+    final verdict), so O(plugin bytes) per sealed native plugin per command.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.content_hash import native_plugin_files
+    from apm_cli.utils.path_security import PathTraversalError
+
+    snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
+    key = _snapshot_key(plugin_root)
+    if snapshots is None or key not in snapshots:
+        return None
+    sealed = snapshots[key]
+    if sealed is None:
+        return "the plugin could not be read when it was sealed"
+    try:
+        listed = {str(relative) for relative in native_plugin_files(Path(plugin_root))}
+    except (OSError, PathTraversalError):
+        return "the plugin can no longer be listed"
+    for relative in sorted(listed ^ set(sealed)):
+        return f"{relative} was {'added' if relative in listed else 'removed'} after its seal"
+    for relative, digest in sorted(sealed.items()):
+        path = Path(plugin_root) / relative
+        try:
+            current = path.read_bytes() if not path.is_symlink() else None
+        except OSError:
+            current = None
+        if current is None or hashlib.sha256(current).hexdigest() != digest:
+            return f"{relative} changed after its seal"
+    return None
 
 
 def seal_hook_bundle(package_path: Path, hook_file: Path) -> list[Path]:

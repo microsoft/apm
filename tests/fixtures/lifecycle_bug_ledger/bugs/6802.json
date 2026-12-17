@@ -28,7 +28,10 @@
     "tests/unit/security/test_trust_fingerprint.py::test_binding_never_replaces_an_image_seal_digest",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_hook_parked_at_the_write_never_downgrades_a_deny_in_the_lock",
     "tests/unit/security/test_trust_fingerprint.py::test_a_package_json_created_after_the_seal_never_changes_the_module_type",
-    "tests/unit/security/test_trust_fingerprint.py::test_a_refused_package_json_replaced_after_the_seal_never_changes_the_module_type"
+    "tests/unit/security/test_trust_fingerprint.py::test_a_refused_package_json_replaced_after_the_seal_never_changes_the_module_type",
+    "tests/unit/security/test_trust_fingerprint.py::test_an_absence_claim_never_hides_a_verified_image_member",
+    "tests/unit/copilot_plugins/test_pr2705_folds.py::test_a_late_native_refusal_records_its_verdict_in_the_lock_status",
+    "tests/unit/security/test_trust_admission.py::test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with"
   ],
   "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route",
   "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_non_interactive_install_parks_without_a_question"
