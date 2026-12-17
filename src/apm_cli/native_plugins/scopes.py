@@ -18,6 +18,7 @@ User scope keeps per-machine files and an absolute path.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 from collections.abc import Collection
@@ -150,15 +151,35 @@ def native_skill_selection(skill_subset: Any, skill_pairing: Any, targets: Any) 
 def _install_scope_of(package_info: Any) -> Any:
     """The scope whose ``apm_modules`` holds *package_info*: user scope when it is under
     ``$APM_HOME``'s modules, else ``None`` (project). A replay (``apm install -g``,
-    ``apm audit -g --ci``) judges a record-less row with that scope's harnesses."""
+    ``apm audit -g --ci``) judges a record-less row with that scope's harnesses.
+
+    cost: no filesystem call per row (a lexical prefix test); the user modules
+    directory is resolved once per spelling, so a resolved install path matches too.
+    """
+    import os
+
     from apm_cli.core.scope import InstallScope, get_modules_dir
 
     try:
-        user_modules = get_modules_dir(InstallScope.USER).resolve()
-        Path(package_info.install_path).resolve().relative_to(user_modules)
+        installed = os.path.normpath(os.path.abspath(package_info.install_path))
+        roots = _user_modules_spellings(str(get_modules_dir(InstallScope.USER)))
     except (OSError, ValueError):
         return None
-    return InstallScope.USER
+    if any(installed == root or installed.startswith(root + os.sep) for root in roots):
+        return InstallScope.USER
+    return None
+
+
+@functools.lru_cache(maxsize=8)
+def _user_modules_spellings(user_modules: str) -> tuple[str, ...]:
+    import os
+
+    spelled = os.path.normpath(os.path.abspath(user_modules))
+    try:
+        resolved = os.path.normpath(os.path.realpath(user_modules))
+    except OSError:
+        return (spelled,)
+    return tuple(dict.fromkeys((spelled, resolved)))
 
 
 def native_source_current(locked: Any, source_root: Path) -> bool:
