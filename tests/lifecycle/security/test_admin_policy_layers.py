@@ -230,3 +230,33 @@ def test_an_excluded_codex_home_file_matches_by_its_absolute_path(
 
     assert result.returncode == 0, _output(result)
     assert "outside the project" not in _output(result), _output(result)
+
+
+def test_a_lower_layer_never_widens_the_admin_unmanaged_files_deny(
+    lifecycle_world: World,
+) -> None:
+    """#6734 SECURITY (Copilot admin_source:973): the generic merge unions a child's
+    ``unmanaged_files.exclude``, so a ``--policy`` layer could exclude the very path the
+    admin layer denies. Most restrictive wins: the lower layer's exclusion is dropped."""
+    world = lifecycle_world
+    hand = world.project / ".claude" / "agents" / "hand.md"
+    hand.parent.mkdir(parents=True)
+    hand.write_text("# mine\n", encoding="utf-8")
+    deny = {
+        **policy_documents()["allow"],
+        "name": "admin-deny",
+        "unmanaged_files": {"action": "deny", "directories": [".claude"]},
+    }
+    _admin(world, deny)
+    relax = {
+        **policy_documents()["allow"],
+        "name": "relax",
+        "unmanaged_files": {"exclude": [".claude/**"]},
+    }
+    flag = _policy_file(world, "relax-policy.yml", relax)
+
+    result = _install(world, ALLOWED_PACKAGE, "--policy", str(flag))
+
+    assert result.returncode == 1, _output(result)
+    assert ".claude/agents/hand.md" in _output(result), _output(result)
+    assert not _deployed(world, ALLOWED_PACKAGE), _output(result)

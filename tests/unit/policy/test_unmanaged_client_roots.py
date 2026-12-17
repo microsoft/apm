@@ -84,3 +84,38 @@ def test_a_link_out_of_the_client_root_is_never_followed(roots, tmp_path: Path) 
     assert not any("key.md" in line or "file-link" in line for line in result.details), (
         result.details
     )
+
+
+def test_a_dotdot_client_root_entry_matches_the_lock_by_its_normal_path(roots) -> None:
+    """#6734 (Copilot unmanaged_scan:72): ``<codex>/agents/../agents`` walks labels with
+    ``..`` while the lock's claims are normalized; a claimed file must stay managed."""
+    scope_root, codex = roots
+    mine = codex / "agents" / "mine.toml"
+    mine.write_text("x\n", encoding="utf-8")
+    entry = f"{codex.as_posix()}/agents/../agents"
+    policy = UnmanagedFilesPolicy(action="deny", directories=[entry])
+
+    result = _check_unmanaged_files(scope_root, _lock(mine.as_posix()), policy)
+
+    assert result.passed, result.details
+    assert not any(".." in line for line in result.details), result.details
+
+
+def test_an_absent_client_root_config_a_user_install_would_create_is_unmanaged(roots) -> None:
+    """#6734 (Copilot unmanaged_scan:180): a user-scope MCP install would create
+    ``<CODEX_HOME>/config.toml``. The projection keeps its absolute path and the
+    governed absolute root, so a deny refuses it before the write."""
+    from apm_cli.install.config_writes import mcp_config_files
+
+    scope_root, codex = roots
+    config = codex / "config.toml"
+    assert not config.exists()
+    projected = mcp_config_files(["codex"], project_root=scope_root, user_scope=True)
+    policy = UnmanagedFilesPolicy(action="deny", directories=[codex.as_posix()])
+
+    result = _check_unmanaged_files(scope_root, None, policy, projected_writes=projected)
+
+    assert config.as_posix() in projected, projected
+    assert not result.passed
+    assert any(config.as_posix() in line for line in result.details), result.details
+    assert not config.exists()

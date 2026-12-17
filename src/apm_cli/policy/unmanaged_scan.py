@@ -68,7 +68,15 @@ def _walked_label(project_root: Path, file_path: Path) -> str:
     or ``..`` pays for the realpath comparison.
     """
     if not file_path.is_relative_to(project_root):
-        return file_path.as_posix()  # under a client root outside the project
+        # Under a client root outside the project (#6734): the same lexical form and
+        # parent-realpath guard as an in-project label, on the absolute path.
+        walked = file_path.as_posix()
+        lexical = _lexical_posix(walked)
+        if lexical != walked and os.path.realpath(file_path.parent) == os.path.realpath(
+            posixpath.dirname(lexical)
+        ):
+            return lexical
+        return walked
     walked = file_path.relative_to(project_root).as_posix()
     lexical = _lexical_posix(walked)
     if lexical == walked:

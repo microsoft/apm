@@ -964,13 +964,37 @@ def _identity_of(reads, chain_of) -> tuple[str, ...]:
     return tuple(identity)
 
 
+def _admin_unmanaged_floor(admin, lower, merged):
+    """A lower layer never widens the admin layer's ``unmanaged_files`` rule (#6734).
+
+    The generic merge unions a child's ``exclude``, which only relaxes a rule. When
+    the admin layer governs unmanaged files (``warn`` or ``deny``), most restrictive
+    wins: the merged exclusions are those both layers exclude, never more than the
+    admin's own.
+    """
+    from dataclasses import replace
+
+    rule = getattr(admin, "unmanaged_files", None)
+    if merged is None or rule is None or rule.action in (None, "ignore"):
+        return merged
+    lower_rule = getattr(lower, "unmanaged_files", None)
+    lower_exclude = None if lower_rule is None else lower_rule.exclude
+    if lower_exclude is None:
+        return merged
+    allowed = set(lower_exclude)
+    kept = tuple(glob for glob in (rule.exclude or ()) if glob in allowed)
+    return replace(merged, unmanaged_files=replace(merged.unmanaged_files, exclude=kept))
+
+
 def _merge_admin(parent: PolicyFetchResult, child: PolicyFetchResult) -> PolicyFetchResult:
     from dataclasses import replace
 
     from .discovery_support import merged_outcome
     from .inheritance import merge_policies
 
-    merged = merge_policies(parent.policy, child.policy)
+    merged = _admin_unmanaged_floor(
+        parent.policy, child.policy, merge_policies(parent.policy, child.policy)
+    )
     # Both layers' sources, in merge order; the child's attribution evidence does not
     # cover the admin rules, so it is cleared, as explicit composition does (#6724 M3).
     chain = [
