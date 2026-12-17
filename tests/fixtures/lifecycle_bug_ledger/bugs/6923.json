@@ -1,0 +1,19 @@
+{
+  "issue": 6923,
+  "pr": 6923,
+  "fixed_in": "Unreleased",
+  "summary": "After a team dropped a package but committed an edited copy of its deployed file, install kept the file silently (\"No changes\") and APM's receipt for it lingered, so the user was never told APM no longer manages it.",
+  "why_missed": "The J29 oracle asserted only that an edited tracked leftover is kept, never that the user is told; and the fast-path freshness check (receipt_cleanup_pending) had no unheld-orphan case, so install took the no-work path and receipt cleanup, whose kept line would have named it, never ran.",
+  "failure_modes": [
+    "outcome",
+    "cleanup"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_edited_tracked_leftover_is_kept_and_named_once"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says"
+}
