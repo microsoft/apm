@@ -547,17 +547,32 @@ def test_a_write_through_a_differently_named_symlink_drops_the_cached_parse(
     assert package.from_apm_yml(manifest).version == "2.0.0"
 
 
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "hard-link",
+        pytest.param(
+            "casing",
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="a case-insensitive name is a Windows case"
+            ),
+        ),
+    ],
+)
 def test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse(
-    tmp_path: Path,
+    tmp_path: Path, spelling: str
 ) -> None:
-    """#6826 FcJIG: another name for the same file (on Windows, another casing; here a
-    hard link) is matched by the written file's identity, not its name."""
+    """#6826 FcJIG: another name for the same file (on Windows, another casing; a hard
+    link anywhere) is matched by the written file's identity or normcased name."""
     import os
 
     manifest = tmp_path / "apm.yml"
     package = _cached_v1(manifest)
-    other = tmp_path / "APM-same-file.yml"
-    os.link(manifest, other)
+    if spelling == "casing":
+        other = tmp_path / "APM.YML"
+    else:
+        other = tmp_path / "APM-same-file.yml"
+        os.link(manifest, other)
 
     write_text_lf(other, "name: demo\nversion: 2.0.0\n")
 
