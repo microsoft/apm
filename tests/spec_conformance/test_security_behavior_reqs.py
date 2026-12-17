@@ -184,7 +184,9 @@ def test_interactive_approval_is_persisted_per_user_never_in_apm_yml(
     declaration = ExecutableDeclaration(
         package_key="acme/tools", package_name="tools", bin_count=1, hook_count=1
     )
-    ctx = SimpleNamespace(blocked_executables=[declaration], policy_fetch=None, logger=None)
+    ctx = SimpleNamespace(
+        blocked_executables=[declaration], policy_fetch=None, logger=None, frozen=False
+    )
 
     _run_executable_approval_prompt(ctx)
 

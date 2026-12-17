@@ -17,11 +17,14 @@ import sys
 from typing import Any
 
 
-def asks_trust(ctx: Any = None) -> bool:
+def asks_trust(ctx: Any) -> bool:
     """Whether this run may ask the trust question: an interactive terminal, and never
     a ``--frozen`` replay, which cannot record a new decision (it would refuse the
-    replay and leave the saved approval behind, #6825 review)."""
-    if getattr(ctx, "frozen", False):
+    replay and leave the saved approval behind, #6825 review). The frozen disposition
+    comes from its one reader, ``InstallService.frozen_disposition``."""
+    from .service import InstallService
+
+    if InstallService.frozen_disposition(ctx).replay:
         return False
     if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI"):
         return False

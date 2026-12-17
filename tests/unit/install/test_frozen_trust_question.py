@@ -3,7 +3,7 @@
 PROMISE (I7): a frozen replay cannot record a new trust decision. A frozen run that
 asked and saved an approval would then refuse the replay (the approval no longer
 matches the lockfile), leaving a personal approval on disk for a failed command.
-owner: install/trust_question.py asks_trust (the planning question and the post-loop prompt)
+owner: install/trust_question.py asks_trust, reading InstallService.frozen_disposition
 """
 
 from __future__ import annotations
@@ -27,6 +27,8 @@ _APPROVED = {"acme/hooks": {"hooks": True}}
 
 @pytest.fixture
 def a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The frozen disposition is noted for the run: keep it to this test.
+    monkeypatch.setattr("apm_cli.install.helpers.gitattributes._FROZEN_RUN", [])
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
