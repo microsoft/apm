@@ -29,13 +29,26 @@ _LAYOUTS = ("skills/", ".apm/skills/")
 CHECKED = [0]
 
 
-def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> list[str]:
+def commit_mismatches(
+    world,
+    user_edited: Mapping[Path, str] | None = None,
+    *,
+    manifest_root: Path | None = None,
+    deploy_root: Path | None = None,
+) -> list[str]:
     """Every deployed skill file whose bytes differ from its locked commit's. A path in
     *user_edited* (absolute path -> sha256 of the bytes a user step wrote) is skipped
-    only while it still holds those bytes."""
+    only while it still holds those bytes. The lock is read at *manifest_root* and the
+    files at *deploy_root* (a scenario's own roots; both default to the project). With
+    skills deployed and no lock to check them against, it fails closed."""
     user_edited = user_edited or {}
-    lock = LockFile.read(world.project / "apm.lock.yaml")
+    manifest_root = world.project if manifest_root is None else manifest_root
+    deploy_root = manifest_root if deploy_root is None else deploy_root
+    lock = LockFile.read(manifest_root / "apm.lock.yaml")
     if lock is None:
+        skills = deploy_root / _SKILLS
+        if skills.is_dir() and any(path.is_file() for path in skills.rglob("*")):
+            return [f"no apm.lock.yaml in {manifest_root}, yet skills are deployed in {skills}"]
         return []
     problems: list[str] = []
     for row in lock.get_package_dependencies():
@@ -47,9 +60,9 @@ def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> l
         if not commit:
             continue
         for deployed in row.deployed_files or ():
-            if not deployed.startswith(_SKILLS) or not (world.project / deployed).is_file():
+            if not deployed.startswith(_SKILLS) or not (deploy_root / deployed).is_file():
                 continue
-            path = world.project / deployed
+            path = deploy_root / deployed
             if user_edited.get(path) == hashlib.sha256(path.read_bytes()).hexdigest():
                 continue
             rest = deployed[len(_SKILLS) :]
@@ -69,7 +82,7 @@ def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> l
                     )
                 continue  # a skill in no known source layout: unverifiable here
             CHECKED[0] += 1
-            actual = hashlib.sha256((world.project / deployed).read_bytes()).hexdigest()
+            actual = hashlib.sha256(path.read_bytes()).hexdigest()
             if actual != expected:
                 problems.append(
                     f"{row.repo_url} {deployed}: deployed sha256:{actual[:12]} is not the "
@@ -79,9 +92,9 @@ def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> l
 
 
 def assert_deployed_bytes_are_the_locked_commits(
-    world, user_edited: Mapping[Path, str] | None = None
+    world, user_edited: Mapping[Path, str] | None = None, **roots: Path
 ) -> None:
-    problems = commit_mismatches(world, user_edited)
+    problems = commit_mismatches(world, user_edited, **roots)
     assert not problems, "deployed bytes differ from apm.lock.yaml's commits:\n" + "\n".join(
         problems
     )

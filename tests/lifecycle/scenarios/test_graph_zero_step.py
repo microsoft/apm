@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -387,6 +388,35 @@ def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
         text.replace(recorded, f"{key}: {compute_file_hash(deployed)}"), encoding="utf-8"
     )
     assert commit_mismatches(lifecycle_world) == problems
+
+
+def test_the_commit_oracle_reads_a_scenario_s_own_roots_and_fails_closed_without_a_lock(
+    lifecycle_world, tmp_path: Path
+) -> None:
+    """Negative control (Copilot _kit:856): a user-scope scenario keeps its lock and its
+    deployed files outside the project. With the planted mismatch moved to such roots,
+    the oracle reads them and names it; with the lock gone and skills still deployed,
+    it fails closed instead of returning silently."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    key = ".agents/skills/g-tags/SKILL.md"
+    deployed = lifecycle_world.project / key
+    deployed.write_text(deployed.read_text(encoding="ascii").replace("v1.9.0", "v1.4.2"), "ascii")
+    manifest_root, deploy_root = tmp_path / "manifest", tmp_path / "deploy"
+    manifest_root.mkdir()
+    deploy_root.mkdir()
+    shutil.move(lifecycle_world.project / "apm.lock.yaml", manifest_root / "apm.lock.yaml")
+    shutil.move(lifecycle_world.project / ".agents", deploy_root / ".agents")
+    roots = {"manifest_root": manifest_root, "deploy_root": deploy_root}
+
+    problems = commit_mismatches(lifecycle_world, **roots)
+
+    assert len(problems) == 1 and key in problems[0], problems
+    (manifest_root / "apm.lock.yaml").unlink()
+    problems = commit_mismatches(lifecycle_world, **roots)
+    assert len(problems) == 1 and problems[0].startswith("no apm.lock.yaml in "), problems
 
 
 def test_the_commit_oracle_catches_a_stale_file_the_locked_commit_lacks(lifecycle_world) -> None:
