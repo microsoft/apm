@@ -18,18 +18,31 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
 
 
 def _edit_after_the_hash(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
-    """The file is rewritten in place right after its bytes are hashed."""
-    real = hashlib.sha256
+    """The file is rewritten in place right after its bytes are read (the read handle's
+    close), at the I/O boundary: one shot, never through the owner's hashing."""
+    real_open = open
+    fired = []
 
-    class _Hasher:
-        def __init__(self, data: bytes = b"") -> None:
-            self._digest = real(data)
+    class _ReadThenEdit:
+        def __init__(self, handle) -> None:
+            self._handle = handle
+
+        def __enter__(self):
+            return self._handle.__enter__()
+
+        def __exit__(self, *exc) -> bool | None:
+            closed = self._handle.__exit__(*exc)
             target.write_bytes(target.read_bytes() + b"edited after the hash\n")
+            return closed
 
-        def hexdigest(self) -> str:
-            return self._digest.hexdigest()
+    def _open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        if fired or Path(file) != target or "r" not in mode:
+            return handle
+        fired.append(file)
+        return _ReadThenEdit(handle)
 
-    monkeypatch.setattr(pinned_delete, "hashlib", type("H", (), {"sha256": _Hasher}))
+    monkeypatch.setattr(pinned_delete, "open", _open, raising=False)
 
 
 def test_a_file_edited_after_its_hash_is_kept_on_windows(

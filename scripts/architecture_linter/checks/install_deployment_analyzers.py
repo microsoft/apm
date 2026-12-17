@@ -19,6 +19,10 @@ from scripts.architecture_linter.checks.install_agent_render_adopt import (
     check_agent_render_then_adopt,
     check_command_render_then_adopt,
 )
+from scripts.architecture_linter.checks.install_approved_bytes import (
+    GUARD_APPROVED_BYTES,
+    check_approved_bytes,
+)
 from scripts.architecture_linter.checks.install_base_integrator_and_contraction import (
     _GUARD_BASE_INTEGRATOR,
     _GUARD_CLEANUP_RELEASE,
@@ -313,6 +317,8 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
     GUARD_LOCAL_BUNDLE_HOOK_TRUST,
     GUARD_TRUST_POLICY_OUTCOME,
+    GUARD_TRUST_POLICY_SKIP,
+    GUARD_TRUST_POLICY_SKIP_WRAPPERS,
     GUARD_UNPACK_EXECUTABLES,
     GUARD_UPDATE_CONTENT_INTEGRITY,
     GUARD_UPDATE_MARKETPLACE_PROVENANCE,
@@ -323,6 +329,8 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     check_local_bundle_hook_retirement,
     check_local_bundle_hook_trust,
     check_trust_policy_outcome,
+    check_trust_policy_skip,
+    check_trust_policy_skip_wrappers,
     check_unpack_executable_refusal,
     check_update_content_integrity,
     check_update_marketplace_provenance,
@@ -570,6 +578,16 @@ RULES: tuple[Rule, ...] = (
         check_trust_policy_outcome,
     ),
     _rule(
+        GUARD_TRUST_POLICY_SKIP,
+        "Only entry readers that refused --no-policy may skip resolve_trust_policy.",
+        check_trust_policy_skip,
+    ),
+    _rule(
+        GUARD_TRUST_POLICY_SKIP_WRAPPERS,
+        "Trust-reader wrappers get only refused-at-entry flags or allowlisted literals.",
+        check_trust_policy_skip_wrappers,
+    ),
+    _rule(
         GUARD_UPDATE_CONTENT_INTEGRITY,
         "apm update keeps the content-hash check for an unchanged commit.",
         check_update_content_integrity,
@@ -664,10 +682,18 @@ RULES: tuple[Rule, ...] = (
         "Frozen install mutation eligibility routes through InstallService before mutation.",
         check_frozen,
     ),
-    _rule(
-        _GUARD_FROZEN_FLAG_READER,
-        "Only InstallService reads the install frozen flag; phases consume its disposition.",
-        check_frozen_flag_reader,
+    Rule(
+        id=_GUARD_FROZEN_FLAG_READER,
+        group="install_deployment",
+        guard_ids=(
+            _GUARD_FROZEN_FLAG_READER,
+            # req-lk-018: both lockfile writers delegate the CI freeze (#6658 review).
+            f"{_GUARD_FROZEN_FLAG_READER}-ci-freeze-init-pin",
+            f"{_GUARD_FROZEN_FLAG_READER}-ci-freeze-install",
+        ),
+        description="Only InstallService reads the install frozen flag; phases consume its "
+        "disposition; both lockfile writers ask ci_frozen whether CI freezes the lockfile.",
+        check=check_frozen_flag_reader,
     ),
     _rule(
         GUARD_MANIFEST_SNAPSHOT,
@@ -693,6 +719,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_SEALED_SOURCE_READER,
         "Deploy-path readers read sealed members through utils/sealed_probe.py.",
         check_sealed_source_reader,
+    ),
+    _rule(
+        GUARD_APPROVED_BYTES,
+        "Approval-pinned bytes are judged and written from one seal (utils/sealed_files).",
+        check_approved_bytes,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,

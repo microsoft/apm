@@ -26,6 +26,7 @@ from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANE
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
 from .kept_mcp_audit import audit_claims
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
+from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
 from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
+    _filter_gitignored,
     _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
     _without_pre037_renders,
@@ -222,53 +224,6 @@ def _check_ref_consistency(
         message=(f"{n} ref {noun} -- run '{repair_command}' to update lockfile"),
         details=mismatches,
     )
-
-
-def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
-    """Return only paths from rel_paths that are NOT gitignored.
-
-    A gitignored path is absent by design on a fresh clone and must not be
-    reported as a missing deployment.  Uses ``git check-ignore --stdin -z``
-    for reliable, gitignore-spec-compliant evaluation.
-
-    Falls back to returning the original list unchanged when git is not
-    available or when ``project_root`` is not inside a git repository, so
-    the behaviour reverts to the pre-fix state rather than silently passing.
-
-    Args:
-        project_root: Absolute path to the root of the git repository.
-        rel_paths: Paths relative to ``project_root`` to evaluate.
-
-    Returns:
-        The subset of ``rel_paths`` whose entries are NOT gitignored.
-    """
-    if not rel_paths:
-        return rel_paths
-    try:
-        import subprocess
-
-        from ..utils.git_env import get_git_executable, git_subprocess_env
-
-        git_exe = get_git_executable()
-        result = subprocess.run(
-            [git_exe, "check-ignore", "--stdin", "-z"],
-            input="\x00".join(rel_paths),
-            cwd=str(project_root),
-            env=git_subprocess_env(),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        # git check-ignore exits 0 if at least one path is ignored, 1 if none
-        # are ignored, and 128 on fatal errors.  We only care about stdout.
-        ignored = {p for p in result.stdout.split("\x00") if p}
-        return [p for p in rel_paths if p not in ignored]
-    except (OSError, subprocess.SubprocessError, ImportError):
-        _logger.warning(
-            "Could not query gitignore status for %d path(s); reporting all absent paths as missing",
-            len(rel_paths),
-        )
-        return rel_paths
 
 
 def _resolve_deployed_file_path(
@@ -1928,6 +1883,10 @@ def run_baseline_checks(
     # Check 3: Canonical deployment owner references
     if _run(_check_deployment_ledger_owners(lock)):
         return result
+    # 3b: the legacy hash mirror agrees (#6609). Reported, never a gate: a mirror that
+    # disagrees must not hide what the checks after it find (content-integrity), so
+    # both findings reach the report.
+    result.checks.append(check_lock_mirror(lock, user_scope=user_scope))
 
     claim_targets = resolve_claim_targets(
         project_root, lock, user_scope=user_scope, targets=resolved_targets

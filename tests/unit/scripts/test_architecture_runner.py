@@ -640,6 +640,7 @@ contracts-tooling-policy-content-hash
 contracts-tooling-policy-identity
 contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
+contracts-tooling-recreated-root-proof-every-os
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
 contracts-tooling-remediation-part-importers
@@ -681,6 +682,7 @@ install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context
 install-deployment-explicit-policy-source-owner
+install-deployment-user-policy-source-scope
 install-deployment-frozen-flag-reader
 install-deployment-frozen-mutation-eligibility
 install-deployment-git-object-field-authority
@@ -722,6 +724,7 @@ install-deployment-manifest-text-read
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
 install-deployment-sealed-source-reader
+install-deployment-approved-bytes
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -746,6 +749,7 @@ install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
+install-deployment-pre-install-deferral
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
@@ -778,6 +782,8 @@ install-deployment-skill-discovery
 install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
+install-deployment-trust-policy-skip-callers
+install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
 install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
@@ -859,6 +865,7 @@ mutation_writes.user_hook_home_reference
 mutation_writes.user_root_scope
 onboarding-metadata-only
 contracts-tooling-root-context-write-eligibility
+hooks-integrations-body-description
 hooks-integrations-native-instruction-projection
 registry_delegation.agents_source_attribution
 registry_delegation.apm_home_resolution
@@ -884,6 +891,7 @@ registry_delegation.init_discovery_user_profiles
 registry_delegation.install_layering
 registry_delegation.install_target_selection
 registry_delegation.intentional_stdout
+registry_delegation.interactive_questions
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate

@@ -699,6 +699,18 @@ def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() ->
             "pinned_by_parent=reference != parent_dep.reference,",
             id="nested-child-drops-inherited-marker",
         ),
+        pytest.param(
+            "kind = pin_policy.declarer_kind(parent_dep, declared_by_package=parent_pkg is not None)\n"
+            "        return not pin_policy.names_consumer_paths(kind)",
+            "src = str(parent_pkg.source)\n"
+            '        return "/" in src and not src.startswith("_local/")',
+            id="remote-parent-gate-restores-source-heuristic",
+        ),
+        pytest.param(
+            "kind = pin_policy.declarer_kind(parent_dep, declared_by_package=True)",
+            "kind = pin_policy.DeclarerKind.GIT",
+            id="expansion-gate-skips-declarer-kind",
+        ),
     ],
 )
 def test_same_repo_child_commit_cannot_bypass_the_pin_owner(
@@ -2974,6 +2986,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Skill lockfile inventory stops excluding generated Python artifacts.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-recreated-root-proof-every-os",
+        rule_id="contracts-tooling-recreated-root-proof-every-os",
+        path="src/apm_cli/install/mcp/write_receipts.py",
+        old="        if not _same_installation(session, data):",
+        new=(
+            "        if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED or "
+            "not _same_installation(session, data):"
+        ),
+        intent="The MCP recreated-root proof is switched off on Windows again (#6332).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-remediation-advice",
         rule_id="contracts-tooling-remediation-advice",
         path="src/apm_cli/commands/experimental.py",
@@ -3060,6 +3083,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="journal.publish(yaml_roundtrip_for(path, data))",
         new="journal.publish(yaml_roundtrip_to_str(data))",
         intent="The journaled apm.yml write renders without the BOM keeper and drops the BOM.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-body-description",
+        rule_id="hooks-integrations-body-description",
+        path="src/apm_cli/integration/agent_integrator.py",
+        old="    return body_description(body, headings_only=True) or name",
+        new=(
+            '    first = next((line.strip() for line in body.splitlines() if line.strip()), "")\n'
+            '    return first.lstrip("#").strip() or name'
+        ),
+        intent="The Codex agent derives its description from the first line again.",
     ),
     MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",
@@ -3313,6 +3347,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A user-scope parked MCP notice prints an approve command that cannot work there.",
     ),
     MutationCase(
+        guard_id="install-deployment-approved-bytes",
+        rule_id="install-deployment-approved-bytes",
+        path="src/apm_cli/security/trust.py",
+        old="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=True)\n",
+        new="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=False)\n",
+        intent="The write-time hook admission judges the disk again, not the sealed bytes.",
+    ),
+    MutationCase(
         guard_id="install-deployment-audit-replay",
         rule_id="install-deployment-audit-replay",
         path="src/apm_cli/install/audit_replay.py",
@@ -3501,6 +3543,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="if frozen_disposition.retain_package_orphans:",
         new="if ctx.frozen:",
         intent="Orphan cleanup reads the frozen flag instead of the owner's disposition.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-frozen-flag-reader-ci-freeze-init-pin",
+        rule_id="install-deployment-frozen-flag-reader",
+        path="src/apm_cli/deps/lockfile_pins.py",
+        old="if ci_freezes_lockfile(lock_path.parent):",
+        new='if os.environ.get("CI") and lock_path.is_file():',
+        intent="The init pin re-decides the CI freeze instead of asking ci_frozen (#6658).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-frozen-flag-reader-ci-freeze-install",
+        rule_id="install-deployment-frozen-flag-reader",
+        path="src/apm_cli/install/service.py",
+        old="if not ci_freezes_lockfile(lockfile_dir, environ):",
+        new='if not (lockfile_dir / "apm.lock.yaml").is_file():',
+        intent="resolve_frozen re-decides the CI freeze instead of asking ci_frozen (#6658).",
     ),
     MutationCase(
         guard_id="install-deployment-frozen-mutation-eligibility",
@@ -3943,6 +4001,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An install policy phase reports the check name as the dependency (#3835).",
     ),
     MutationCase(
+        guard_id="install-deployment-pre-install-deferral",
+        rule_id="install-deployment-pre-install-deferral",
+        path="src/apm_cli/install/service.py",
+        old="        with marketplace_scope, runner.hold_pre_install(request):\n",
+        new="        with marketplace_scope:\n",
+        intent="apm install fires pre-install before the root declaration checks again (#6448).",
+    ),
+    MutationCase(
         guard_id="install-deployment-primitive-classification",
         rule_id="install-deployment-primitive-classification",
         path="src/apm_cli/install/primitive_classification.py",
@@ -4236,16 +4302,35 @@ MUTATIONS: tuple[MutationCase, ...] = (
         rule_id="install-deployment-trust-policy-outcome",
         path="src/apm_cli/security/executables.py",
         old=(
-            "    policy = resolve_trust_policy(\n"
-            "        manifest_root(project_root, user_scope=user_scope), no_policy=no_policy, "
-            "logger=logger\n"
-            "    )\n"
+            "    policy = resolve_trust_policy(root, consult_policy=not no_policy, logger=logger)\n"
         ),
         new=(
             "    from apm_cli.policy.discovery import discover_policy_with_chain\n\n"
             '    policy = getattr(discover_policy_with_chain(project_root), "policy", None)\n'
         ),
         intent="A trust reader drops the policy discovery outcome and keeps only .policy.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-trust-policy-skip-callers",
+        rule_id="install-deployment-trust-policy-skip-callers",
+        path="src/apm_cli/core/script_runner.py",
+        old="            policy = resolve_trust_policy(root)\n",
+        new="            policy = resolve_trust_policy(root, consult_policy=False)\n",
+        intent="A new caller skips the trust reader, and with it the bypass refusal.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-trust-policy-skip-wrappers",
+        rule_id="install-deployment-trust-policy-skip-wrappers",
+        path="src/apm_cli/policy/ci_checks.py",
+        old=(
+            "        return resolve_project_exec_allow_map(\n"
+            "            deployment_root, manifest, user_scope=user_scope, no_policy=no_policy\n"
+        ),
+        new=(
+            "        return resolve_project_exec_allow_map(\n"
+            "            deployment_root, manifest, user_scope=user_scope, no_policy=skip_policy\n"
+        ),
+        intent="A caller passes its own flag to a trust-reader wrapper, outside the closed world.",
     ),
     MutationCase(
         guard_id="install-deployment-unfinished-gate-liveness",
@@ -4451,6 +4536,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         new='    for profile in (KNOWN_TARGETS["claude"],):',
         intent="The user-link roots come from a hand list, so a catalog harness root is "
         "neither listed nor probed.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-policy-source-scope",
+        rule_id="install-deployment-user-policy-source-scope",
+        path="src/apm_cli/policy/discovery.py",
+        old="    return scope_selected_source(user_scope=not policy_discovery_uses_git_remote(project_root))",
+        new="    return selected_policy_source()",
+        intent="Discovery picks APM_POLICY_SOURCE at every scope, bypassing the per-scope "
+        "owner, so -g ignores the policy-source key (#3703).",
     ),
     MutationCase(
         guard_id="install-deployment-user-scope-source-root",
@@ -5022,6 +5116,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="            emit_intentional_stdout(line)",
         new="            click.echo(line)",
         intent="apm auth --export echoes its line through a stream holding a stale console handle.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-interactive-questions",
+        rule_id="registry_delegation.interactive_questions",
+        path="src/apm_cli/commands/cache.py",
+        old='interactive.confirm(f"Remove all cache content in {root}?", default=False)',
+        new='click.confirm(f"Remove all cache content in {root}?", default=False)',
+        intent="A command asks a question directly, under a live display that keeps painting.",
     ),
     MutationCase(
         guard_id="registry-delegation-json-error-source-free",
@@ -6912,9 +7014,38 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
-EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
+# init --discover --apply's lockfile edges (#6550) extend the write-authority and
+# onboarding guards; like the routing edges they allocate no competing guard.
+INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old="return lockfile_writer(LockfileWriter.INIT)(_record)(report, root, manifest)",
+        new="return _record(report, root, manifest)",
+        intent="apm init --discover --apply writes the lockfile without its INIT writer scope.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old='    current["applied"] = write_manifest(',
+        new='    flush_lockfile_writes()\n    current["applied"] = write_manifest(',
+        intent="apm init commits the lockfile early from a function that is not a flush site.",
+    ),
+    MutationCase(
+        guard_id="onboarding-metadata-only",
+        rule_id="onboarding-metadata-only",
+        path="src/apm_cli/adopt/lock_pin.py",
+        old="return pin_local_skills(path, references, manifest, source=source)",
+        new="return LockFile().write(path, pending_manifest=manifest)",
+        intent="Onboarding writes the lockfile itself instead of handing pins to its owner.",
+    ),
+)
+
+EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
-    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
+    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 )
 
 

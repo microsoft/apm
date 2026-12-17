@@ -10,7 +10,6 @@ there is no state.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import subprocess
 from collections.abc import Iterable, Mapping
@@ -20,11 +19,16 @@ from pathlib import Path
 from apm_cli.install.overlay_exclude import BLOCK_END as BLOCK_END  # re-exported
 from apm_cli.install.overlay_exclude import BLOCK_START as BLOCK_START  # re-exported
 from apm_cli.install.overlay_exclude import (
+    _rendered_exclude,
     block_patterns,
     exclude_pattern,
     name_unmatched_blocks,
-    render_exclude,
 )
+from apm_cli.install.overlay_exclude import render_exclude as render_exclude  # re-exported
+from apm_cli.install.overlay_lock_claims import LockUnreadableError, lock_claimed
+from apm_cli.install.overlay_lock_claims import lock_claims as lock_claims  # re-exported
+from apm_cli.install.overlay_lock_claims import lock_locators as lock_locators  # re-exported
+from apm_cli.install.overlay_lock_claims import lock_owners as lock_owners  # re-exported
 from apm_cli.install.overlay_state_file import (
     OverlayStateUnreadable,
     _read_state,
@@ -263,17 +267,25 @@ def exclude_target(project_root: Path) -> tuple[Path, Path] | None:
     return common / "info" / "exclude", top
 
 
-def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path | None:
+def sync_exclude(
+    project_root: Path,
+    files: Iterable[str],
+    located=None,
+    rows: Mapping | None = None,
+    keep: Iterable[str] = (),
+) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
-    the worktree root. The file is rewritten only when its bytes change.
+    the worktree root. The file is rewritten only when its bytes change. Other
+    projects' lines come from *rows*, the receipt about to be saved, if given.
+    *keep* are block patterns a pre-write cover holds until its receipt publishes.
     """
     located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
         return None
     exclude, worktree = located
-    existing, updated, previous = _rendered_exclude(project_root, files, located)
+    existing, updated, previous = _rendered_exclude(project_root, files, located, rows, keep)
     name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
     if updated != existing:
         from apm_cli.utils.atomic_io import atomic_write_text
@@ -283,7 +295,7 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
     return exclude
 
 
-def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
+def exclude_current(project_root: Path, files: Iterable[str], state: dict | None = None) -> bool:
     """Whether this worktree's block already holds exactly *files*: the check
     :func:`sync_exclude` makes before writing, read-only. A replay needs it (FWc55):
     present files with a removed block are stageable. ``True`` outside git."""
@@ -291,33 +303,10 @@ def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
     if located is None:
         return True
     try:
-        existing, updated, _previous = _rendered_exclude(project_root, files, located)
+        existing, updated, _previous = _rendered_exclude(project_root, files, located, state=state)
     except (OSError, ValueError):
         return False
     return updated == existing
-
-
-def _rendered_exclude(project_root: Path, files: Iterable[str], located) -> tuple[str, str, list]:
-    """The exclude file's text now, its text with this worktree's block set to *files*,
-    and the worktree roots this checkout was saved under before a move."""
-    exclude, worktree = located
-    offset = project_root.resolve().relative_to(worktree).as_posix()
-    # Every project in this worktree keeps its own lines in the one block, by
-    # identity: another identity at this same folder (a reused inode) keeps its own.
-    identity = _root_identity(project_root)
-    others = [
-        path
-        for path, entry in _receipt_files(project_root).items()
-        if not _owned_by(entry, identity, offset)
-    ]
-    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
-    try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
-        data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
-        existing = data.decode("utf-8", errors="surrogateescape")
-    except FileNotFoundError:
-        existing = ""
-    previous = _moved_worktrees(project_root, identity, worktree)
-    return existing, render_exclude(existing, worktree, rooted, previous), previous
 
 
 # --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --
@@ -349,6 +338,7 @@ class RetireResult:
     kept_unknown: tuple[str, ...] = ()  # kept: git cannot say what it tracks, or the
     unknown: str = ""  # exclude block cannot be saved; *unknown* is the reason (FXQej)
     kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
+    lock: bool = False  # kept because apm.lock.yaml cannot be read, not because of git
 
     def unknown_lines(self) -> list[str]:
         """One kept line per file retirement kept for a reason other than an edit (#6608)."""
@@ -376,9 +366,10 @@ def _git_identity(project_root: Path) -> list:
     if checkout is None:
         return []
     own = checkout.git_dir
-    try:
-        pointer = (own / "commondir").read_text(encoding="utf-8")
-        pointer = pointer.strip()
+    try:  # non-blocking and regular-only: a FIFO or device raises OSError, never hangs
+        from apm_cli.utils.path_security import read_regular_file
+
+        pointer = read_regular_file(own / "commondir").decode("utf-8").strip()
         common = (own / pointer).resolve() if pointer else own
     except OSError:
         common = own
@@ -390,11 +381,14 @@ def _git_identity(project_root: Path) -> list:
 
 
 def file_digest(path: Path) -> str | None:
-    """sha256 of a regular file, or ``None`` when it is absent or not a regular file."""
+    """The hex digest the lock and ledger record for a regular file (bytes read in binary
+    mode, UTF-8 text CRLF-normalized: ``content_hash.canonical_digest``), or ``None``."""
+    from apm_cli.utils.content_hash import canonical_digest
+
     if path.is_symlink() or not path.is_file():
         return None
     data = path.read_bytes()  # sealed-source-exempt: a deployed output, not a package source
-    return hashlib.sha256(data).hexdigest()
+    return canonical_digest(data)
 
 
 def _with_consumer(entry, harness: str, digest: str, owner: str, token=None):
@@ -455,7 +449,7 @@ def excluded_personal_files(project_root: Path) -> frozenset[str]:
         offset = project_root.resolve().relative_to(worktree).as_posix()
     except (OSError, UnicodeDecodeError, ValueError):
         return frozenset()
-    locked = lock_claims(project_root)  # a lock claim always wins: never personal
+    locked = lock_claimed(project_root, receipt)  # a lock claim always wins: never personal
     candidates = sorted(
         name
         for name, entry in receipt.items()
@@ -504,17 +498,35 @@ def ignore_rules(project_root: Path, candidates: list[str]) -> dict | None:
     return found
 
 
-def _bytes_held(path: Path, entry: ReceiptEntry) -> bool:
-    """Whether *path* still holds *entry*'s bytes: an aged, unchanged stat token, else a hash."""
-    from apm_cli.utils.stat_token import stamp_of, trusted
+def _bytes_held(path: Path, entry: ReceiptEntry, status=None) -> bool:
+    """Whether *path* holds *entry*'s bytes: an aged, unchanged token (of *status*), else a hash."""
+    from apm_cli.utils.stat_token import token_proves
 
     try:
-        status = os.lstat(path)
+        status = os.lstat(path) if status is None else status
     except OSError:
         return False
-    if trusted(entry.stamp, entry.verified_at) and stamp_of(status) == tuple(entry.stamp):
-        return True
-    return file_digest(path) == entry.sha256
+    if token_proves(path, status, entry.stamp, entry.verified_at):
+        return True  # no hash
+    try:
+        return file_digest(path) == entry.sha256
+    except OSError as error:  # not proven personal: named once, never aborting the run
+        _name_unreadable_file(path, error)
+        return False
+
+
+def _name_unreadable_file(path: Path, error: OSError) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.console import _rich_warning
+
+    named = invocation_memo("overlay-unreadable-file")
+    if named is not None and named.setdefault(os.fspath(path), False):
+        return
+    if named is not None:
+        named[os.fspath(path)] = True
+    why = f"it cannot be read ({error.strerror or error}), so it is not proven personal"
+    _rich_warning(kept_note(path.as_posix(), why), symbol="warning")
 
 
 def personal_claims(project_root: Path, personal: Iterable[str]) -> dict[str, tuple]:
@@ -574,43 +586,10 @@ def contained_file(project_root: Path, relative: str) -> bool:
     return not has_symlink_component(project_root, path) and not path.is_symlink()
 
 
-def lock_locators(project_root: Path) -> tuple:
-    """The locator of every deployment apm.lock.yaml records (path and harness)."""
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
-
-    try:
-        lock = LockFile.read(get_lockfile_path(project_root))
-    except Exception:
-        return ()
-    if lock is None:
-        return ()
-    ledger = DeploymentLedgerCodec.from_lockfile(lock)
-    return tuple(record.locator for record in ledger.records.values())
-
-
-def lock_owners(project_root: Path) -> tuple[frozenset[str], frozenset[str]]:
-    """The registry harnesses apm.lock.yaml's records name (aliases canonical), and the
-    top-level roots of records that name none (an older lock's shared-root paths)."""
-    from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET
-    from apm_cli.core.target_detection import canonical_target_token
-    from apm_cli.integration.targets import KNOWN_TARGETS
-
-    locators = lock_locators(project_root)
-    owners = {canonical_target_token(loc.target) for loc in locators} & set(KNOWN_TARGETS)
-    legacy = {loc.value.split("/", 1)[0] for loc in locators if loc.target == UNATTRIBUTED_TARGET}
-    return frozenset(owners), frozenset(legacy)
-
-
-def lock_claims(project_root: Path) -> frozenset[str]:
-    """Every path apm.lock.yaml records: the team's files, whichever harness wrote them."""
-    return frozenset(locator.value for locator in lock_locators(project_root))
-
-
 def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -> dict:
     """*produced* without the team's paths (git-tracked or recorded in the lock, e.g. a
     shared .agents/skills root) or one a link reaches: those are never personal."""
-    tracked = tracked_or_all(project_root, produced) | lock_claims(project_root)
+    tracked = tracked_or_all(project_root, produced) | lock_claimed(project_root, produced)
     return {
         path: entry
         for path, entry in produced.items()
@@ -618,13 +597,14 @@ def personal_entries(project_root: Path, produced: Mapping[str, ReceiptEntry]) -
     }
 
 
-def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
-    """The personal files APM wrote in this project, by project-relative path.
+def load_receipt(project_root: Path, *, state: dict | None = None) -> dict[str, ReceiptEntry]:
+    """The personal files APM wrote in this project, by project-relative path (from
+    *state*, the sections already read, when given).
 
     A receipt recorded for another directory (a new project at a moved
     clone's old path) is ignored, so it can never delete that project's files.
     """
-    data = _read_state(project_root).get("receipt")
+    data = (_read_state(project_root) if state is None else state).get("receipt")
     if not isinstance(data, dict):
         return {}  # no receipt: no identity to prove, so no second checkout walk
     try:
@@ -633,8 +613,8 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
         # folders each keep their own (#6608).
         identity = _root_identity(project_root)
         recorded = _recorded_offset(project_root, data["roots"], identity)
-        if recorded is None:
-            return {}
+        from apm_cli.install.overlay_rehome import owned_rows
+
         return {
             _entry_name(path, entry): ReceiptEntry(
                 str(entry["harness"]),
@@ -644,8 +624,7 @@ def load_receipt(project_root: Path) -> dict[str, ReceiptEntry]:
                 tuple(int(part) for part in entry.get("stamp", ())),
                 int(entry.get("verified_at", 0)),
             )
-            for path, entry in data["files"].items()
-            if _owned_by(entry, identity, recorded)
+            for path, entry in owned_rows(data, identity, recorded).items()
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -663,17 +642,18 @@ def _recorded_offset(project_root: Path, roots: Mapping, identity: list[int]) ->
     return None
 
 
-_WARNED_FOREIGN: set[str] = set()
-
-
 def _warn_foreign_receipt(project_root: Path) -> None:
     """Fail closed: a receipt recorded at this folder's inode by another project (a
-    reused inode, another worktree) is never applied; nothing it lists is retired."""
-    key = project_root.resolve().as_posix()
-    if key in _WARNED_FOREIGN:
-        return
-    _WARNED_FOREIGN.add(key)
+    reused inode, another worktree) is never applied; nothing it lists is retired.
+    Named once per command, so a later command in the same process names it again."""
+    from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.utils.console import _rich_warning
+
+    key, warned = project_root.resolve().as_posix(), invocation_memo("overlay-foreign-receipt")
+    if warned is not None and warned.setdefault(key, False):
+        return
+    if warned is not None:
+        warned[key] = True
 
     _rich_warning(
         "Personal files recorded for another project at this folder were kept, not "
@@ -719,11 +699,13 @@ def personal_state_restored(project_root: Path):
     return restored(project_root)
 
 
-def _moved_worktrees(project_root: Path, identity: list, worktree: Path) -> list[Path]:
+def _moved_worktrees(
+    project_root: Path, identity: list, worktree: Path, state: dict | None = None
+) -> list[Path]:
     """The worktree roots this checkout's own receipt was saved under before a move:
     a recorded root whose identity is this checkout's live one (FQ6YE). A copy or a
     second clone has another identity, so the original's block is never taken."""
-    data = _read_state(project_root).get("receipt")
+    data = (_read_state(project_root) if state is None else state).get("receipt")
     roots = data.get("roots") if isinstance(data, dict) else None
     if not isinstance(roots, dict) or not identity:
         return []
@@ -744,9 +726,10 @@ def _offset(project_root: Path) -> str:
     return project_root.resolve().relative_to(_worktree_root(project_root)).as_posix()
 
 
-def _receipt_files(project_root: Path) -> dict:
-    """Every project's receipt entries in this checkout, by worktree-relative path."""
-    data = _read_state(project_root).get("receipt")
+def _receipt_files(project_root: Path, state: dict | None = None) -> dict:
+    """Every project's receipt entries in this checkout, by worktree-relative path
+    (*state*: the state file a caller already read, never a second read)."""
+    data = (_read_state(project_root) if state is None else state).get("receipt")
     files = data.get("files") if isinstance(data, dict) else None
     return files if isinstance(files, dict) else {}
 
@@ -757,7 +740,7 @@ def _settled_token(entry: ReceiptEntry, recorded: object, *, refresh: bool) -> R
     is written anyway) a racy recorded time gives way to this run's aged one."""
     from dataclasses import replace
 
-    from apm_cli.utils.stat_token import trusted
+    from apm_cli.utils.stat_token import token_upgrades
 
     if not entry.stamp or not isinstance(recorded, dict):
         return entry
@@ -772,7 +755,7 @@ def _settled_token(entry: ReceiptEntry, recorded: object, *, refresh: bool) -> R
         # Same bytes, moved metadata: the recorded token stands (it no longer matches,
         # so the next adoption hashes) unless the receipt is written anyway.
         return entry if refresh else replace(entry, stamp=stamp, verified_at=earlier)
-    upgrade = refresh and not trusted(stamp, earlier) and trusted(stamp, entry.verified_at)
+    upgrade = refresh and token_upgrades(stamp, earlier, entry.verified_at)
     return entry if upgrade else replace(entry, verified_at=earlier)
 
 
@@ -796,40 +779,26 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
-    # Replace only this project's entries: another project's stay, even at this offset.
-    previous = _receipt_files(project_root)
-    merged = {
-        path: entry
-        for path, entry in previous.items()
-        if not _owned_by(entry, identity, offset if recorded is None else recorded)
-    }
-    unchanged = merged.copy()
-    for name, entry in files.items():
-        unchanged[prefix + name] = _receipt_row(
-            _settled_token(entry, previous.get(prefix + name), refresh=False), offset, identity
-        )
-    refresh = unchanged != previous  # the receipt is written anyway: settle racy tokens
-    for name, entry in files.items():
-        entry = _settled_token(entry, previous.get(prefix + name), refresh=refresh)
-        merged[prefix + name] = _receipt_row(entry, offset, identity)
-    roots = {root: ident for root, ident in roots.items() if ident != identity}
-    if files:
-        # An empty receipt claims no root: another identity's root at this folder (a
-        # reused inode) keeps its receipt, never overwritten by an empty save.
-        roots[project_root.resolve().as_posix()] = identity
-    live = {entry.get("project", ".") for entry in merged.values()}
-    payload = {
-        # A project whose receipt is empty leaves the map; the others keep theirs.
-        "roots": {
-            root: identity
-            for root, identity in sorted(roots.items())
-            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
-        },
-        "files": dict(sorted(merged.items())),
-    }
+    # Replace only this project's entries; one that swapped folders with it is re-homed.
+    from apm_cli.install.overlay_rehome import receipt_payload, rehome_displaced
+
+    orphans = data.get("orphans") if isinstance(data, dict) else None
+    previous, roots, orphans = rehome_displaced(
+        project_root,
+        _receipt_files(project_root),
+        roots,
+        identity,
+        recorded,
+        offset,
+        orphans,
+        writing=bool(files),
+    )
+    merged, payload = receipt_payload(
+        project_root, files, previous, roots, identity, recorded, offset, prefix, orphans
+    )
     # The ignore block first: a receipt is never published beside personal files git
     # could stage; if the exclude write fails, nothing is published (FERjR).
-    sync_exclude(project_root, files)
+    sync_exclude(project_root, files, rows=merged)
     return _write_state(project_root, "receipt", payload)
 
 
@@ -849,15 +818,22 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     wanted = set(keep)
     held = tuple(sorted(name for name in receipt if name not in wanted))
     try:
-        tracked = tracked_paths(project_root, receipt) | lock_claims(project_root)
+        tracked = tracked_paths(project_root, receipt) | lock_claimed(
+            project_root, receipt, strict=True
+        )
     except TrackingUnknownError as unknown:  # git cannot say what it tracks: delete nothing
         return RetireResult((), (), held, f"git could not say whether it is tracked ({unknown})")
+    except LockUnreadableError as unknown:  # the lock cannot be read: delete nothing
+        return RetireResult((), (), held, str(unknown), lock=True)
     if held and (refused := establish_exclude(project_root, remember=False)) is not None:
         return RetireResult((), (), held, refused)
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
     moved: list[str] = []
+    from apm_cli.install.overlay_rehome import keep_orphaned
+
+    wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
     for name, entry in sorted(receipt.items()):
         if name in tracked:
             continue

@@ -1277,14 +1277,14 @@ def install(  # noqa: PLR0913
         create_user_config = not dry_run
         from apm_cli.install.commit_gate import refuse_denied_install_entry
 
-        # Before any entry (local bundle, --mcp, dependency pipeline) writes.
         _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
-        refuse_denied_install_entry(
+        refuse_denied_install_entry(  # before any entry (bundle, --mcp, pipeline) writes
             _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
             logger=logger,
             cli_target=None if mcp_name else selection,  # --mcp keeps its own errors
+            packages=bool(packages),
         )
         # Every entry, before it writes: replay what a killed install left (#4863).
         replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
@@ -1898,9 +1898,12 @@ def _install_apm_packages(ctx, outcome):
     _check_insecure_dependencies(
         project_manifest_dependencies(apm_package), ctx.allow_insecure, logger
     )
+    from apm_cli.core.scope import is_user_scope, manifest_root
     from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
 
-    enforce_explicit_policy_without_deps(ctx.project_root, apm_package, logger)
+    # -g checks the source at the scope manifest root ($APM_HOME), never the deploy root.
+    policy_root = manifest_root(ctx.project_root, user_scope=is_user_scope(ctx.scope))
+    enforce_explicit_policy_without_deps(policy_root, apm_package, logger, no_policy=ctx.no_policy)
     apm_count = 0
 
     reject_manifest_before_write(  # before hooks, scripts or the lock

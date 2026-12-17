@@ -304,6 +304,8 @@ class InstallContext:
     skill_baseline_refused: bool = False  # integrate -- preflight refused before any write
     overwrite_preflight_refused: bool = False  # commit gate -- unproven overwrite (#4381)
     blocked_executables: list[Any] = field(default_factory=list)  # integrate
+    # Packages the trust question was already asked for this run (#6802).
+    trust_asked: set[str] = field(default_factory=set)
     # #1873 executable-trust: the resolved trust context (built once per
     # install) and the per-dependency lockfile exec_status computed at the gate.
     exec_trust_ctx: ExecTrustContext | None = None  # lazily built in template

@@ -403,12 +403,18 @@ _COVER = "personal-exclude-cover"
 
 def _remember_cover(root: Path, located, text: str) -> None:
     """The block :func:`cover_personal` grows: the receipt and the lines it holds now
-    (a killed run's over-exclusion stays until the publish settles it)."""
+    (a killed run's over-exclusion stays until the publish settles it). Every line the
+    block holds stays while the cover grows, another project's too: after a folder swap
+    the receipt still names its old folder until the publish re-homes it (#6841 review),
+    so the rows that publish will re-home are covered at their new folder too (#6858).
+    After a checkout move the block the receipt was saved under is replaced by this
+    one, so its lines (an interrupted run's covered file too) are kept as well (#6858)."""
     import re
 
     from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.install.overlay_exclude import block_patterns
-    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_exclude import block_patterns, exclude_pattern
+    from apm_cli.install.overlay_rehome import rehomed_paths
+    from apm_cli.install.overlay_state import _moved_worktrees, _root_identity, load_receipt
 
     memo = invocation_memo(_COVER)
     if memo is None:
@@ -420,7 +426,17 @@ def _remember_cover(root: Path, located, text: str) -> None:
     prefix = "" if offset == "." else offset + "/"
     lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in block_patterns(text, located[1]))
     paths = {*load_receipt(root), *(p[len(prefix) :] for p in lines if p.startswith(prefix))}
-    state = {"located": located, "paths": paths}
+    moved = _moved_worktrees(root, _root_identity(root), located[1])
+    kept = {
+        *block_patterns(text, located[1]),
+        *(pattern for old in moved for pattern in block_patterns(text, old)),
+        *map(exclude_pattern, rehomed_paths(root)),
+    }
+    # Lines the block lacks yet (a re-home, a moved block, or this project's own files at
+    # the folder it now sits in after a swap): the first cover writes them.
+    own = {exclude_pattern(prefix + path) for path in paths}
+    pending = not kept | own <= block_patterns(text, located[1])
+    state = {"located": located, "paths": paths, "kept": sorted(kept), "pending": pending}
     memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
 
 
@@ -430,19 +446,23 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     only over-exclusion, which that publish settles to the receipted lines. Never a
     folder line: it would outrank a ``.gitignore`` negation (C3d). Returns why the block
     cannot take them, else ``None``. cost: one exclude read and write per batch (a
-    skill folder, or one other file) holding a path the block lacks; none otherwise."""
+    skill folder, or one other file) holding a path the block lacks, or once while lines
+    the cover keeps are not yet in the block (#6858 review); none otherwise."""
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.install.overlay_state import sync_exclude
 
     memo = invocation_memo(_COVER) or {}
     state = memo.get(os.fspath(root)) or memo.get(os.fspath(root.resolve()))
-    if state is None or not (new := set(keys) - state["paths"]):
+    if state is None:
+        return None
+    if not (new := set(keys) - state["paths"]) and not state.get("pending"):
         return None
     state["paths"] |= new
     try:
-        sync_exclude(root, state["paths"], state["located"])
+        sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
     except (OSError, ValueError) as error:
         return exclude_failure(error)
+    state["pending"] = False
     return None
 
 
@@ -686,10 +706,12 @@ def personal_replay_refusal(
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: the cached ``.git`` walk; three state-file reads; one stat per personal receipt
-    row; one exclude read when a receipt exists; with no saved choice, the config read, one stat per known harness home and, when a
-    harness folder no lock or receipt records is present, one batched git ls-files; nothing
-    more.
+    cost: the cached ``.git`` walk; three state-file reads; one lstat per personal receipt
+    row (its aged stat token proves the bytes; a hash only while it is unaged); one exclude
+    read when a receipt exists, judged on the state already read (t4b (B): three reads saved);
+    with no saved choice, the config read, one stat per known
+    harness home and, when a harness folder no lock or receipt records is present, one
+    batched git ls-files; nothing more.
     """
     from apm_cli.install.overlay_state_file import unreadable_state
 
@@ -705,8 +727,10 @@ def _readable_replay_refusal(
 ) -> str | None:
     from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+    from apm_cli.install.overlay_state_file import _read_state
 
-    receipt = load_receipt(project_root)  # outside git: no receipt and no saved choice
+    state = _read_state(project_root)
+    receipt = load_receipt(project_root, state=state)  # outside git: none, no saved choice
     saved = read_saved_choice(project_root)
     # A verdict record keys the home roots, the config and the harness folders; outside
     # git the full run selects no personal harness either (legacy semantics).
@@ -735,17 +759,27 @@ def _readable_replay_refusal(
         return None
     if policy_constrains:
         return "policy judges a personal harness"
-    return _receipt_refusal(project_root, receipt)
+    from apm_cli.install.overlay_pull_risk import warned_pending
+
+    if warned_pending(project_root, receipt, state):
+        return "personal edit warned"  # the full run names it replaced or clears it
+    return _receipt_refusal(project_root, receipt, state)
 
 
-def _receipt_refusal(project_root: Path, receipt) -> str | None:
+def _receipt_refusal(project_root: Path, receipt, state: dict | None = None) -> str | None:
     """Why the receipted personal state on disk is not what a replay would leave: a
-    receipted file is missing, or its exclude block is not current (FWc55)."""
-    if any(not os.path.lexists(project_root / path) for path in receipt):
-        return "personal output missing"
-    from apm_cli.install.overlay_state import exclude_current
+    receipted file is missing or edited, or its exclude block is not current (FWc55)."""
+    from apm_cli.install.overlay_state import _bytes_held, exclude_current
 
-    if receipt and not exclude_current(project_root, receipt):
+    for path, entry in receipt.items():  # one lstat each: missing, then the same owner
+        try:  # an edit is never replayed: the full run names its pull risk (#6840)
+            status = os.lstat(project_root / path)
+        except OSError:
+            return "personal output missing"
+        if not _bytes_held(project_root / path, entry, status):
+            return "personal file edited"
+
+    if receipt and not exclude_current(project_root, receipt, state=state):
         return "personal exclude block missing"  # present files a removed block exposes
     return None
 
@@ -891,10 +925,10 @@ def kept_render(ctx, conflict) -> str:
     path: the lock records the package as it is now, never the receipt's older render,
     so a teammate's --frozen replays it (#6608 8eW4)."""
     if conflict.planned is not None:
-        import hashlib
+        from apm_cli.utils.content_hash import canonical_digest
 
         try:
-            digest = hashlib.sha256(conflict.planned()).hexdigest()
+            digest = canonical_digest(conflict.planned())  # the ledger's own digest
             ctx.promoted_render[conflict.path] = f"sha256:{digest}"
         except OSError:
             pass  # the receipt's digest stays; a teammate's --frozen names the mismatch
@@ -929,63 +963,3 @@ def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger, *, spli
         {k: v for k, v in hashes.items() if k not in new},
         replace(ledger, records=records),
     )
-
-
-class SharedRootVeto:
-    """Withhold a personal harness's outputs on a folder a team harness reads (#5955).
-
-    Record 7778116911 (shared roots): a personal output never lands where the
-    team's harness would load it. A package whose plan deploys to a personal
-    harness but not to the team harness reading the same folder (a dependency
-    restricted to ``[codex]`` while the team's copilot reads ``.agents/skills``)
-    would add new content there, so that harness is dropped from the package's
-    plan before any write and named once. A package the team also deploys keeps
-    it: the team write serves both (#6612 FYmfb).
-    """
-
-    def __init__(self, ctx) -> None:
-        self.personal = set(getattr(ctx, "personal_targets", ()) or ())
-        self.team = {t.name for t in getattr(ctx, "targets", ()) or ()} - self.personal
-        self.withheld: dict[str, dict[str, set[str]]] = {}
-
-    def narrow(self, key: str, plan):
-        """*plan* without the personal harnesses whose outputs would sit on a team root."""
-        if plan is None or not self.personal:
-            return plan
-        from dataclasses import replace
-
-        from apm_cli.install.harness_overlay import team_read_roots
-
-        names = {target.name for target in plan.projection_targets}
-        team_roots = team_read_roots(self.team - names)
-        drop = {}
-        for name in sorted(names & self.personal):
-            shared = team_read_roots([name]) & team_roots
-            if shared:
-                drop[name] = shared
-        if not drop:
-            return plan
-        for name, shared in drop.items():
-            self.withheld.setdefault(name, {}).setdefault(key, set()).update(shared)
-        selection = plan.target_selection
-        kept = tuple(t for t in selection.targets if t.name not in drop)
-        return replace(plan, target_selection=replace(selection, targets=kept))
-
-    def name(self, ctx) -> None:
-        """One warning per withheld personal harness and run (a re-plan never repeats it)."""
-        from apm_cli.install.harness_overlay import WITHHELD_SHARED_ROOT
-
-        logger = getattr(ctx, "logger", None)
-        said = ctx.shared_root_named
-        if not logger:
-            return
-        for name, packages in sorted(self.withheld.items()):
-            if name in said:
-                continue
-            said.add(name)
-            folders = sorted({root for roots in packages.values() for root in roots})
-            logger.warning(
-                f"Not deploying {', '.join(sorted(packages))} to your {name}: "
-                f"{WITHHELD_SHARED_ROOT} ({', '.join(folders)}) and the team does not "
-                f"deploy it there. {share_remedy(name)}"
-            )
