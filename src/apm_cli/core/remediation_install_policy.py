@@ -458,6 +458,11 @@ COWORK_PERSONAL_USER_SCOPE = _entry(
     "apm install --target copilot-cowork --global --only=apm",
     "deploy its skills to Copilot Cowork at user scope",
 )
+COWORK_PERSONAL_PACKAGE = _entry(
+    "cowork-personal-package",
+    "apm install <package> --target copilot-cowork --global --only=apm",
+    "deploy a package your user manifest does not hold yet",
+)
 AGENT_SOURCE_UNREADABLE = _entry(
     "agent-source-unreadable",
     "apm install",

@@ -1268,14 +1268,18 @@ def refuse_personal_problems(tokens: Iterable[str]) -> None:
     experimental one is left to install's flag gate, which skips it with the hint)."""
     from apm_cli.core.apm_yml import is_manifest_target
     from apm_cli.core.errors import TargetResolutionError
-    from apm_cli.core.remediation import COWORK_PERSONAL_USER_SCOPE
+    from apm_cli.core.remediation import COWORK_PERSONAL_PACKAGE, COWORK_PERSONAL_USER_SCOPE
 
     for token in (t for t in tokens if is_manifest_target(t)):
         problem = personal_target_problem(token)
         if problem == "user-scope only":
             raise TargetResolutionError(
                 f"The '{token}' target requires --global (user scope); a --local harness "
-                "deploys into this project. " + COWORK_PERSONAL_USER_SCOPE.sentence()
+                "deploys into this project. A --global install deploys your user manifest's "
+                "packages: "
+                + COWORK_PERSONAL_USER_SCOPE.sentence()
+                + " "
+                + COWORK_PERSONAL_PACKAGE.sentence()
             )
         if problem:
             raise TargetResolutionError(
