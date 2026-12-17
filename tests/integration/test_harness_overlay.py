@@ -1061,22 +1061,43 @@ def test_a_sibling_projects_install_keeps_the_warned_edit_of_another(
     assert after == recorded
 
 
-def _replayable(repo: Path, text: str = "mine\n") -> str:
+def _aged(repo: Path, rel: str) -> overlay.ReceiptEntry:
+    """A receipt row whose stat token was verified long after the write: it proves the
+    bytes with no hash where the filesystem stamps with this host's clock."""
+    import time
+
+    from apm_cli.utils.stat_token import stamp_of
+
+    path = repo / rel
+    stamp = stamp_of(os.lstat(path))
+    later = time.time_ns() + 600 * 10**9
+    return overlay.ReceiptEntry("cursor", overlay.file_digest(path), stamp=stamp, verified_at=later)
+
+
+def _replayable(repo: Path, text: str = "mine\n", *, aged: bool = False) -> str:
     (repo / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8")
     rel = ".cursor/rules/a.mdc"
-    overlay.save_receipt(repo, {rel: _written(repo, rel, text)})
+    entry = _written(repo, rel, text)
+    overlay.save_receipt(repo, {rel: _aged(repo, rel) if aged else entry})
     overlay.save_choice(repo, ["cursor"])
     return rel
 
 
-def test_an_edited_personal_file_is_never_replayed(tmp_path: Path) -> None:
+_HOST_CLOCK_ONLY = pytest.mark.skipif(
+    os.name == "nt", reason="ctime is not a change time on Windows: every check hashes"
+)
+
+
+@pytest.mark.parametrize("token", ["young", pytest.param("aged", marks=_HOST_CLOCK_ONLY)])
+def test_an_edited_personal_file_is_never_replayed(tmp_path: Path, token: str) -> None:
     """#6840 Copilot targets.py:532 (QL B, data): a converged replay must not stand in
-    for the run that names an edited personal file's pull risk, so an edit declines it;
+    for the run that names an edited personal file's pull risk, so an edit declines it,
+    whether a young token sends it to the hash or an aged token's size and ctime differ;
     the unedited control still replays."""
     from apm_cli.install.overlay_withhold import personal_replay_refusal
 
     repo = _repo(tmp_path / "repo")
-    rel = _replayable(repo)
+    rel = _replayable(repo, aged=token == "aged")
     unedited = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
     (repo / rel).write_text("mine, edited\n", encoding="utf-8")
 
@@ -1087,29 +1108,33 @@ def test_an_edited_personal_file_is_never_replayed(tmp_path: Path) -> None:
     assert (repo / rel).read_text(encoding="utf-8") == "mine, edited\n"
 
 
-def test_the_replay_edit_check_costs_one_hash_per_receipted_file(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("token", ["young", pytest.param("aged", marks=_HOST_CLOCK_ONLY)])
+def test_the_replay_edit_check_hashes_only_a_young_token(
+    tmp_path: Path, monkeypatch, token: str
 ) -> None:
-    """#6840 (QL B cost): the replay's own lstat serves the missing check and the bytes
-    owner; the owner never trusts a stat token here (no host_clock), so each receipted
-    file also costs file_digest's two stat checks plus one read: 3 stat syscalls in all."""
+    """#6840 (QL B cost, rule (e): OLD 3 stat syscalls and 1 read per receipted file;
+    NEW 1 lstat when aged): the replay's own lstat serves the missing check and the bytes
+    owner. An aged, unchanged token on a host-clock filesystem proves the bytes with no
+    hash; a young (racy) token still hashes: file_digest's two stat checks and one read."""
     from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.utils.stat_token import clock_is_host
 
     repo = _repo(tmp_path / "repo")
-    rel = _replayable(repo)
+    rel = _replayable(repo, aged=token == "aged")
+    if token == "aged" and not clock_is_host(repo):
+        pytest.skip("this filesystem does not stamp with the host clock: every check hashes")
     target = os.fspath(repo / rel)
-    lstats: list[str] = []
-    stats: list[str] = []
+    calls: list[str] = []
     real_lstat, real_stat = os.lstat, os.stat
 
     def counted_lstat(path, *args, **kwargs):
         if os.fspath(path) == target:
-            lstats.append(target)
+            calls.append("lstat")
         return real_lstat(path, *args, **kwargs)
 
     def counted_stat(path, *args, **kwargs):
         if isinstance(path, (str, os.PathLike)) and os.fspath(path) == target:
-            stats.append(target)
+            calls.append("stat")
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "lstat", counted_lstat)
@@ -1119,5 +1144,5 @@ def test_the_replay_edit_check_costs_one_hash_per_receipted_file(
 
     monkeypatch.undo()
     assert refusal is None
-    assert len(lstats) + len(stats) == 3, (lstats, stats)
+    assert len(calls) == (1 if token == "aged" else 3), calls
     assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
