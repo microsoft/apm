@@ -1003,10 +1003,17 @@ def test_removing_the_last_team_harness_keeps_the_users_apm_yml_comments(tmp_pat
     ``targets:``; the user's comments and every other key keep their bytes."""
     world = TeamWorld(tmp_path)
     ana = _team(world, "[claude]")
-    assert ana.apm("install").returncode == 0
+    # A block list: ruamel hangs the item's note and the comment after the list on
+    # the item the removal drops (the S1 shape; a flow list holds no item comment).
     manifest = ana.project / "apm.yml"
-    before = manifest.read_text(encoding="utf-8") + "# a trailing user comment\n"
+    before = manifest.read_text(encoding="utf-8").replace(
+        "targets: [claude]\n",
+        "targets:\n  - claude  # the team harness\n# a trailing user comment\n",
+    )
+    assert "  - claude  # the team harness\n" in before
     manifest.write_text(before, encoding="utf-8")
+    assert ana.apm("install").returncode == 0
+    assert manifest.read_text(encoding="utf-8") == before
 
     result = ana.apm("targets", "remove", "claude")
 
