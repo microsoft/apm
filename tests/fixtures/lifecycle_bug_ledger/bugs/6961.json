@@ -1,0 +1,17 @@
+{
+  "issue": 6961,
+  "pr": 6962,
+  "fixed_in": "Unreleased",
+  "summary": "Lifecycle cells failed intermittently under load with FileNotFoundError on .git/objects/maintenance.lock: a git call in the world started a detached auto-maintenance that created and removed the lock while the state snapshot walked the project; every world now has git auto-maintenance off",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "filesystem.open_world_observation"
+  ],
+  "why_missed": "the world builder isolated git's config but kept git's default auto-maintenance, and no cell asserted it was off; the race only shows when a detached maintenance overlaps a snapshot walk, so serial and lightly loaded runs stayed green and only a loaded -n 2 run on a 2-CPU box failed",
+  "regression_tests": [
+    "tests/lifecycle/world/test_world.py::test_world_git_never_starts_auto_maintenance_under_the_snapshot"
+  ],
+  "negative_control": "tests/lifecycle/world/test_world.py::test_world_git_never_starts_auto_maintenance_under_the_snapshot: the same project repository read without the world's git config reports maintenance.auto and gc.auto unset, and the cell was red before the builder fix"
+}
