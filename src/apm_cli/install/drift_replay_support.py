@@ -292,16 +292,60 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
     return edited
 
 
+def _assert_scratch_bound(project_root: Path, scratch_root: Path) -> None:
+    """Defense-in-depth: a scratch dir must NOT live inside the project tree.
+
+    Prevents the replay engine from accidentally writing into the live
+    project (which would defeat the read-only contract).
+    """
+    project_root = project_root.resolve()
+    scratch_root = scratch_root.resolve()
+    try:
+        scratch_root.relative_to(project_root)
+    except ValueError:
+        return
+    raise RuntimeError(
+        f"drift scratch dir {scratch_root!s} is inside project tree "
+        f"{project_root!s}; refusing to proceed"
+    )
+
+
+def replay_rank_inputs(config):
+    """``(attributing, declared, recorded)`` for one replay, all from the lock it replays.
+
+    ``config.lockfile_path`` is the lock ``run_replay`` checks ownership against and
+    renders from (a frozen or re-anchored lock, not always the one beside the
+    manifest), so the tie rank and the recorded winners come from it too (#6662).
+    """
+    from apm_cli.core.scope import manifest_root
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.install.skill_winners import project_declaration_order
+
+    recorded = LockFile.read(config.lockfile_path)
+    root = manifest_root(config.project_root, user_scope=config.user_scope)
+    return config.on_package is not None, project_declaration_order(root, recorded), recorded
+
+
 def replay_skill_winners(
-    prepared, converged_targets, attributing: bool = False, skill_integrator=None
+    prepared,
+    converged_targets,
+    attributing: bool = False,
+    skill_integrator=None,
+    declared=None,
+    *,
+    config=None,
 ):
     """The one same-name skill decision for a replay, before its first scratch write (#5832).
 
     *prepared* are ``(lock_dep, install_path, package_info, selection)`` for every package
     the replay deploys or serves; the root's own entry takes no part. Each claims the skill names it would deploy
     with the targets its recorded layout selects, at its locked depth, and
-    ``select_skill_winners`` decides once, as install does.
+    ``select_skill_winners`` decides once, as install does. A replay *config* supplies
+    the attribution mode and the manifest's declaration order (#6300).
     """
+    recorded = None
+    if config is not None:
+        attributing, declared, recorded = replay_rank_inputs(config)
     if skill_integrator is not None:
         skill_integrator.skill_source_memo = {}  # this replay's listings only, never a prior one
     if attributing:
@@ -316,6 +360,7 @@ def replay_skill_winners(
         SkillClaim,
         decided_skill_sources,
         effective_skill_names,
+        honor_recorded_winners,
         node_id,
         select_skill_winners,
         skill_target_names,
@@ -350,6 +395,7 @@ def replay_skill_winners(
                 dep_key=lock_dep.get_unique_key(),
                 depth=lock_dep.depth,
                 node_id=node_id(dependency_ref),
+                order=(declared or {}).get(lock_dep.get_unique_key(), SkillClaim.order),
                 names=effective_skill_names(
                     package_info,
                     selected=selection.skill_subset,
@@ -365,4 +411,15 @@ def replay_skill_winners(
                 ),
             )
         )
-    return select_skill_winners(claims)
+    winners = select_skill_winners(claims)
+    # A replay reproduces what the lock records: it keeps each tied skill's recorded owner.
+    return winners if recorded is None else honor_recorded_winners(winners, recorded)
+
+
+def without_personal(project_root: Path, files: dict) -> dict:
+    """*files* without this clone's personal ones (#5955 (c)): receipt-proven and kept out
+    of git by APM's exclude block, so personal, never unrecorded or a conflict."""
+    from apm_cli.install.overlay_state import excluded_personal_files
+
+    personal = excluded_personal_files(project_root) if files else frozenset()
+    return {rel: path for rel, path in files.items() if rel not in personal} if personal else files

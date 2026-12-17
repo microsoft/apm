@@ -295,9 +295,34 @@ def _list_shape(old: str, new: str) -> list[str]:
             f"U3 list schema_version {after.get('schema_version')!r} != "
             f"{before.get('schema_version')!r}"
         )
-    if _json_shape(before) != _json_shape(after):
+    if not _shape_contains(_json_shape(before), _json_shape(after)):
         findings.append("U3 'list --format json' payload shape changed")
     return findings
+
+
+def _shape_contains(old: Any, new: Any) -> bool:
+    """Whether *new* keeps every key path of *old* with the same JSON type (rule (e),
+    QL 07:20): an additive superset under one schema_version is compatible, while a
+    removed or retyped key is not. List elements compare the same way: each element
+    shape of *old* is kept, possibly with keys added, by some element of *new*, and
+    every element of *new* extends some element shape of *old*."""
+    if isinstance(old, dict):
+        return isinstance(new, dict) and all(
+            key in new and _shape_contains(shape, new[key]) for key, shape in old.items()
+        )
+    if isinstance(old, list):
+        if not isinstance(new, list):
+            return False
+        before = [json.loads(shape) for shape in old]
+        after = [json.loads(shape) for shape in new]
+        # Each old element shape is kept by some new element, and (#6608 8eXy) every new
+        # element extends some old shape: one unchanged element never masks a retyped or
+        # removed key in another. An empty old list constrains nothing.
+        return all(any(_shape_contains(shape, other) for other in after) for shape in before) and (
+            not before
+            or all(any(_shape_contains(shape, other) for shape in before) for other in after)
+        )
+    return old == new
 
 
 def _durable(state: Mapping[str, bytes]) -> dict[str, bytes]:

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.core.scope import manifest_file
@@ -34,6 +35,7 @@ from ..deps.lockfile import (
     resolve_lockfile_path_for_read,
     resolve_reproducible_timestamp,
 )
+from ..deps.lockfile_regular import read_lockfile_text
 from ..deps.plugin_parser import synthesize_plugin_json_from_apm_yml
 from ..deps.plugin_root_render import contains_plugin_root
 from ..models.apm_package import APMPackage
@@ -43,7 +45,9 @@ from ..utils.archive import (
 )
 from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_warning
-from ..utils.path_security import ensure_path_within, safe_rmtree
+from ..utils.path_security import ensure_path_within, filesystem_containment, safe_rmtree
+from ..utils.realpath import resolve_path
+from ..utils.yaml_io import load_yaml_str
 from .credential_files import refuse_credential_files
 from .export_common import (
     _cache_would_contribute_primitives,
@@ -66,6 +70,7 @@ from .export_common import (
 from .formats import BundleFormat, agent_plugin_warning
 from .lockfile_enrichment import enrich_lockfile_for_pack
 from .packer import PackResult
+from .plugin_exporter import skill_source_roots
 from .reproducible_archive import write_reproducible_archive
 
 
@@ -161,6 +166,96 @@ def _copy_optional_root_file(project_root: Path, bundle_dir: Path, name: str) ->
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, dest, follow_symlinks=False)
     return name
+
+
+def _archive_cleanup_is_disjoint_from_sources(
+    bundle_dir: Path,
+    project_root: Path,
+    collected_sources: Iterable[Path],
+) -> bool:
+    """Whether archive cleanup avoids the project and its collected source files."""
+    try:
+        resolved_bundle = resolve_path(bundle_dir)
+        resolved_project = resolve_path(project_root)
+        if filesystem_containment(resolved_project, resolved_bundle) is not False:
+            return False
+        for source_root in skill_source_roots(project_root):
+            skills_root = resolve_path(source_root)
+            if skills_root.is_dir() and (
+                filesystem_containment(skills_root, resolved_bundle) is not False
+                or filesystem_containment(resolved_bundle, skills_root) is not False
+            ):
+                return False
+        for source in collected_sources:
+            resolved_source = resolve_path(source)
+            if filesystem_containment(resolved_source, resolved_bundle) is not False:
+                return False
+    except (OSError, RuntimeError):
+        return False
+    return True
+
+
+def _is_unchanged_agent_plugin_bundle(bundle_dir: Path, staged_lockfile: Path) -> bool:
+    """Verify the directory is an unchanged Agent Plugin export of these inputs.
+
+    Its ``apm.lock.yaml`` must be byte-identical to the one this export staged
+    (an edited lockfile, or one from other inputs, is not proven APM's own), and
+    its tree must hold exactly the recorded files and their folders.
+    """
+    expected_files = _recorded_bundle_files(bundle_dir, staged_lockfile)
+    if expected_files is None:
+        return False
+    return _bundle_file_hashes(bundle_dir, _recorded_folders(expected_files)) == expected_files
+
+
+def _recorded_bundle_files(bundle_dir: Path, staged_lockfile: Path) -> dict | None:
+    """The ``pack.bundle_files`` an Agent Plugin export recorded, or None when it is not one."""
+    lockfile_path = bundle_dir / "apm.lock.yaml"
+    if lockfile_path.is_symlink() or not lockfile_path.is_file():
+        return None
+    try:
+        text = read_lockfile_text(lockfile_path)
+        if text != staged_lockfile.read_text(encoding="utf-8"):
+            return None
+        lockfile = load_yaml_str(text)
+    except Exception:
+        return None
+    pack = lockfile.get("pack") if isinstance(lockfile, dict) else None
+    if not isinstance(pack, dict) or pack.get("format") != BundleFormat.AGENT_PLUGIN.lock_value:
+        return None
+    expected_files = pack.get("bundle_files")
+    return expected_files if isinstance(expected_files, dict) else None
+
+
+def _recorded_folders(expected_files: dict) -> frozenset[str]:
+    """Every folder the recorded files sit in: the only folders the export creates."""
+    return frozenset(
+        parent.as_posix()
+        for relative in expected_files
+        for parent in Path(relative).parents
+        if parent != Path(".")
+    )
+
+
+def _bundle_file_hashes(bundle_dir: Path, folders: frozenset[str]) -> dict[str, str] | None:
+    """sha256 of every regular file but the lockfile; None on a link, special file or
+    a folder the export never creates (an empty user folder included)."""
+    actual_files: dict[str, str] = {}
+    for path in bundle_dir.rglob("*"):
+        relative = path.relative_to(bundle_dir).as_posix()
+        if path.is_symlink() or (path.is_dir() and relative not in folders):
+            return None
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            return None  # a FIFO, socket or device the export never writes
+        if relative == "apm.lock.yaml":
+            continue
+        try:
+            actual_files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return None
+    return actual_files
 
 
 def _agent_mcp_document(package: APMPackage, lockfile: LockFile) -> dict:
@@ -534,6 +629,25 @@ def export_agent_plugin_bundle(
             staged_archive = staging_root / archive_path.name
             write_reproducible_archive(staged_bundle, staged_archive, archive_format)
             os.replace(staged_archive, archive_path)
+            if bundle_dir.exists():
+                if (
+                    not bundle_dir.is_symlink()
+                    and bundle_dir.is_dir()
+                    and _is_unchanged_agent_plugin_bundle(
+                        bundle_dir, staged_bundle / "apm.lock.yaml"
+                    )
+                    and _archive_cleanup_is_disjoint_from_sources(
+                        bundle_dir,
+                        project_root,
+                        (source for source, _owner in file_map.values()),
+                    )
+                ):
+                    safe_rmtree(bundle_dir, output_dir)
+                else:
+                    warnings.append(
+                        f"Keeping existing directory {bundle_dir}: it is not an unchanged "
+                        "Agent Plugin bundle."
+                    )
             committed_path = archive_path
         else:
             if bundle_dir.exists():

@@ -260,6 +260,33 @@ def test_cowork_root_discovery_runs_once_per_command(
     assert len(calls) == 1, calls
 
 
+def test_each_command_in_one_process_resolves_the_cowork_root_afresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for the once-per-command cost: a second command in the same process (a
+    watcher, an in-process test run) resolves the cowork root again, once."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    resolve_root = KNOWN_TARGETS["copilot-cowork"].user_root_resolver
+    calls = []
+
+    def discover():
+        calls.append(1)
+        return tmp_path / f"cowork-{len(calls)}"
+
+    monkeypatch.setattr(
+        "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir", discover
+    )
+
+    roots = []
+    for _command in range(2):
+        with invocation_scope():
+            roots.append((resolve_root(), resolve_root()))
+
+    assert len(calls) == 2, calls
+    assert roots == [(tmp_path / "cowork-1",) * 2, (tmp_path / "cowork-2",) * 2]
+
+
 def test_a_source_the_staged_lock_drops_is_released_from_the_run_start_lock(
     tmp_path: Path,
 ) -> None:
@@ -301,6 +328,34 @@ def test_a_source_the_staged_lock_drops_is_released_from_the_run_start_lock(
     assert skill.read_text(encoding="utf-8") == "review\n", result
 
 
+def test_a_directory_only_stale_claim_retires_the_nested_sources_receipts(tmp_path: Path) -> None:
+    """#6553 follow-up (1): the stale inventory names only the parent skill directory.
+    The nested declared source stays, and its receipts are retired in the same batch,
+    so a later prune cannot delete it once it is undeclared."""
+    root = _project(tmp_path, "./.claude/skills/bundle/inner")
+    parent = root / ".claude" / "skills" / "bundle"
+    (parent / "inner").mkdir(parents=True)
+    (parent / "SKILL.md").write_text("bundle\n", encoding="utf-8")
+    (parent / "inner" / "SKILL.md").write_text("inner\n", encoding="utf-8")
+    original = (parent / "inner" / "SKILL.md").read_bytes()
+    retirements: list[Path] = []
+
+    result = remove_stale_deployed_files(
+        [".claude/skills/bundle/"],
+        root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=DiagnosticCollector(verbose=False),
+        evidence=receipted_evidence(root),
+        recorded_hashes={},
+        receipt_retirements=retirements,
+    )
+
+    assert (parent / "inner" / "SKILL.md").read_bytes() == original, result
+    retired = {path.resolve() for path in retirements}
+    assert (parent / "inner").resolve() in retired, (retirements, result)
+
+
 def test_the_next_command_sees_a_lock_changed_between_commands(tmp_path: Path) -> None:
     """The run-start lock belongs to one command: after the lock changes between two
     in-process commands, the second one protects the source its own start names."""
@@ -340,6 +395,49 @@ def test_the_next_command_sees_a_lock_changed_between_commands(tmp_path: Path) -
 
     assert result.released == [stale], result
     assert skill.read_text(encoding="utf-8") == "review\n", result
+
+
+def test_an_absolute_user_scope_claim_through_a_link_names_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A claim under a configured root outside HOME (absolute) resolves through a link."""
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    source = home / "src" / "review"
+    source.mkdir(parents=True)
+    (home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ~/src/review\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "claude-config" / "skills"
+    config.mkdir(parents=True)
+    (config / "review").symlink_to(source, target_is_directory=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    clear_apm_yml_cache()
+
+    with invocation_scope():
+        assert protected_source(home, (config / "review" / "SKILL.md").as_posix(), True)
+
+
+def test_a_transitive_source_canonicalizes_at_its_declaring_package(tmp_path: Path) -> None:
+    """A transitive ``../review`` edge anchors at its declaring package (the resolver's
+    root-relative anchored_local_path), so a link on that path still names the source."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.protected_sources import note_resolved_sources
+
+    root = _project(tmp_path)
+    (root / "vendor").symlink_to(root / ".claude" / "skills", target_is_directory=True)
+    edge = SimpleNamespace(
+        is_local=True, local_path="../review", anchored_local_path="vendor/review"
+    )
+    ctx = SimpleNamespace(scope=None, project_root=root, deps_to_install=[edge])
+
+    with invocation_scope():
+        note_resolved_sources(ctx)
+        assert protected_source(root, ".claude/skills/review/SKILL.md")
 
 
 def test_a_source_the_lock_drops_survives_a_flushed_write_before_cleanup(
@@ -489,6 +587,54 @@ def test_an_unresolvable_lock_entry_keeps_every_other_source_protected(tmp_path:
     assert len(warnings) == 1, [d.message for d in diagnostics._diagnostics]
 
 
+def test_a_user_scope_source_behind_a_junction_names_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``~/.agents/skills`` as a Windows junction to ``~/.claude/skills``: os.path.islink
+    misses a junction (a name-surrogate reparse point), the lstat attributes do not.
+    The junction is faked at the I/O boundary (its lstat), on any OS."""
+    import os
+    from types import SimpleNamespace
+
+    home = tmp_path / "home"
+    (home / ".apm").mkdir(parents=True)
+    source = home / ".claude" / "skills" / "review"
+    source.mkdir(parents=True)
+    (home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ~/.claude/skills/review\n",
+        encoding="utf-8",
+    )
+    junction = home / ".agents" / "skills"
+    junction.mkdir(parents=True)  # a plain directory standing in for the junction
+    real_lstat, real_realpath = os.lstat, os.path.realpath
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(junction):
+            return SimpleNamespace(
+                st_mode=real_lstat(path).st_mode,
+                st_file_attributes=0x400,  # FILE_ATTRIBUTE_REPARSE_POINT
+                st_reparse_tag=0xA0000003,  # IO_REPARSE_TAG_MOUNT_POINT, a name surrogate
+            )
+        return real_lstat(path, *args, **kwargs)
+
+    def realpath(path, **kwargs):
+        return (
+            str(source.parent)
+            if os.fspath(path) == str(junction)
+            else real_realpath(path, **kwargs)
+        )
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    clear_apm_yml_cache()
+
+    with invocation_scope():
+        assert protected_source(home, ".agents/skills/review/SKILL.md", True)
+
+
 def test_a_source_declared_in_another_unicode_normalization(tmp_path: Path) -> None:
     """NFD and NFC spellings name one folder on a normalization-insensitive volume, so a
     stale claim in either spelling is a declared source (released, never deleted)."""
@@ -571,3 +717,71 @@ def test_an_unproven_claim_is_retained_so_the_next_command_still_keeps_it(
         assert stale not in result.released, (command, result)
         # Retained, so the caller keeps the orphan's lock row for the next command.
         assert kept.read_text(encoding="utf-8") == "orphan\n", (command, result)
+
+
+def test_a_direct_service_install_keeps_its_resolved_sources(tmp_path: Path) -> None:
+    """A direct InstallService.run() opens no invocation scope: the resolved graph's local
+    sources still count for the cleanup, and only for it."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.protected_sources import (
+        forget_resolved_sources,
+        note_resolved_sources,
+    )
+
+    root = _project(tmp_path)
+    (root / "vendor").symlink_to(root / ".claude" / "skills", target_is_directory=True)
+    edge = SimpleNamespace(
+        is_local=True, local_path="../review", anchored_local_path="vendor/review"
+    )
+    ctx = SimpleNamespace(scope=None, project_root=root, deps_to_install=[edge])
+
+    token = note_resolved_sources(ctx)
+    try:
+        assert protected_source(root, ".claude/skills/review/SKILL.md")
+    finally:
+        forget_resolved_sources(token)
+    assert not protected_source(root, ".claude/skills/review/SKILL.md")
+
+
+def test_a_source_link_re_pointed_after_cleanup_is_judged_afresh_in_the_same_command(
+    tmp_path: Path,
+) -> None:
+    """The receipt-orphan pass runs after the cleanup phase in one install, after writes
+    (post_deps_local, services, plugins) that may re-point a link on a source's path.
+    Its query resolves the source again, never from the cleanup's memo."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.protected_sources import (
+        forget_resolved_sources,
+        note_resolved_sources,
+    )
+
+    root = _project(tmp_path, "./review")
+    (root / ".agents" / "skills" / "review").mkdir(parents=True)
+    (root / "review").symlink_to(root / ".claude" / "skills" / "review")
+    ctx = SimpleNamespace(scope=None, project_root=root, deps_to_install=[])
+
+    with invocation_scope():
+        token = note_resolved_sources(ctx)  # the cleanup phase
+        assert protected_source(root, ".claude/skills/review/SKILL.md")
+        assert not protected_source(root, ".agents/skills/review/SKILL.md")
+        forget_resolved_sources(token)
+        (root / "review").unlink()  # a later write in the same command re-points it
+        (root / "review").symlink_to(root / ".agents" / "skills" / "review")
+        user_file = root / ".agents" / "skills" / "review" / "SKILL.md"
+        user_file.write_bytes(b"the user's own skill\n")
+        claim = ".agents/skills/review/SKILL.md"
+        # the receipt-orphan pass: the same deletion owner, a later query
+        result = remove_stale_deployed_files(
+            [claim],
+            root,
+            dep_key="",
+            targets=None,
+            diagnostics=DiagnosticCollector(verbose=False),
+            evidence=receipted_evidence(root),
+            recorded_hashes={claim: compute_file_hash(user_file)},
+        )
+
+    assert user_file.read_bytes() == b"the user's own skill\n", result
+    assert claim in result.released, result

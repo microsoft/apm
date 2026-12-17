@@ -523,6 +523,20 @@ def test_a_served_destination_that_is_no_regular_file_is_not_intact(
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFOs")
+def test_a_changed_served_destination_refuses_the_replay_by_name(tmp_path: Path) -> None:
+    """#6693 (b): a served destination that changed fails the replay closed, naming the
+    path; it is never trusted and never restarted live."""
+    from apm_cli.install.drift_records import ServedDestinationChangedError
+
+    os.mkfifo(tmp_path / "rule.md")
+    logger = SimpleNamespace(replay_complete=lambda n: pytest.fail(f"replay reported {n}"))
+
+    with pytest.raises(ServedDestinationChangedError, match=r"^rule\.md is no longer a regular"):
+        _records(tmp_path).finish(logger, 0)
+    assert stat.S_ISFIFO(os.lstat(tmp_path / "rule.md").st_mode)
+
+
 @pytest.mark.parametrize(
     "unread",
     [b"# broken \xff context\n", b"# context\r\nwith crlf\r\n"],

@@ -106,6 +106,24 @@ refuses new features, removals, breaking changes and upgrade notes, and a
 release refuses to remove a deprecation that has not warned for two minor
 releases.
 
+## Newer OpenAPM manifest versions
+
+`apm.yml` can name its OpenAPM version in `$schema`. For OpenAPM 1.0.0-rc.1
+and later:
+
+- **A later version of a major APM reads installs.** For example,
+  `manifest-1.1.0.schema.json` on an APM that reads 1.0.0-rc.1. APM prints one
+  `[i]` line naming the newer version and reads the file under the newest
+  version it knows. It ignores, and keeps, fields it does not know, and still
+  refuses anything the specification marks unsafe to ignore.
+- **An unknown major fails before any write**, naming the major APM reads.
+- **`0.x` identities match only exactly**, because a 0.x minor may break.
+- **Each APM minor release that publishes an OpenAPM manifest schema accepts
+  its `$schema` identity**, so a project can adopt it on the day it ships.
+
+An OpenAPM release candidate carries no compatibility guarantee; the guarantee
+starts at OpenAPM 1.0.0.
+
 ## Upgrade order
 
 Upgrade CI and update bots first, then local machines. This applies to every

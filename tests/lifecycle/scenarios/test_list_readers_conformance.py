@@ -187,6 +187,7 @@ def test_hc_list_04(lifecycle_world: World, target, scope) -> None:
     )
 
 
+@pytest.mark.home_harnesses  # with no targets: key, the harness is detected at home
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-04", scope=harness_contract.PROJECT))
 def test_hc_list_04_with_no_declared_targets(lifecycle_world: World, target, scope) -> None:
     """Negative control (#6608, rule (e)): no ``targets:`` key, the old row verbatim."""

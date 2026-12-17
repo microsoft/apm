@@ -43,7 +43,7 @@ def _rows(receipt) -> list[_ReceiptRow]:
                 runtime=None,
                 scope="project",
             ),
-            active_owner=_OWNER,
+            active_owner=entry.owner or _OWNER,
             content_hash=f"sha256:{entry.sha256}",
         )
         for path, entry in sorted(receipt.items())
@@ -51,11 +51,31 @@ def _rows(receipt) -> list[_ReceiptRow]:
 
 
 def read_overlay_layer(cwd: str) -> ApmLayer | None:
-    """The personal-harness items of the project at *cwd*, or ``None`` with no receipt."""
-    from ..install.overlay_state import load_receipt
+    """The personal-harness items of the project at *cwd*, or ``None`` with no receipt.
+
+    A linked ``.git/apm`` folder or receipt is never followed (#6608 FSN3C): the layer
+    is one unreadable source, named once, and the listing goes on with the team's.
+    """
+    from ..install.overlay_state import load_receipt, state_path
+    from ..install.overlay_state_file import (
+        OverlayStateUnreadable,
+        name_unreadable,
+        unreadable_remedy,
+    )
 
     ctx = scope_context("project", cwd=cwd)
-    receipt = load_receipt(Path(ctx.deploy_root))
+    root = Path(ctx.deploy_root)
+    try:
+        path = state_path(root)
+    except Exception as error:  # the store refuses a linked state path; list goes on
+        return _unreadable(str(error))
+    if path is not None and path.is_symlink():
+        return _unreadable("the overlay receipt is a symbolic link, which is not followed")
+    try:
+        receipt = load_receipt(root)
+    except OverlayStateUnreadable as error:  # this layer's cell names it once
+        name_unreadable(error, None)
+        return _unreadable(f"{error.path}: {error.reason}; {unreadable_remedy(error)}")
     if not receipt:
         return None
     unclassified = _Unclassified("project")
@@ -63,7 +83,13 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
     items = tuple(
         _with_source(
             item,
-            source=Source(layer="apm-project", owner="you", tier="knows", package=None),
+            source=Source(
+                layer="apm-project",
+                owner="you",
+                tier="knows",
+                package=item.source.package,
+                personal=True,
+            ),
         )
         for item in build_items(entries, None, "project", RECEIPT_SOURCE)
     )
@@ -74,6 +100,15 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
         lock="absent",
         roots=tuple(sorted({str(entry.base) for entry in entries})),
     )
+
+
+def _unreadable(reason: str) -> ApmLayer:
+    from .model import CoverageCell
+
+    cell = CoverageCell(
+        harness="apm", scope="project", source=RECEIPT_SOURCE, status="unreadable", reason=reason
+    )
+    return ApmLayer(scope="project", items=(), coverage=(cell,), lock="absent", roots=())
 
 
 __all__ = ["RECEIPT_SOURCE", "read_overlay_layer"]

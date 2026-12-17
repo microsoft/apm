@@ -648,6 +648,7 @@ contracts-tooling-source-replacements
 contracts-tooling-strip-charset
 contracts-tooling-update-plan-recorded-ref
 contracts-tooling-vcs-metadata-membership
+contracts-tooling-yaml-roundtrip-bom
 install-deployment-approval-outcome-routing
 install-deployment-approval-store-identity
 install-deployment-approve-command
@@ -700,6 +701,7 @@ install-deployment-locked-source-cache
 install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
+install-deployment-stat-token-racy
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout
@@ -708,6 +710,8 @@ install-deployment-skill-adoption-baseline
 install-deployment-skill-adoption-trusted-receipt
 install-deployment-selection-merge
 install-deployment-server-name-rule
+install-deployment-same-name-claim-seed
+install-deployment-same-name-precedence
 install-deployment-locked-skill-subset-reconstruction
 install-deployment-lsp-capability-gate
 install-deployment-lsp-lifecycle
@@ -717,9 +721,11 @@ install-deployment-manifest-snapshot
 install-deployment-manifest-text-read
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
+install-deployment-sealed-source-reader
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
+install-deployment-lifecycle-lock-holder-marker
 install-deployment-mcp-admission
 install-deployment-mcp-native-comparison
 install-deployment-user-config-parse-routing
@@ -733,7 +739,9 @@ install-deployment-plugin-bin-eligibility
 install-deployment-policy-cache-pin
 install-deployment-policy-disable-switch-owner
 install-deployment-policy-field-types
+install-deployment-policy-mcp-pin-roots
 install-deployment-policy-mcp-transport-projection
+install-deployment-policy-opened-files
 install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
 install-deployment-policy-violation-attribution
@@ -771,6 +779,7 @@ install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
 install-deployment-local-bundle-hook-trust
+install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
 install-deployment-uninstall-absence-proof
 install-deployment-uninstall-preflight
@@ -839,6 +848,7 @@ mutation_writes.mcp_package_launcher
 mutation_writes.mcp_passthrough_denylist
 mutation_writes.mcp_remote_shape_table
 mutation_writes.mcp_remote_transport_normalization
+mutation_writes.mcp_required_marker
 mutation_writes.mcp_server_table_shape
 mutation_writes.mcp_target_selection
 mutation_writes.neutral_hook_contract
@@ -862,6 +872,7 @@ registry_delegation.compile_inventory_authority
 registry_delegation.compiled_output_writes
 registry_delegation.console_construction
 registry_delegation.console_streams
+registry_delegation.deny_refusal_owner
 registry_delegation.deprecation_catalog
 registry_delegation.diagnostic_ascii_owner
 registry_delegation.experimental_flags
@@ -869,8 +880,10 @@ registry_delegation.experimental_target_hints
 registry_delegation.harness_name_literals
 registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
+registry_delegation.init_discovery_user_profiles
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.intentional_stdout
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
@@ -882,15 +895,19 @@ registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
 registry_delegation.native_settings_writer
+registry_delegation.openapm_schema_id_grammar
 registry_delegation.output_diagnostics
 registry_delegation.personal_state_readers
 registry_delegation.policy_ref_redaction
 registry_delegation.policy_target_projection
 registry_delegation.process_interrupt_signals
+registry_delegation.project_scope_eligibility
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
+registry_delegation.runtime_setup_runnable
 registry_delegation.scope_manifest_path
 registry_delegation.sigterm_termination_request
+registry_delegation.skill_copy_collision
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering
@@ -919,6 +936,7 @@ transport-platform-github-credential-class
 transport-platform-github-host-env-owner
 transport-platform-github-throttle
 transport-platform-gitlab-sparse-plan
+transport-platform-gitlab-token-mask-owner
 transport-platform-held-directory-release
 transport-platform-held-root-registration
 transport-platform-hidden-forbidden-routing

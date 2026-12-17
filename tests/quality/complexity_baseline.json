@@ -521,11 +521,6 @@
         "PLR0913"
       ]
     },
-    "src/apm_cli/marketplace/semver.py": {
-      "_satisfies_single": [
-        "PLR0911"
-      ]
-    },
     "src/apm_cli/marketplace/version_resolver.py": {
       "resolve_version_constraint": [
         "PLR0913"

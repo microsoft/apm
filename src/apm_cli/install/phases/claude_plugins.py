@@ -128,8 +128,10 @@ def run(ctx: InstallContext) -> None:
         else:
             remove_lockfile(lock_path)
         raise
+    from apm_cli.install.overlay_withhold import name_native_withheld
     from apm_cli.install.service import InstallService
 
+    name_native_withheld(ctx)
     if ctx.dry_run:
         return
     _note_native_route(ctx)
@@ -183,11 +185,13 @@ def _retired_harnesses(ctx: InstallContext) -> frozenset[str]:
 
     The same rule that retires a plugin every harness of which is dropped
     (#4744): apm.yml declares targets and neither they nor this run name it.
+    A personal harness names nothing here (#6608): what its settings hold is
+    the user's, never recorded as APM's native_declared in the team lock.
     """
     from apm_cli.install.phases.targets import declared_target_profiles
     from apm_cli.install.target_governance import retired_native_harnesses
 
-    return retired_native_harnesses(ctx.targets or (), declared_target_profiles(ctx))
+    return retired_native_harnesses(_team_targets(ctx), declared_target_profiles(ctx))
 
 
 def _planned_declarations(

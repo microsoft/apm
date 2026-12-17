@@ -52,8 +52,8 @@ def _tree(snapshot: ArtifactSnapshotSet) -> tuple:
 TEAM = tuple(_world_manifest("team")["targets"])
 
 
-def receipt_files(world: World) -> dict:
-    """``receipt.files`` of the clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
+def _overlay_state(world: World) -> dict:
+    """The clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
     git_dir = subprocess.run(
         ["git", "-C", str(world.project), "rev-parse", "--absolute-git-dir"],
         capture_output=True,
@@ -61,8 +61,12 @@ def receipt_files(world: World) -> dict:
         check=False,
     ).stdout.strip()
     path = Path(git_dir) / "apm" / "harness-overlay.json"
-    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    return (data.get("receipt") or {}).get("files") or {}
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def receipt_files(world: World) -> dict:
+    """``receipt.files`` of the clone's overlay state."""
+    return (_overlay_state(world).get("receipt") or {}).get("files") or {}
 
 
 _FOLDER_PRIMITIVES = ("skills", "canvas")
@@ -76,13 +80,23 @@ def listed_paths(recorded) -> list[str]:
     lists exactly like a team one, and every other path (an instruction, a
     command) stays the file it is.
     """
+    # A target may name its skills folder otherwise (grok-bot: agent-data/workflows).
+    skill_roots = {
+        profile.skills_rel_root + "/"
+        for profile in KNOWN_TARGETS.values()
+        if "skills" in profile.primitives
+    }
     paths = set()
     for rel in recorded:
         parts = rel.rstrip("/").split("/")
-        for index, part in enumerate(parts[:-1]):
-            if part in _FOLDER_PRIMITIVES:
-                parts = parts[: index + 2]
-                break
+        root = next((root for root in skill_roots if rel.startswith(root)), None)
+        if root is not None and len(parts) > root.count("/") + 1:
+            parts = parts[: root.count("/") + 1]
+        else:
+            for index, part in enumerate(parts[:-1]):
+                if part in _FOLDER_PRIMITIVES:
+                    parts = parts[: index + 2]
+                    break
         paths.add("/".join(parts))
     return sorted(rel for rel in paths if not any(rel.startswith(f"{other}/") for other in paths))
 
@@ -108,6 +122,11 @@ class Scene:
     target: str
     scope: str
     package: Path
+    # The oracle's own record of who left the team, never product state: harnesses
+    # an install deployed while declared (so the lock records them, T13) that a later
+    # set_targets dropped.
+    installed: set[str] = dataclasses.field(default_factory=set)
+    left: set[str] = dataclasses.field(default_factory=set)
 
     @property
     def manifest_root(self) -> Path:
@@ -125,6 +144,11 @@ class Scene:
 
     def apm(self, *args: str, expect: int | None = 0) -> CommandResult:
         result = driver.run(self.world, args, scope=self.scope)
+        if args and args[0] == "install" and result.returncode == 0:
+            declared = set(self._declared())
+            flag = args[args.index("--target") + 1] if "--target" in args else None
+            # The team harnesses this run deployed (and the lock now records).
+            self.installed |= declared & set(flag.split(",")) if flag else declared
         if expect is not None:
             assert result.returncode == expect, (
                 f"[{self.target}/{self.scope}] apm {' '.join(args)} exited "
@@ -138,25 +162,40 @@ class Scene:
             roots["apm-home"] = self.world.apm_home
         return ArtifactSnapshotSet.capture(roots)
 
+    def _declared(self) -> tuple[str, ...]:
+        manifest = self.manifest_root / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        return tuple(data.get("targets") or ())
+
     def set_targets(self, *targets: str) -> None:
         manifest = self.manifest_root / "apm.yml"
         data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        dropped = set(data.get("targets") or ()) & self.installed
+        self.left = (self.left | dropped) - set(targets)
         data["targets"] = list(targets)
         manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
 
     @property
     def personal(self) -> bool:
-        """A project install for a harness outside the declared team (#6608)."""
+        """A project install for a harness outside the declared team (#6608), unless the
+        team dropped it: a harness that left the team is never personal (T13)."""
         if self.scope != harness_contract.PROJECT:
             return False
         manifest = yaml.safe_load((self.world.project / "apm.yml").read_text(encoding="utf-8"))
         declared = (manifest or {}).get("targets")
-        return declared is not None and self.target not in declared
+        if declared is None or self.target in declared:
+            return False
+        return self.target not in self.left
 
-    def recorded(self) -> list[str]:
+    def product_left_team(self) -> set[str]:
+        """The product's own left_team, checked against :attr:`left`, never used as it."""
+        return set(_overlay_state(self.world).get("left_team") or ())
+
+    def recorded(self, personal: bool | None = None) -> list[str]:
         """The deploy-root-relative paths the install recorded for the package: the lock
-        row's, or for a personal harness the clone's overlay receipt (never the lock)."""
-        if self.personal:
+        row's, or for a personal harness the clone's overlay receipt (never the lock).
+        *personal* overrides the reading (a harness that left the team is neither)."""
+        if self.personal if personal is None else personal:
             files = receipt_files(self.world)
             mine = listed_paths(
                 rel for rel, entry in files.items() if entry.get("harness") == self.target
@@ -171,9 +210,18 @@ class Scene:
         assert recorded, f"[{self.target}/{self.scope}] the lock row records no path"
         return recorded
 
-    def expected_paths(self, state: str = "ok", changed: dict[str, str] | None = None) -> dict:
+    def expected_paths(
+        self,
+        state: str = "ok",
+        changed: dict[str, str] | None = None,
+        *,
+        personal: bool | None = None,
+    ) -> dict:
         changed = changed or {}
-        return {_real(self.deploy_root / rel): changed.get(rel, state) for rel in self.recorded()}
+        return {
+            _real(self.deploy_root / rel): changed.get(rel, state)
+            for rel in self.recorded(personal)
+        }
 
     def list_json(self, *extra: str) -> tuple[ArtifactSnapshotSet, CommandResult]:
         before = self.snapshot()

@@ -6,6 +6,7 @@ import posixpath
 import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
@@ -262,14 +263,18 @@ def _kept_reason(proven_edit: bool) -> str:
     )
 
 
-def _sha256_or_none(path: Path) -> str | None:
-    """The sha256 of the regular file at *path*, or None when it is not one."""
-    import hashlib
+def _matches_sealed(target: Path, source: Path) -> bool:
+    """Whether *target* holds the verified bytes of sealed member *source* (#5838).
+
+    The seal serves those bytes (hashing only a member whose file changed since it
+    was sealed), so an unchanged member is compared without hashing either file.
+    """
+    from apm_cli.utils.sealed_probe import verified_bytes
 
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        return target.is_file() and target.read_bytes() == verified_bytes(source)
     except OSError:
-        return None
+        return False
 
 
 class _AnchoredKeys:
@@ -389,15 +394,37 @@ class BaseIntegrator:
                 f"Refusing deployment through a symlinked destination: {rel_path}. "
                 "Replace the symlink with a regular file or remove it, then retry."
             )
+        from apm_cli.core.deployment_personal import (
+            exclude_before_write,
+            line_break_personal_refusal,
+            negated_personal_refusal,
+        )
+
+        unexcludable = line_break_personal_refusal(rel_path) or negated_personal_refusal(
+            rel_path, target_path
+        )
+        if unexcludable is not None:
+            diagnostics.warn(unexcludable) if diagnostics is not None else _rich_warning(
+                unexcludable
+            )
+            return True
         if managed_files is None:
             managed_files = set()
-        if not target_path.exists():
-            return False
         # managed_files is pre-normalized at the call site  -- O(1) lookup
         rel_key = rel_path.replace("\\", "/")
-        if rel_key in managed_files:
+        managed = rel_key in managed_files
+        exclude_before_write([(rel_key, target_path)])  # excluded before written (FPpIu)
+        if BaseIntegrator.keeps_tracked(target_path, rel_key, managed, force, diagnostics):
+            return True
+        if not target_path.exists():
+            return False
+        if managed:
             return False
         if force:
+            from apm_cli.core.deployment_personal import personal_force_replaced
+
+            if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
+                diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(replaced)
             return False
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
@@ -428,6 +455,83 @@ class BaseIntegrator:
                 f"{LOCAL_FILE_UNMANAGED.sentence()}"
             )
         return True
+
+    @staticmethod
+    def keeps_tracked(
+        target_path: Path, rel_key: str, managed: bool, force: bool, diagnostics=None
+    ) -> bool:
+        """Whether a personal deploy keeps *target_path* because git tracks it (F-E), even
+        with --force, and even when it was deleted from the tree (a pending deletion), or
+        it is its own output force-added to git (8eXZ). Names the kept path once."""
+        from apm_cli.core.deployment_personal import tracked_personal_refusal
+
+        tracked = tracked_personal_refusal(rel_key, target_path, force=force, managed=managed)
+        if tracked is None:
+            return False
+        if tracked:
+            diagnostics.warn(tracked) if diagnostics is not None else _rich_warning(tracked)
+        return True
+
+    @contextmanager
+    def writing_unless_kept(
+        self,
+        writers: Iterable[str],
+        target_path: Path,
+        rel_key: str,
+        owned: set[str],
+        *,
+        existed: bool,
+        force: bool,
+        diagnostics=None,
+    ) -> Iterator[bool]:
+        """Write as *writers* (every harness sharing the root), yielding whether a tracked
+        personal file keeps *target_path* (#6608 F-E, 805): the caller's copy runs inside,
+        so its per-member checks see the personal writer. The veto applies when nothing
+        exists (a deleted tracked file stays deleted); an existing one is the caller's
+        check_collision, the guarded writer-keyed keep."""
+        from apm_cli.core.deployment_personal import writing_for
+
+        with writing_for(*writers):
+            yield not existed and self.keeps_tracked(
+                target_path, rel_key, rel_key in owned, force, diagnostics
+            )
+
+    def _distinct_skill_roots(
+        self, package_info, project_root, targets, root_of, *, source_plan, skill_pairing, logger
+    ) -> Iterator[tuple[Path, bool, tuple[str, ...]]]:
+        """Yield ``(root, is_primary, target_names)`` once per distinct skills root.
+
+        Links in each root name the copies this install deploys there (#5733).
+        """
+        from apm_cli.core.deployment_personal import personal_writer
+        from apm_cli.integration import write_seam
+        from apm_cli.integration.skill_support import skill_root_target_names
+
+        root_targets = skill_root_target_names(targets, root_of)
+        seen: set[Path] = set()
+        primary: set[Path] = set()
+        for target in targets:
+            if not target.supports("skills"):
+                continue
+            root = root_of(target)
+            resolved = root.resolve()
+            if resolved in seen:
+                if logger:
+                    logger.progress(
+                        f"{root} -- already deployed, skipping for {target.name}", symbol="info"
+                    )
+                continue
+            # The first TEAM root owns the count; a personal-only root is named apart (R5).
+            is_primary = not primary and not personal_writer(*root_targets[resolved])
+            seen.add(resolved)
+            if is_primary:
+                primary.add(resolved)
+                self._skill_primary_root = resolved
+            self.init_target_link_resolver(
+                package_info, project_root, target, source_plan, skill_pairing, targets
+            )
+            write_seam.mkdir(root, parents=True, exist_ok=True)
+            yield root, is_primary, root_targets[resolved]
 
     @staticmethod
     def normalize_managed_files(managed_files: set[str] | None) -> set[str] | None:
@@ -592,6 +696,15 @@ class BaseIntegrator:
         owning dependency key used to attribute refusal diagnostics.
         """
 
+        from apm_cli.core.deployment_personal import exclude_before_write
+
+        exclude_before_write(  # one exclude rewrite per personal folder (#6608 FPpIu)
+            (path_entry(target), target)
+            for target in (
+                destination / relative_to(member, source)
+                for member in self.admitted_source_members(source, ignore)
+            )
+        )
         copied: list[Path] = []
         destination_existed = destination.exists()
         for directory, filenames in self.admitted_source_listing(source, ignore):
@@ -619,7 +732,7 @@ class BaseIntegrator:
                     and (
                         self.is_content_identical_to_source(target_file, source_file)
                         if sealed_digest is None
-                        else _sha256_or_none(target_file) == sealed_digest
+                        else _matches_sealed(target_file, source_file)
                     )
                     and not (requires_write is not None and requires_write(target_file))
                 ):
@@ -776,7 +889,13 @@ class BaseIntegrator:
                 return False
             try:
                 target_bytes = _read_bytes_no_follow(target_path)
-                source_bytes = _read_bytes_no_follow(source_path)
+                # A sealed member compares as its verified bytes (#5838); a member
+                # changed after its seal raises the refusal, never adopted.
+                from apm_cli.utils.sealed_probe import verified_bytes
+
+                source_bytes = verified_bytes(source_path)
+                if source_bytes is None:
+                    source_bytes = _read_bytes_no_follow(source_path)
             except _SymlinkRaceError:
                 # The path turned into a symlink between the pre-check
                 # and the open() -- treat as non-identical so the caller
@@ -884,6 +1003,39 @@ class BaseIntegrator:
         write_seam.record_after_write(path)
         return True
 
+    def _lost_same_name_claim(
+        self, target_path: Path, rel_path: str, diagnostics, *, contested: bool
+    ) -> bool:
+        """Whether a package integrated earlier in this run claimed *target_path* (#6610).
+
+        The first package to claim a path keeps it (``same_name_winners``); the
+        project's own files are never claimed or skipped here. A package whose bytes
+        already match the file (not *contested*) loses it silently: it never reports a
+        path the winner holds, so a named install never moves the recorded owner (#6693).
+        """
+        from apm_cli.integration.same_name_winners import claim, claim_scope, lost_claim_message
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        gate = getattr(self, "_overwrite_gate", None)
+        scope = claim_scope(getattr(gate, "session", None))
+        if gate is None or scope is None or gate.owner == ".":
+            return False
+        winner = claim(scope, target_path, gate.owner)
+        if winner == gate.owner:
+            return False
+        if not contested:
+            return True
+        message = lost_claim_message(
+            printable_ascii_text(rel_path),
+            printable_ascii_text(winner),
+            printable_ascii_text(gate.owner),
+        )
+        if diagnostics is not None:
+            diagnostics.warn(message)
+        else:
+            _rich_warning(message)
+        return True
+
     def _check_adopt_or_skip(
         self,
         target_path: Path,
@@ -949,6 +1101,8 @@ class BaseIntegrator:
         )
         plan = self._overwrite_plan
         if identical:
+            if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=False):
+                return True, False
             target_paths.append(target_path)
             if plan is not None:
                 # Planning records only files it would keep, and an identical
@@ -964,6 +1118,9 @@ class BaseIntegrator:
             if plan is None and managed_files and rel_path.replace("\\", "/") in managed_files:
                 self.note_rendered_write(target_path)
             return True, True
+        # Only differing bytes contest a path; identical ones stay shared (#6610, #5048).
+        if self._lost_same_name_claim(target_path, rel_path, diagnostics, contested=True):
+            return True, False
         if self.check_collision(
             target_path, rel_path, managed_files, force, diagnostics=diagnostics
         ):
@@ -1070,8 +1227,13 @@ class BaseIntegrator:
             # The claim stays with its prior lock entry; finalize names the file.
             target_paths.append(target_path)
         else:
-            # A proven edit no session can keep still names the true reason (RA-012).
-            message = kept_edit_message(
+            # A proven edit no session can keep still names the true reason (RA-012);
+            # a personal edit deny refused names the policy (#6608).
+            from apm_cli.core.deployment_personal import personal_edit_refusal
+
+            message = personal_edit_refusal(
+                gate.session if gate else None, rel_path
+            ) or kept_edit_message(
                 rel_path, user_scope=bool(gate and gate.user_scope), proven_edit=edit is not None
             )
             if diagnostics is not None:
