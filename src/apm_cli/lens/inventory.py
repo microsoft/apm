@@ -33,6 +33,7 @@ from .apm_layers import (
     ScopeContext,
     claimed_in_place,
     in_place_item,
+    not_followed,
     read_layer,
 )
 from .model import (
@@ -893,7 +894,9 @@ def compare_copies(items: Iterable[Item], budget: _CompareBudget | None = None) 
     groups: dict[tuple[str, str], list[tuple[int, int]]] = {}
     for i, item in enumerate(items):
         for j, loc in enumerate(item.locations):
-            if loc.entry is None:
+            # A location refused for crossing a symlink (any ancestor, checked before any
+            # probe) is never walked or hashed here either (Copilot on #6950).
+            if loc.entry is None and not not_followed(loc.evidence):
                 groups.setdefault((item.kind, item.name), []).append((i, j))
     classes: dict[tuple[int, int], int | None] = {}
     for members in groups.values():

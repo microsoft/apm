@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.apm_launcher import apm_command, startup_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet, assert_snapshot_set_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -204,3 +205,75 @@ def test_a_pin_behind_a_swapped_in_link_is_never_followed(
     assert review, listed.stdout
     assert {location["evidence"]["content"] for location in review} == {"unverifiable"}, review
     assert all("symlink" in (location["evidence"].get("reason") or "") for location in review)
+
+
+_OPEN_PROBE = """
+import atexit, os, sys
+opened = set()
+def hook(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
+        opened.add(os.path.realpath(os.fsdecode(args[0])))
+sys.addaudithook(hook)
+@atexit.register
+def report_opens():
+    os.write(2, ("\\nOPENS=" + repr(sorted(opened)) + "\\n").encode())
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged directory symlink")
+@pytest.mark.parametrize("linked", [True, False], ids=["linked-parent", "plain-control"])
+def test_a_pin_behind_a_linked_parent_is_never_compared_with_a_same_name_copy(
+    tmp_path: Path, linked: bool
+) -> None:
+    """Copilot on #6950 (inventory:250, security): with another ``review`` copy present,
+    a pin whose parent folder became a link to a folder outside the project is never
+    walked or hashed: apm list opens no file outside the project (counted at the open()
+    boundary) and reports the pin unverifiable. [plain-control]: a plain pinned copy is
+    still compared (its SKILL.md is read)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("copilot",))
+    consumer.manifest_path.unlink()
+    root = consumer.root
+    team = root / ".claude" / "skills" / "team"
+    (team / "review").mkdir(parents=True)
+    (team / "review" / "SKILL.md").write_text(_skill("review"), encoding="ascii")
+    env = isolated.subprocess_env()
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
+    applied = runner.run(("init", "--discover", "--apply", "--yes"), cwd=root, env=env)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    # A same-name copy claude reads, same size, so a comparison reaches the hashes.
+    (root / ".claude" / "skills" / "review").mkdir(parents=True)
+    (root / ".claude" / "skills" / "review" / "SKILL.md").write_text(
+        _skill("review"), encoding="ascii"
+    )
+    outside = isolated.work_root / "outside" / "team"
+    if linked:
+        (outside / "review").mkdir(parents=True)
+        (outside / "review" / "SKILL.md").write_text(_skill("review"), encoding="ascii")
+        (team / "review" / "SKILL.md").unlink()
+        (team / "review").rmdir()
+        team.rmdir()
+        team.symlink_to(outside, target_is_directory=True)
+    probed = startup_env(env, _OPEN_PROBE, tmp_path / "probe")
+
+    listed = runner.run(("list", "-f", "json"), cwd=root, env=probed)
+
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    reports = [ln for ln in listed.stderr.splitlines() if ln.startswith("OPENS=")]
+    assert len(reports) == 1, listed.stderr
+    opened = reports[0].removeprefix("OPENS=")
+    pinned = [
+        location
+        for item in json.loads(listed.stdout)["items"]
+        if item["kind"] == "skill" and item["name"] == "review"
+        for location in item["locations"]
+        if location["path"].endswith(os.path.join("team", "review"))
+    ]
+    assert len(pinned) == 1, listed.stdout
+    if linked:
+        assert os.path.realpath(outside) not in opened, opened
+        assert pinned[0]["evidence"]["content"] == "unverifiable", pinned
+        assert "symlink" in (pinned[0]["evidence"].get("reason") or ""), pinned
+    else:
+        assert os.path.realpath(team / "review" / "SKILL.md") in opened, opened
+        assert pinned[0]["evidence"]["content"] == "not-checked", pinned

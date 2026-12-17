@@ -963,6 +963,11 @@ _IN_PLACE_REASON = "recorded in place by init; no install has recorded its files
 _LINK_REASON = "path crosses a symlink, which is not followed"
 
 
+def not_followed(evidence: Evidence) -> bool:
+    """Whether *evidence* refused a path for crossing a symlink: nothing under it is opened."""
+    return evidence.reason == _LINK_REASON
+
+
 def claimed_in_place(item: Item, claim: InPlaceClaim) -> Item:
     """A native folder its lock row records in place: that package's, edits not tracked.
 
