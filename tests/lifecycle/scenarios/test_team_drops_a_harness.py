@@ -67,7 +67,8 @@ def _team_with_an_edited_claude_skill(tmp_path: Path, lifecycle_world) -> tuple[
     ana.write(
         "apm.yml",
         "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
-        f"dependencies:\n  apm:\n    - {LIVE}#main\n",
+        f"dependencies:\n  apm:\n    - {LIVE}#main\n"
+        "    - {git: lifecycle/p-exec, ref: v1.0.0, targets: [claude]}\n",
     )
     result = ana.apm("install")
     assert result.returncode == 0 and (ana.project / _SKILL).is_file(), _args(ana, result)
@@ -95,7 +96,9 @@ def test_dropping_a_harness_releases_the_edited_copy_from_the_lock(
     assert result.returncode == 0, args
     assert _TEAM_NOTE in (ana.project / _SKILL).read_text(encoding="utf-8"), args
     assert len([line for line in result.stdout.splitlines() if _SKILL in line]) == 1, args
-    assert ".claude/" not in _lock(ana), (_lock(ana), args)
+    assert ".claude/skills" not in _lock(ana), (_lock(ana), args)
+    for hooks in (".claude/settings.json", ".claude/apm-hooks.json"):
+        assert f"Disabled APM's hooks in {hooks}" in result.stdout, args
     ana.commit_push("team: copilot only")
     ci = world.ci("ci")
     frozen = ci.apm("install", "--frozen")
