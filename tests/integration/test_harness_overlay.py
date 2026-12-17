@@ -222,6 +222,52 @@ def _written(root: Path, relative: str, text: str = "mine\n") -> overlay.Receipt
     return overlay.ReceiptEntry("cursor", overlay.file_digest(path))
 
 
+def test_an_install_without_overlay_state_reads_nothing_for_the_pull_risk_warning(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL on #6840 (cost): with no personal harness and no overlay state file, deciding
+    whether to run the pull-risk warning costs two stats (the per-clone folder and the
+    state file) and opens nothing under .git/apm."""
+    import builtins
+    import os
+
+    from apm_cli.install.overlay_pull_risk import personal_state_present
+
+    repo = _repo(tmp_path / "repo")
+    apm_dir = os.fspath(repo / ".git" / "apm")
+    stats: list[str] = []
+    opens: list[str] = []
+    real_stat, real_os_open, real_open = os.stat, os.open, builtins.open
+
+    def counted_stat(path, *args, **kwargs):
+        if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path).startswith(apm_dir):
+            stats.append(os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    def counted_os_open(path, *args, **kwargs):
+        if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path).startswith(apm_dir):
+            opens.append(os.fspath(path))
+        return real_os_open(path, *args, **kwargs)
+
+    def counted_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file).startswith(apm_dir):
+            opens.append(os.fspath(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counted_stat)
+    monkeypatch.setattr(os, "open", counted_os_open)
+    monkeypatch.setattr(builtins, "open", counted_open)
+
+    present = personal_state_present(repo)
+
+    monkeypatch.undo()
+    assert present is False
+    # One stat of the per-clone folder (state_path), one of the state file (is_file).
+    assert [Path(p).name for p in stats] == ["apm", "harness-overlay.json"], stats
+    assert opens == [], opens
+    assert not (repo / ".git" / "apm").exists()
+
+
 def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     tmp_path: Path, home: Path
 ) -> None:
@@ -1207,3 +1253,265 @@ def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_a
     assert overlay.load_receipt(q_now) == {shared: q_shared}
     rows = json.loads(state.read_text(encoding="utf-8"))["receipt"]
     assert not rows.get("orphans"), rows
+
+
+def _no_ci(monkeypatch) -> None:
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _warn_ctx(root: Path, lines: list[str]):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(project_root=root, logger=SimpleNamespace(warning=lines.append))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_linked_overlay_state_never_aborts_the_team_install_in_the_pull_risk_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot targets.py:528 (QL A, #6608 C3i): a linked .git/apm is already named
+    once and disables only the personal layer; the pull-risk path never raises on it."""
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (repo / ".git" / "apm").symlink_to(elsewhere, target_is_directory=True)
+    lines: list[str] = []
+
+    present = personal_state_present(repo)
+    warn_personal_at_risk(_warn_ctx(repo, lines))
+
+    assert present is False
+    assert lines == []
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_an_edited_personal_file_is_never_warned_under_ci(tmp_path: Path, monkeypatch) -> None:
+    """#6840 Copilot (QL D): the pull-risk scan runs outside CI only; under CI=true an
+    edited receipted file is not named and no warned edit is recorded."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    overlay.save_receipt(repo, {".cursor/rules/a.mdc": _written(repo, ".cursor/rules/a.mdc")})
+    (repo / ".cursor/rules/a.mdc").write_text("mine, edited\n", encoding="utf-8")
+    monkeypatch.setenv("CI", "true")
+    lines: list[str] = []
+
+    warn_personal_at_risk(_warn_ctx(repo, lines))
+
+    assert lines == []
+    state = (repo / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert "at_risk" not in json.loads(state)
+
+
+def test_a_sibling_projects_install_keeps_the_warned_edit_of_another(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot overlay_pull_risk.py:122 (QL C): projects in one worktree share the
+    state file, so a warned edit is keyed by its worktree path; installing project b
+    never drops project a's record of the same project-relative path."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    a, b = repo / "a", repo / "b"
+    a.mkdir()
+    b.mkdir()
+    overlay.save_receipt(a, {rel: _written(a, rel)})
+    overlay.save_receipt(b, {rel: _written(b, rel)})
+    (a / rel).write_text("mine, edited\n", encoding="utf-8")
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    warn_personal_at_risk(_warn_ctx(a, []))
+    recorded = json.loads(state.read_text(encoding="utf-8")).get("at_risk", {}).get("files", {})
+    assert list(recorded) == [f"a/{rel}"], recorded
+
+    warn_personal_at_risk(_warn_ctx(b, []))
+
+    after = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
+    assert after == recorded
+
+
+def _aged(repo: Path, rel: str) -> overlay.ReceiptEntry:
+    """A receipt row whose stat token was verified long after the write: it proves the
+    bytes with no hash where the filesystem stamps with this host's clock."""
+    import time
+
+    from apm_cli.utils.stat_token import stamp_of
+
+    path = repo / rel
+    stamp = stamp_of(os.lstat(path))
+    later = time.time_ns() + 600 * 10**9
+    return overlay.ReceiptEntry("cursor", overlay.file_digest(path), stamp=stamp, verified_at=later)
+
+
+def _replayable(repo: Path, text: str = "mine\n", *, aged: bool = False) -> str:
+    (repo / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8")
+    rel = ".cursor/rules/a.mdc"
+    entry = _written(repo, rel, text)
+    overlay.save_receipt(repo, {rel: _aged(repo, rel) if aged else entry})
+    overlay.save_choice(repo, ["cursor"])
+    return rel
+
+
+_HOST_CLOCK_ONLY = pytest.mark.skipif(
+    os.name == "nt", reason="ctime is not a change time on Windows: every check hashes"
+)
+
+
+@pytest.mark.parametrize("token", ["young", pytest.param("aged", marks=_HOST_CLOCK_ONLY)])
+def test_an_edited_personal_file_is_never_replayed(tmp_path: Path, token: str) -> None:
+    """#6840 Copilot targets.py:532 (QL B, data): a converged replay must not stand in
+    for the run that names an edited personal file's pull risk, so an edit declines it,
+    whether a young token sends it to the hash or an aged token's size and ctime differ;
+    the unedited control still replays."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo, aged=token == "aged")
+    unedited = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+
+    edited = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    assert unedited is None
+    assert edited == "personal file edited"
+    assert (repo / rel).read_text(encoding="utf-8") == "mine, edited\n"
+
+
+@pytest.mark.parametrize("token", ["young", pytest.param("aged", marks=_HOST_CLOCK_ONLY)])
+def test_the_replay_edit_check_hashes_only_a_young_token(
+    tmp_path: Path, monkeypatch, token: str
+) -> None:
+    """#6840 (QL B cost, rule (e): OLD 3 stat syscalls and 1 read per receipted file;
+    NEW 1 lstat when aged): the replay's own lstat serves the missing check and the bytes
+    owner. An aged, unchanged token on a host-clock filesystem proves the bytes with no
+    hash; a young (racy) token still hashes: file_digest's two stat checks and one read."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.utils.stat_token import clock_is_host
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo, aged=token == "aged")
+    if token == "aged" and not clock_is_host(repo):
+        pytest.skip("this filesystem does not stamp with the host clock: every check hashes")
+    target = os.fspath(repo / rel)
+    calls: list[str] = []
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def counted_lstat(path, *args, **kwargs):
+        if os.fspath(path) == target:
+            calls.append("lstat")
+        return real_lstat(path, *args, **kwargs)
+
+    def counted_stat(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == target:
+            calls.append("stat")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", counted_lstat)
+    monkeypatch.setattr(os, "stat", counted_stat)
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    monkeypatch.undo()
+    assert refusal is None
+    assert len(calls) == (1 if token == "aged" else 3), calls
+    assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 does not deny reads on Windows or to root",
+)
+def test_an_unreadable_receipted_file_never_aborts_the_pull_risk_scan(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot overlay_pull_risk:119 (QL E, C3i): a receipted file the scan cannot
+    read is never classified as edited or replaced and never aborts the team install;
+    its receipt and its recorded edit stay (naming stays with the _bytes_held owner)."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+    warn_personal_at_risk(_warn_ctx(repo, []))
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes()
+    (repo / rel).chmod(0)
+    lines: list[str] = []
+    try:
+        warn_personal_at_risk(_warn_ctx(repo, lines))
+    finally:
+        (repo / rel).chmod(0o644)
+
+    assert [line for line in lines if rel in line] == []
+    assert state.read_bytes() == before
+    assert (repo / rel).read_text(encoding="utf-8") == "mine, edited\n"
+
+
+def test_a_warned_edit_declines_the_replay_until_the_full_run_settles_it(
+    tmp_path: Path,
+) -> None:
+    """#6840 Copilot overlay_withhold:724 (QL F, data): a warned edit a pull replaced with
+    the receipt's own bytes passes the bytes check, so the shared replay check consults
+    the pull-risk record: while a recorded edit sits on a receipt path, the replay never
+    stands in for the run that names it replaced. Control: no record, the replay stands."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo)
+    control = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    state.write_text(json.dumps({**data, "at_risk": {"files": {rel: "0" * 64}}}), "utf-8")
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    assert control is None
+    assert refusal == "personal edit warned"
+    assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
+
+
+def test_the_replay_reads_the_state_file_no_more_for_the_warned_edit_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 (QL F cost): the warned-edit check reuses the state the replay check already
+    read; with no record the replay opens harness-overlay.json 7 times, the same count as
+    before the check (measured at 0c3b24ad), so it adds no read."""
+    import builtins
+
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    _replayable(repo)
+    target = os.fspath(repo / ".git" / "apm" / "harness-overlay.json")
+    opens: list[str] = []
+    real_os_open, real_open = os.open, builtins.open
+
+    def counted_os_open(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == target:
+            opens.append(target)
+        return real_os_open(path, *args, **kwargs)
+
+    def counted_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file) == target:
+            opens.append(target)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counted_os_open)
+    monkeypatch.setattr(builtins, "open", counted_open)
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    monkeypatch.undo()
+    assert refusal is None
+    assert len(opens) == 7, opens
+    assert (repo / ".git" / "apm" / "harness-overlay.json").exists()

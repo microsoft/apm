@@ -685,10 +685,11 @@ def personal_replay_refusal(
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: the cached ``.git`` walk; three state-file reads; one stat per personal receipt
-    row; one exclude read when a receipt exists; with no saved choice, the config read, one stat per known harness home and, when a
-    harness folder no lock or receipt records is present, one batched git ls-files; nothing
-    more.
+    cost: the cached ``.git`` walk; three state-file reads; one lstat per personal receipt
+    row (its aged stat token proves the bytes; a hash only while it is unaged); one exclude
+    read when a receipt exists; with no saved choice, the config read, one stat per known
+    harness home and, when a harness folder no lock or receipt records is present, one
+    batched git ls-files; nothing more.
     """
     from apm_cli.install.overlay_state_file import unreadable_state
 
@@ -704,8 +705,10 @@ def _readable_replay_refusal(
 ) -> str | None:
     from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+    from apm_cli.install.overlay_state_file import _read_state
 
-    receipt = load_receipt(project_root)  # outside git: no receipt and no saved choice
+    state = _read_state(project_root)
+    receipt = load_receipt(project_root, state=state)  # outside git: none, no saved choice
     saved = read_saved_choice(project_root)
     # A verdict record keys the home roots, the config and the harness folders; outside
     # git the full run selects no personal harness either (legacy semantics).
@@ -734,15 +737,25 @@ def _readable_replay_refusal(
         return None
     if policy_constrains:
         return "policy judges a personal harness"
+    from apm_cli.install.overlay_pull_risk import warned_pending
+
+    if warned_pending(project_root, receipt, state):
+        return "personal edit warned"  # the full run names it replaced or clears it
     return _receipt_refusal(project_root, receipt)
 
 
 def _receipt_refusal(project_root: Path, receipt) -> str | None:
     """Why the receipted personal state on disk is not what a replay would leave: a
-    receipted file is missing, or its exclude block is not current (FWc55)."""
-    if any(not os.path.lexists(project_root / path) for path in receipt):
-        return "personal output missing"
-    from apm_cli.install.overlay_state import exclude_current
+    receipted file is missing or edited, or its exclude block is not current (FWc55)."""
+    from apm_cli.install.overlay_state import _bytes_held, exclude_current
+
+    for path, entry in receipt.items():  # one lstat each: missing, then the same owner
+        try:  # an edit is never replayed: the full run names its pull risk (#6840)
+            status = os.lstat(project_root / path)
+        except OSError:
+            return "personal output missing"
+        if not _bytes_held(project_root / path, entry, status):
+            return "personal file edited"
 
     if receipt and not exclude_current(project_root, receipt):
         return "personal exclude block missing"  # present files a removed block exposes
