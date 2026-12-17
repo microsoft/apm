@@ -139,7 +139,9 @@ jobs:
     name: Lifecycle Full Suite (Linux)
     needs: resolve-ref
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The suite grew past 60 min after the 1.0 t4b train (44-46 min nightly before;
+    # dispatches on a574bc13 were cancelled at 80%). Sharding is a 1.0.x follow-up.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

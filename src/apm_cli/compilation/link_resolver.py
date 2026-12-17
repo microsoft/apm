@@ -11,7 +11,7 @@ Following KISS principle - simple, pragmatic implementation.
 import builtins
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -64,6 +64,9 @@ class LinkResolutionContext:
     # skill under .agents/skills/). Wins over the apm_modules projection so
     # committed deployed files link to committed files (#5523).
     deployed_link_targets: Mapping[Path, Path] | None = None
+    # A missing target under a normalized plugin's ``.apm/skills/<name>/`` -> the
+    # skill source the one-copy layout keeps (#5838); asked only on a miss.
+    skill_mirror_source: Callable[[Path], Path | None] | None = None
 
 
 def is_external_url(path: str) -> bool:
@@ -116,6 +119,7 @@ class UnifiedLinkResolver:
         self.deployment_package_root: Path | None = None
         self.deployment_frame: tuple[Path, Path] | None = None
         self.deployed_link_targets: Mapping[Path, Path] | None = None
+        self.skill_mirror_source: Callable[[Path], Path | None] | None = None
 
     def register_contexts(self, primitives) -> None:
         """Build registry of all available context files.
@@ -193,6 +197,7 @@ class UnifiedLinkResolver:
             deployment_package_root=self.deployment_package_root,
             deployment_frame=self.deployment_frame,
             deployed_link_targets=self.deployed_link_targets,
+            skill_mirror_source=self.skill_mirror_source,
         )
 
         return self._rewrite_markdown_links(content, ctx)
@@ -660,6 +665,20 @@ class UnifiedLinkResolver:
         idx = min(positions)
         return link_path[:idx], link_path[idx:]
 
+    @staticmethod
+    def _mirrored_skill_source(candidate: Path, ctx: LinkResolutionContext) -> Path | None:
+        """The skill source a missing ``.apm/skills`` mirror path stands for (#5838)."""
+        if ctx.skill_mirror_source is None:
+            return None
+        source = ctx.skill_mirror_source(candidate)
+        if source is None:
+            return None
+        try:
+            source = source.resolve()
+        except (OSError, ValueError):
+            return None
+        return source if source.is_file() else None
+
     def _resolve_in_package_asset_link(
         self, link_path: str, ctx: LinkResolutionContext
     ) -> str | None:
@@ -703,7 +722,9 @@ class UnifiedLinkResolver:
             return None
 
         if not candidate.exists() or not candidate.is_file():
-            return None
+            candidate = self._mirrored_skill_source(candidate, ctx)
+            if candidate is None:
+                return None
 
         if ctx.preserved_source_root is not None:
             try:
