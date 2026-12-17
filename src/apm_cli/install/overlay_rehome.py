@@ -73,6 +73,37 @@ def rehome_displaced(
     return rows, rehomed, kept
 
 
+def rehomed_paths(project_root: Path) -> set[str]:
+    """Worktree paths of every receipt row once this project's save re-homes a verified
+    swap: a pre-write cover excludes them before that save publishes (#6858 review).
+    An unverified displacement is left as it is (no orphaning and no note here).
+
+    cost: one state read and one identity stat per run's cover; the re-home's own stat
+    only when this project moved into a recorded folder."""
+    from apm_cli.install.overlay_state import (
+        _offset,
+        _read_state,
+        _receipt_files,
+        _recorded_offset,
+        _root_identity,
+    )
+
+    data = _read_state(project_root).get("receipt")
+    roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
+    identity = _root_identity(project_root)
+    recorded = _recorded_offset(project_root, roots, identity)
+    rows, _, _ = rehome_displaced(
+        project_root,
+        _receipt_files(project_root),
+        roots,
+        identity,
+        recorded,
+        _offset(project_root),
+        writing=False,
+    )
+    return set(rows)
+
+
 def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
     """Move *displaced* identities' rows and roots out of the keyed maps into orphans."""
     from apm_cli.core.remediation import kept_note
