@@ -10,6 +10,7 @@ import click
 from apm_cli.core.remediation import (
     AGENT_PLUGIN_BUNDLE_CONSUMER,
     BUNDLE_TARGET_MISMATCH,
+    CLAUDE_PLUGIN_BUNDLE_SHARE,
     DEPLOYMENT_RECORDS_STALE,
 )
 from apm_cli.core.scope import manifest_file
@@ -935,8 +936,9 @@ def _render_bundle_result(
             # <bundle>` registers no plugin (#6823). The lines below are pasted as is.
             if fmt == BundleFormat.CLAUDE_PLUGIN:
                 logger.info(
-                    "Share with: declare the bundle in the consumer's apm.yml, then install with "
-                    f"'apm install':\n  dependencies:\n    apm:\n      - {share_arg}"
+                    "Share with: declare the bundle in the consumer's apm.yml:\n"
+                    f"  dependencies:\n    apm:\n      - {share_arg}\n"
+                    f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
                 )
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")

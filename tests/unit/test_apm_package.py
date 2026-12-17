@@ -367,6 +367,7 @@ class TestClearCache:
             {"name": "consumer", "version": "1.0.0", "dependencies": {"apm": ["./bundle"]}}, yml
         )
 
+        assert "./bundle" in yml.read_text(encoding="utf-8")
         assert probed.get_apm_dependencies() == []
         assert [d.local_path for d in APMPackage.from_apm_yml(yml).get_apm_dependencies()] == [
             "./bundle"
@@ -381,6 +382,7 @@ class TestClearCache:
 
         atomic_write_text(yml, "- not-a-mapping\n")
 
+        assert yml.read_text(encoding="utf-8") == "- not-a-mapping\n"
         for _read in range(2):
             with pytest.raises(ValueError, match=r"apm\.yml must contain a YAML object"):
                 APMPackage.from_apm_yml(yml)

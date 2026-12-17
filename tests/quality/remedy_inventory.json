@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 887,
+  "unmapped_ceiling": 886,
   "ceiling_history": [
     {
       "from": 848,
@@ -1798,7 +1798,12 @@
     {
       "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "claude-plugin-bundle-share"
+      ],
+      "step": "J11:8",
+      "outcome": "the declared Claude plugin bundle installs: its skill is deployed and apm.lock.yaml records the bundle path"
     },
     {
       "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install --target copilot",

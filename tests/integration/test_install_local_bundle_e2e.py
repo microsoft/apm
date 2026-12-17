@@ -2221,36 +2221,28 @@ class TestClaudeBundleFolderPolicy:
     root, so its integrity is checked there."""
 
     @staticmethod
-    def _install_under(policy, project: Path, bundle: Path, monkeypatch: pytest.MonkeyPatch):
-        from apm_cli.policy.discovery import PolicyFetchResult
+    def _install_under(
+        policy_yaml: str, project: Path, bundle: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Install *bundle* under the org policy *policy_yaml*, selected as a local file.
 
-        def discover_policy(project_root: Path, **_kwargs) -> PolicyFetchResult:
-            if project_root == project.resolve():
-                return PolicyFetchResult(policy=policy, source="test", outcome="found")
-            return PolicyFetchResult(policy=None, source="", outcome="absent")
-
-        with (
-            patch(
-                "apm_cli.policy.discovery.discover_policy_with_chain", side_effect=discover_policy
-            ),
-            patch(
-                "apm_cli.policy.install_preflight.discover_policy_with_chain",
-                side_effect=discover_policy,
-            ),
-        ):
-            return _invoke_install(
-                project, str(bundle), "--target", "claude", monkeypatch=monkeypatch
-            )
+        The real discovery owner reads it (``APM_POLICY_SOURCE``), as an org would set it.
+        """
+        source = project.parent / "org-policy.yml"
+        source.write_text(policy_yaml, encoding="utf-8")
+        monkeypatch.setenv("APM_POLICY_SOURCE", str(source))
+        return _invoke_install(project, str(bundle), "--target", "claude", monkeypatch=monkeypatch)
 
     def test_a_lockless_folder_is_refused_when_policy_requires_hashes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from apm_cli.policy.schema import ApmPolicy, IntegrityPolicy, SecurityPolicy
-
         bundle = _make_plugin_bundle(tmp_path / "source", include_lockfile=False)
         project = _make_project(tmp_path / "consumer", targets=["claude"])
         before = (project / "apm.yml").read_bytes()
-        policy = ApmPolicy(security=SecurityPolicy(integrity=IntegrityPolicy(require_hashes=True)))
+        policy = (
+            "name: org\nversion: 1.0.0\nenforcement: block\n"
+            "security:\n  integrity:\n    require_hashes: true\n"
+        )
 
         result = self._install_under(policy, project, bundle, monkeypatch)
 
@@ -2262,12 +2254,12 @@ class TestClaudeBundleFolderPolicy:
     def test_a_folder_recording_a_denied_package_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
-
         bundle = _make_plugin_bundle(tmp_path / "source")  # its lock records owner/test-plugin
         project = _make_project(tmp_path / "consumer", targets=["claude"])
         before = (project / "apm.yml").read_bytes()
-        policy = ApmPolicy(enforcement="block", dependencies=DependencyPolicy(deny=("owner/*",)))
+        policy = (
+            "name: org\nversion: 1.0.0\nenforcement: block\ndependencies:\n  deny:\n    - owner/*\n"
+        )
 
         result = self._install_under(policy, project, bundle, monkeypatch)
 

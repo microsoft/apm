@@ -507,7 +507,8 @@ class TestRenderBundleResult:
         # declared route is the one that loads a Claude plugin natively (#6823).
         share = next(i for i in logger.infos if i.startswith("Share with:"))
         assert share.endswith(
-            "install with 'apm install':\n  dependencies:\n    apm:\n      - ./build/my-bundle"
+            "apm.yml:\n  dependencies:\n    apm:\n      - ./build/my-bundle\n"
+            "then run 'apm install' to install the bundle."
         )
         assert "Share with: apm install" not in share
 

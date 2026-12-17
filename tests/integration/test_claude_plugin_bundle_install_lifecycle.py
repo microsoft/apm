@@ -380,7 +380,8 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
 
 
 _SHARE = re.compile(
-    r"install with '(?P<command>apm install)':\n(?P<block>  dependencies:\n    apm:\n      - (?P<entry>\S+))$",
+    r"apm\.yml:\n(?P<block>  dependencies:\n    apm:\n      - (?P<entry>\S+))\n"
+    r"then run '(?P<command>apm install)' to install the bundle\.$",
     re.MULTILINE,
 )
 

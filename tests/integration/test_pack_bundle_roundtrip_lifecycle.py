@@ -310,19 +310,22 @@ def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     result = world.apm(producer, "pack", "--format", "claude-plugin")
     packed = result.stdout + result.stderr  # output() joins lines; the block is multi-line
     share = re.search(
-        r"install with '(apm install)':\n  dependencies:\n    apm:\n      - (\S+)$", packed, re.MULTILINE
+        r"apm\.yml:\n  dependencies:\n    apm:\n      - (\S+)\nthen run '(apm install)' to install "
+        r"the bundle\.$",
+        packed,
+        re.MULTILINE,
     )
     assert share, packed
 
     consumer = world.isolated.work_root / "bare-consumer"
     (consumer / ".claude").mkdir(parents=True)
-    entry = Path(share.group(2))
+    entry = Path(share.group(1))
     bundle = (entry if entry.is_absolute() else producer / entry).resolve()
     (consumer / "apm.yml").write_text(
         f"name: bare-consumer\nversion: 1.0.0\ndependencies:\n  apm:\n    - {bundle}\n",
         encoding="utf-8",
     )
-    command = share.group(1).split()[1:]
+    command = share.group(2).split()[1:]
     installed = world.apm(consumer, *command, "--no-policy")
     assert (consumer / ".claude" / "skills" / "bs" / "SKILL.md").is_file(), output(installed)
     assert (consumer / "apm.lock.yaml").is_file()
