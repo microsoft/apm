@@ -1703,6 +1703,33 @@ def test_a_user_ledger_without_codex_never_retires_a_codex_entry_held_by_a_targe
         assert dict(codex["notes"]) == dict(held), output
 
 
+_TARGET_LINES = ("Targeting specific runtime", "Targets: ", "Detected runtimes")
+
+
+def test_audit_says_nothing_about_targets_and_install_says_it_once(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 r7: audit resolves the MCP write set silently (it judges, never announces),
+    and the install that holds a pending row resolves it once, so its target line is
+    printed exactly once."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    scenario.edit("claude", "notes", original)
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.install()
+
+    reported = audit.stdout + audit.stderr
+    output = install.stdout + install.stderr
+    assert not [
+        line for line in reported.splitlines() if line.lstrip("[i] ").startswith(_TARGET_LINES)
+    ], reported
+    assert install.returncode == 0, output
+    announced = [line for line in output.splitlines() if any(t in line for t in _TARGET_LINES)]
+    assert len(announced) == 1, output
+
+
 def test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
