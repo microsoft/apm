@@ -87,10 +87,12 @@
       "reference_cells": [
         "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile[lockfile]"
       ],
-      "notes": "stdout 'Removed .claude/'; R2 = TEAM_SHAPE (H2 d42679dd, ver/team-shape-axis)",
-      "status": "pending-law:R2",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "notes": "stdout 'Removed .claude/'; R2 = TEAM_SHAPE (H2 d42679dd, ver/team-shape-axis); TS row TEAM=explicit OP=targets-remove NAMED=member FAULT=lock-write; fires P-LAW-outcome.status_matches_state (claims_hold)",
+      "status": "blocking",
+      "cells": [
+        "tests/lifecycle/generator/test_team_shape_rows.py::test_team_shape_row[ts-a7e5edf087]"
+      ],
+      "oracle_ref": "c8f2b427dfbd8f1fe11762448bbded26726d8e33"
     },
     {
       "id": "07-null-target-to-empty",
@@ -103,10 +105,12 @@
         "tests/unit/core/test_team_targets.py::test_removing_from_an_undeclared_team_is_refused_and_writes_nothing",
         "tests/lifecycle/scenarios/test_team_targets_cli.py::test_removing_from_an_undeclared_team_never_declares_an_empty_one"
       ],
-      "notes": "red e95ae175; bugs/6923.json; R2 = TEAM_SHAPE",
-      "status": "pending-law:R2",
-      "cells": [],
-      "oracle_ref": "TBD"
+      "notes": "red e95ae175; bugs/6923.json; R2 = TEAM_SHAPE; TS row TEAM=legacy-null OP=targets-remove NAMED=outsider FAULT=none; fires team.noop_edit_keeps_declaration (declaration_kept) and claims_hold",
+      "status": "blocking",
+      "cells": [
+        "tests/lifecycle/generator/test_team_shape_rows.py::test_team_shape_row[ts-12e35a702c]"
+      ],
+      "oracle_ref": "c8f2b427dfbd8f1fe11762448bbded26726d8e33"
     },
     {
       "id": "08-update-preview-widens",
