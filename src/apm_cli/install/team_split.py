@@ -51,10 +51,20 @@ def _split(project_root, package, explicit, *, user_scope: bool):
     inferred = None
     if manifest_target is None and project_root is not None and not user_scope:
         inferred = _inferred_team(Path(project_root))
+        if inferred is not None and explicit and _new_project(project_root):
+            # A new project's explicit --target selects its team, as before team
+            # inference: the user chose it on purpose (INT on #6616, P01).
+            inferred = None
     split = split_declared_targets(
         manifest_target, explicit, inferred=inferred, user_scope=user_scope
     )
     return inferred, split
+
+
+def _new_project(project_root) -> bool:
+    from apm_cli.core.team_inputs import no_lock_anywhere
+
+    return no_lock_anywhere(Path(project_root))
 
 
 def _inferred_team(project_root: Path):

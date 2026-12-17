@@ -671,9 +671,28 @@ def personal_replay_refusal(
 
     if unreadable_state(project_root) is not None:
         return "personal harness record unreadable"  # the full run names it once
+    if _team_notice_due(project_root, manifest):
+        return "team notice pending"  # the full run prints the clone's one team line
     return _readable_replay_refusal(
         project_root, manifest, policy_constrains=policy_constrains, probe_home=probe_home
     )
+
+
+def _team_notice_due(project_root: Path, manifest) -> bool:
+    """An inferred run whose clone has not printed its team-set line yet (#6616): one
+    full run per clone, once; a claimed notice costs one state-file read."""
+    from apm_cli.core.team_inputs import team_notice_pending
+
+    if not team_notice_pending(project_root):
+        return False
+    if manifest is None:
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import APMPackage
+
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+    from apm_cli.install.team_split import manifest_split
+
+    return manifest_split(project_root, manifest).mode == "inferred"
 
 
 def _readable_replay_refusal(
