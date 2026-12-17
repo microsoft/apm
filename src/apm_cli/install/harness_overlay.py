@@ -566,8 +566,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     """
     ctx.personal_targets = ()
     ctx.personal_source = ""
+    from apm_cli.install.overlay_choice import detects_personal
     from apm_cli.integration.write_seam import is_previewing
-    from apm_cli.lens.ci_scope import is_ci
 
     split = _run_split(ctx)
     if user_scope or split is None or split.mode == "legacy":
@@ -582,7 +582,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return stated
     from apm_cli.install.service import InstallService
 
-    if is_ci() or InstallService.frozen_disposition(ctx).replay:
+    if not detects_personal() or InstallService.frozen_disposition(ctx).replay:
         return _stated_override(ctx, split)
     if is_previewing():
         return _preview_personal(ctx, split)

@@ -137,21 +137,6 @@ steps:
 # detection without that CI gate, so the run is neither lock-only nor deploying: it
 # prints a blank team line and "Updated 1 APM dependency." while the lock stays put.
 known_cells:
-  - id: ci-runner-with-a-home-harness-prints-a-blank-team-line
-    law: KEY
-    tracking: "#6977"
-    step: 4
-    match: "Targets: none, the team commits no harness files"
-  - id: ci-runner-with-a-home-harness-names-no-target
-    law: FORBID
-    tracking: "#6977"
-    step: 4
-    match: "Targets:   \\("
-  - id: ci-runner-with-a-home-harness-reports-an-update-it-never-locks
-    law: O9
-    tracking: "#6977"
-    step: 4
-    match: 'expected change (apm\.lock\.yaml|apm_modules/) did not happen'
 # Strict until fixed (J2 SUSPECT 4, #6972): with another dependency left, retiring a dropped
 # dependency's personal outputs deletes the unedited one unnamed ("Updated 1 personal
 # file") and names the kept edited one twice, once with a false reason.

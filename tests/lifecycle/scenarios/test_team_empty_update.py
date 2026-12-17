@@ -171,7 +171,6 @@ _CI_RUNNER_HOME_HARNESS = KnownFailure(
 )
 
 
-@_CI_RUNNER_HOME_HARNESS.mark()
 def test_a_ci_update_on_a_runner_with_a_home_harness_moves_the_lock(
     tmp_path: Path, lifecycle_world
 ) -> None:
