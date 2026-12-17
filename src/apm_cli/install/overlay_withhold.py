@@ -677,7 +677,7 @@ def personal_replay_refusal(
     ``None``: it is read only once something personal exists.
 
     cost: the cached ``.git`` walk; three state-file reads; one stat per personal receipt
-    row; with no saved choice, the config read, one stat per known harness home and, when a
+    row; one exclude read when a receipt exists; with no saved choice, the config read, one stat per known harness home and, when a
     harness folder no lock or receipt records is present, one batched git ls-files; nothing
     more.
     """
@@ -727,6 +727,10 @@ def _readable_replay_refusal(
         return "policy judges a personal harness"
     if any(not os.path.lexists(project_root / path) for path in receipt):
         return "personal output missing"
+    from apm_cli.install.overlay_state import exclude_current
+
+    if receipt and not exclude_current(project_root, receipt):
+        return "personal exclude block missing"  # present files a removed block exposes
     return None
 
 

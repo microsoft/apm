@@ -3742,6 +3742,28 @@ def test_a_deleted_personal_output_is_never_replayed_as_converged(tmp_path: Path
     assert again.returncode == 0 and (bob.project / personal[0]).exists(), _args(bob, again)
 
 
+def test_a_removed_exclude_block_is_never_replayed_as_converged(tmp_path: Path) -> None:
+    # #6836 review FWc55 (privacy): a replay hit needs the exclude block present, not
+    # only the personal files; with the block removed the personal files are stageable,
+    # so the replay declines and the full run re-establishes the block.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    exclude = bob.project / ".git" / "info" / "exclude"
+    blocked = exclude.read_bytes()
+    exclude.write_bytes(b"")
+
+    assert _replay_refusal(bob, policy_constrains=False) == "personal exclude block missing"
+    again = bob.apm("install")
+    status = bob.git("status", "--porcelain", "--untracked-files=all").stdout.splitlines()
+    exposed = [line for line in status if line.startswith("??") and ".agents/" in line]
+    assert again.returncode == 0 and exposed == [], (exposed, _args(bob, again))
+    assert exclude.read_bytes() == blocked, _args(bob, again)
+
+
 def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_past(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

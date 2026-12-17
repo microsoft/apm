@@ -266,6 +266,34 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
     if located is None:
         return None
     exclude, worktree = located
+    existing, updated, previous = _rendered_exclude(project_root, files, located)
+    name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
+    if updated != existing:
+        from apm_cli.utils.atomic_io import atomic_write_text
+
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(exclude, updated, normalize_line_endings=False, errors="surrogateescape")
+    return exclude
+
+
+def exclude_current(project_root: Path, files: Iterable[str]) -> bool:
+    """Whether this worktree's block already holds exactly *files*: the check
+    :func:`sync_exclude` makes before writing, read-only. A replay needs it (FWc55):
+    present files with a removed block are stageable. ``True`` outside git."""
+    located = exclude_target(project_root)
+    if located is None:
+        return True
+    try:
+        existing, updated, _previous = _rendered_exclude(project_root, files, located)
+    except (OSError, ValueError):
+        return False
+    return updated == existing
+
+
+def _rendered_exclude(project_root: Path, files: Iterable[str], located) -> tuple[str, str, list]:
+    """The exclude file's text now, its text with this worktree's block set to *files*,
+    and the worktree roots this checkout was saved under before a move."""
+    exclude, worktree = located
     offset = project_root.resolve().relative_to(worktree).as_posix()
     # Every project in this worktree keeps its own lines in the one block, by
     # identity: another identity at this same folder (a reused inode) keeps its own.
@@ -282,14 +310,7 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
     except FileNotFoundError:
         existing = ""
     previous = _moved_worktrees(project_root, identity, worktree)
-    updated = render_exclude(existing, worktree, rooted, previous)
-    name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
-    if updated != existing:
-        from apm_cli.utils.atomic_io import atomic_write_text
-
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(exclude, updated, normalize_line_endings=False, errors="surrogateescape")
-    return exclude
+    return existing, render_exclude(existing, worktree, rooted, previous), previous
 
 
 # --- Personal receipts: what APM wrote for your harness, and nothing else (T9) --
