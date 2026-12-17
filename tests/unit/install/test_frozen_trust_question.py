@@ -210,39 +210,128 @@ def test_a_staged_yes_is_saved_only_when_the_install_commits(
         assert not config.exists()
 
 
+def _transaction(project):
+    from apm_cli.install.transaction import InstallTransaction
+
+    project.mkdir()
+    return InstallTransaction(
+        manifest_path=project / "apm.yml",
+        apm_modules_dir=project / "apm_modules",
+        validation=None,
+        logger=None,
+        acquire_lock=False,
+        recover_deploys=False,
+    )
+
+
+@pytest.mark.parametrize("outer", ["outer-write-discarded", "outer-write-lands"])
+def test_a_staged_yes_waits_for_the_outer_lockfile_write(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch, outer: str
+) -> None:
+    """#6825 review Fa0Ak: ``apm update`` leaves the lockfile write to its outer writer.
+    The install transaction commits first; the grant is saved only once that outer
+    write lands, so a failed (discarded) write leaves the personal config unchanged."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        discard_staged_lockfile_writes,
+        flush_lockfile_writes,
+        lockfile_write_scope,
+    )
+    from apm_cli.models.results import InstallResult
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    with invocation_scope(), lockfile_write_scope(LockfileWriter.INSTALL):
+        ctx.transaction = _transaction(tmp_path / "project")
+        _stage_a_yes(ctx)
+        LockFile().write(tmp_path / "project" / "apm.lock.yaml")  # the outer write, staged
+        ctx.transaction.complete(InstallResult())
+        if outer == "outer-write-discarded":
+            discard_staged_lockfile_writes()
+        else:
+            flush_lockfile_writes()
+
+    if outer == "outer-write-lands":
+        assert "acme/hooks" in config.read_text(encoding="utf-8")
+    else:
+        assert not config.exists()
+
+
+def test_a_staged_yes_survives_a_post_install_command_clearing_the_memo(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6825 review Fa0BA: a trusted post-install command forgets the invocation
+    memos before the install commits; the staged grant is held by the install
+    transaction, so a successful install still saves it."""
+    from apm_cli.core.invocation_memo import forget_invocation_memos, invocation_scope
+    from apm_cli.models.results import InstallResult
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    with invocation_scope():
+        ctx.transaction = _transaction(tmp_path / "project")
+        _stage_a_yes(ctx)
+        forget_invocation_memos()  # what the post-install command does
+        ctx.transaction.complete(InstallResult())
+
+    assert "acme/hooks" in config.read_text(encoding="utf-8")
+
+
+def test_a_programmatic_install_never_saves_a_yes_it_cannot_defer(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6825 review Fc5LN: outside a command scope the consent cannot wait for the
+    install's commit, so the question is not asked and nothing is saved; a rolled
+    back programmatic install leaves the personal config as it was."""
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    asked = MagicMock(return_value=_APPROVED)
+    with (
+        patch(
+            "apm_cli.install.exec_gate.check_executable_approval",
+            side_effect=lambda *a, **k: ctx.blocked_executables.append(_DECL),
+        ),
+        patch("apm_cli.security.executables.prompt_executable_approval", asked),
+        patch("apm_cli.install.template.effective_allow_map", return_value=_APPROVED),
+    ):
+        ask_trust_before_deploying(ctx, "acme/hooks", SimpleNamespace(), {}, read_only=False)
+
+    assert asked.call_count == 0
+    assert not config.exists()
+
+
 def test_a_staged_yes_that_cannot_be_saved_is_reported(
     a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    """#6825 review FfJlR (QL): the install still succeeds, but a config write that
-    fails is reported (not saved, the next interactive install asks again), never silent."""
+    """#6825 review Fa0CG, FfJlR: the install still succeeds, but a config write that fails
+    is reported (the approval was not saved, and how to re-approve), never silent."""
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.install.transaction import InstallTransaction
     from apm_cli.models.results import InstallResult
 
     config = tmp_path / "config.json"
     config.mkdir()  # a real write failure: the config path is a folder
     monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
-    project = tmp_path / "project"
-    project.mkdir()
     ctx = _frozen_ctx()
     ctx.frozen = False
     with invocation_scope():
-        transaction = InstallTransaction(
-            manifest_path=project / "apm.yml",
-            apm_modules_dir=project / "apm_modules",
-            validation=None,
-            logger=None,
-            acquire_lock=False,
-            recover_deploys=False,
-        )
+        ctx.transaction = _transaction(tmp_path / "project")
         _stage_a_yes(ctx)
-        result = transaction.complete(InstallResult())
+        result = ctx.transaction.complete(InstallResult())
 
-    said = " ".join((lambda c: c.out + c.err)(capsys.readouterr()).split())
+    captured = capsys.readouterr()
+    said = " ".join((captured.out + captured.err).split())
     assert result.committed is True
+    assert list(config.iterdir()) == []  # nothing saved: the next install asks again
     assert "approval was not saved" in said, said
     assert "next interactive install asks again" in said, said
-    assert list(config.iterdir()) == []  # nothing saved: the next install asks again
 
 
 _PARTIAL_DECL = SimpleNamespace(

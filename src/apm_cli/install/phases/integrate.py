@@ -582,7 +582,7 @@ def _run_executable_approval_prompt(ctx: InstallContext) -> None:
 
     # New approvals join the map the question at the gate staged, saved once on commit.
     if updated and updated != allow_exec:
-        staged = record_user_trust(updated, deny_exec)
+        staged = record_user_trust(updated, deny_exec, ctx=ctx)
         if ctx.logger:
             from apm_cli import config
             from apm_cli.core.remediation import EXECUTABLES_APPROVED

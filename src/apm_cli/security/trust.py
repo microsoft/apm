@@ -1352,8 +1352,12 @@ def package_exec_decision(
     exec_types: tuple[str, ...] | list[str],
     *,
     native: bool = False,
+    withheld: tuple[str, ...] = (),
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return the worst-case ``exec_status`` and the declared types still allowed.
+
+    A *withheld* type is one the write leaves out (#6825 review): an allowed one
+    counts as pending approval and is never listed allowed; a deny stays a deny.
 
     The allowed types are what a gated or denied row records as
     ``exec_allowed_types`` (#3991): the worst case alone cannot show a partial
@@ -1367,8 +1371,10 @@ def package_exec_decision(
     allowed: set[str] = set()
     verdicts = package_type_verdicts(ctx, package_keys, install_path, exec_types, native=native)
     for exec_type, verdict in verdicts.items():
-        status = more_severe_exec_status(status, "deployed" if verdict.allowed else verdict.state)
-        if verdict.allowed:
+        held = verdict.allowed and exec_type in withheld
+        state = TRUST_GATED if held else "deployed" if verdict.allowed else verdict.state
+        status = more_severe_exec_status(status, state)
+        if verdict.allowed and not held:
             allowed.add(exec_type)
     partial = allowed and len(allowed) < len(verdicts)
     return status, tuple(sorted(allowed)) if partial else ()

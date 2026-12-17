@@ -8,6 +8,7 @@ owner: install/deployment_plan.py _report_parked_hooks (at the write)
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -16,6 +17,7 @@ import pytest
 
 from apm_cli.install.deployable_source_plan import DeployableSourcePlan
 from apm_cli.install.deployment_plan import _report_parked_hooks
+from apm_cli.security.executables import build_exec_trust_context
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-executable-item-admission")]
 
@@ -77,3 +79,93 @@ def test_a_write_time_rebuild_never_plans_a_file_the_preflight_never_saw(tmp_pat
     assert [p.name for p in rebuilt.hook_source_selection.descriptors_for("claude")] == [
         "kept.json"
     ]
+
+
+@pytest.mark.parametrize(
+    ("parked_status", "recorded"),
+    [(None, "gated_pending_approval"), ("denied", "denied")],
+    ids=["non-trust-park", "policy-park"],
+)
+def test_a_parked_whole_claude_plugin_is_never_recorded_deployed(
+    tmp_path: Path, parked_status: str | None, recorded: str
+) -> None:
+    """#6825 review (QL): a park's outcome owns the lock row; the native trust
+    verdict (here: allowed) only refines a deploy and never overrides a park."""
+    from apm_cli.claude_plugins.admission import ClaudeNativePlugin, queue_native_claude
+
+    extra = {} if parked_status is None else {"parked_status": parked_status}
+    plugin = ClaudeNativePlugin(
+        "acme/p", "p", tmp_path, "", parked="Parked native plugin acme/p: why", **extra
+    )
+    ctx = SimpleNamespace(
+        exec_trust_ctx=object(),
+        package_exec_status={"acme/p": "gated_pending_approval"},
+        package_exec_allowed_types={},
+        claude_native_keys=set(),
+        native_rejected_names=set(),
+        blocked_executables=[],
+    )
+
+    with patch("apm_cli.install.exec_gate.current_exec_decision", return_value=("deployed", ())):
+        queue_native_claude(ctx, "acme/p", plugin, None, SimpleNamespace())
+
+    assert ctx.package_exec_status["acme/p"] == recorded
+
+
+def test_a_write_that_drops_every_planned_hook_never_records_hooks_deployed(
+    tmp_path: Path,
+) -> None:
+    """#6825 review (FcO7y): the write-time status follows the narrowed plan.
+
+    ``a.json`` was planned; at the write it changed, while ``b.json`` (never planned)
+    now matches its pin. The narrowed rebuild writes no hook, so the hooks verdict
+    is withheld: the lock never credits hooks as deployed, and bin keeps its own
+    verdict. With a hook still written, the same owner records deployed.
+    """
+    from apm_cli.install.deployment_plan import _recheck_hook_pins
+
+    hooks = tmp_path / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    for name in ("a.json", "b.json"):
+        (hooks / name).write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+    claude = SimpleNamespace(name="claude", primitives={"hooks": object()})
+    source = DeployableSourcePlan.create(
+        SimpleNamespace(install_path=tmp_path),
+        [claude],
+        skill_subset=None,
+        hooks_approved=True,
+        canvas_approved=False,
+        skip_bin=True,
+        hook_file_admitted=lambda path: path.name == "a.json",
+    )
+
+    class _Fresh:
+        parked: tuple = ()
+
+        def __call__(self, path: Path) -> bool:
+            return path.name == "b.json"
+
+    tool = tmp_path / "bin" / "tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho tool\n", encoding="ascii")
+    tool.chmod(0o755)
+    grants = {"executables": {"allow": {"acme/hooks": {"hooks": True, "bin": True}}}}
+    ctx = SimpleNamespace(  # the real trust owner: both types granted at type level
+        exec_trust_ctx=build_exec_trust_context(policy=None, project_data=grants),
+        package_exec_status={"acme/hooks": "deployed"},
+        package_exec_allowed_types={},
+    )
+    report = partial(
+        _report_parked_hooks,
+        package_info=SimpleNamespace(dependency_ref=None, package=None, install_path=tmp_path),
+        package_name="acme/hooks",
+        scope=None,
+        diagnostics=None,
+        logger=None,
+        ctx=ctx,
+    )
+    rebuilt = _recheck_hook_pins(SimpleNamespace(fresh=_Fresh), report, source)
+
+    assert rebuilt.hook_source_selection.descriptors_for("claude") == []
+    assert ctx.package_exec_status["acme/hooks"] == "gated_pending_approval"
+    assert ctx.package_exec_allowed_types["acme/hooks"] == ("bin",)

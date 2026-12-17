@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from apm_cli.core.invocation_memo import invocation_active
+
 
 def asks_trust(ctx: Any) -> bool:
     """Whether this run may ask the trust question: an interactive terminal, and never
@@ -69,15 +71,19 @@ def _probe_gate(ctx: Any, package_name: str, package_info: Any, allow_executable
     return pending
 
 
-def record_user_trust(allow: dict, deny: dict) -> bool:
+def record_user_trust(allow: dict, deny: dict, *, ctx: Any = None) -> bool:
     """Stage personal consent until the install commits, else save it now; True if staged.
 
     Both trust prompts (at the gate and after the loop) record through here, so
     the commit saves the one final map and never an older staged one (#6825 review).
+    The install transaction on *ctx* holds it too, past a post-install memo reset.
     """
     from apm_cli.security.executables import save_user_executables, stage_user_executables
 
     if stage_user_executables(allow, deny):
+        transaction = getattr(ctx, "transaction", None)
+        if transaction is not None:
+            transaction.stage_consent(allow, deny)
         return True
     save_user_executables(allow, deny)
     return False
@@ -105,6 +111,7 @@ def ask_trust_before_deploying(
         or getattr(ctx, "dry_run", False)
         or package_name in asked
         or not asks_trust(ctx)
+        or not invocation_active()  # a "yes" that cannot wait for the commit (#6825 review)
     ):
         return allow_executables
     pending = _probe_gate(ctx, package_name, package_info, allow_executables)
@@ -131,15 +138,14 @@ def ask_trust_before_deploying(
     updated = prompt_executable_approval(pending, allow_executables=allow_exec, recommend=recommend)
     if not updated or updated == allow_exec:
         return allow_executables
-    staged = record_user_trust(updated, deny_exec)
+    # Saved only once the install commits: a later refusal leaves no approval (#6825).
+    record_user_trust(updated, deny_exec, ctx=ctx)
     if ctx.logger:
         from apm_cli import config
 
         # A staged grant is not saved yet: say so, never "Updated" (#6825 review).
         ctx.logger.info(
-            f"Approval staged; it is saved to {config.CONFIG_FILE} once this install commits."
-            if staged
-            else f"Updated {config.CONFIG_FILE}.",
+            f"Approval staged; it is saved to {config.CONFIG_FILE} once this install commits.",
             symbol="info",
         )
     from .template import effective_allow_map
@@ -150,11 +156,12 @@ def ask_trust_before_deploying(
     return effective_allow_map(ctx)
 
 
-def persist_staged_trust() -> None:
-    """Save the personal consent a "yes" staged this command; the commit runs it."""
+def persist_staged_trust(staged: tuple[dict, dict] | None = None) -> None:
+    """Save the personal consent a "yes" staged this command (*staged*, else the one this
+    command's memo holds); the install commit runs it once its lockfile write lands."""
     from apm_cli.security.executables import save_user_executables, staged_user_executables
 
-    staged = staged_user_executables()
+    staged = staged or staged_user_executables()
     if staged is not None:
         from apm_cli import config
         from apm_cli.utils.console import _rich_info

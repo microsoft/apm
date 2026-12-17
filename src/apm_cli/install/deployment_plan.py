@@ -556,6 +556,7 @@ def _report_parked_hooks(
     ctx: Any = None,
     at_write: bool = False,
     whole: bool = False,
+    withheld: tuple[str, ...] = (),
 ) -> None:
     """Name each hook file the pin admission parked (a deny is named by the skip line).
 
@@ -568,7 +569,7 @@ def _report_parked_hooks(
         from .exec_gate import current_exec_decision
 
         status, allowed = current_exec_decision(
-            lambda: trust, package_info, package_name, whole=whole
+            lambda: trust, package_info, package_name, whole=whole, withheld=withheld
         )
         if status is not None:
             ctx.package_exec_status[package_name] = status
@@ -615,7 +616,10 @@ def _recheck_hook_pins(
     # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
     # script a hook also runs) stays planned when the hook is dropped.
     rebuilt = source.with_hook_admission(now)
-    report(now, hooks=True, at_write=True)
+    kept = rebuilt.hook_source_selection
+    written = kept is not None and any(map(kept.descriptors_for, kept.descriptor_files))
+    # No hook left to write: the lock never credits hooks deployed (#6825 review).
+    report(now, hooks=True, at_write=True, withheld=() if written else ("hooks",))
     return rebuilt
 
 
