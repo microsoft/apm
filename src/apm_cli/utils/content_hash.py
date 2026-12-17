@@ -7,7 +7,7 @@ import stat
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
@@ -521,6 +521,8 @@ class _NativeRoot:
     path: Path
     identity: tuple[int, int]
     fd: int | None
+    # The open directories of the member path being read, root first: (name, fd).
+    chain: list[tuple[str, int]] = field(default_factory=list, compare=False, repr=False)
 
 
 def _root_identity(root: Path) -> tuple[int, int]:
@@ -538,7 +540,7 @@ def _opened_root(path: Path, identity: tuple[int, int]) -> Iterator[_NativeRoot]
     A root, or any directory above it, swapped after the file list was taken
     opens a different directory (or a link), so the digest fails closed. Cost:
     one ``lstat`` before listing and one ``fstat`` here per digest; members then
-    open relative to this one descriptor.
+    open relative to this one descriptor, each directory once (:func:`_anchored_dir`).
     """
     if not _ANCHORED_OPENS:
         yield _NativeRoot(path, identity, None)
@@ -548,9 +550,34 @@ def _opened_root(path: Path, identity: tuple[int, int]) -> Iterator[_NativeRoot]
         info = os.fstat(descriptor)
         if (info.st_dev, info.st_ino) != identity:
             raise OSError(errno.ESTALE, "native plugin root changed after it was listed", str(path))
-        yield _NativeRoot(path, identity, descriptor)
+        root = _NativeRoot(path, identity, descriptor)
+        try:
+            yield root
+        finally:
+            _close_chain(root, 0)
     finally:
         os.close(descriptor)
+
+
+def _close_chain(root: _NativeRoot, keep: int) -> None:
+    while len(root.chain) > keep:
+        os.close(root.chain.pop()[1])
+
+
+def _anchored_dir(root: _NativeRoot, parts: tuple[str, ...]) -> int:
+    """The descriptor of ``root/parts``, each directory opened relative to its verified
+    parent (``O_NOFOLLOW``). Members are digested in sorted order, so a directory's
+    members are contiguous: the open chain is reused and each directory is opened
+    once per digest, holding at most one descriptor per level (#6342 perf)."""
+    keep = 0
+    while keep < min(len(parts), len(root.chain)) and root.chain[keep][0] == parts[keep]:
+        keep += 1
+    _close_chain(root, keep)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for part in parts[keep:]:
+        parent = root.chain[-1][1] if root.chain else root.fd
+        root.chain.append((part, os.open(part, flags, dir_fd=parent)))
+    return root.chain[-1][1] if root.chain else root.fd
 
 
 def _anchored_member_fd(root: _NativeRoot, relative: PurePath) -> int:
@@ -562,19 +589,8 @@ def _anchored_member_fd(root: _NativeRoot, relative: PurePath) -> int:
     """
     parts = relative.parts
     if root.fd is not None:
-        parent = root.fd
-        try:
-            for part in parts[:-1]:
-                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-                child = os.open(part, flags, dir_fd=parent)
-                if parent != root.fd:
-                    os.close(parent)
-                parent = child
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            return os.open(parts[-1], flags, dir_fd=parent)
-        finally:
-            if parent != root.fd:
-                os.close(parent)
+        parent = _anchored_dir(root, tuple(parts[:-1]))
+        return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     if _root_identity(root.path) != root.identity:
         raise OSError(
             errno.ESTALE, "native plugin root changed after it was listed", str(root.path)
