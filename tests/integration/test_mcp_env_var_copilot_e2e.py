@@ -29,6 +29,7 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_mcp_registry import LocalMcpRegistryFactory
 from tests.utils.user_scope_remedy import (
+    REGISTRY_SLOT,
     printed_user_scope_remedies,
     registry_flag,
     same_registry,
@@ -956,7 +957,10 @@ class TestMcpEnvVarHeadersCursor:
             ) in flat, flat
             [remedy] = printed_user_scope_remedies(output)
             printed, argv = registry_flag(remedy.command)
-            assert argv == ["apm", "install", "-g", "--mcp", document["name"], "--target", "codex"]
+            assert argv == [
+                *("apm", "install", "-g", "--mcp", document["name"]),
+                *("--target", "codex", "--registry", REGISTRY_SLOT),
+            ], remedy.command
             assert same_registry(printed, registry.url), remedy.command
         elif scenario == "escaped":
             assert 'esc"aped' not in text and "secret-5822" in text, text

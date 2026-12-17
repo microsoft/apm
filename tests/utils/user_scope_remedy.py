@@ -51,17 +51,24 @@ def printed_user_scope_remedies(output: str) -> list[PrintedRemedy]:
     return [PrintedRemedy(m["command"]) for m in _EARLIER.finditer(" ".join(output.split()))]
 
 
-def registry_flag(command: str) -> tuple[ParseResult, list[str]]:
-    """The parsed ``--registry`` URL of a printed remedy and the rest of its argv.
+# Stands in for the printed registry URL, so argv keeps every token in place.
+REGISTRY_SLOT = "<registry>"
 
+
+def registry_flag(command: str) -> tuple[ParseResult, list[str]]:
+    """The parsed ``--registry`` URL of a printed remedy and its argv with the URL slotted.
+
+    The URL is compared apart (:func:`same_registry`); its value becomes
+    :data:`REGISTRY_SLOT` in place, so the argv oracle still sees where the flag
+    sits and a misplaced one (``--target --registry URL codex``) cannot pass (#6738).
     ``--registry`` is an ``install`` option, so the remedy must start ``apm install``
     and name it after the subcommand; anything else raises ``ValueError``.
     """
     argv = shlex.split(command)
-    if argv[:2] != ["apm", "install"] or "--registry" not in argv[2:]:
+    if argv[:2] != ["apm", "install"] or "--registry" not in argv[2:-1]:
         raise ValueError(f"not an 'apm install ... --registry URL' remedy: {command!r}")
     at = argv.index("--registry", 2)
-    return urlparse(argv[at + 1]), argv[:at] + argv[at + 2 :]
+    return urlparse(argv[at + 1]), [*argv[: at + 1], REGISTRY_SLOT, *argv[at + 2 :]]
 
 
 def same_registry(printed: ParseResult, expected: str) -> bool:

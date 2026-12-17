@@ -16,7 +16,12 @@ import pytest
 import yaml
 
 from tests.integration._harness_output_kit import HarnessScene, describe, warning_segments
-from tests.utils.user_scope_remedy import printed_user_scope_remedies, registry_flag, same_registry
+from tests.utils.user_scope_remedy import (
+    REGISTRY_SLOT,
+    printed_user_scope_remedies,
+    registry_flag,
+    same_registry,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -134,7 +139,10 @@ def test_a_dependency_registry_server_gets_no_token_in_ci(
         assert output.count(_SKIP_LINE) == 1, describe(result)
         [remedy] = printed_user_scope_remedies(result.stdout + result.stderr)
         printed, argv = registry_flag(remedy.command)
-        assert argv == ["apm", "install", "-g", "--mcp", _SERVER, "--target", target], argv
+        assert argv == [
+            *("apm", "install", "-g", "--mcp", _SERVER),
+            *("--target", target, "--registry", REGISTRY_SLOT),
+        ], argv
         assert same_registry(printed, registry), remedy.command
         assert named == [], describe(result)
         config = scene.project / ".agents" / "mcp_config.json"

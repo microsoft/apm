@@ -285,7 +285,7 @@ def test_the_notice_prints_the_owner_s_command_alone_on_its_last_line(
 
 def test_the_remedy_registry_oracle_never_matches_a_printed_credential() -> None:
     """The cells' URL oracle (#6738) compares userinfo, query and fragment as well."""
-    from tests.utils.user_scope_remedy import registry_flag, same_registry
+    from tests.utils.user_scope_remedy import REGISTRY_SLOT, registry_flag, same_registry
 
     expected = "https://mcp.example.com/v0"
     for printed in (
@@ -299,7 +299,22 @@ def test_the_remedy_registry_oracle_never_matches_a_printed_credential() -> None
         assert not same_registry(url, expected), printed
     url, argv = registry_flag(f"apm install -g --mcp a/b --target codex --registry {expected}/")
     assert same_registry(url, expected)
-    assert argv == ["apm", "install", "-g", "--mcp", "a/b", "--target", "codex"]
+    assert argv == [
+        "apm",
+        "install",
+        "-g",
+        "--mcp",
+        "a/b",
+        "--target",
+        "codex",
+        "--registry",
+        REGISTRY_SLOT,
+    ]
+    # The flag keeps its place: a --registry that splits --target from its value
+    # is not the remedy the cells expect (#6738).
+    _, misplaced = registry_flag(f"apm install -g --mcp a/b --target --registry {expected} codex")
+    assert misplaced != argv
+    assert misplaced[misplaced.index("--target") + 1] == "--registry"
     # --registry is an install option: before the subcommand it is no remedy at all.
     with pytest.raises(ValueError, match="apm install"):
         registry_flag(f"apm --registry {expected} install -g --mcp a/b --target codex")
