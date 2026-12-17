@@ -62,19 +62,22 @@ def test_an_unchanged_file_is_deleted_on_windows(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root deletes anyway")
 def test_a_file_the_os_refuses_to_delete_is_kept_as_denied(tmp_path: Path) -> None:
-    """FU-6865a (#6865 review, pinned_delete:142): a read-only file on Windows (a folder
-    APM may not write elsewhere) made the unlink raise out of retirement; it is kept."""
+    """FU-6865a (#6865 review, pinned_delete:142): a delete the OS refuses raised out of
+    the Windows retirement. On Windows another process holds the file open (a sharing
+    violation); elsewhere its folder is not writable. It is kept as denied."""
     target = tmp_path / "rules" / "SKILL.md"
     target.parent.mkdir()
     target.write_bytes(b"receipted bytes\n")
-    locked = target if os.name == "nt" else target.parent
-    locked.chmod(0o444 if os.name == "nt" else 0o500)
-    try:
-        outcome = pinned_delete._retire_windows(
-            target, hashlib.sha256(b"receipted bytes\n").hexdigest()
-        )
-    finally:
-        locked.chmod(0o644 if os.name == "nt" else 0o755)
+    expected = hashlib.sha256(b"receipted bytes\n").hexdigest()
+    if os.name == "nt":
+        with target.open("rb"):  # held without delete sharing, as an editor might
+            outcome = pinned_delete._retire_windows(target, expected)
+    else:
+        target.parent.chmod(0o500)
+        try:
+            outcome = pinned_delete._retire_windows(target, expected)
+        finally:
+            target.parent.chmod(0o755)
 
     assert outcome == "denied"
     assert target.read_bytes() == b"receipted bytes\n"
