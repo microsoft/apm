@@ -298,7 +298,7 @@
       "reference_cells": [
         "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_reads_a_virtual_package_below_its_locked_path[plugins/g-vdemo]"
       ],
-      "notes": "#6901; bugs/6797.json; overlay tests: src af088361 plus the plant (a plugins/ virtual package deploys a stale SKILL.md line). Old oracle (commit_oracle.py at 1c7ee4be) stays silent on it (its CHECKED guard fails: never compared), new oracle fires 'is not the locked commit', clean fix GREEN. Seed replay 2026-12-17: ADEQUATE, 102s",
+      "notes": "#6901; bugs/6797.json; overlay tests: src af088361 plus the plant (a plugins/ virtual package deploys a stale SKILL.md line). Old oracle (commit_oracle.py at 1c7ee4be) stays silent on it (its CHECKED guard fails: never compared), new oracle fires 'is not the locked commit', clean fix GREEN. Seed replay 2026-12-17 under the QL guard rule: ADEQUATE, 77s; old-leg guard recorded: [new-cell scaffolding] test_graph_zero_step.py:474 assert CHECKED[0] > before (absent at 1c7ee4be)",
       "status": "blocking",
       "cells": [
         "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_reads_a_virtual_package_below_its_locked_path[plugins/g-vdemo]"

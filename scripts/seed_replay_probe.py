@@ -52,6 +52,12 @@ def _line(path: str, lineno: int) -> str:
     return linecache.getline(path, lineno).strip() if path and lineno > 0 else ""
 
 
+def _relative(path: str) -> str:
+    """*path* relative to the replay tree (the run's cwd), else unchanged."""
+    root = os.getcwd() + os.sep
+    return path[len(root) :].replace(os.sep, "/") if path.startswith(root) else path
+
+
 def _test_line(report) -> str:
     """The last traceback line inside the test's own module: the cell's assertion."""
     module = report.nodeid.split("::", 1)[0]
@@ -79,6 +85,7 @@ def pytest_runtest_logreport(report) -> None:
             "when": report.when,
             "markers": _MARKERS.get(report.nodeid, []),
             "crash": f"{path}:{lineno}",
+            "crash_rel": _relative(path),
             "crash_line": _line(path, lineno),
             "test_line": _test_line(report),
             "message": message[:20000],

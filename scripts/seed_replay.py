@@ -22,7 +22,11 @@ the pre-fix ``src/`` (RED) and the fix ``src/`` (GREEN). ``tests`` (oracle false
 credit): ``src/`` stays at the fix with the row's planted-defect patch
 (``plant``); the OLD oracle (``oracle_paths``, default ``tests``, taken from the
 pre-fix SHA) must give false credit (the declared check silent), the NEW oracle
-RED with the declared check, and the new oracle on the clean fix GREEN.
+RED with the declared check, and the new oracle on the clean fix GREEN. In the
+old leg every other failing guard is recorded by name with its message; it is
+acceptable only as scaffolding of the NEW cell (a test-tree statement the
+pre-fix tree does not have). A guard the old oracle already had firing on the
+plant makes the row MISSED, never false credit (QL ruling on row 17).
 
 Each variant is a fresh tree: the oracle ref's checkout with ``src/`` replaced
 by the variant's ``src/``, installed non-editable (the build users run) into
@@ -59,6 +63,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,6 +77,7 @@ _OVERLAYS = ("src", "tests")
 # Session plugins the probe blocks: bookkeeping keyed to the oracle tree's own
 # src (the lifecycle obligation receipts), never a cell's verdict.
 _BLOCKED = "lifecycle-receipts"
+HEADER = f"[i] seed replay: {_BLOCKED} plugin blocked (probe SEED_REPLAY_BLOCK)"
 # Kept from the caller's environment; everything else (every GIT_* variable
 # included) is dropped. The CA and proxy settings let uv reach the index.
 _PASSTHROUGH = (
@@ -145,6 +151,8 @@ class Leg:
     ok: bool
     why: str
     fired: dict | None = None
+    # Old-oracle leg only: every other guard that failed, by name, never dropped.
+    guards: tuple[dict, ...] = ()
 
 
 def _signature(failure: dict) -> str:
@@ -181,9 +189,44 @@ def green_leg(seed: Seed, name: str, ref: str, run: Run) -> Leg:
     return Leg(name, ref, False, f"BROKEN (red, rc {run.rc})", first)
 
 
-def false_credit_leg(seed: Seed, name: str, ref: str, run: Run) -> Leg:
-    """FALSE CREDIT: the old oracle runs every cell against the planted defect and its
-    declared check stays silent (the credit the old oracle wrongly gave)."""
+def old_tree_has(ref: str) -> Callable[[str, str], bool]:
+    """Whether *ref*'s copy of a file holds a statement: the old oracle's guards."""
+
+    def has(path: str, statement: str) -> bool:
+        done = subprocess.run(
+            ["git", "-C", str(REPO), "show", f"{ref}:{path}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode == 0 and statement in {x.strip() for x in done.stdout.splitlines()}
+
+    return has
+
+
+def guard(failure: dict, old_has: Callable[[str, str], bool]) -> dict:
+    """One failing guard of the old leg, by name: where it failed, its statement and
+    message, and whether it is scaffolding of the NEW cell (a test-tree statement the
+    old oracle does not have) or a guard the old oracle already had."""
+    path, statement = failure.get("crash_rel", ""), failure.get("crash_line", "")
+    message = next((x.strip() for x in failure.get("message", "").splitlines() if x.strip()), "")
+    scaffolding = path.startswith("tests/") and bool(statement) and not old_has(path, statement)
+    return {
+        "nodeid": failure.get("nodeid", "?"),
+        "where": f"{path}:{failure.get('crash', '').rsplit(':', 1)[-1]}",
+        "statement": statement,
+        "message": message,
+        "kind": "new-cell scaffolding" if scaffolding else "old-oracle guard",
+    }
+
+
+def false_credit_leg(
+    seed: Seed, name: str, ref: str, run: Run, old_has: Callable[[str, str], bool] | None = None
+) -> Leg:
+    """FALSE CREDIT: the old oracle runs every cell against the planted defect, its
+    declared check stays silent, and every other guard that fails is scaffolding of the
+    NEW cell, absent from the old oracle (QL ruling). Each such guard is recorded by
+    name; one the old oracle already had makes the row MISSED, never false credit."""
     if run.collect_errors or run.rc not in (0, 1):
         return Leg(name, ref, False, f"NO RUN (collection or usage error, rc {run.rc})")
     reached = set(run.passed) | {f["nodeid"] for f in run.failures if f.get("when") == "call"}
@@ -192,8 +235,14 @@ def false_credit_leg(seed: Seed, name: str, ref: str, run: Run) -> Leg:
     fired = [f for f in run.failures if seed.fires and seed.fires in _signature(f)]
     if fired:
         return Leg(name, ref, False, "NO FALSE CREDIT (the old oracle already fires)", fired[0])
+    has = old_has or old_tree_has(seed.pre_fix)
+    guards = tuple(guard(failure, has) for failure in run.failures)
+    caught = next((g for g in guards if g["kind"] == "old-oracle guard"), None)
     first = run.failures[0] if run.failures else None
-    return Leg(name, ref, True, "FALSE CREDIT (declared check silent)", first)
+    if caught is not None:
+        why = f"MISSED (an old-oracle guard fired on the plant: {caught['where']})"
+        return Leg(name, ref, False, why, first, guards)
+    return Leg(name, ref, True, "FALSE CREDIT (declared check silent)", first, guards)
 
 
 @dataclass(frozen=True)
@@ -478,6 +527,7 @@ def main(argv: list[str] | None = None) -> int:
     seeds = chosen
     user = args.user if hasattr(os, "geteuid") and os.geteuid() == 0 else None
     work = args.work or Path(tempfile.mkdtemp(prefix="seed-replay-"))
+    print(HEADER)
     outcomes = []
     for seed in seeds:
         started = time.monotonic()
@@ -493,6 +543,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    {leg.name:<17} {leg.ref[:12]}: {leg.why}")
             for line in describe(leg.fired, seed.fires):
                 print(f"        {line}")
+            for item in leg.guards:
+                print(f"        guard   [{item['kind']}] {item['nodeid']} at {item['where']}")
+                print(f"                {item['statement'] or '-'} -> {item['message'] or '-'}")
         fired = outcome.fired or {}
         rows.append((seed, outcome.verdict, fired.get("nodeid", "-"), f"{took:.0f}s"))
         if args.prune:
@@ -507,7 +560,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def write_summary(path: Path, rows: list[tuple[Seed, str, str, str]]) -> None:
     """A Markdown table: row, law, status, verdict, the check that fired, time."""
-    lines = ["| Row | Law | Status | Verdict | Fired check | Time |", "|---|---|---|---|---|---|"]
+    lines = [HEADER, "", "| Row | Law | Status | Verdict | Fired check | Time |"]
+    lines.append("|---|---|---|---|---|---|")
     for seed, verdict, nodeid, took in sorted(rows, key=lambda row: row[0].id):
         cells = (seed.id, seed.law, seed.status, verdict, f"`{nodeid}`", took)
         lines.append("| " + " | ".join(c.replace("|", "&#124;") for c in cells) + " |")

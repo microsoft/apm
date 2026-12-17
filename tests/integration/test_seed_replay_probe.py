@@ -38,12 +38,14 @@ def _module():
     return module
 
 
-def _cell_run(tmp_path: Path, module, body: str, conftest: str = "") -> object:
-    """Run one planted cell under the real probe plugin and read its record."""
+def _cell_run(tmp_path: Path, module, body: str, conftest: str = "") -> tuple:
+    """Run one planted cell under the real probe plugin: its record, and the pytest
+    process itself (its exit code is what the runner judges first)."""
     tmp_path = tmp_path / f"run{len(list(tmp_path.iterdir()))}"
     tmp_path.mkdir()
     (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    promise\n", "ascii")
-    (tmp_path / "test_cell.py").write_text(textwrap.dedent(body), "ascii")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_cell.py").write_text(textwrap.dedent(body), "ascii")
     (tmp_path / "conftest.py").write_text(textwrap.dedent(conftest), "ascii")
     report = tmp_path / "report.json"
     done = subprocess.run(
@@ -56,7 +58,7 @@ def _cell_run(tmp_path: Path, module, body: str, conftest: str = "") -> object:
             "no:cacheprovider",
             "-p",
             module.PROBE.stem,
-            "test_cell.py::test_cell",
+            _CELL[0],
         ],
         cwd=tmp_path,
         env={
@@ -70,7 +72,7 @@ def _cell_run(tmp_path: Path, module, body: str, conftest: str = "") -> object:
         check=False,
     )
     data = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else None
-    return module.Run.from_report(done.returncode, data)
+    return module.Run.from_report(done.returncode, data), done
 
 
 _FIRES_A = """
@@ -81,13 +83,15 @@ def test_cell():
     assert 1 == 2, "law A broke"
 """
 _FIRES_B = _FIRES_A.replace("law A", "law B")
-_CELL = ("test_cell.py::test_cell",)
+_CELL = ("tests/test_cell.py::test_cell",)
 
 
 def test_the_declared_check_firing_is_red_and_recorded(tmp_path: Path) -> None:
     module = _module()
     seed = module.Seed(**{**_ROW, "cells": _CELL})
-    leg = module.red_leg(seed, "pre", "a", _cell_run(tmp_path, module, _FIRES_A))
+    run, done = _cell_run(tmp_path, module, _FIRES_A)
+    assert done.returncode == 1, done.stdout
+    leg = module.red_leg(seed, "pre", "a", run)
     assert (leg.ok, leg.why) == (True, "RED")
     assert leg.fired["nodeid"] == _CELL[0] and leg.fired["when"] == "call"
     assert leg.fired["markers"] == ["promise('P-LAW-a')"]
@@ -95,23 +99,25 @@ def test_the_declared_check_firing_is_red_and_recorded(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "why"),
+    ("body", "why", "rc"),
     [
-        (_FIRES_B, "WRONG CHECK ('law A' did not fire)"),
-        ("def test_cell(:\n    pass\n", "NO RED (collection or usage error, rc 4)"),
+        (_FIRES_B, "WRONG CHECK ('law A' did not fire)", 1),
+        ("def test_cell(:\n    pass\n", "NO RED (collection or usage error, rc 4)", 4),
         (
             "import pytest\n@pytest.fixture\ndef broken():\n    raise OSError('law A')\n"
             "def test_cell(broken):\n    pass\n",
             "NO RED (failed outside a cell's call)",
+            1,
         ),
-        ("def test_cell():\n    pass\n", "MISSED (green)"),
+        ("def test_cell():\n    pass\n", "MISSED (green)", 0),
     ],
     ids=["wrong-law", "collection-error", "setup-error", "green-before-fix"],
 )
-def test_a_planted_bad_red_is_refused(tmp_path: Path, body: str, why: str) -> None:
+def test_a_planted_bad_red_is_refused(tmp_path: Path, body: str, why: str, rc: int) -> None:
     module = _module()
     seed = module.Seed(**{**_ROW, "cells": _CELL})
-    run = _cell_run(tmp_path, module, body)
+    run, done = _cell_run(tmp_path, module, body)
+    assert done.returncode == rc, done.stdout
     leg = module.red_leg(seed, "pre", "a", run)
     assert (leg.ok, leg.why) == (False, why)
     outcome = module.Outcome(seed, (leg, module.Leg("post", "b", True, "GREEN")))
@@ -121,7 +127,8 @@ def test_a_planted_bad_red_is_refused(tmp_path: Path, body: str, why: str) -> No
 def test_a_planted_red_at_the_fix_is_refused(tmp_path: Path) -> None:
     module = _module()
     seed = module.Seed(**{**_ROW, "cells": _CELL})
-    run = _cell_run(tmp_path, module, _FIRES_A)
+    run, done = _cell_run(tmp_path, module, _FIRES_A)
+    assert done.returncode == 1, done.stdout
     leg = module.green_leg(seed, "post", "b", run)
     assert (leg.ok, leg.why) == (False, "BROKEN (red, rc 1)")
     outcome = module.Outcome(seed, (module.Leg("pre", "a", True, "RED"), leg))
@@ -131,9 +138,13 @@ def test_a_planted_red_at_the_fix_is_refused(tmp_path: Path) -> None:
 def test_an_old_oracle_that_already_fires_gives_no_false_credit(tmp_path: Path) -> None:
     module = _module()
     seed = module.Seed(**{**_ROW, "cells": _CELL, "overlay": "tests", "plant": "p.patch"})
-    fired = module.false_credit_leg(seed, "old", "a", _cell_run(tmp_path, module, _FIRES_A))
+    run, done = _cell_run(tmp_path, module, _FIRES_A)
+    assert done.returncode == 1, done.stdout
+    fired = module.false_credit_leg(seed, "old", "a", run)
     assert (fired.ok, fired.why) == (False, "NO FALSE CREDIT (the old oracle already fires)")
-    silent = module.false_credit_leg(seed, "old", "a", _cell_run(tmp_path, module, _FIRES_B))
+    run, done = _cell_run(tmp_path, module, _FIRES_B)
+    assert done.returncode == 1, done.stdout
+    silent = module.false_credit_leg(seed, "old", "a", run)
     assert (silent.ok, silent.why) == (True, "FALSE CREDIT (declared check silent)")
 
 
@@ -154,6 +165,61 @@ def test_the_receipts_session_plugin_never_preempts_the_cell(tmp_path: Path) -> 
     crashes the session (rc 3) before any cell; the probe blocks it by name."""
     module = _module()
     seed = module.Seed(**{**_ROW, "cells": _CELL})
-    run = _cell_run(tmp_path, module, "def test_cell():\n    pass\n", _CRASHING_RECEIPTS)
+    run, done = _cell_run(tmp_path, module, "def test_cell():\n    pass\n", _CRASHING_RECEIPTS)
+    assert done.returncode == 0, done.stdout
     leg = module.green_leg(seed, "post", "b", run)
     assert (leg.ok, leg.why) == (True, "GREEN")
+
+
+_SCAFFOLD = """
+CHECKED = [0]
+
+
+def test_cell():
+    assert [] == [], "the old oracle saw no mismatch"
+    assert CHECKED[0] > 0, "the fresh virtual package was never compared"
+"""
+
+
+def _old_leg(tmp_path: Path, old_has) -> tuple:
+    module = _module()
+    row = {**_ROW, "cells": _CELL, "overlay": "tests", "plant": "p.patch", "fires": "law A"}
+    run, done = _cell_run(tmp_path, module, _SCAFFOLD)
+    return module.false_credit_leg(module.Seed(**row), "old", "a", run, old_has), done
+
+
+def test_a_new_cell_scaffolding_guard_is_recorded_by_name_and_accepted(tmp_path: Path) -> None:
+    """QL condition 1: the old leg's other failing guard is named, never dropped; a
+    guard the old oracle lacks (row 17's CHECKED) is scaffolding of the new cell."""
+    leg, done = _old_leg(tmp_path, lambda path, statement: False)
+    assert done.returncode == 1, done.stdout
+    assert (leg.ok, leg.why) == (True, "FALSE CREDIT (declared check silent)")
+    (named,) = leg.guards
+    assert named["nodeid"] == _CELL[0] and named["kind"] == "new-cell scaffolding"
+    assert named["where"] == "tests/test_cell.py:7"
+    assert named["statement"].startswith("assert CHECKED[0] > 0")
+    assert named["message"] == "AssertionError: the fresh virtual package was never compared"
+
+
+def test_an_old_oracle_guard_firing_on_the_plant_is_missed(tmp_path: Path) -> None:
+    """QL condition 2: a failing guard the old oracle already had means the old
+    oracle caught the plant: no false credit, verdict MISSED."""
+    asked = []
+    leg, done = _old_leg(tmp_path, lambda path, statement: asked.append(path) or True)
+    assert done.returncode == 1, done.stdout
+    assert (leg.ok, leg.why) == (
+        False,
+        "MISSED (an old-oracle guard fired on the plant: tests/test_cell.py:7)",
+    )
+    assert asked == ["tests/test_cell.py"]
+    assert leg.guards[0]["kind"] == "old-oracle guard"
+
+
+def test_the_old_tree_lookup_reads_the_statement_at_the_ref() -> None:
+    has = _module().old_tree_has("HEAD")
+    with open(SCRIPT, encoding="utf-8") as handle:
+        on_disk = {line.strip() for line in handle}
+    assert "from __future__ import annotations" in on_disk
+    assert has("scripts/seed_replay.py", "from __future__ import annotations")
+    assert not has("scripts/seed_replay.py", "assert CHECKED[0] > before")
+    assert not has("scripts/no_such_file.py", "from __future__ import annotations")
