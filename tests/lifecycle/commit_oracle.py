@@ -47,6 +47,8 @@ def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> l
             continue
         if not commit:
             continue
+        # A virtual package's files live below its locked path (Copilot commit_oracle:65).
+        virtual = (row.virtual_path or "").strip("/")
         for deployed in row.deployed_files or ():
             if not deployed.startswith(_SKILLS) or not (world.project / deployed).is_file():
                 continue
@@ -54,15 +56,15 @@ def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> l
             if user_edited.get(path) == hashlib.sha256(path.read_bytes()).hexdigest():
                 continue
             rest = deployed[len(_SKILLS) :]
+            roots = _source_roots(virtual, rest.split("/", 1)[0])
             expected = next(
-                (b for b in (_blob(origin, commit, root + rest) for root in _LAYOUTS) if b),
-                None,
+                (b for b in (_blob(origin, commit, r + rest) for r in roots) if b), None
             )
             if expected is None:
                 # The package keeps a known layout at the commit but not this file (or its
                 # whole skill): stale bytes a deploy left behind (Copilot commit_oracle:54,
                 # :70). The layout is judged per package, never per skill.
-                if any(_has(origin, commit, root.rstrip("/")) for root in _LAYOUTS):
+                if any(_has(origin, commit, r.rstrip("/")) for r in roots):
                     CHECKED[0] += 1
                     problems.append(
                         f"{row.repo_url} {deployed}: deployed, but absent from the locked "
@@ -86,6 +88,18 @@ def assert_deployed_bytes_are_the_locked_commits(
     assert not problems, "deployed bytes differ from apm.lock.yaml's commits:\n" + "\n".join(
         problems
     )
+
+
+def _source_roots(virtual: str, skill: str) -> list[str]:
+    """Where a deployed ``<skill>/...`` file is read at the commit: below each known
+    layout, under a virtual package's locked path; a virtual path that is the skill
+    folder itself (``skills/<skill>``) holds the skill's files directly."""
+    if not virtual:
+        return list(_LAYOUTS)
+    roots = [f"{virtual}/{root}" for root in _LAYOUTS]
+    if virtual.rsplit("/", 1)[-1] == skill:
+        roots.append(virtual[: -len(skill)])
+    return roots
 
 
 def _has(origin: Path, commit: str, path: str) -> bool:
