@@ -317,3 +317,30 @@ def test_a_dependency_free_install_g_with_apm_home_apart_reads_the_user_source(
     assert result.returncode == 1, _output(result)
     assert "missing-policy.yml" in _output(result), _output(result)
     assert _tree_bytes(apart) == apart_before, _output(result)
+
+
+def test_a_dry_run_install_g_previews_the_user_source_the_real_run_enforces(
+    lifecycle_world: World,
+) -> None:
+    """#6659 review: with APM_HOME apart and an empty user manifest, `install -g --dry-run`
+    roots policy at the same manifest_root as the real -g run. It previews the user
+    source, never the project-only APM_POLICY_SOURCE, whichever is set."""
+    world = lifecycle_world
+    apart = world.root / "apart-apm-home"
+    apart.mkdir()
+    (apart / "apm.yml").write_text("name: me\nversion: 1.0.0\n", encoding="utf-8")
+    world.env["APM_HOME"] = str(apart)
+    user = world.root / "user-policy.yml"
+    user.write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    project = world.root / "project-only-policy.yml"
+    project.write_text(yaml.safe_dump({**_ALLOW, "name": "project-only"}), encoding="utf-8")
+    _set_source(world, str(user))
+    world.env["APM_POLICY_SOURCE"] = str(project)
+
+    preview = driver.run(world, ["install", "--only=mcp", "--dry-run"], scope="user")
+    real = driver.run(world, ["install", "--only=mcp"], scope="user")
+
+    for result in (preview, real):
+        assert result.returncode == 0, _output(result)
+        assert "user-policy.yml" in _output(result), _output(result)
+        assert "project-only-policy.yml" not in _output(result), _output(result)
