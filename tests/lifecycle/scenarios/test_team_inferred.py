@@ -323,3 +323,31 @@ def test_a_committed_harness_folder_that_changes_the_team_is_named_once(tmp_path
     assert len(notices(first)) == 1 and notices(quiet) == [], args
     assert len(notices(changed)) == 1 and "copilot" in notices(changed)[0], args
     assert notices(again) == [], args
+
+
+def test_a_lock_recorded_harness_deploys_beside_a_tracked_folder(tmp_path: Path) -> None:
+    """#6616 (Copilot targets.py:528, data): a lock recording claude plus only a tracked
+    .cursor/ is the team {claude, cursor}; a fresh clone's plain install never drops the
+    lock-recorded harness."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n.claude/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("project")
+    setup = ana.apm("install", "--target", "claude")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.write(".cursor/rules/team.mdc", "team\n")
+    ana.commit_push("team setup")
+    bob = world.dev("bob")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    oracles.harness_receives(bob, "claude", ["review"], args=args)
+    lock = (bob.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "target: claude" in lock, (lock, args)
