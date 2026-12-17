@@ -63,12 +63,16 @@ def _bounded_read_json(path: Path) -> Any:
     ``RecursionError``, huge-int / ``MemoryError``). ``OSError`` (missing or
     unreadable file) propagates unchanged so callers can distinguish it.
     """
-    size = path.stat().st_size
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    # A plugin sealed for its write is judged on the bytes it is copied from (#6802).
+    sealed = verified_bytes(path)
+    size = len(sealed) if sealed is not None else path.stat().st_size
     if size > _MAX_PLUGIN_JSON_BYTES:
         raise ValueError(
             f"JSON file {path} exceeds {_MAX_PLUGIN_JSON_BYTES}-byte cap ({size} bytes)"
         )
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8") if sealed is None else sealed.decode("utf-8")
     try:
         return json.loads(text)
     except (ValueError, RecursionError, MemoryError) as exc:

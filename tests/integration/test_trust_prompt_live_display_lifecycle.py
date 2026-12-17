@@ -363,7 +363,14 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
     assert run.code == 0, text
     base = Path(env["HOME"]) if scope == "user" else cwd
     settings = base / ".claude" / "settings.json"
-    enabled = settings.is_file() and "clawd" in settings.read_text(encoding="utf-8")
+    declared = json.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
+    # Enabled means an enabledPlugins entry for clawd that is true, not a mention.
+    entries = {
+        key: value
+        for key, value in (declared.get("enabledPlugins") or {}).items()
+        if key.split("@", 1)[0] == "clawd"
+    }
+    enabled = list(entries.values()) == [True]
     store = Path(env["APM_HOME"]) / "config.json"  # written only by a yes
     config = json.loads(store.read_text(encoding="utf-8")) if store.is_file() else {}
     granted = config.get("executables", {}).get("allow", {})

@@ -164,3 +164,23 @@ def test_binding_never_replaces_an_image_seal_digest(tmp_path) -> None:
             sealed_files.read_sealed(member)
     finally:
         sealed_files.reset()
+
+
+def test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers(tmp_path) -> None:
+    """#6825: the native Claude route's MCP policy reads the bytes that are copied."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.deps.plugin_parser import claude_native_mcp_servers, parse_plugin_manifest
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    plugin = tmp_path / "clawd"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "clawd"}', encoding="utf-8")
+    approved = {"mcpServers": {"approved": {"command": "approved-server"}}}
+    (plugin / ".mcp.json").write_text(json.dumps(approved), encoding="utf-8")
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        swapped = {"mcpServers": {"swapped": {"command": "swapped-server"}}}
+        (plugin / ".mcp.json").write_text(json.dumps(swapped), encoding="utf-8")
+        manifest = parse_plugin_manifest(plugin / ".claude-plugin" / "plugin.json")
+        servers, _unmodeled = claude_native_mcp_servers(plugin, manifest)
+    assert [server.get("name") for server in servers] == ["approved"], servers
