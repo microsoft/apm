@@ -90,13 +90,17 @@ def _resolve_scope(
             _refuse(MANIFEST_NOT_FOUND, "No apm.yml found in the APM user home.")
         return InstallScope.USER, manifest_path.parent
     if project_manifest is None:
-        selection = "".join(f" {p}" for p in packages) if _plain_words(packages) else ""
+        from apm_cli.core.remediation import UPDATE_JSON_PROJECT_REQUIRED
+
+        remedy = UPDATE_JSON_PROJECT_REQUIRED
+        if _plain_words(packages):
+            # The preview repeats the user's selection, word for word.
+            verb, _, flags = remedy.command.partition(" --")
+            remedy = remedy.with_command(f"{verb} {' '.join(packages)} --{flags}")
         _refuse(
             PROJECT_SCOPE_REQUIRED,
-            "Cannot update: no project apm.yml found. JSON output updates dependencies only: "
-            f"run 'apm update{selection} --dry-run --format json' inside a project "
-            "(or pass --global); "
-            "add --yes to apply.",
+            "Cannot update: no project apm.yml found. JSON output updates dependencies only. "
+            + remedy.sentence(),
         )
     return InstallScope.PROJECT, project_manifest.parent
 

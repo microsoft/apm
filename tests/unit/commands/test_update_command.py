@@ -2074,7 +2074,7 @@ def test_a_json_update_outside_a_project_prints_its_own_selection(
     assert result.exit_code == 1, result.output
     error = json.loads(result.stdout)["errors"][0]
     assert error["code"] == "project-scope-required"
-    command = re.search(r"run '(apm update[^']*)' inside a project", error["message"])
+    command = re.search(r"run '(apm update[^']*)' to preview", error["message"])
     assert command is not None, error["message"]
     assert shlex.split(command.group(1)) == printed
     assert not set('"$`') & set(error["message"])
