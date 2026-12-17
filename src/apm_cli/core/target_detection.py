@@ -1240,6 +1240,23 @@ def validate_manifest_targets(tokens: list[str]) -> None:
     _validate_canonical_v2([token for token in tokens if not is_manifest_target(token)])
 
 
+def validate_personal_targets(tokens: list[str]) -> None:
+    """:func:`validate_manifest_targets`, then refuse a user-scope-only harness (Cowork):
+    a clone's personal harness deploys into the project, which it cannot (#6912 review)."""
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.remediation import COWORK_TARGET_USER_SCOPE
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    validate_manifest_targets(tokens)
+    for token in tokens:
+        profile = KNOWN_TARGETS.get(token)
+        if profile is not None and not profile.project_scope_supported:
+            raise TargetResolutionError(
+                f"The '{token}' target requires --global (user scope); a --local harness "
+                "deploys into this project. " + COWORK_TARGET_USER_SCOPE.sentence()
+            )
+
+
 #: Provenance label when install falls back to the lockfile's recorded targets.
 RECORDED_TARGETS_SOURCE = "apm.lock.yaml recorded targets"
 

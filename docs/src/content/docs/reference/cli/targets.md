@@ -89,7 +89,9 @@ apm targets remove cursor --local   # removes its deployed files
   home folder, or an untracked harness folder in the project.
 - `--local` accepts an experimental harness once `apm experimental enable
   <flag>` has turned it on, and a saved one stays removable after the flag is
-  off. `x-<vendor>-<name>` team entries cannot be personal targets.
+  off. `x-<vendor>-<name>` team entries cannot be personal targets, and a
+  user-scope-only harness (`copilot-cowork`) is refused: install it with
+  `apm install --target copilot-cowork --global`.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
 - Git treats excluded files as expendable: a teammate commit at the same

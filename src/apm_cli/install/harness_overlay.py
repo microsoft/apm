@@ -457,10 +457,10 @@ def reconcile_writes(
 
 
 def _personal_names(names: Iterable[str], saved: Iterable[str] = ()) -> list[str]:
-    from apm_cli.core.target_detection import canonical_target_token, validate_manifest_targets
+    from apm_cli.core.target_detection import canonical_target_token, validate_personal_targets
 
     tokens = list(dict.fromkeys(canonical_target_token(str(n).strip().lower()) for n in names))
-    validate_manifest_targets([t for t in tokens if t not in saved])  # a saved name stays removable
+    validate_personal_targets([t for t in tokens if t not in saved])  # a saved name stays removable
     return tokens
 
 
