@@ -721,7 +721,9 @@ def native_service_runtimes(
     return frozenset()
 
 
-def queue_native_claude(ctx: Any, package_name: str, plugin: Any, diagnostics: Any) -> None:
+def queue_native_claude(
+    ctx: Any, package_name: str, plugin: Any, diagnostics: Any, *, whole: bool = False
+) -> None:
     """Hand an admitted plugin to native declaration; report a parked one.
 
     A parked plugin is neither projected loose nor declared to Claude
@@ -754,3 +756,26 @@ def queue_native_claude(ctx: Any, package_name: str, plugin: Any, diagnostics: A
             diagnostics.warn(plugin.parked, package=package_name)
         return
     ctx.claude_native_plugins[package_name] = plugin
+    if whole:
+        _settle_whole_plugin(ctx, package_name, plugin.source_root)
+
+
+def _settle_whole_plugin(ctx: Any, package_name: str, source_root: Path) -> None:
+    """An admitted plugin with no loose target deploys whole on its final native
+    verdict (#6825 review): the lock records it deployed and it leaves the pending
+    list, where the split gate parked a type the whole-plugin pin admits. A target
+    deploying separate files keeps the split verdict (its caller never passes whole).
+    """
+    from apm_cli.security.executables import TRUST_DEPLOYED
+
+    statuses = getattr(ctx, "package_exec_status", None)
+    if statuses is not None and package_name in statuses:
+        statuses[package_name] = TRUST_DEPLOYED
+        getattr(ctx, "package_exec_allowed_types", {}).pop(package_name, None)
+    blocked = getattr(ctx, "blocked_executables", None)
+    if blocked:
+        blocked[:] = [
+            decl
+            for decl in blocked
+            if not (decl.install_path and Path(decl.install_path).resolve() == source_root)
+        ]

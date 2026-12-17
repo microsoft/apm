@@ -427,7 +427,7 @@ def integrate_package_primitives(  # noqa: PLR0913
         if not projection_targets:
             from apm_cli.claude_plugins.admission import queue_native_claude
 
-            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics)
+            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, whole=True)
             return result
 
     if codex_native is not None:
