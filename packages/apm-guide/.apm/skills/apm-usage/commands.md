@@ -980,7 +980,7 @@ closed.
 
 | Command | Purpose | Key flags |
 |---------|---------|-----------|
-| `apm runtime setup {copilot\|codex\|gemini\|llm}` | Install a runtime. Codex verifies the GitHub Releases SHA-256 digest before extracting and fails on missing or mismatched digests. Fails with a remedy when the installed runtime's `--version` check fails. On Intel Macs, Copilot CLI 1.0.128 crashes at load: use `--version 1.0.127`. | `--version`, `--vanilla` |
+| `apm runtime setup {copilot\|codex\|gemini\|llm}` | Install a runtime. Codex verifies the GitHub Releases SHA-256 digest before extracting and fails on missing or mismatched digests. Fails with a remedy when the installed runtime's `--version` check fails. On Intel Macs, Copilot CLI 1.0.128 crashes at load: use `--version 1.0.122`. | `--version`, `--vanilla` |
 | `apm runtime list` | Show installed runtimes | -- |
 | `apm runtime remove {copilot\|codex\|gemini\|llm}` | Remove a runtime | `-y`, `--yes` |
 | `apm runtime status` | Show active runtime | -- |
