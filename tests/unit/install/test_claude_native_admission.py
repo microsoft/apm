@@ -197,6 +197,8 @@ def test_a_claude_plugin_changed_after_its_seal_is_judged_on_the_sealed_bytes(
     with invocation_scope():
         plan = _plan(info, admit=admit_after_a_live_edit)
 
+    # The live tree the classifier reads is clean; the sealed (published) bytes are not.
+    assert ".apm/run.sh" not in hook.read_text(encoding="utf-8")
     assert plan is not None and plan.parked is not None, plan
     assert "owner/plugin" in plan.parked, plan.parked
 
