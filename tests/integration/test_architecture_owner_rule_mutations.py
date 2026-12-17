@@ -2986,6 +2986,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Skill lockfile inventory stops excluding generated Python artifacts.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-recreated-root-proof-every-os",
+        rule_id="contracts-tooling-recreated-root-proof-every-os",
+        path="src/apm_cli/install/mcp/write_receipts.py",
+        old="        if not _same_installation(session, data):",
+        new=(
+            "        if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED or "
+            "not _same_installation(session, data):"
+        ),
+        intent="The MCP recreated-root proof is switched off on Windows again (#6332).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-remediation-advice",
         rule_id="contracts-tooling-remediation-advice",
         path="src/apm_cli/commands/experimental.py",
@@ -3336,6 +3347,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A user-scope parked MCP notice prints an approve command that cannot work there.",
     ),
     MutationCase(
+        guard_id="install-deployment-approved-bytes",
+        rule_id="install-deployment-approved-bytes",
+        path="src/apm_cli/security/trust.py",
+        old="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=True)\n",
+        new="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=False)\n",
+        intent="The write-time hook admission judges the disk again, not the sealed bytes.",
+    ),
+    MutationCase(
         guard_id="install-deployment-audit-replay",
         rule_id="install-deployment-audit-replay",
         path="src/apm_cli/install/audit_replay.py",
@@ -3533,6 +3552,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="if frozen_disposition.retain_package_orphans:",
         new="if ctx.frozen:",
         intent="Orphan cleanup reads the frozen flag instead of the owner's disposition.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-frozen-flag-reader-ci-freeze-init-pin",
+        rule_id="install-deployment-frozen-flag-reader",
+        path="src/apm_cli/deps/lockfile_pins.py",
+        old="if ci_freezes_lockfile(lock_path.parent):",
+        new='if os.environ.get("CI") and lock_path.is_file():',
+        intent="The init pin re-decides the CI freeze instead of asking ci_frozen (#6658).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-frozen-flag-reader-ci-freeze-install",
+        rule_id="install-deployment-frozen-flag-reader",
+        path="src/apm_cli/install/service.py",
+        old="if not ci_freezes_lockfile(lockfile_dir, environ):",
+        new='if not (lockfile_dir / "apm.lock.yaml").is_file():',
+        intent="resolve_frozen re-decides the CI freeze instead of asking ci_frozen (#6658).",
     ),
     MutationCase(
         guard_id="install-deployment-frozen-mutation-eligibility",
@@ -4520,6 +4555,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         "neither listed nor probed.",
     ),
     MutationCase(
+        guard_id="install-deployment-user-policy-source-scope",
+        rule_id="install-deployment-user-policy-source-scope",
+        path="src/apm_cli/policy/discovery.py",
+        old="    return scope_selected_source(user_scope=not policy_discovery_uses_git_remote(project_root))",
+        new="    return selected_policy_source()",
+        intent="Discovery picks APM_POLICY_SOURCE at every scope, bypassing the per-scope "
+        "owner, so -g ignores the policy-source key (#3703).",
+    ),
+    MutationCase(
         guard_id="install-deployment-user-scope-source-root",
         rule_id="install-deployment-user-scope-source-root",
         path="src/apm_cli/integration/agent_integrator.py",
@@ -5089,6 +5133,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="            emit_intentional_stdout(line)",
         new="            click.echo(line)",
         intent="apm auth --export echoes its line through a stream holding a stale console handle.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-interactive-questions",
+        rule_id="registry_delegation.interactive_questions",
+        path="src/apm_cli/commands/cache.py",
+        old='interactive.confirm(f"Remove all cache content in {root}?", default=False)',
+        new='click.confirm(f"Remove all cache content in {root}?", default=False)',
+        intent="A command asks a question directly, under a live display that keeps painting.",
     ),
     MutationCase(
         guard_id="registry-delegation-json-error-source-free",
@@ -6992,9 +7044,41 @@ TEAM_SPLIT_SEAM_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
-EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS
+# init --discover --apply's lockfile edges (#6550) extend the write-authority and
+# onboarding guards; like the routing edges they allocate no competing guard.
+INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old="return lockfile_writer(LockfileWriter.INIT)(_record)(report, root, manifest)",
+        new="return _record(report, root, manifest)",
+        intent="apm init --discover --apply writes the lockfile without its INIT writer scope.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old='    current["applied"] = write_manifest(',
+        new='    flush_lockfile_writes()\n    current["applied"] = write_manifest(',
+        intent="apm init commits the lockfile early from a function that is not a flush site.",
+    ),
+    MutationCase(
+        guard_id="onboarding-metadata-only",
+        rule_id="onboarding-metadata-only",
+        path="src/apm_cli/adopt/lock_pin.py",
+        old="return pin_local_skills(path, references, manifest, source=source)",
+        new="return LockFile().write(path, pending_manifest=manifest)",
+        intent="Onboarding writes the lockfile itself instead of handing pins to its owner.",
+    ),
+)
+
+EXECUTABLE_MUTATIONS = (
+    MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
+)
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
-    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS
+    case.intent.rstrip(".")
+    for case in USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 )
 
 

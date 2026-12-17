@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -469,12 +470,19 @@ def uninstall_selected_local_bundles(
     manifest_path: Path,
     logger: Any,
     dry_run: bool,
+    preflight: Callable[[], None] | None = None,
 ) -> bool:
-    """Uninstall the local bundles *packages* name; ``False`` when they name none."""
+    """Uninstall the local bundles *packages* name; ``False`` when they name none.
+
+    *preflight* is the caller's policy check a plain uninstall runs before its
+    first write (a dry run skips it, as there); it exits when the policy refuses.
+    """
     slugs, bundle_scope = select_local_bundles(
         packages, current_deps, lockfile, scope=scope, manifest_path=manifest_path, logger=logger
     )
     if bundle_scope is None:
         return False
+    if preflight is not None and not dry_run:
+        preflight()
     uninstall_local_bundles(slugs, bundle_scope, scope=scope, logger=logger, dry_run=dry_run)
     return True

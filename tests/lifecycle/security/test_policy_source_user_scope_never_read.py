@@ -42,6 +42,13 @@ def _serve(world: World, name: str, document: dict) -> str:
     return f"https://{SOURCE_HOST}{path}"
 
 
+_NOTICE = (
+    "[i] APM_POLICY_SOURCE does not apply to user-scope (-g) commands; run "
+    "'apm config set policy-source <file-or-https-url>' to enforce an org policy on "
+    "user-scope (-g) commands."
+)
+
+
 def _policy_caches(world: World) -> list[str]:
     """Every policy cache directory anywhere in *world*."""
     return sorted(
@@ -79,5 +86,8 @@ def test_a_user_scope_install_never_reads_a_selected_url(
     assert bool(_requests_for(world, url)) is reads, world.services.egress_log()
     assert bool(_policy_caches(world)) is reads, _policy_caches(world)
     if not reads:
-        for marker in ("deny-everything", "APM_POLICY_SOURCE", "Policy:"):
+        # #3703: one notice names the ignored variable, never its value (QL rule (e)).
+        lines = [line for line in _output(result).splitlines() if "APM_POLICY_SOURCE" in line]
+        assert [" ".join(line.split()) for line in lines] == [_NOTICE], _output(result)
+        for marker in ("deny-everything", "Policy:", url, SOURCE_HOST):
             assert marker not in _output(result), _output(result)

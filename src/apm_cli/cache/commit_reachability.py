@@ -56,6 +56,7 @@ class VerdictStage:
         self._lock = threading.Lock()
         self._scratch: str | None = None
         self._memo: dict[str, object] = {}
+        self._inflight: dict[str, threading.Event] = {}
         # One origin listing per remote for this attempt (see branch_and_tag_refs).
         self.listings: dict = {}
 
@@ -76,13 +77,29 @@ class VerdictStage:
             return Path(self._scratch)
 
     def remember(self, key: str, compute):
-        """*compute()*'s value for digest *key*, computed once per attempt."""
-        with self._lock:
-            if key in self._memo:
-                return self._memo[key]
-        value = compute()
-        with self._lock:
-            return self._memo.setdefault(key, value)
+        """*compute()*'s value for digest *key*, computed once per attempt.
+
+        Single flight: a caller that finds *key* in flight on another worker
+        waits for it instead of computing it again (one git spawn, not one per
+        worker). If that computation raised, the next caller computes it.
+        """
+        while True:
+            with self._lock:
+                if key in self._memo:
+                    return self._memo[key]
+                pending = self._inflight.get(key)
+                if pending is None:
+                    pending = self._inflight[key] = threading.Event()
+                    break
+            pending.wait()
+        try:
+            value = compute()
+            with self._lock:
+                return self._memo.setdefault(key, value)
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            pending.set()
 
     def commit(self) -> None:
         """Write the staged verdicts (best effort: a missing one is re-checked)."""

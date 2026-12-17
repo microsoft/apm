@@ -794,7 +794,11 @@ def _status_diagnostics(payload: dict[str, object]) -> dict[str, object]:
         "extends_chain",
         "source",
     }
-    return {key: value for key, value in payload.items() if key not in ignored}
+    kept = {key: value for key, value in payload.items() if key not in ignored}
+    # Each layer row names its source too; only the layer and its state compare (#6734).
+    if "layers" in kept:
+        kept["layers"] = [{k: v for k, v in row.items() if k != "source"} for row in kept["layers"]]
+    return kept
 
 
 def _assert_policy_observations_equal(matrix: _PolicyMatrix, *, enforcement: str = "block") -> None:
@@ -806,6 +810,9 @@ def _assert_policy_observations_equal(matrix: _PolicyMatrix, *, enforcement: str
     assert matrix.cold_status["extends_chain"] == []
     assert matrix.warm_status["extends_chain"] == list(matrix.expected_warm_extends_chain)
     assert _status_diagnostics(matrix.cold_status) == _status_diagnostics(matrix.warm_status)
+    # The per-layer source is pinned per temperature: the cold file, the warm org fetch.
+    for status, kind in ((matrix.cold_status, "file"), (matrix.warm_status, "org")):
+        assert [row["source"] for row in status["layers"]] == [f"{kind}:{_POLICY_SOURCE}"], status
     cold_policy = matrix.cold_audit["policy"]
     warm_policy = matrix.warm_audit["policy"]
     assert cold_policy == {

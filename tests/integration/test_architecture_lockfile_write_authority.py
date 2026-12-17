@@ -25,6 +25,8 @@ _COMMIT_SITE_BASELINE = frozenset(
         ("src/apm_cli/commands/uninstall/cli.py", "_abort_if_retained_target_cleanup_paths"),
         ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),
         ("src/apm_cli/commands/update.py", "_annotate_lockfile_revision_tags"),
+        # apm init --discover --apply pins consented skills in place (#6550, QL-ruled).
+        ("src/apm_cli/deps/lockfile_pins.py", "pin_local_skills"),
         ("src/apm_cli/install/local_bundle_handler.py", "install_local_bundle"),
         ("src/apm_cli/install/local_bundle_hook_trust.py", "_drop_lock_rows"),
         ("src/apm_cli/install/lsp/integration.py", "run_owned_lsp_integration"),
@@ -115,6 +117,8 @@ _FLUSH_SITE_BASELINE = frozenset(
         ("src/apm_cli/commands/uninstall/cli.py", "_abort_if_retained_target_cleanup_paths"),
         ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),
         ("src/apm_cli/core/lifecycle_scripts.py", "fire"),
+        # init --discover --apply commits its pin before apm.yml (#6550, QL-ruled).
+        ("src/apm_cli/deps/lockfile_pins.py", "pin_local_skills"),
         ("src/apm_cli/install/phases/claude_plugins.py", "run"),
     }
 )
