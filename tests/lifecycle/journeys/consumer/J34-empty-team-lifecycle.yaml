@@ -17,6 +17,10 @@ world:
   home_harnesses: [claude]
   setup:
     - sh -c 'mkdir -p "$HOME/.claude"'  # A has Claude Code installed
+    # The team's hand-written AGENTS.md (no APM markers): no actor or command ever
+    # rewrites or removes it (Law A). O9 holds it byte-identical on every step, since
+    # no step lists AGENTS.md among the files it changes.
+    - sh -c 'printf "# Team agents\n\nHand-written by the team. Ask before large refactors.\n" > AGENTS.md'
 steps:
   - n: 1
     files: [apm.yml]
@@ -40,11 +44,20 @@ steps:
     note: catalog step 3, the team declares claude and commits .claude/
     git_clean: true
   - n: 4
-    files: []
-    run: [apm compile]
+    files: [CLAUDE.md]
+    run:
+      - apm compile
+      - git add -A
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qm "team CLAUDE.md"
     exit: 0
-    hint: {from: 3, advice: apm compile}
-    note: the hint steps 2 and 3 print, run as printed
+    hint: {from: 2, advice: apm compile}
+    git_clean: true
+    key_lines: ["Generated 1 CLAUDE.md file (imports AGENTS.md)"]
+    file_lines: {AGENTS.md: [Hand-written by the team.]}
+    note: >-
+      the hint step 2 prints, run as printed under the claude team: it writes the team's
+      CLAUDE.md and never touches the hand-written AGENTS.md (step 3 instead advises
+      managed_section mode; that variant is the TeamWorld companion's)
   - n: 5
     files: [apm.yml]
     edit:
@@ -59,7 +72,7 @@ steps:
       copilot leaves apm.yml byte-identical to the committed list
     file_lines: {apm.yml: ["targets:", "  - claude"]}
   - n: 6
-    files: [apm.yml, apm.lock.yaml, .claude/*]
+    files: [apm.yml, apm.lock.yaml, .claude/*, CLAUDE.md]
     edit:
       - {append: .claude/skills/review/SKILL.md, text: "\nMy own review notes.\n"}
     run: [apm targets remove claude]
@@ -113,23 +126,26 @@ steps:
       catalog step 7 (ii): plain compile under targets [] is refused by design
       (req-mf-030 (f), QL ruling S4); a hint that names it is the defect (step 9)
   - n: 12
-    files: [AGENTS.md]
+    files: []
     run:
       - apm compile --target codex
       - git add -A
-      - git -c maintenance.auto=false -c gc.auto=0 commit -qm "team AGENTS.md"
+      - git -c maintenance.auto=false -c gc.auto=0 commit -q --allow-empty -m "B compiles for codex"
     exit: 0
     git_clean: true
+    file_lines: {AGENTS.md: [Hand-written by the team.]}
     note: >-
-      the team commits a harness-agnostic AGENTS.md (and the .gitattributes deletion
-      step 9 left, see its known cell)
+      catalog step 7 (ii): under targets [] a --target compile is personal-only, so the
+      hand-written AGENTS.md stays as the team wrote it; B commits the .gitattributes
+      deletion step 10 left (its known cell). Whether a team under [] can compile a
+      committable AGENTS.md is the open #6609 scope question
   - n: 13
     run: [git -C ../project pull -q ../bob main]
     exit: 0
     chdir: ../project
     note: A pulls B's commit
   - n: 14
-    files: [.claude/*]
+    files: [.claude/*, CLAUDE.local.md]
     run:
       - apm install
       - apm compile --target codex
@@ -150,12 +166,13 @@ steps:
       step 13 printed "run 'apm compile --clean' to remove the orphaned AGENTS.md files";
       run as printed under targets [] it is refused (the S1 cell on step 13 covers the hint)
   - n: 16
-    files: [CLAUDE.md]
+    files: []
     run: [apm compile --clean --target claude]
     exit: 0
+    file_lines: {AGENTS.md: [Hand-written by the team.]}
     note: >-
-      the printed clean with A's own harness: it may retire A's stale personal CLAUDE.md,
-      and the team's committed AGENTS.md survives (Law A)
+      a clean with A's own harness: the team's hand-written AGENTS.md survives (Law A;
+      #6975 was this step deleting a compiled team AGENTS.md on cd966c07)
   - n: 17
     run:
       - git clone -q . ../bot
@@ -197,11 +214,11 @@ steps:
     run: [apm audit --ci]
     exit: 1
     env: {CI: "true"}
-    key_lines: [AGENTS.md]
-    forbidden_lines: [unintegrated]
+    forbidden_lines: [unintegrated, AGENTS.md]
     note: >-
-      catalog step 10 with (iii): the bump left the committed AGENTS.md stale (no one
-      recompiled), so CI fails and names it (#6609 T12); a policy that requires
+      catalog step 10 with (iii): the stale check flags only APM-owned content, never the
+      hand-written AGENTS.md (the managed-block variant is in the TeamWorld companion);
+      exit 1 is the S2 drift cell (#6968), green once it lands; a policy that requires
       explicit targets accepts targets [], so nothing else fails
   - n: 22
     run: [git -C ../project pull -q ../bot main]
@@ -219,12 +236,11 @@ steps:
     file_lines: {.claude/rules/style.md: [v2.0.0], .claude/skills/review/SKILL.md: [A personal note.]}
     note: catalog step 9, the personal copies move to v2; the file A edited is kept and named
   - n: 24
-    files: [AGENTS.md]
-    run:
-      - apm compile --target codex
-      - git -c maintenance.auto=false -c gc.auto=0 commit -qam "recompile AGENTS.md"
+    files: [CLAUDE.local.md]
+    run: [apm compile --target codex, apm compile --target claude]
     exit: 0
-    note: the remedy for a stale AGENTS.md
+    file_lines: {AGENTS.md: [Hand-written by the team.]}
+    note: A recompiles after the bump; the hand-written AGENTS.md is untouched
   - n: 25
     run: [git -C ../ci pull -q ../project main]
     exit: 0
@@ -306,23 +322,6 @@ known_cells:
     tracking: "#6976"
     step: 10
     match: 'Run ''apm compile'''
-  - id: personal-claude-compile-leaves-stageable-claude-md
-    law: O9
-    tracking: "#6885"
-    step: 14
-    match: 'CLAUDE\.md'
-  # S1, Law A data loss (TAG-HOLD)
-  - id: team-agents-md-called-orphaned
-    law: FORBID
-    tracking: "#6975"
-    step: 14
-    match: 'Orphaned AGENTS\.md'
-  # S1, Law A data loss (TAG-HOLD)
-  - id: personal-clean-deletes-team-agents-md
-    law: O9
-    tracking: "#6975"
-    step: 16
-    match: 'AGENTS\.md'
   # stopgap #6609: owner F2 (J35 PR); re-point to the fix PR when it opens
   - id: bot-targets-line-names-nothing
     law: KEY
@@ -335,12 +334,6 @@ known_cells:
     tracking: "#6609"
     step: 18
     match: 'Targets'
-  # S3, T12 scope decision pending (Daniel)
-  - id: stale-agents-md-not-detected-by-audit-ci
-    law: KEY
-    tracking: "#6609"
-    step: 21
-    match: 'AGENTS\.md'
   # S2
   - id: audit-ci-replays-the-default-target-under-empty-team
     law: FORBID
@@ -401,3 +394,9 @@ known_cells:
     tracking: "#6976"
     step: 33
     match: 'apm\.lock\.yaml'
+  # S12: the migration keeps the APM-compiled team CLAUDE.md (QL to classify)
+  - id: migration-keeps-the-compiled-team-claude-md
+    law: O9
+    tracking: "#6976"
+    step: 6
+    match: 'CLAUDE\.md'
