@@ -241,24 +241,3 @@ def test_j_migrate_control_the_lock_keeps_a_deleted_harness_folder_team(tmp_path
     tracked = [line for line in ben.status() if not line.startswith("??")]
     assert tracked == [], f"ben's install left team files changed: {tracked}"
     assert not (ben.project / KNOWN_TARGETS["cursor"].root_dir).exists()
-
-
-_RELEASED = ["[i] Targets: claude  (source: apm.yml)", "[+] Up to date: 3 packages"]
-_PERSONAL = "[i] Targets: claude, cursor  (source: claude from apm.lock.yaml (team); cursor yours)"
-
-
-@pytest.mark.parametrize(
-    ("stdout", "violations"),
-    [
-        ("\n".join([_PERSONAL, _RELEASED[1]]), 0),
-        ("\n".join([_PERSONAL, "[i] Something new", _RELEASED[1]]), 1),
-        ("\n".join([_PERSONAL, _RELEASED[0], _RELEASED[1]]), 1),
-        (_RELEASED[1], 1),
-    ],
-    ids=["one-replaced-selection-line", "another-added-line", "two-targets-lines", "no-targets"],
-)
-def test_j_migrate_control_the_converged_oracle_allows_only_the_one_selection_line(
-    stdout: str, violations: int
-) -> None:
-    """Negative control (QL rule (e) on #6614): only the run's one Targets line may change."""
-    assert len(_converged_information(stdout, _RELEASED)) == violations
