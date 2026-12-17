@@ -147,11 +147,15 @@ def targets(ctx: click.Context, *, as_json: bool, show_all: bool) -> None:
     # On no-harness error, report empty active list.
     manifest_source: str | None = None
     try:
-        # Same precedence as install: apm.yml targets win over detected signals (#3792).
-        resolved = resolve_targets(project_root, yaml_targets=yaml_targets)
-        active = resolved.targets
-        if resolved.source in (APM_YML_FILENAME, RECORDED_TARGETS_SOURCE):
-            manifest_source = resolved.source
+        # Same precedence as install: apm.yml targets win over detected signals (#3792),
+        # and targets: [] is a declared team of no harness, never auto-detected (req-mf-030).
+        if yaml_targets == []:
+            active, manifest_source = [], APM_YML_FILENAME
+        else:
+            resolved = resolve_targets(project_root, yaml_targets=yaml_targets)
+            active = resolved.targets
+            if resolved.source in (APM_YML_FILENAME, RECORDED_TARGETS_SOURCE):
+                manifest_source = resolved.source
     except AmbiguousHarnessError:
         signals = detect_signals(project_root)
         active = sorted({s.target for s in signals})
@@ -368,7 +372,8 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     state = "already a team target" if action == "add" else "not a team target"
     for name in unchanged:
         _rich_info(f"{name} is {state}; apm.yml unchanged for it")
-    if action == "remove" and not team:
+    # Only a removal that empties the team migrates; naming an absent harness is a no-op.
+    if action == "remove" and not team and len(unchanged) < len(names):
         _retire_team_outputs(names, original)
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")

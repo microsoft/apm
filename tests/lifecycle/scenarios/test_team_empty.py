@@ -9,6 +9,7 @@ meaning and is never an empty team.
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -726,3 +727,65 @@ def test_a_refused_hook_retirement_names_the_removal_that_finishes_it(tmp_path: 
     assert not team_file.exists(), args
     lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert [field for field in _HARNESS_OUTPUT if f"{field}:" in lock] == [], args
+
+
+def test_a_hand_edit_keeps_a_root_local_output_whose_source_was_removed(tmp_path: Path) -> None:
+    """req-mf-030 (c), root-local: after a hand edit of [claude] to [] and removing the
+    .apm/ source skill, `install --target claude` keeps the preserved deployment and its
+    local lock record until the explicit migration (`apm targets remove`)."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    ana.write(".apm/skills/house/SKILL.md", _skill("house"))
+    assert ana.apm("install").returncode == 0
+    house = ana.project / ".claude" / "skills" / "house" / "SKILL.md"
+    deployed = house.read_bytes()
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+    shutil.rmtree(ana.project / ".apm" / "skills" / "house")
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert house.is_file() and house.read_bytes() == deployed, f"preserved file removed: {args}"
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert ".claude/skills/house" in lock, f"the preserved local record was dropped: {args}"
+
+
+def test_removing_an_absent_harness_from_an_empty_team_changes_nothing(tmp_path: Path) -> None:
+    """req-mf-030 (c)(d): after a hand edit to [], `apm targets remove cursor` names cursor
+    as no team target and is a no-op: the preserved Claude files and the lock stay."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+    lock_before = world.lock_bytes(ana)
+    before = ana.snapshot()
+
+    result = ana.apm("targets", "remove", "cursor")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert "cursor is not a team target" in result.stdout + result.stderr, args
+    assert ana.snapshot() == before, f"removing an absent harness changed files: {args}"
+    assert world.lock_bytes(ana) == lock_before, (
+        f"removing an absent harness moved the lock: {args}"
+    )
+
+
+def test_targets_json_lists_no_team_harness_for_an_empty_team(tmp_path: Path) -> None:
+    """req-mf-030 (a): with targets: [] and a tracked .claude/, `apm targets --json` reports
+    no active team harness, as install selects none; auto-detection never stands in."""
+    ana = _team(TeamWorld(tmp_path), "[]")
+    (ana.project / ".claude").mkdir(exist_ok=True)
+    ana.write(".claude/settings.json", "{}\n")
+
+    result = ana.apm("targets", "--json")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    rows = json.loads(result.stdout)
+    rows = rows.get("targets", rows) if isinstance(rows, dict) else rows
+    active = [row["target"] for row in rows if row.get("status") == "active"]
+    assert active == [], f"an empty team reported an active harness: {args}"
