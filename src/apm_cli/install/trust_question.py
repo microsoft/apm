@@ -40,6 +40,51 @@ def not_yet_asked(ctx: Any) -> list[Any]:
     return [d for d in ctx.blocked_executables if d.package_name not in asked]
 
 
+_GATE_RECORDS = ("package_exec_status", "package_exec_allowed_types", "package_denied_exec_types")
+_ABSENT = object()
+
+
+def _probe_gate(ctx: Any, package_name: str, package_info: Any, allow_executables: Any) -> list:
+    """Return what the gate would park for *package_name*, recording nothing on *ctx*.
+
+    The real verdict judges the package again after the question, so the probe
+    undoes its pending declarations and the lock decisions it noted: a provisional
+    ``exec_allowed_types`` must not survive a "yes" into a deployed row (#6825 review).
+    cost: three dict reads and writes per asked package; no I/O beyond the gate's scan.
+    """
+    from .exec_gate import check_executable_approval
+
+    records = [getattr(ctx, name, None) for name in _GATE_RECORDS]
+    prior = [_ABSENT if r is None else r.get(package_name, _ABSENT) for r in records]
+    blocked = ctx.blocked_executables
+    before = len(blocked)
+    check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
+    pending = blocked[before:]
+    del blocked[before:]
+    for record, value in zip(records, prior, strict=True):
+        if record is None:
+            continue
+        if value is _ABSENT:
+            record.pop(package_name, None)
+        else:
+            record[package_name] = value
+    return pending
+
+
+def record_user_trust(allow: dict, deny: dict) -> bool:
+    """Stage personal consent until the install commits, else save it now; True if staged.
+
+    Both trust prompts (at the gate and after the loop) record through here, so
+    the commit saves the one final map and never an older staged one (#6825 review).
+    """
+    from apm_cli.security.executables import save_user_executables, stage_user_executables
+
+    if stage_user_executables(allow, deny):
+        return True
+    save_user_executables(allow, deny)
+    return False
+
+
 def ask_trust_before_deploying(
     ctx: Any,
     package_name: str,
@@ -64,13 +109,7 @@ def ask_trust_before_deploying(
         or not asks_trust(ctx)
     ):
         return allow_executables
-    from .exec_gate import check_executable_approval
-
-    blocked = ctx.blocked_executables
-    before = len(blocked)
-    check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
-    pending = blocked[before:]
-    del blocked[before:]  # the real verdict below records the package again
+    pending = _probe_gate(ctx, package_name, package_info, allow_executables)
     if not pending:
         return allow_executables
     # An approved whole plugin whose pin still matches is not asked again (#6825); the
@@ -86,12 +125,7 @@ def ask_trust_before_deploying(
 
         pending = [native_declaration(d, Path(package_info.install_path)) for d in pending]
 
-    from apm_cli.security.executables import (
-        load_user_executables,
-        prompt_executable_approval,
-        save_user_executables,
-        stage_user_executables,
-    )
+    from apm_cli.security.executables import load_user_executables, prompt_executable_approval
 
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
     recommend = tuple(getattr(getattr(policy, "executables", None), "recommend", None) or ())
@@ -99,10 +133,7 @@ def ask_trust_before_deploying(
     updated = prompt_executable_approval(pending, allow_executables=allow_exec, recommend=recommend)
     if not updated or updated == allow_exec:
         return allow_executables
-    # Saved only once the install commits: a later refusal leaves no approval (#6825).
-    staged = stage_user_executables(updated, deny_exec)
-    if not staged:
-        save_user_executables(updated, deny_exec)
+    staged = record_user_trust(updated, deny_exec)
     if ctx.logger:
         from apm_cli import config
 

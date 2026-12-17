@@ -692,8 +692,15 @@ def plan_native_claude_plugin(
         if user_scope
         else CLAUDE_PLUGIN_BIN_UNTRUSTED.with_command("apm install --trust-bin")
     ).sentence()
-    if ships_bin and skip_bin and deployed_fingerprint not in (None, fingerprint):
+    verdict = admit()
+    if (
+        ships_bin
+        and skip_bin
+        and deployed_fingerprint not in (None, fingerprint)
+        and _bin_consent_refusal(verdict)
+    ):
         # A pin approves the plugin, never this run's bin/ opt-in (#6825 review, QL A').
+        # Only a refusal about consent holds: a deny or a revoked pin parks (req-sc-009).
         why = "a non-interactive install writes its changed bin/ only with --trust-bin"
         note = kept_note(f"the deployed copy of native plugin '{name}'", why, bin_step)
         return ClaudeNativePlugin(
@@ -706,7 +713,6 @@ def plan_native_claude_plugin(
             held=True,
         )
     parked = None
-    verdict = admit()
     if verdict is not None and not verdict.allowed:
         from apm_cli.security.trust import parked_plugin_message
 
@@ -726,6 +732,13 @@ def plan_native_claude_plugin(
         approved_pin=getattr(verdict, "pin", None) if parked is None else None,
         harnesses=harnesses,
     )
+
+
+def _bin_consent_refusal(verdict: Any) -> bool:
+    """Whether *verdict* admits the plugin or refuses it only for changed content."""
+    from apm_cli.security.trust import REASON_DEFINITION_CHANGED
+
+    return verdict is None or verdict.allowed or verdict.reason == REASON_DEFINITION_CHANGED
 
 
 def native_service_runtimes(

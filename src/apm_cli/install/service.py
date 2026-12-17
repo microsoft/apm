@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation
+from apm_cli.core.invocation_memo import invocation_scoped
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install import local_edits, verdict_record
 from apm_cli.install.errors import reject_manifest_before_write
@@ -290,6 +291,7 @@ class InstallService:
         return frozenset(deferred)
 
     @lockfile_writer(LockfileWriter.INSTALL)
+    @invocation_scoped
     def run(self, request: InstallRequest) -> InstallResult:
         """Execute the install pipeline and return the structured result.
 
@@ -318,8 +320,7 @@ class InstallService:
         from apm_cli.core.scope import InstallScope
         from apm_cli.marketplace.project_marketplaces import bind_project_marketplaces
 
-        # The root project's ``marketplaces:`` map resolves this install,
-        # previews included (#2903). Each path enters the scope once.
+        # The root ``marketplaces:`` map resolves this install, previews too (#2903); once per path.
         marketplace_scope = bind_project_marketplaces(
             getattr(request.apm_package, "marketplaces", None),
             user_scope=request.scope is InstallScope.USER,

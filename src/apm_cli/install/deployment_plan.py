@@ -362,6 +362,12 @@ def prepare_package_deployment(  # noqa: PLR0913
     )
     from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
 
+    if native_route:
+        from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+        # The question and the final verdict judge one snapshot (#6825 review).
+        seal_native_plugin(Path(package_info.install_path))
+
     verdicts: list = []  # ONE whole-plugin verdict (a seal hash) per approval map
 
     def native_verdict(allow_executables: Any) -> Any:

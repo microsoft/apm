@@ -62,11 +62,19 @@ def _bounded_read_json(path: Path) -> Any:
     Raises ``ValueError`` on any parse failure (oversize, malformed, deep-nest
     ``RecursionError``, huge-int / ``MemoryError``). ``OSError`` (missing or
     unreadable file) propagates unchanged so callers can distinguish it.
+    The cap is enforced before the file is buffered, sealed or not (#6825
+    review). cost: one fstat per JSON member before the read; discovery reads
+    nothing.
     """
-    from apm_cli.utils.sealed_probe import verified_bytes
+    from apm_cli.utils.sealed_probe import MemberTooLargeError, verified_bytes
 
     # A plugin sealed for its write is judged on the bytes it is copied from (#6802).
-    sealed = verified_bytes(path)
+    try:
+        sealed = verified_bytes(path, max_bytes=_MAX_PLUGIN_JSON_BYTES)
+    except MemberTooLargeError as exc:
+        raise ValueError(
+            f"JSON file {path} exceeds {_MAX_PLUGIN_JSON_BYTES}-byte cap ({exc.size} bytes)"
+        ) from exc
     size = len(sealed) if sealed is not None else path.stat().st_size
     if size > _MAX_PLUGIN_JSON_BYTES:
         raise ValueError(
@@ -991,10 +999,10 @@ def claude_native_mcp_servers(
     *keys*, when given, collects every raw server key, modeled or not.
     Under a seal, which files exist and their bytes both come from the sealed image;
     a member changed or deleted since raises the refusal (#6825 review). cost: one
-    extra read per sealed MCP file. The loose (normalized) route keeps
-    :func:`_extract_mcp_servers`.
+    read per MCP file; seal membership is a lookup that reads nothing. The loose
+    (normalized) route keeps :func:`_extract_mcp_servers`.
     """
-    from apm_cli.utils.sealed_probe import sealed_member_present, verified_bytes
+    from apm_cli.utils.sealed_probe import is_sealed_member, sealed_member_present
 
     servers: list[dict[str, Any]] = []
     unmodeled: list[str] = []
@@ -1025,8 +1033,9 @@ def claude_native_mcp_servers(
         candidate = plugin_path / rel_path
         try:
             inside = candidate.resolve().is_relative_to(plugin_path.resolve())
-            # A sealed member is read from the seal (a change since raises the refusal).
-            sealed = inside and verified_bytes(candidate) is not None
+            # A sealed member is read from the seal (a change since raises the refusal);
+            # membership reads nothing, so the parse is its only read (#6825 review).
+            sealed = inside and is_sealed_member(candidate)
             readable = sealed or (inside and candidate.is_file() and not candidate.is_symlink())
             data = _bounded_read_json(candidate) if readable else None
         except (OSError, ValueError):
