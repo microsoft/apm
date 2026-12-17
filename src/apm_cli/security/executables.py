@@ -701,7 +701,7 @@ def _skill_dirs_any_route(install_path: Path, deployable_skill_dirs: Any) -> lis
     """
     found: dict[str, Path] = {}
     apm_skills = install_path / ".apm" / "skills"
-    if apm_skills.is_dir() and not apm_skills.is_symlink():
+    if apm_skills.is_dir():  # followed like the deploy route does (#6940 review)
         for child in sorted(apm_skills.iterdir()):
             if child.is_dir():
                 found.setdefault(os.path.realpath(child), child)

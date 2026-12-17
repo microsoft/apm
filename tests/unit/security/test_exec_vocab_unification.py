@@ -505,3 +505,24 @@ def test_a_genuine_receipt_discloses_its_skill_bin_once(tmp_path: Path) -> None:
     result = ex.scan_package_executables(root, "acme/plugin", "1.0.0")
 
     assert result.bin_details == ["tool"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_symlinked_apm_skills_folder_discloses_the_bin_it_deploys(tmp_path: Path) -> None:
+    """#6940 review (executables:741): the deploy route follows a symlinked
+    ``.apm/skills`` (skill_integrator._skill_names_in_directory checks is_dir only),
+    so disclosure follows it too. Oracle: deployed skill bins are disclosed."""
+    real = tmp_path / "real" / "review"
+    (real / "bin").mkdir(parents=True)
+    (real / "SKILL.md").write_text("---\nname: review\ndescription: r\n---\n", encoding="utf-8")
+    (real / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    root = tmp_path / "pkg"
+    (root / ".apm").mkdir(parents=True)
+    (root / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    os.symlink(tmp_path / "real", root / ".apm" / "skills")
+
+    result = ex.scan_package_executables(root, "acme/pkg", "1.0.0")
+
+    deployed = _deployed_skill_bins(root)
+    assert deployed == {"tool"}
+    assert deployed <= set(result.bin_details), (deployed, result.bin_details)
