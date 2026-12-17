@@ -129,6 +129,45 @@ def _url_username_only(monkeypatch, secret: str) -> None:
     split_url_credentials(f"https://{quote(secret, safe='')}@registry.example.com/simple")
 
 
+def _github_mcp_compatibility_token(monkeypatch, secret: str) -> None:
+    from apm_cli.core.auth import AuthResolver
+
+    for name in ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_COPILOT_PAT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_PERSONAL_ACCESS_TOKEN", secret)
+    resolver = AuthResolver()
+    monkeypatch.setattr(
+        resolver._token_manager, "get_token_for_purpose", lambda *a, **k: None, raising=False
+    )
+    resolver.resolve_github_mcp_token()
+
+
+def _registry_basic_username_token(monkeypatch, secret: str) -> None:
+    from apm_cli.deps.registry.auth import _env_key_pass, _env_key_user, resolve_registry_basic
+
+    monkeypatch.setenv(_env_key_user("corp-main"), secret)
+    monkeypatch.setenv(_env_key_pass("corp-main"), "")
+    resolve_registry_basic("corp-main")
+
+
+def _catalog_username_token(monkeypatch, secret: str) -> None:
+    import contextlib
+
+    from apm_cli.core.catalog_credentials import (
+        CatalogCredentialVariables,
+        resolve_catalog_credential,
+    )
+
+    variables = CatalogCredentialVariables.for_name("corp")
+    with contextlib.suppress(Exception):  # registration happens before validation
+        resolve_catalog_credential(
+            marketplace="corp",
+            binding_url="https://catalog.example.com/index.json",
+            peer_names=(),
+            environ={variables.user: secret, variables.password: ""},
+        )
+
+
 _RESOLUTION_POINTS = {
     "token_manager env precedence": _env_precedence,
     "git credential fill": _git_credential_fill,
@@ -141,6 +180,9 @@ _RESOLUTION_POINTS = {
     "package registry token": _package_registry_token,
     "URL userinfo": _url_userinfo,
     "URL username-only token": _url_username_only,
+    "GitHub MCP compatibility token": _github_mcp_compatibility_token,
+    "registry Basic username-only token": _registry_basic_username_token,
+    "catalog Basic username-only token": _catalog_username_token,
 }
 
 
@@ -459,3 +501,35 @@ def test_a_self_overlapping_secret_is_never_split_by_the_holdback(monkeypatch):
     assert set(split) == {"[REDACTED]"}, split
     assert repeated == "x [REDACTED] y [REDACTED] z\n"
     assert overlapping == "pre [REDACTED] post\n"
+
+
+@pytest.mark.parametrize(
+    "point", ["registry Basic username-only token", "catalog Basic username-only token"]
+)
+def test_a_username_only_basic_pair_masks_its_sent_form(monkeypatch, point):
+    """Copilot registry/auth:136 and catalog_credentials:198: base64("<token>:") too."""
+    secret = _random_secret()
+    sent = base64.b64encode(f"{secret}:".encode()).decode()
+
+    _RESOLUTION_POINTS[point](monkeypatch, secret)
+
+    assert _redact(f"sent {sent} to the remote") == "sent [REDACTED] to the remote"
+
+
+def test_drain_masks_a_held_suffix_registered_after_it_was_held(monkeypatch):
+    """Copilot credential_rendering:1298: the held suffix is masked again at drain."""
+    import io
+
+    from apm_cli.utils.credential_rendering import _MaskingStream
+    from apm_cli.utils.secret_registry import register_secret
+
+    first = "abcdefgh12345678"
+    _git_credential_fill(monkeypatch, first)
+    out = io.StringIO()
+    stream = _MaskingStream(out)
+    stream.write("x abcdefgh")  # held: a prefix of the registered form
+    register_secret("abcdefgh")  # a credential resolved later
+
+    stream.drain()
+
+    assert out.getvalue() == "x [REDACTED]", out.getvalue()

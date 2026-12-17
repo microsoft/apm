@@ -131,9 +131,10 @@ def resolve_registry_basic(
     pwd = os.environ.get(_env_key_pass(registry_name))
     if user is None or pwd is None:
         return None, None
-    from apm_cli.utils.secret_registry import register_secret
+    from apm_cli.utils.secret_registry import register_userinfo
 
-    register_secret(pwd, username=user)
+    # An opaque token may be the username with an empty password (#6768).
+    register_userinfo(user, pwd)
     return user, pwd
 
 

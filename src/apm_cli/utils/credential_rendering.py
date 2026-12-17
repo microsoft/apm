@@ -1290,12 +1290,13 @@ class _MaskingStream:
             self.write(line)
 
     def drain(self) -> None:
-        """Write the held suffix (masked): at close and at exit."""
+        """Write the held suffix at close and at exit, masked again under the lock:
+        a credential registered after it was held is masked too."""
         with self._lock:
             pending, self._pending = self._pending, ""
-        if pending:
-            self._stream.write(pending)  # masked on write; it holds no complete form
-            self._stream.flush()
+            if pending:
+                self._stream.write(self._mask(pending))
+                self._stream.flush()
 
     def close(self) -> None:
         self.drain()

@@ -104,9 +104,11 @@ _REGISTRATIONS = (
     (_OWNER, "RegistersResolvedCredential.__post_init__"),
     ("src/apm_cli/core/azure_cli.py", "AzureCliBearerProvider.get_bearer_token"),
     ("src/apm_cli/core/catalog_credentials.py", "resolve_catalog_credential"),
+    ("src/apm_cli/core/catalog_credentials.py", "resolve_catalog_credential", "register_userinfo"),
+    ("src/apm_cli/core/auth.py", "AuthResolver.resolve_github_mcp_token"),
     ("src/apm_cli/deps/registry_proxy.py", "RegistryConfig.from_env"),
     ("src/apm_cli/deps/registry/auth.py", "resolve_registry_token"),
-    ("src/apm_cli/deps/registry/auth.py", "resolve_registry_basic"),
+    ("src/apm_cli/deps/registry/auth.py", "resolve_registry_basic", "register_userinfo"),
     ("src/apm_cli/utils/http_credentials.py", "split_url_credentials", "register_userinfo"),
 )
 

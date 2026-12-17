@@ -378,6 +378,10 @@ class AuthResolver:
         compatibility_token = os.environ.get(compatibility_name)
         if source_only:
             return compatibility_name if compatibility_token else None
+        if compatibility_token:
+            from apm_cli.utils.secret_registry import register_secret
+
+            register_secret(compatibility_token)  # resolved: masked in every output (#6768)
         return compatibility_token or None
 
     def _cache_key(self, host, org, port, host_type, path, remote_url) -> AuthCacheKey:
