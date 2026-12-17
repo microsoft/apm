@@ -1648,3 +1648,47 @@ def test_a_recovered_bootstrap_ending_without_an_apm_yml_leaves_no_marker(
     assert recovered.returncode == 1 and "No apm.yml found" in output, evidence(recovered)
     assert not _records(world)
     assert not _marker(world.project).exists()
+
+
+# -- #6403 staged deploy, Quality's budget: a no-op install touches nothing --
+
+
+def _entries(root: Path) -> dict[str, tuple[int, int, bool]]:
+    """Every entry under *root* but ``.git`` (links not followed): inode, mtime, folder."""
+    if not root.is_dir():
+        return {}
+    found: dict[str, tuple[int, int, bool]] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if ".git" in rel.parts:
+            continue  # git may refresh its own index; APM's state there is the overlay's
+        status = path.lstat()
+        found[rel.as_posix()] = (status.st_ino, status.st_mtime_ns, path.is_dir())
+    return found
+
+
+def test_a_no_op_install_renames_creates_and_stages_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Guard (#6403, Quality's staged-deploy budget): an install with nothing to change
+    renames no file, creates no folder, stages nothing and leaves APM home's journal
+    store as it found it. Every entry of the project (apm_modules included) and of
+    install-snapshots keeps its inode and mtime, so a rename, a rewrite, a new folder or
+    a stage left behind all fail it."""
+    world = _world(tmp_path / "noop", apm_binary_path)
+    first = world.install()
+    assert first.returncode == 0, evidence(first)
+    snapshots = world.isolated.config_root / "install-snapshots"
+    before = (_entries(world.project), _entries(snapshots))
+
+    again = world.install()
+
+    assert again.returncode == 0, evidence(again)
+    after = (_entries(world.project), _entries(snapshots))
+    changed = sorted(
+        key
+        for side_before, side_after in zip(before, after, strict=True)
+        for key in side_before.keys() | side_after.keys()
+        if side_before.get(key) != side_after.get(key)
+    )
+    assert not changed, (changed, evidence(again))
