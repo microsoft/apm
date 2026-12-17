@@ -100,6 +100,7 @@ def retire_pending_mcp_rows(
         manifest_targets=written.manifest_targets,
     )
     settled: dict[str, builtins.set] = {}
+    reported: builtins.set = set()  # one kept warning per entry, whichever rows share it
     for runtime in filter_excluded_mcp_runtimes(sorted(pending), exclude):
         reading = _read_runtime(runtime, project_root, user_scope)
         for name in sorted(pending[runtime]):
@@ -109,13 +110,23 @@ def retire_pending_mcp_rows(
             row = _judged_row(reading, name, written.mcp_configs.get(name), content_hash)
             if row is not None and row.ambiguous:
                 # Two present keys: never settled away, even where a peer holds one.
-                _warn_kept(name, runtime, content_hash, project_root, user_scope, logger)
+                _warn_kept(
+                    name, runtime, content_hash, project_root, user_scope, logger, row, reported
+                )
             elif row is not None and row.destination in claimed:
                 # An active claim (any runtime writing that file, this one included) now
                 # owns the entry at that key: only the row is obsolete (#6655).
                 settled.setdefault(runtime, set()).add(name)
             elif _retire(
-                name, runtime, content_hash, written, project_root, user_scope, logger, row
+                name,
+                runtime,
+                content_hash,
+                written,
+                project_root,
+                user_scope,
+                logger,
+                row,
+                reported,
             ):
                 settled.setdefault(runtime, set()).add(name)
     if settled:
@@ -304,6 +315,7 @@ def _retire(
     user_scope: bool,
     logger: Any,
     row: _Row | None,
+    reported: builtins.set,
 ) -> bool:
     """Remove *name*'s entry on *runtime* when its fingerprint proves it; False when kept."""
     from apm_cli.core.scope import InstallScope
@@ -330,7 +342,7 @@ def _retire(
             )
     except McpOwnershipRefusal:
         # Only the ownership refusal means "edited"; any other failure keeps its diagnosis.
-        _warn_kept(name, runtime, content_hash, project_root, user_scope, logger)
+        _warn_kept(name, runtime, content_hash, project_root, user_scope, logger, row, reported)
         return False
     if name in kept:
         return False
@@ -345,9 +357,16 @@ def _warn_kept(
     project_root: Path,
     user_scope: bool,
     logger: Any,
+    row: _Row | None,
+    reported: builtins.set,
 ) -> None:
+    """One kept-entry warning per entry: rows on runtimes sharing it stay, unrepeated."""
     from apm_cli.install.mcp.unowned_writes import unclaimed_kept_note
 
+    if row is not None:
+        if row.destination in reported:
+            return
+        reported.add(row.destination)
     subject = f"MCP server '{name}' in {_display(runtime, project_root, user_scope)}"
     logger.warning(unclaimed_kept_note(subject, runtime, content_hash, user_scope=user_scope))
 
