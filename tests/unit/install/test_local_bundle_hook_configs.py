@@ -143,3 +143,18 @@ def test_a_skipped_hook_masks_a_credential_env_value_the_shaping_keeps(
 
     assert len(warned) == 1 and "(SessionStart in hooks.json)" in warned[0], warned
     assert "customrunner" not in warned[0], warned
+
+
+def test_the_skip_line_masks_a_credential_env_value_by_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6872 FY_Bp: by-value masking proven on its own. An ordinary word is a credential
+    only because the run's PAT holds it; shaping keeps 'ordinaryword.sh' as written,
+    so only the by-value step (mask_known_values) can hide it."""
+    from apm_cli.hook_contract import display_hook_command
+    from apm_cli.install.local_bundle_hook_roots import _shown
+
+    monkeypatch.setenv("GITHUB_APM_PAT", "ordinaryword")
+    assert "ordinaryword" in display_hook_command("ordinaryword.sh")  # shaping keeps it
+
+    assert "ordinaryword" not in _shown("ordinaryword.sh")
