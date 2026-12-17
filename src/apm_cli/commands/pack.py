@@ -951,12 +951,14 @@ def _render_bundle_result(
                 from ..utils.yaml_io import yaml_flow_scalar
 
                 # Absolute: install resolves a local entry from the consumer's apm.yml,
-                # which may sit anywhere (#6826).
+                # which may sit anywhere; soft-wrapped so a long path stays one scalar
+                # on a narrow terminal (#6826).
                 entry = yaml_flow_scalar(str(share.resolve()))
                 logger.info(
                     "Share with: declare the bundle in the consumer's apm.yml:\n"
                     f"dependencies:\n  apm:\n    - {entry}\n"
-                    f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
+                    f"then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}.",
+                    soft_wrap=True,
                 )
             elif fmt == BundleFormat.AGENT_PLUGIN:
                 logger.info(f"Share: consumers {AGENT_PLUGIN_BUNDLE_CONSUMER.clause()}.")

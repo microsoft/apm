@@ -53,7 +53,7 @@ class _RecordingLogger:
     def dry_run_notice(self, message: str) -> None:
         self.dry_runs.append(message)
 
-    def info(self, message: str) -> None:
+    def info(self, message: str, **_: Any) -> None:
         self.infos.append(message)
 
     def progress(self, message: str, **_: Any) -> None:
@@ -538,6 +538,33 @@ class TestRenderBundleResult:
         assert not share.startswith("Share with: extract"), share
         block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
         entry = str(Path("build/pkg-1.2.3-rc.zip").resolve())
+        assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
+
+    def test_the_share_block_stays_one_scalar_on_a_narrow_terminal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#6826 FZzxk: at COLUMNS=40 a long bundle path is never hard-wrapped, so the
+        printed block pastes as one scalar."""
+        import io
+
+        import yaml
+        from rich.console import Console
+
+        from apm_cli.core.command_logger import CommandLogger
+
+        monkeypatch.setenv("COLUMNS", "40")
+        buffer = io.StringIO()
+        narrow = Console(file=buffer, force_terminal=True, color_system=None)
+        assert narrow.width == 40
+        long_path = "build/" + "a-very-long-folder-name/" * 4 + "my-bundle"
+        result = _pack_result(files=["file.md"], bundle_path=long_path)
+        with patch("apm_cli.utils.console._get_console", return_value=narrow):
+            _render_bundle_result(
+                CommandLogger("pack"), result, BundleFormat.CLAUDE_PLUGIN, None, False
+            )
+        block = buffer.getvalue().split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
+        entry = str(Path(long_path).resolve())
+        assert block.splitlines()[-1] == f"    - {entry}", block
         assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
 
     @pytest.mark.parametrize("archive", ["build/my-bundle.zip", "build/my-bundle.tar.gz"])
