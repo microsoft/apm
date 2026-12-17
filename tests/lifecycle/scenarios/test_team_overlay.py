@@ -4604,3 +4604,46 @@ def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
     assert command[:2] == ["mv", str(state_dir)], (command, warned)
     assert command[2] == f"{state_dir}.bak", (command, warned)
     assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+
+
+def _solo_world(world: TeamWorld) -> tuple[Dev, Dev]:
+    """Bob's personal codex holds a skill from a dependency restricted to codex, in
+    .agents/skills; then the team adds copilot, which reads that folder (#6607 FdAbT)."""
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [codex]\n")
+    ana.write(
+        "packages/solo/.apm/skills/solo/SKILL.md",
+        "---\nname: solo\ndescription: Solo\n---\nSolo.\n",
+    )
+    manifest = "name: team\nversion: 1.0.0\ntargets: [{}]\ndependencies:\n  apm:\n    - path: ./packages/solo\n"
+    ana.write("apm.yml", manifest.format("claude"))
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team claude with a codex-only dependency")
+    bob = world.dev("bob", harness="codex")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    ana.write("apm.yml", manifest.format("claude, copilot"))
+    added = ana.apm("install")
+    assert added.returncode == 0, _args(ana, added)
+    ana.commit_push("team adds copilot")
+    bob.pull()
+    return ana, bob
+
+
+def test_prune_keeps_a_live_personal_file_in_a_shared_folder(tmp_path: Path) -> None:
+    # #6607 Copilot FdAbT (data loss): a personal file the overlay receipt proves
+    # (receipted, kept out of git by the managed exclude, its bytes held) is this
+    # clone's own, even in a folder a team harness reads. apm prune must keep it,
+    # as audit --ci and install --frozen already do (held_orphan_paths).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert solo.is_file(), "precondition: the personal codex copy exists"
+    before = solo.read_bytes()
+
+    pruned = bob.apm("prune")
+
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert solo.is_file() and solo.read_bytes() == before, args
