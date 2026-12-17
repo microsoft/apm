@@ -377,3 +377,37 @@ def test_kept_copy_with_a_dropped_recorded_member_is_stale(tmp_path: Path) -> No
     assert not _stale(source, destination)
     assert _stale(source, destination, recorded=[user_file])
     assert user_file.read_text(encoding="ascii") == "Mine.\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "rewritten"),
+    [
+        ("LICENSE.md", "Copyright. See [x](sibling.md).\n", False),
+        ("SKILL.md", "---\nname: s\n---\nSee [x](sibling.md).\n", True),
+        ("notes.txt", "See [x](sibling.md).\n", False),
+    ],
+    ids=["license-byte-copy", "skill-rendered", "non-markdown"],
+)
+def test_the_preflight_plans_the_bytes_the_deployer_writes(
+    tmp_path: Path, name: str, text: str, rewritten: bool
+) -> None:
+    """#6607 Copilot (skill_preflight:390): a kept edit's lock row records the bytes
+    the preflight plans; a clean install deploys the deployer's render, which leaves
+    licence files byte-identical (#3556). The two must agree, or --frozen fails."""
+    from types import SimpleNamespace
+
+    from apm_cli.integration.skill_adoption import _expected_bytes
+    from apm_cli.integration.skill_preflight import _planned_bytes
+
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    source = source_root / name
+    source.write_bytes(text.encode("ascii"))
+    target = tmp_path / "deployed" / "s" / name
+    integrator = SimpleNamespace(link_resolver=None, _link_scope=None, resolve_links=_rewrite_links)
+
+    planned = _planned_bytes(integrator, (None, None), source, target, source_root)
+
+    assert planned == _expected_bytes(_rewrite_links, source, target, source_root)
+    assert (planned == source.read_bytes()) is not rewritten, planned
+    assert (b"rendered/sibling.md" in planned) is rewritten, planned
