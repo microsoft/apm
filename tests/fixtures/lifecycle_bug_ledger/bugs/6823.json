@@ -24,7 +24,7 @@
     "tests/integration/test_claude_plugin_bundle_lsp_root_guard.py::test_a_bundle_mcp_server_the_route_cannot_read_is_named",
     "tests/unit/utils/test_atomic_io.py::test_a_rewrite_through_a_symlinked_apm_yml_drops_its_cached_parse",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_missing_script_warning_never_prints_a_credential_in_its_path",
-    "tests/unit/utils/test_atomic_io.py::test_a_write_through_a_differently_named_symlink_drops_the_cached_parse",
+    "tests/unit/utils/test_atomic_io.py::test_an_apm_yml_write_through_a_symlinked_folder_drops_the_cached_parse",
     "tests/unit/utils/test_atomic_io.py::test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_missing_script_warning_never_prints_a_literal_credential_the_command_hid",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_a_short_credential_value_never_prints_on_the_skip_line",
@@ -32,7 +32,9 @@
     "tests/unit/install/test_local_bundle_hook_roots.py::test_the_same_handler_in_two_hook_files_is_named_for_each_file",
     "tests/unit/commands/test_pack.py::TestRenderBundleResult::test_a_bundle_path_apm_yml_cannot_declare_names_the_move",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_a_nested_script_with_the_same_tail_never_hides_a_real_skip",
-    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_script_the_hook_stage_rebased_is_not_reported_skipped"
+    "tests/unit/install/test_local_bundle_hook_roots.py::test_a_script_the_hook_stage_rebased_is_not_reported_skipped",
+    "tests/unit/utils/test_atomic_io.py::test_only_a_manifest_named_write_pays_the_identity_stat",
+    "tests/unit/utils/test_atomic_io.py::test_a_manifest_read_under_another_name_is_still_matched_by_identity"
   ],
   "negative_control": "main ae70dd5a src (git checkout <main> -- src): test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively fails at both scopes (no skip line; .mcp.json carries ${CLAUDE_PLUGIN_ROOT} and the 'not currently set' warning fires); test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named fails (the unrewritable hook command is written with the variable unresolved)"
 }

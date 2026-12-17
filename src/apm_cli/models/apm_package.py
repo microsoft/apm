@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from ..constants import APM_YML_FILENAME
 from .dependency import (
     DependencyReference,
     GitReferenceType,
@@ -73,7 +74,7 @@ __all__ = [  # noqa: RUF022
     "build_installed_package_info",
     "caches_manifest_named",
     "clear_apm_yml_cache",
-    "has_cached_manifests",
+    "needs_manifest_identity",
     "invalidate_apm_yml_cache_entry",
     "surviving_dependency_refs_for_reintegration",
 ]
@@ -123,9 +124,24 @@ def _identity(st: os.stat_result | None) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino) if st is not None and st.st_ino else None
 
 
-def has_cached_manifests() -> bool:
-    """Whether any parse is cached or in flight (lock-free; a writer pays a stat only then)."""
-    return bool(_apm_yml_cache) or bool(_apm_yml_in_flight)
+# Normcased names manifests were read or resolved under: apm.yml, and the
+# referent name of a symlinked one. A write under one of these names is
+# identity-checked; any other write is not a manifest write and pays no stat.
+_apm_yml_read_names: set[str] = set()
+
+
+def needs_manifest_identity(name: str) -> bool:
+    """Whether a write named *name* must be matched by file identity (#6826).
+
+    Only while a parse is cached or in flight, and only for a manifest name:
+    ``apm.yml`` or a name a cached manifest was read or resolved under. APM
+    writes manifests only under the names it reads them through; a write that
+    bypasses APM stays unseen (req-mf-001). Lock-free reads.
+    """
+    if not (_apm_yml_cache or _apm_yml_in_flight):
+        return False
+    folded = os.path.normcase(name)
+    return folded == os.path.normcase(APM_YML_FILENAME) or folded in _apm_yml_read_names
 
 
 def clear_apm_yml_cache() -> None:
@@ -135,6 +151,7 @@ def clear_apm_yml_cache() -> None:
         _apm_yml_cache_generation += 1
         _apm_yml_cache.clear()
         _apm_yml_cache_ids.clear()
+        _apm_yml_read_names.clear()
 
 
 def caches_manifest_named(name: str, identity: os.stat_result | None = None) -> bool:
@@ -1079,6 +1096,9 @@ class APMPackage:
         # the same lock, so a writer of this file bumps the generation (#6826).
         markers = [os.path.normcase(resolved.name)] + ([ident] if ident is not None else [])
         with _apm_yml_cache_lock:
+            _apm_yml_read_names.update(
+                {os.path.normcase(apm_yml_path.name), os.path.normcase(resolved.name)}
+            )
             generation_snapshot = _apm_yml_cache_generation
             for marker in markers:
                 _apm_yml_in_flight[marker] = _apm_yml_in_flight.get(marker, 0) + 1
