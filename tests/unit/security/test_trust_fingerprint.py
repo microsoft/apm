@@ -179,3 +179,32 @@ def test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers(tmp_path
         manifest = parse_plugin_manifest(plugin / ".claude-plugin" / "plugin.json")
         servers, _unmodeled = claude_native_mcp_servers(plugin, manifest)
     assert [server.get("name") for server in servers] == ["approved"], servers
+
+
+@pytest.mark.parametrize("level", ["package-root", "bundle-root"])
+def test_a_package_json_created_after_the_seal_never_changes_the_module_type(
+    tmp_path, level: str
+) -> None:
+    """#6802: which package.json governs a hook is sealed, absent levels included.
+
+    A package.json created at any level of the lookup after the pin check never
+    makes the approved script run as an ES module: the copy keeps the sealed
+    resolution. Outside the bundle the pin is unchanged; inside it the new file
+    is a new bundle member, so the pin moves and the hook is parked.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.security.trust_fingerprint import hook_file_fingerprint, seal_hook_bundle
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    hook = _hook_package(package)
+    created = {"package-root": package, "bundle-root": package / "scripts"}[level]
+    before = hook_file_fingerprint(package, hook)
+    with invocation_scope():
+        seal_hook_bundle(package, hook)
+        (created / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+        after = hook_file_fingerprint(package, hook)
+        module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
+    assert module_type == "commonjs"
+    assert (after == before) is (level == "package-root")

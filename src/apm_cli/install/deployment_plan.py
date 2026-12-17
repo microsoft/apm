@@ -506,13 +506,21 @@ def _report_parked_hooks(
 ) -> None:
     """Name each hook file the pin admission parked (a deny is named by the skip line).
 
-    At the write a parked hook leaves the package gated: the lock's exec_status
-    never says deployed for a hook that was not written (#6802).
+    At the write the package's lock decision is taken again by its owner on the
+    sealed bytes: a fold over every type's verdict, so a deny is never downgraded
+    and the allowed types are only those still allowed (#6802).
     """
-    if at_write and getattr(ctx, "exec_trust_ctx", None) is not None:
-        from apm_cli.security.executables import TRUST_GATED
+    trust = getattr(ctx, "exec_trust_ctx", None)
+    if at_write and trust is not None:
+        from .exec_gate import current_exec_decision
 
-        ctx.package_exec_status[package_name] = TRUST_GATED
+        status, allowed = current_exec_decision(lambda: trust, package_info, package_name)
+        if status is not None:
+            ctx.package_exec_status[package_name] = status
+        if allowed:
+            ctx.package_exec_allowed_types[package_name] = allowed
+        else:
+            ctx.package_exec_allowed_types.pop(package_name, None)
     from apm_cli.security.executables import _strip_version
     from apm_cli.security.trust import REASON_DENIED, parked_hook_message
 

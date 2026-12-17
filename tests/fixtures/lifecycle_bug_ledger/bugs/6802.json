@@ -29,6 +29,8 @@
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned[apm-reference-during-later-question]",
     "tests/unit/security/test_trust_fingerprint.py::test_sealing_reads_module_metadata_only_inside_the_package",
     "tests/unit/security/test_trust_fingerprint.py::test_binding_never_replaces_an_image_seal_digest",
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_hook_parked_at_the_write_never_downgrades_a_deny_in_the_lock",
+    "tests/unit/security/test_trust_fingerprint.py::test_a_package_json_created_after_the_seal_never_changes_the_module_type",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_admits_a_native_claude_plugin_in_the_same_run[project-yes]",
     "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_yes_admits_a_native_claude_plugin_in_the_same_run[user-yes]",
     "tests/unit/security/test_trust_fingerprint.py::test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers"

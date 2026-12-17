@@ -62,7 +62,11 @@ class _Run:
 
 
 def _world(
-    tmp_path: Path, names: tuple[str, ...] = ("hooky",), *, hook: str = _HOOK
+    tmp_path: Path,
+    names: tuple[str, ...] = ("hooky",),
+    *,
+    hook: str = _HOOK,
+    deny: dict | None = None,
 ) -> tuple[Path, dict[str, str], bytes]:
     """A project depending on ``acme/<name>#v1.0.0`` git packages with one hook each.
 
@@ -84,6 +88,9 @@ def _world(
         hooks.mkdir(parents=True, exist_ok=True)
         command = "echo guard" if name == "hooky" else f"echo guard-{name}"
         (hooks / "guard.json").write_bytes(hook.replace("echo guard", command).encode("ascii"))
+        if name == "hooky" and deny:  # a second executable type for the deny to judge
+            (package.root / "bin").mkdir()
+            (package.root / "bin" / "tool").write_text("#!/bin/sh\necho tool\n", encoding="ascii")
         if name == "hooky" and hook == _SKILL_HOOK:  # the hook runs the skill's script
             tool = package.root / ".apm" / "skills" / "tool"
             tool.mkdir(parents=True)
@@ -103,7 +110,7 @@ def _world(
             "version": "1.0.0",
             "targets": ["claude"],
             # The trust gate is opt-in: an executables block turns it on.
-            "executables": {"allow": {}},
+            "executables": {"allow": {}, **({"deny": deny} if deny else {})},
             "dependencies": {"apm": [f"acme/{name}#v1.0.0" for name in names]},
         },
         project / "apm.yml",
@@ -385,6 +392,37 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
         assert granted == {}, granted
         assert not enabled, text
         assert "Parked native plugin" in text
+
+
+def test_a_hook_parked_at_the_write_never_downgrades_a_deny_in_the_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """hooky's hooks are approved and its bin is denied; its hook changes while hookz
+    is asked. The lock keeps the deny and no longer lists hooks as allowed (#6802)."""
+    project, env, _ = _world(tmp_path, ("hooky", "hookz"), deny={"acme/hooky": {"bin": True}})
+    hook = project / "apm_modules" / "acme" / "hooky" / ".apm" / "hooks" / "guard.json"
+
+    def swap_a() -> None:
+        hook.write_bytes(_HOOK.replace("echo guard", "echo swapped").encode("ascii"))
+
+    run = _answering(
+        apm_binary_path,
+        ("install",),
+        project,
+        env,
+        b"y\n",
+        (_QUESTION,),
+        _HOLD_S,
+        then=((b"y\n", swap_a),),
+    )
+
+    text = run.output.decode("utf-8", "replace")
+    assert run.code == 0, text
+    assert "echo swapped" not in _deployed_hook_commands(project), text
+    lock = {row["repo_url"]: row for row in load_yaml(project / "apm.lock.yaml")["dependencies"]}
+    hooky = lock["acme/hooky"]
+    assert hooky.get("exec_status") == "denied", hooky
+    assert "hooks" not in (hooky.get("exec_allowed_types") or ()), hooky
 
 
 def test_a_dropped_hook_keeps_the_skill_files_it_shares(
