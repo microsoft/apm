@@ -813,3 +813,56 @@ def test_a_migrated_question_prints_byte_for_byte_as_on_main(
     # Every prompt character and default as on main; ANSI styling follows the terminal.
     shown = _ANSI.sub(b"", run.output).replace(str(tmp_path).encode(), b"<TMP>")
     assert shown == golden
+
+
+_RESIDUAL_REPORT = re.compile(r"\b(withheld|withhold|parked|park|retired|retire)\b", re.IGNORECASE)
+
+
+def _native_tree(cwd: Path) -> dict[str, bytes]:
+    """Every file under the locked native plugin roots, with its bytes."""
+    lock = load_yaml(cwd / "apm.lock.yaml") or {}
+    roots = [
+        cwd / row["native_plugin"]["root"]
+        for row in lock.get("dependencies") or []
+        if row.get("native_plugin")
+    ]
+    return {
+        path.relative_to(cwd).as_posix(): path.read_bytes()
+        for root in roots
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("narrowed", [False, True], ids=["claude-workspace", "dep-narrowed"])
+def test_a_whole_claude_plugin_stays_whole_through_its_lifecycle(
+    tmp_path: Path, apm_binary_path: Path, narrowed: bool
+) -> None:
+    """#6825 residual probe (QL): five callers still judge a plugin's hooks with
+    ``whole=False`` (locked_hooks_retired, for_dependency, locked_withheld_hook_files,
+    _report_parked_hooks, _retired_kinds). A whole-loaded Claude plugin with bin/ and
+    a hook, approved once, goes through re-install, update and ``audit --ci``: every
+    step exits 0, reports nothing withheld, parked or retired, keeps every deployed
+    file and leaves the lock byte for byte; uninstall then removes it cleanly."""
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(
+        tmp_path, apm_binary_path, narrowed=narrowed
+    )
+    lock = cwd / "apm.lock.yaml"
+    before, deployed = lock.read_bytes(), _native_tree(cwd)
+    assert any(p.endswith("hooks/hooks.json") for p in deployed), sorted(deployed)
+    assert any(p.endswith("bin/clawd-tool") for p in deployed), sorted(deployed)
+
+    for step in (("install",), ("update", "--yes"), ("audit", "--ci")):
+        run = _apm(apm_binary_path, cwd, env, *step)
+        output = " ".join((run.stdout + run.stderr).split())
+        assert run.returncode == 0, (step, output)
+        assert not _RESIDUAL_REPORT.search(output), (step, output)
+        assert lock.read_bytes() == before, (step, output)
+        assert _native_tree(cwd) == deployed, (step, output)  # no hook retired or rewritten
+
+    gone = _apm(apm_binary_path, cwd, env, "uninstall", str(_plugin))
+    output = " ".join((gone.stdout + gone.stderr).split())
+    assert gone.returncode == 0, output
+    assert not _RESIDUAL_REPORT.search(output), output
+    assert not (load_yaml(lock) or {}).get("dependencies"), output  # the plugin is removed
+    assert [p for p in deployed if (cwd / p).exists()] == [], output
