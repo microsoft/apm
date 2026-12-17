@@ -4419,12 +4419,16 @@ def test_a_disabled_experimental_harness_is_never_deployed_personally(
         result = bob.apm("install")
 
     args = _args(bob, result)
+    text = result.stdout + result.stderr
     grok = bob.project / ".grok"
     written = sorted(p for p in grok.rglob("*") if p.is_file()) if grok.exists() else []
     assert result.returncode == 0, args
     assert written == [], (written, args)
-    hints = (result.stdout + result.stderr).count("apm experimental enable grok-cloud")
-    assert hints == 1, args
+    assert text.count("apm experimental enable grok-cloud") == 1, args
+    # #6912 review (harness_overlay:323/638, red at 0cd6acea): the run is not refused, the
+    # flag gate's hint is the one line about grok-cloud, and the clone never saves it.
+    assert "not an enabled target" not in text and "Unknown target" not in text, args
+    assert "grok-cloud" not in (_saved_choice(bob) or []), args
 
 
 def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_past(
