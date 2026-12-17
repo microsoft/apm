@@ -101,10 +101,16 @@ def lock_only(project_root, target_decision, scope: InstallScope, logger) -> boo
     """
     from apm_cli.core.target_detection import declares_empty_team, provenance_line
     from apm_cli.install.harness_overlay import personal_choice
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
     if scope is not InstallScope.PROJECT or not declares_empty_team(target_decision):
         return False
-    if personal_choice(project_root).harnesses:
+    try:
+        harnesses = personal_choice(project_root).harnesses
+    except OverlayStateUnreadable as error:  # named once by its owner; no personal harness
+        name_unreadable(error)
+        harnesses = ()
+    if harnesses:
         return False
     line = provenance_line([EMPTY_TEAM_TARGETS], f"{target_decision.source} targets: []")
     if logger is not None:

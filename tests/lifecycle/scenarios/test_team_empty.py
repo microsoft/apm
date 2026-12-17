@@ -815,3 +815,29 @@ def test_a_hand_edit_never_recreates_a_deleted_native_plugin(tmp_path: Path) -> 
     assert not root.exists(), f"an empty team recreated the native plugin root: {args}"
     enabled = json.loads(settings.read_text(encoding="utf-8")).get("enabledPlugins", {})
     assert not any(key.startswith("p-native@") for key in enabled), f"re-activated: {args}"
+
+
+@pytest.mark.parametrize("state", ["malformed", "linked"])
+def test_an_unreadable_personal_record_never_aborts_the_graph_only_install(
+    tmp_path: Path, state: str
+) -> None:
+    """req-mf-030 (b): with targets: [], an unreadable clone record (malformed or a link) is
+    named once by the overlay state owner and ignored; the graph-only install still locks."""
+    ana = _team(TeamWorld(tmp_path), "[]", harness=None)
+    record = ana.project / ".git" / "apm" / "harness-overlay.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    if state == "malformed":
+        record.write_text("{ not json", encoding="utf-8")
+    else:
+        target = tmp_path / "elsewhere.json"
+        target.write_text("{}\n", encoding="utf-8")
+        record.symlink_to(target)
+
+    result = ana.apm("install")
+
+    args = _evidence("ana", result)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, args
+    assert output.count("Ignoring this clone's personal harness record") == 1, args
+    assert (ana.project / "apm.lock.yaml").is_file(), args
+    assert not (ana.project / ".claude" / "skills").exists(), args
