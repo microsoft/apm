@@ -21,6 +21,8 @@ def withhold_refused_personal(ctx, policy) -> tuple[str, ...]:
     """
     from apm_cli.install.harness_overlay import SOURCE_FLAG
 
+    if getattr(ctx, "policy_withheld", ()):  # judged once, before any root (targets phase)
+        return ctx.policy_withheld
     personal = tuple(getattr(ctx, "personal_targets", ()) or ())
     if not personal or policy.enforcement != "block" or ctx.personal_source == SOURCE_FLAG:
         return ()
@@ -46,6 +48,15 @@ def withhold_refused_personal(ctx, policy) -> tuple[str, ...]:
                 f"{_rule(policy)} (source: {source})"
             )
     return withheld
+
+
+def withhold_before_roots(ctx) -> tuple[str, ...]:
+    """Withhold refused detected personal harnesses as soon as targets are chosen, so a
+    project path colliding with a withheld harness's root never fails the team run."""
+    fetch = getattr(ctx, "policy_fetch", None)
+    if not getattr(ctx, "policy_enforcement_active", False) or fetch is None:
+        return ()
+    return withhold_refused_personal(ctx, fetch.policy) if fetch.policy is not None else ()
 
 
 def save_unwithheld(ctx, harnesses: Iterable[str]) -> None:
