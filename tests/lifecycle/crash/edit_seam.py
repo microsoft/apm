@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from tests.lifecycle.crash.edit_points import EditPoint, actor_text
 from tests.lifecycle.crash.seam import (
@@ -121,8 +121,12 @@ def edit_law_problems(cell: EditCell) -> list[str]:
     if cell.result.returncode != 0:
         # The I7 reference: the state before the command plus the actor's writes.
         # The actor's paths and the folders its saves created are the actor's, not APM's.
+        # Snapshot keys are POSIX on every OS: never str(Path) (backslashes on Windows).
         owned = actor | {
-            str(parent) for key in actor for parent in Path(key).parents if str(parent) != "."
+            parent.as_posix()
+            for key in actor
+            for parent in PurePosixPath(key).parents
+            if parent.as_posix() != "."
         }
         rest = [d for d in differences(cell.pre, cell.root, cell.after, cell.root)]
         rest = [d for d in rest if d.split(": ", 1)[1].split("@", 1)[0] not in owned]
