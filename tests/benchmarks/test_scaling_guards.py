@@ -1556,8 +1556,9 @@ class TestLinkedLegacyRetentionScaling:
 
     cost: one ``_legacy_folder`` key and one dict lookup per stale path, and one
     set built from the deployed list; no stale path is compared with every
-    linked folder or every deployed path. Limit: 25x growth for 10x paths, the
-    geometric midpoint of linear (10x) and quadratic (100x) growth.
+    linked folder or every deployed path. Limit: 12x growth for 10x paths, linear
+    with headroom for fixed overhead (observed 9.63x: {50: 365, 500: 3515};
+    quadratic was 92x).
     """
 
     def test_retaining_paths_in_a_linked_root_grows_linearly(self, tmp_path: Path) -> None:
@@ -1604,4 +1605,4 @@ class TestLinkedLegacyRetentionScaling:
             assert all((outside / f"s{i}").exists() for i in range(n))
             counts[n] = lines[0] + _ComparedPath.compared[0]
         assert counts[50] > 0
-        assert counts[500] / counts[50] < 25, counts
+        assert counts[500] / counts[50] <= 12, counts
