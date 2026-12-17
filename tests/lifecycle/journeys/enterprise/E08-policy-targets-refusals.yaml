@@ -60,13 +60,15 @@ steps:
     files: [apm.yml]
     key_lines: ["Team targets in apm.yml: copilot"]
     forbidden_lines: ["[x]", .cursor]
-  # Step 4: a personal harness outside allow is refused by the install like a team
-  # one, before any write; no personal choice deploys.
+  # Step 4: a personal harness outside allow never fails the team install
+  # (reference/cli/targets.md): it is withheld, named once with the allow rule
+  # that excludes it (ruling B: allow only), and nothing of it is written.
   - n: 4
     run: [apm targets add cursor --local, apm install, apm targets remove cursor --local]
-    exit: [0, 1, 0]
+    exit: 0
     files: []
-    key_lines: ["[x] Install blocked by org policy (compilation target)"]
+    key_lines: ["[!] Not deploying personal harness cursor: org policy compilation.target"]
+    forbidden_lines: ["[x]", "enforces copilot", .cursor/]
   # Step 5: --target outside allow is refused before any write.
   - n: 5
     run: [apm install --target cursor]
@@ -185,9 +187,9 @@ known_cells:
   # Step 3 then cleans the cursor file step 2 should never have written.
   - {id: allow-skipped-cleanup-printed, law: FORBID, tracking: "#6994", step: 3, match: "forbidden '\\.cursor' printed"}
   - {id: allow-skipped-cleanup-writes, law: O9, tracking: "#6994", step: 3, match: "unexpected change (\\.cursor/rules/live\\.mdc|\\.gitattributes|apm\\.lock\\.yaml)$"}
-  # A personal harness outside allow deploys too (allow is skipped).
-  - {id: allow-skipped-personal-key, law: KEY, tracking: "#6994", step: 4, match: "Install blocked by org policy"}
-  - {id: allow-skipped-personal-exit, law: O5, tracking: "#6994", step: 4, match: "'apm install' exited 0, step expects 1"}
+  # A personal harness outside allow deploys (allow is skipped while enforce is set).
+  - {id: allow-skipped-personal-key, law: KEY, tracking: "#6994", step: 4, match: "key line not printed: '\\[!\\] Not deploying personal harness cursor"}
+  - {id: allow-skipped-personal-writes, law: FORBID, tracking: "#6994", step: 4, match: "forbidden '\\.cursor/' printed"}
   # A refused --target install still records the team harness as left
   # (harness_overlay.py _remember_left_team before the gate; #6980).
   - {id: refused-install-writes-left-team, law: I7, tracking: "#6980", step: 5, match: "harness-overlay\\.json"}
