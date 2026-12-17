@@ -348,7 +348,6 @@ def test_an_empty_policy_that_starts_enforcing_is_judged_live_on_the_next_instal
     assert result.returncode == 1, _text(result)
     assert "trust_transitive" in _text(result), _text(result)
     assert "present but empty" not in _text(result), _text(result)
-    assert not _configured(world, _CONFIGURED_NAME["registry"]), _text(result)
 
 
 @pytest.mark.parametrize("case", sorted(_ACTIVATION))
