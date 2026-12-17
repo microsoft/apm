@@ -1,0 +1,22 @@
+{
+  "issue": 6926,
+  "pr": 6926,
+  "fixed_in": "Unreleased",
+  "summary": "apm install --dry-run never named the MCP servers a personal harness would not get (#6608 R9): its presenter never selected the personal harnesses, so the preview was silent where the real install says it once. The dry run now makes the real run's read-only selection and calls the one R9 emitter. Review folds: the preview checks the record through its owner (an unreadable one is named once, selects nothing and never aborts the dry run), and applies the real selector's frozen rule through InstallService.frozen_disposition (--frozen detects nothing), so the preview never names a withholding the run would not do. Second review round: the preview now calls the overlay owner's own selection (select_personal_targets under the preview seam) instead of a copy of its rules, and a silent preview no longer uses up the unreadable record's name-once latch, so the dry run names it exactly once.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_detected_personal_harness_names_the_mcp_servers_it_does_not_get",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_dry_run_naming_withheld_mcp_writes_nothing",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unreadable_record_never_aborts_the_dry_run",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_frozen_dry_run_promises_no_withholding_the_frozen_run_skips",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unreadable_record_is_named_once_when_a_quiet_preview_read_it_first"
+  ],
+  "why_missed": "R9 was celled on --target only: the one cell ran a real install with --target, so no cell previewed a personal harness with --dry-run, where the presenter never selected personal harnesses (red-first at 09dc4f1b); the preview cells used readable records and unfrozen runs only, never an MCP-only team (no package preview to read the record first) or --frozen --dry-run; and no cell read the record first through the quiet hook-retirement preview (a package with hooks), whose silent logger latched the name-once memo without showing the line",
+  "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_harness_without_mcp_to_withhold_gets_no_mcp_hint (no MCP dependency, no hint on install or dry run); test_a_personal_target_names_the_mcp_servers_it_does_not_get (the --target run is unchanged); tests/lifecycle/scenarios/test_team_overlay.py::test_a_frozen_dry_run_promises_no_withholding_the_frozen_run_skips[unfrozen] (the unfrozen preview still names it)",
+  "notes": "Found by W-SPEC while folding #6909; QL accepted the dry-run repro. cost: dry-run only, +12 file opens and 1 directory listing (stats not counted) and no subprocess on the lifecycle fixture, for the personal selection; the real install is unchanged. The dry run stays read-only (test_a_dry_run_naming_withheld_mcp_writes_nothing)."
+}

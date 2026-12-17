@@ -2,9 +2,10 @@
 
 apm.yml ``targets:`` is the team set: every developer's install deploys it and
 the lockfile records it. These bodies edit it comment-preserving and atomic;
-a singular ``target:`` is folded into the list on the first edit. An edit that
-would leave the list empty is refused: ``targets: []`` is not yet a valid team
-set (the OpenAPM spec requires a non-empty list; #6609 amends it).
+a singular ``target:`` is folded into the list on the first edit. Removing the
+last team harness writes ``targets: []``: the team commits no harness files
+(OpenAPM req-mf-030). ``LastTeamTargetError`` refuses only an edit of a manifest
+that declares no team set at all.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from apm_cli.models.manifest_targets import ManifestTargetDeclaration, rewrite_t
 
 
 class LastTeamTargetError(ValueError):
-    """Removing *names* would leave apm.yml ``targets:`` empty."""
+    """*names* are not a declared team set: apm.yml declares no ``targets:`` to remove from."""
 
     def __init__(self, names: list[str]) -> None:
         super().__init__(", ".join(names))
@@ -47,6 +48,11 @@ def _validated(names: Iterable[str]) -> list[str]:
     return _declared(ManifestTargetDeclaration.from_mapping({"targets": tokens}))
 
 
+def requested_team_targets(names: Iterable[str]) -> list[str]:
+    """*names* as canonical harness names, each once, in the order first given."""
+    return list(dict.fromkeys(_validated(names)))
+
+
 def _edit_in_place(declared: list, targets: list[str]) -> None:
     """Drop and append single items so every kept item keeps its style and comments."""
     for index in reversed(range(len(declared))):
@@ -73,7 +79,7 @@ def _write(
     declaration = ManifestTargetDeclaration.from_mapping(data, path)
     current = list(dict.fromkeys(_declared(declaration)))
     targets, unchanged = update(current)
-    if not targets:
+    if not targets and declaration.spelling is None:
         raise LastTeamTargetError(current)
     if before_write is not None:
         before_write()
@@ -129,3 +135,22 @@ def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[s
         return [n for n in current if n not in removed], [n for n in removed if n not in current]
 
     return _write(project_root, update)
+
+
+def team_manifest_bytes(project_root: Path) -> bytes | None:
+    """apm.yml's bytes before a team-set edit, so a refused migration can put them back."""
+    path = manifest_file(project_root)
+    return path.read_bytes() if path.is_file() else None
+
+
+def restore_team_manifest(project_root: Path, original: bytes) -> None:
+    """Put apm.yml back byte for byte after a removal whose migration was refused.
+
+    A failed command keeps the project as it was (req-mf-030 (d)): the team set
+    stays declared, so rerunning the same removal migrates it.
+    """
+    from apm_cli.utils.atomic_io import atomic_write_text
+
+    atomic_write_text(
+        manifest_file(project_root), original.decode("utf-8"), normalize_line_endings=False
+    )

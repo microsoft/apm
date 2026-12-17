@@ -25,6 +25,7 @@
       "selectors": [
         "src/apm_cli/core/target_detection.py",
         "src/apm_cli/core/team_targets.py",
+        "src/apm_cli/install/empty_team.py",
         "src/apm_cli/install/phases/targets.py",
         "src/apm_cli/install/team_lock.py"
       ],

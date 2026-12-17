@@ -96,7 +96,8 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
-        "files it names as written)",
+        "files it names as written; I7-X3: a path holding exactly the bytes a scenario "
+        "declared as a user write is the user's, not the command's)",
         ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
     ),
     "I8": OracleLaw(
@@ -231,7 +232,11 @@ MUTATING_COMMANDS = frozenset(
 )
 # Subcommands that write the project: profile apply and reset write this checkout's
 # personal skill copies (save and delete write only APM_HOME).
-MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {"profile": frozenset({"apply", "reset"})}
+MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "profile": frozenset({"apply", "reset"}),
+    # `apm targets` lists; `add` and `remove` edit apm.yml's team set and may migrate (#6613).
+    "targets": frozenset({"add", "remove"}),
+}
 # Read-only by contract (the list read_only law): I5 holds them to an empty write
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
@@ -959,14 +964,45 @@ def user_kept_cells(after: Observation, allowed: frozenset[str]) -> frozenset[st
     )
 
 
+def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> bool:
+    """I7-X3: *path* ("project:<rel>") is a declared user write holding its declared
+    bytes, or a folder above one that did not exist before (its creation)."""
+    root, _, relative = path.partition(":")
+    # Declared user writes are deploy-root relative: the same relative path under
+    # another snapshot root (HOME in a user-scope scenario) is never covered.
+    if before.artifacts.snapshot(root).root.resolve() != before.deploy_root.resolve():
+        return False
+    held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
+    if relative in held:
+        return True
+    created = relative not in before.artifacts.snapshot(root).paths
+    # An exempt ancestor is a real folder the command created, never a link (#6668 review).
+    folder = after.deploy_root / relative
+    real = folder.is_dir() and not _crosses_link(after.deploy_root, relative)
+    return created and real and any(rel.startswith(relative + "/") for rel in held)
+
+
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
     declared = after.user_bytes.get(relative)
     path = after.deploy_root / relative
+    # A link is never the user's bytes, even to equal content, nor is a file
+    # reached through a linked folder (#6668 review).
     return (
         declared is not None
+        and not _crosses_link(after.deploy_root, relative)
         and path.is_file()
         and hashlib.sha256(path.read_bytes()).hexdigest() == declared
     )
+
+
+def _crosses_link(root: Path, relative: str) -> bool:
+    """Whether any component of *relative* below *root* is a symlink."""
+    path = root
+    for part in relative.split("/"):
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
 
 
 def _i4_keep_gap(surface: str, after: Observation, output: str) -> str | None:
@@ -1139,6 +1175,7 @@ def _i7_failure_preserves_state(
         and not _within_retirement(path, retirement)
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
+        and not _i7_x3_user_write(path, before, after)
     ]
     if changed:
         found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))

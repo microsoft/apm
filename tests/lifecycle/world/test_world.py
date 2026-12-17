@@ -929,6 +929,7 @@ _POLICY_EXIT = {
     "garbage_response": 0,
     "cached_stale": 1,
     "deny-all-deps": 1,
+    "deny-range-tags": 0,  # denies only lifecycle/g-tags: p-exec installs
     "deny-p-skill-tree": 0,  # p-exec is not p-skill
     "allow-list": 1,
     "scripts-deny": 0,

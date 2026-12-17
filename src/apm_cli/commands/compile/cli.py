@@ -365,7 +365,16 @@ def _resolve_effective_target(
             config_target = config_target[0]
 
     compile_target = _resolve_compile_target(target)
-    compile_config_target = _resolve_compile_target(config_target)
+    if config_target == []:
+        # targets: [] declares no team harness (req-mf-030): only --target selects one.
+        if compile_target is None:
+            raise click.UsageError(
+                "apm.yml declares targets: [] (the team commits no harness files). "
+                "Pass --target <harness> to compile for your own harness."
+            )
+        compile_config_target = None
+    else:
+        compile_config_target = _resolve_compile_target(config_target)
 
     if isinstance(compile_target, frozenset):
         return compile_target, "explicit --target flag", config_target

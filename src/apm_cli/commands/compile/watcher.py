@@ -17,7 +17,7 @@ from apm_cli.core.termination import note_interrupt_handled
 from ...compilation import AgentsCompiler, CompilationConfig
 from ...constants import AGENTS_MD_FILENAME, APM_DIR, APM_YML_FILENAME
 from ...core.command_logger import CommandLogger
-from ...install.locking import lifecycle_operation
+from ...install.locking import lifecycle_operation, lifecycle_recheck
 from ...primitives.discovery import PRIMITIVE_SUFFIXES, clear_discovery_cache
 from ...utils import perf_stats
 from .staging import report_staged_hash_drift
@@ -174,6 +174,8 @@ class APMFileHandler:
         self.cli_target = cli_target
         self.last_compile = 0.0
         self.debounce_delay = 1.0  # 1 second debounce
+        # The observer thread has no Click context: keep the command's reader gate (#6383).
+        self.recheck = lifecycle_recheck()
 
     def on_modified(self, event: Any) -> None:
         if getattr(event, "is_directory", False):
@@ -204,10 +206,13 @@ class APMFileHandler:
     def _recompile(self, changed_file: str) -> None:
         """Recompile after a file change, honoring the resolved target."""
         try:
-            operation = nullcontext() if self.dry_run else lifecycle_operation()
+            if self.dry_run and self.recheck is not None:
+                self.recheck()  # a dry run takes no lock, but reads only a finished install
+            operation = nullcontext() if self.dry_run else lifecycle_operation(self.recheck)
             with operation:
                 self._recompile_locked(changed_file)
-
+        except SystemExit:
+            return  # an interrupted install: the gate said so; the next change tries again
         except Exception as e:
             self.logger.error(f"Error during recompilation: {e}")
 
