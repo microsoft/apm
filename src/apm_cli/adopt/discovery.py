@@ -30,7 +30,7 @@ from apm_cli.integration.targets import (
 )
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.models.validation import validate_apm_package
-from apm_cli.utils.path_security import PathTraversalError, is_link_stat
+from apm_cli.utils.path_security import PathTraversalError, has_symlink_component, is_link_stat
 
 from .manifest_edit import local_directory, package_entry, read_manifest
 from .safety import MAX_DEPTH, MAX_ENTRIES, checked_file, checked_path, checked_tree
@@ -264,9 +264,15 @@ def _finding_path(path: Path, root: Path, boundary: Path) -> str:
     return str(path)
 
 
-def _managed_paths(consumer: Path, root: Path) -> tuple[set[Path], list[Path]]:
+_OUTSIDE_ROOTS = "outside"
+_CROSSES_LINK = "link"
+
+
+def _managed_paths(
+    consumer: Path, root: Path, boundaries: tuple[Path, ...]
+) -> tuple[set[Path], list[tuple[Path, str]]]:
     """Read actual deployment claims through the canonical ledger codec: the claims
-    checked within a root discovery reads, and those it skipped (named once)."""
+    checked within a root discovery reads, and those it skipped with why (named once)."""
     path = resolve_lockfile_path_for_read(consumer, read_only=True)
     checked_path(path, root)
     if not path.exists():
@@ -276,7 +282,7 @@ def _managed_paths(consumer: Path, root: Path) -> tuple[set[Path], list[Path]]:
     if lockfile is None:
         return set(), []
     result: set[Path] = set()
-    skipped: list[Path] = []
+    skipped: list[tuple[Path, str]] = []
     for record in DeploymentLedgerCodec.from_lockfile(lockfile).records.values():
         if record.locator.kind is LocatorKind.URI:
             continue
@@ -285,43 +291,59 @@ def _managed_paths(consumer: Path, root: Path) -> tuple[set[Path], list[Path]]:
             profile = scoped_profile_or_none(profile, user_scope=True)
             if profile is None:
                 continue
-        claim = _claim_within(record.locator, profile, root)
+        claim = _claim_within(record.locator, profile, root, boundaries)
         if isinstance(claim, Path):
             result.add(claim)
         else:
-            skipped.append(claim[0])
+            skipped.append(claim)
     return result, list(dict.fromkeys(skipped))  # one name per claimed path
 
 
-def _claim_within(locator, profile, root: Path) -> Path | tuple[Path]:
-    """A deployment claim resolved and checked within the scan root, else within the
-    env-configured client root install wrote it under (HERMES_HOME outside HOME; the one
-    owner, policy.unmanaged_scan.client_roots). A claim lexically under no such root is
-    returned as ``(path,)``, skipped and named, never an abort (Copilot on #6930); one
-    under the scan root that no root admits still fails closed."""
-    from apm_cli.policy.unmanaged_scan import client_roots
-    from apm_cli.utils.path_security import PathTraversalError
+def _claim_within(
+    locator, profile, root: Path, boundaries: tuple[Path, ...]
+) -> Path | tuple[Path, str]:
+    """A deployment claim checked within the one root discovery reads that lexically
+    holds it: the scan root, or an outside root the inventory itself reads (#6941).
 
-    def bases():
-        yield root
-        yield from client_roots()  # read only once the scan root refuses the claim
-
-    refused: PathTraversalError | None = None
-    for base in bases():
-        try:
-            candidate = DeploymentLedgerCodec.resolve_locator(
-                locator, project_root=base, target=profile
-            )
-        except PathTraversalError as error:
-            refused = refused or error
-            continue
-        checked_path(candidate, base)
-        return candidate
+    A relative locator names a path under the scan root that wrote it and is never
+    re-anchored on another root. The holding root is chosen from the claim as written
+    and the claim is checked for links within it before it is resolved, never retried
+    on another root. A claim under no read root, or one crossing a link inside an
+    outside root, is returned as ``(path, why)``: skipped and named, never managed
+    (its target is judged where the scan finds it). In the scan root a link or an
+    escape still fails closed.
+    """
     raw = Path(locator.value)
-    lexical = raw if raw.is_absolute() else root / raw
-    if refused is not None and _within(lexical, root):
-        raise refused  # a scanned path no root admits: never left to look unmanaged
-    return (lexical,)
+    if locator.kind is LocatorKind.PROJECT_RELATIVE and not raw.is_absolute():
+        candidate = DeploymentLedgerCodec.resolve_locator(
+            locator, project_root=root, target=profile
+        )
+        checked_path(candidate, root)
+        return candidate
+    lexical = raw
+    if locator.kind is LocatorKind.TARGET_RELATIVE:
+        if profile.managed_deploy_root is None:  # the codec names the missing root
+            return DeploymentLedgerCodec.resolve_locator(locator, project_root=root, target=profile)
+        lexical = Path(profile.managed_deploy_root) / raw
+    held = _holding_root(lexical, (root, *boundaries))
+    if held is None:
+        return (lexical, _OUTSIDE_ROOTS)
+    base, index = held
+    if index and has_symlink_component(base, lexical):
+        return (lexical, _CROSSES_LINK)
+    checked_path(lexical, base)
+    return DeploymentLedgerCodec.resolve_locator(locator, project_root=base, target=profile)
+
+
+def _holding_root(path: Path, roots: tuple[Path, ...]) -> tuple[Path, int] | None:
+    """The first of *roots* that lexically holds *path*, spelled as *path* is (as written
+    or real: macOS /var is /private/var), with its index (0 is the scan root)."""
+    lexical = Path(os.path.normpath(path))
+    for index, held in enumerate(roots):
+        for spelling in (Path(os.path.normpath(held)), held.resolve()):
+            if lexical.is_relative_to(spelling):
+                return spelling, index
+    return None
 
 
 def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[str, Any]:
@@ -335,7 +357,10 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             identity = local_directory(ref, consumer) if ref.is_local else ref.get_unique_key()
             slot = ref.get_install_path(consumer / "apm_modules")
             slots.setdefault(slot, set()).add(identity)
-    owned_paths, skipped_claims = _managed_paths(consumer, root)
+    inventory = _inventory(root, user_scope=user_scope)
+    # The outside roots the scan reads are the only ones a claim is admitted under (#6941).
+    read_roots = {held for _, kind, held in inventory if held != root and ":" not in kind}
+    owned_paths, skipped_claims = _managed_paths(consumer, root, tuple(sorted(read_roots)))
     managed = {Path(os.path.realpath(owned)) for owned in owned_paths}
     declared = {Path(os.path.realpath(source)) for source in declared}
     real_consumer = Path(os.path.realpath(consumer))
@@ -360,23 +385,28 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
         from apm_cli.core.json_envelope import local_path_field
 
         where = "the home folder" if user_scope else "the project"
-        for claimed in skipped_claims:
+        for claimed, why in skipped_claims:
             label = local_path_field(claimed, mode="text")  # CI logs never name its parents
+            place = (
+                "crosses a link"
+                if why == _CROSSES_LINK
+                else f"is outside {where} and every configured client root"
+            )
             findings.append(
                 {
                     "path": label,
                     "kind": "native",
                     "status": "unsupported",
                     "reason": (
-                        f"The deployment recorded at {label} is outside {where} and every "
-                        "configured client root, so it was not checked or offered for adoption."
+                        f"The deployment recorded at {label} {place}, so it was not checked "
+                        "or offered for adoption."
                     ),
                     "dependency": None,
                 }
             )
     supported: list[tuple[dict[str, Any], Path, Path]] = []
     root_contexts = {root / name for name in catalog_root_context_markers()}
-    for path, kind, boundary in _inventory(root, user_scope=user_scope):
+    for path, kind, boundary in inventory:
         if kind.startswith("outside:"):
             from apm_cli.core.json_envelope import local_path_field
 
