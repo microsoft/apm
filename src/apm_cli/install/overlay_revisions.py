@@ -58,30 +58,54 @@ _MEMO = "overlay-rendered-revisions"
 
 
 def _rendered(project_root: Path) -> dict[str, str]:
-    """The note as a map, read once per command (the replay asks once per package).
-    cost: one state read per command; O(1) per lookup."""
+    """This project's note as a map, read once per command (the replay asks once per
+    package). cost: one state read per command; O(1) per lookup."""
     from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.install.overlay_state_file import _read_state
 
     memo = invocation_memo(_MEMO)
     key = os.fspath(project_root)
     if memo is not None and key in memo:
         return memo[key]
-    rows = _read_state(project_root).get(_RENDERED)
-    pairs = [row for row in rows if isinstance(row, list) and len(row) == 2] if rows else []
-    table = {str(name): str(rev) for name, rev in pairs}
+    own = _project(project_root)
+    table = {name: rev for project, name, rev in _rows(project_root) if project == own}
     if memo is not None:
         memo[key] = table
     return table
 
 
+def _project(project_root: Path) -> str | None:
+    """The project's key in the clone's shared state: the receipt's own (#6616), so
+    monorepo projects never read one another's note; ``None`` when it has none."""
+    from apm_cli.install.overlay_state import _offset
+
+    try:
+        return _offset(Path(project_root))
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _rows(project_root: Path) -> list[tuple[str, str, str]]:
+    """Every project's ``(project, package, revision)`` row; a row written before notes
+    were scoped by project (two fields) is dropped, so it proves nothing."""
+    from apm_cli.install.overlay_state_file import _read_state
+
+    rows = _read_state(project_root).get(_RENDERED)
+    triples = [row for row in rows if isinstance(row, list) and len(row) == 3] if rows else []
+    return [(str(project), str(name), str(rev)) for project, name, rev in triples]
+
+
 def _save(project_root: Path, table: dict[str, str]) -> None:
-    """Write the note through the state owner (only when it changes) and drop the
-    command's memo of it, so a later lookup in the same command reads the new note."""
+    """Replace this project's rows (sibling projects keep theirs) through the state
+    owner, written only when it changes, and drop the command's memo of this note."""
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.install.overlay_state_file import _write_state
 
-    _write_state(project_root, _RENDERED, sorted([name, rev] for name, rev in table.items()))
+    own = _project(project_root)
+    if own is None:
+        return
+    kept = [list(row) for row in _rows(project_root) if row[0] != own]
+    mine = [[own, name, rev] for name, rev in table.items()]
+    _write_state(project_root, _RENDERED, sorted(kept + mine))
     memo = invocation_memo(_MEMO)
     if memo is not None:
         memo.pop(os.fspath(project_root), None)
