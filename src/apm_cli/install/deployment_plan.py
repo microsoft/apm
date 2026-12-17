@@ -338,6 +338,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.native_plugins.carry import deployed_native_fingerprint
     from apm_cli.utils.env_prompt import stdout_is_interactive
 
     selection = resolve_effective_package_targets(
@@ -360,6 +361,12 @@ def prepare_package_deployment(  # noqa: PLR0913
         )
     )
     from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
+
+    if native_route:
+        from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+        # The question and the final verdict judge one snapshot (#6825 review).
+        seal_native_plugin(Path(package_info.install_path))
 
     verdicts: list = []  # ONE whole-plugin verdict (a seal hash) per approval map
 
@@ -442,7 +449,9 @@ def prepare_package_deployment(  # noqa: PLR0913
                 0
             ],
             policy=org_policy,
-            bin_trusted_by_pin=trust_bin is None,
+            deployed_fingerprint=None
+            if trust_bin is not None
+            else deployed_native_fingerprint(ctx, package_name),
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
         )

@@ -182,6 +182,60 @@ def test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers(tmp_path
     assert [server.get("name") for server in servers] == ["approved"], servers
 
 
+def _sealed_native_plugin(root):
+    """A native plugin with one nested executable member; returns that member."""
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text('{"name": "clawd"}', encoding="utf-8")
+    member = root / "scripts" / "run.sh"
+    member.parent.mkdir()
+    member.write_bytes(b"echo sealed\n")
+    return member
+
+
+def test_an_untouched_sealed_native_plugin_reads_as_unchanged(tmp_path) -> None:
+    """#6825 review: every sealed member still holding its bytes is unchanged."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import native_seal_changed, seal_native_plugin
+
+    plugin = tmp_path / "clawd"
+    _sealed_native_plugin(plugin)
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        assert native_seal_changed(plugin) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_sealed_member_swapped_for_a_link_after_its_check_reads_as_changed(
+    tmp_path, monkeypatch
+) -> None:
+    """#6825 review: the seal recheck never reads a member through a link.
+
+    The member is replaced by a link to a file holding the very sealed bytes,
+    and ``is_symlink`` answers as it did before the swap (the check-then-open
+    race, made deterministic). The recheck opens the member no-follow relative
+    to the plugin root, so the link is refused and the member reads as changed.
+    """
+    from pathlib import Path
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import native_seal_changed, seal_native_plugin
+
+    plugin = tmp_path / "clawd"
+    member = _sealed_native_plugin(plugin)
+    elsewhere = tmp_path / "elsewhere.sh"
+    elsewhere.write_bytes(member.read_bytes())
+    real_is_symlink = Path.is_symlink
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        member.unlink()
+        member.symlink_to(elsewhere)
+        monkeypatch.setattr(
+            Path, "is_symlink", lambda self: False if self == member else real_is_symlink(self)
+        )
+        changed = native_seal_changed(plugin)
+    assert changed == "scripts/run.sh changed after its seal"
+
+
 def test_a_sealed_mcp_json_deleted_after_the_seal_is_refused_not_skipped(tmp_path) -> None:
     """#6825 review FY0Hl: which files Claude's MCP policy checks comes from the seal.
 
@@ -270,6 +324,72 @@ def test_a_package_json_created_after_the_seal_never_changes_the_module_type(
         module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
     assert module_type == "commonjs"
     assert (after == before) is (level == "package-root")
+
+
+def test_a_package_json_created_mid_seal_is_recorded_absent_not_skipped(
+    tmp_path, monkeypatch
+) -> None:
+    """#6825 review: the module-type seal binds and records absent from one lookup.
+
+    The bundle-root package.json is created right after the seal's lookup first
+    finds it absent (the window between selecting the governing file and
+    recording the absent levels). It is recorded absent, never left unjudged,
+    so the writer keeps the sealed root package.json: commonjs.
+    """
+    from pathlib import Path
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.security.trust_fingerprint import seal_hook_bundle
+    from apm_cli.utils import sealed_files
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    hook = _hook_package(package, package_json='{"type": "commonjs"}')
+    late = (package / "scripts").resolve() / "package.json"
+    real_exists = Path.exists
+    created: list[Path] = []
+
+    def exists(self, *args, **kwargs):
+        present = real_exists(self, *args, **kwargs)
+        if self == late and not created:
+            late.write_text('{"type": "module"}', encoding="utf-8")
+            created.append(late)
+        return present
+
+    monkeypatch.setattr(Path, "exists", exists)
+    with invocation_scope():
+        members = seal_hook_bundle(package, hook)
+        recorded = late in members or sealed_files.sealed_absent(late)
+        module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
+    assert created == [late]
+    assert recorded
+    assert module_type == "commonjs"
+
+
+def test_an_existing_bundle_root_package_json_is_bound_not_recorded_absent(tmp_path) -> None:
+    """#6825 review: the governing package.json is bound and no level is absent."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.security.trust_fingerprint import seal_hook_bundle
+    from apm_cli.utils import sealed_files
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    hook = _hook_package(package, package_json='{"type": "commonjs"}')
+    governing = (package / "scripts").resolve() / "package.json"
+    governing.write_text('{"type": "module"}', encoding="utf-8")
+    with invocation_scope():
+        members = seal_hook_bundle(package, hook)
+        absent = [
+            path
+            for path in (governing, package.resolve() / "package.json")
+            if sealed_files.sealed_absent(path)
+        ]
+        module_type = _hook_module_type(package.resolve(), (package / "scripts").resolve())
+    assert governing in members
+    assert absent == []
+    assert module_type == "module"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")

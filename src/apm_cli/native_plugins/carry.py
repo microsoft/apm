@@ -20,15 +20,21 @@ def carry_unevaluated_native_plugins(ctx: Any, lockfile: LockFile, existing: Loc
     forward whole and integration deployed nothing for it this run; its
     deployed root, declarations and loose files stay as the row records
     (req-na-005's "keep the previous entry"). When its source changed, a
-    default-visible note says the update waits.
+    default-visible note says the update waits. A plugin admission held
+    (``native_carried_keys``) keeps its previous row the same way.
     """
     run_targets = {target.name for target in ctx.targets or ()}
+    held = getattr(ctx, "native_carried_keys", None) or set()
     carried = {}
     for dep_key, locked in lockfile.dependencies.items():
         if locked.native_plugin is not None:
             continue
         prior = carried_native_row(existing, dep_key, locked.target_subset, run_targets)
         if prior is None:
+            # Admission held its deployed copy and already said why (#6825 review).
+            row = existing.dependencies.get(dep_key) if dep_key in held else None
+            if row is not None and row.native_plugin is not None:
+                carried[dep_key] = copy.deepcopy(row)
             continue
         carried[dep_key] = copy.deepcopy(prior)
         if (prior.resolved_commit, prior.content_hash) == (
@@ -51,3 +57,11 @@ def carry_unevaluated_native_plugins(ctx: Any, lockfile: LockFile, existing: Loc
         elif getattr(ctx, "logger", None) is not None:
             ctx.logger.warning(message)
     lockfile.dependencies.update(carried)
+
+
+def deployed_native_fingerprint(ctx: Any, dep_key: str) -> str | None:
+    """The fingerprint of the native plugin the previous lock deployed for *dep_key*."""
+    existing = getattr(ctx, "existing_lockfile", None)
+    prior = (getattr(existing, "dependencies", None) or {}).get(dep_key)
+    record = getattr(prior, "native_plugin", None)
+    return None if record is None else record.fingerprint

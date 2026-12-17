@@ -66,6 +66,26 @@ def invocation_scope() -> Iterator[None]:
         release_held()
 
 
+def invocation_scoped(function: Callable[..., _T]) -> Callable[..., _T]:
+    """Run *function* inside an invocation scope unless one is already open (#6825 review).
+
+    A programmatic caller (``InstallService.run`` without the CLI) gets the same
+    per-command seal and memos the root CLI group opens, so a write-time seal never
+    silently binds nothing; under the CLI the open scope is reused, never nested.
+    """
+
+    @functools.wraps(function)
+    def scoped(*args: Any, **kwargs: Any) -> _T:
+        with _lock:
+            opened = _depth > 0
+        if opened:
+            return function(*args, **kwargs)
+        with invocation_scope():
+            return function(*args, **kwargs)
+
+    return scoped
+
+
 def invocation_active() -> bool:
     """Whether exactly one invocation scope is open (per-invocation state is allowed)."""
     with _lock:

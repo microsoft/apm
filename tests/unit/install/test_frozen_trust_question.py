@@ -329,3 +329,120 @@ def test_a_staged_yes_that_cannot_be_saved_is_reported(
     assert result.committed is True
     assert "approval was not saved" in said, said
     assert "apm approve" in said, said
+
+
+_PARTIAL_DECL = SimpleNamespace(
+    package_name="acme/hooks", package_key="acme/hooks#1.0.0", exec_types=("hooks", "mcp")
+)
+_PARTIAL = {"acme/hooks": {"mcp": True}}
+_FULL = {"acme/hooks": {"mcp": True, "hooks": True}}
+
+
+def _gate(package_name, package_info, allow, *, ctx):
+    """The gate's recording contract: the worst-case status always, and the allowed
+    types only while the approval is partial (exec_gate.check_executable_approval)."""
+    grant = allow.get(package_name, {})
+    if grant.get("hooks") and grant.get("mcp"):
+        ctx.package_exec_status[package_name] = "deployed"
+        return
+    ctx.blocked_executables.append(_PARTIAL_DECL)
+    ctx.package_exec_status[package_name] = "gated_pending_approval"
+    ctx.package_exec_allowed_types[package_name] = ("mcp",)
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "allowed"),
+    [
+        (_FULL, "deployed", None),
+        (_PARTIAL, "gated_pending_approval", ("mcp",)),
+    ],
+    ids=["yes-to-full-approval", "no-stays-partial"],
+)
+def test_the_question_probe_records_no_lock_decision(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch, answer, status, allowed
+) -> None:
+    """#6825 review: the gate probe behind the question records no lock decision. A
+    partial approval answered "yes" deploys with no provisional ``exec_allowed_types``
+    left behind; a "no" keeps the partial list the real verdict records."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    monkeypatch.setattr(
+        "apm_cli.security.executables._user_config_file", lambda: tmp_path / "config.json"
+    )
+    monkeypatch.setattr(
+        "apm_cli.security.executables._legacy_approvals_path", lambda: tmp_path / "legacy.yml"
+    )
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    ctx.package_exec_status = {}
+    ctx.package_exec_allowed_types = {}
+    ctx.package_denied_exec_types = {}
+    with (
+        invocation_scope(),
+        patch("apm_cli.install.exec_gate.check_executable_approval", side_effect=_gate),
+        patch(
+            "apm_cli.security.executables.prompt_executable_approval",
+            side_effect=lambda pending, allow_executables, recommend: (
+                answer if answer is _FULL else allow_executables
+            ),
+        ),
+        patch("apm_cli.install.template.effective_allow_map", return_value=_FULL),
+    ):
+        judged = ask_trust_before_deploying(
+            ctx, "acme/hooks", SimpleNamespace(), _PARTIAL, read_only=False
+        )
+        _gate("acme/hooks", None, judged, ctx=ctx)  # the real verdict the plan runs next
+
+    assert ctx.package_exec_status == {"acme/hooks": status}
+    assert ctx.package_exec_allowed_types.get("acme/hooks") == allowed
+
+
+@pytest.mark.parametrize("planned", [True, False], ids=["two-approvals", "post-loop-only"])
+def test_every_approval_of_one_install_is_saved_on_commit(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch, planned: bool
+) -> None:
+    """#6825 review: an approval after the loop is staged with the one the question at
+    the gate staged, so the commit saves both and never the older map alone."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.transaction import InstallTransaction
+    from apm_cli.models.results import InstallResult
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    monkeypatch.setattr(
+        "apm_cli.security.executables._legacy_approvals_path", lambda: tmp_path / "legacy.yml"
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    later = SimpleNamespace(
+        package_name="acme/tools", package_key="acme/tools#2.0.0", exec_types=("bin",)
+    )
+    with invocation_scope():
+        transaction = InstallTransaction(
+            manifest_path=project / "apm.yml",
+            apm_modules_dir=project / "apm_modules",
+            validation=None,
+            logger=None,
+            acquire_lock=False,
+            recover_deploys=False,
+        )
+        if planned:
+            _stage_a_yes(ctx)
+        ctx.blocked_executables[:] = [later]
+        with patch(
+            "apm_cli.security.executables.prompt_executable_approval",
+            side_effect=lambda pending, allow_executables, recommend: {
+                **allow_executables,
+                "acme/tools": {"bin": True},
+            },
+        ):
+            _run_executable_approval_prompt(ctx)
+        transaction.complete(InstallResult())
+
+    allow = json.loads(config.read_text(encoding="utf-8"))["executables"]["allow"]
+    expected = {"acme/tools", "acme/hooks"} if planned else {"acme/tools"}
+    assert set(allow) == expected

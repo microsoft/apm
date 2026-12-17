@@ -702,6 +702,32 @@ def test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with(
     assert verdict.reason in {"definition-changed", "apm-owned-reference"}, verdict
 
 
+@pytest.mark.parametrize("edited", [True, False], ids=["edited-between-seals", "unchanged-control"])
+def test_the_first_seal_of_a_native_plugin_wins_for_the_command(
+    tmp_path: Path, edited: bool
+) -> None:
+    """#6825 review: the trust question and the final verdict judge one snapshot.
+
+    Planning seals the plugin before the question and admission seals it again; the
+    second seal never replaces the digests the first judgment used, so a hook edited
+    between the two still reads as changed after its seal.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import native_seal_changed, seal_native_plugin
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    hook = plugin / "hooks" / "run-hook.cmd"
+    hook.write_text("exec original\n", encoding="utf-8")
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        if edited:
+            hook.write_text("exec swapped\n", encoding="utf-8")
+        seal_native_plugin(plugin)
+        changed = native_seal_changed(plugin)
+    assert (changed is not None) is edited, changed
+    assert hook.read_text(encoding="utf-8") == ("exec swapped\n" if edited else "exec original\n")
+
+
 def test_native_plugin_referencing_apm_owned_paths_is_parked(tmp_path: Path) -> None:
     from apm_cli.security.trust import admit_native_plugin, parked_plugin_message
     from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
