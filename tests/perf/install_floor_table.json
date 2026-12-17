@@ -1,0 +1,372 @@
+{
+  "journey": "install-g-14-plugins",
+  "source": "#5838 scope record 7682123575 (done when: each phase is at its floor or carries a named reason); floors Inferred from the floor record 7682494507",
+  "measured_on": "main 3941476 + #7002, Linux, uv sync --no-editable, two runs (equal but for 3 lstat and 3 scandir after finalize)",
+  "rows": [
+    {
+      "phase": "startup and CLI validation",
+      "buckets": [
+        "pre"
+      ],
+      "floor_work": "one user-manifest read, one lockfile parse, one realpath per plugin argument (14)",
+      "counters": {
+        "files_written": {
+          "floor": 0,
+          "measured": 6,
+          "budget": 7
+        },
+        "open_reads": {
+          "floor": 1,
+          "measured": 46,
+          "budget": 50
+        },
+        "lockfile_reads": {
+          "floor": 1,
+          "measured": 7,
+          "budget": 8
+        },
+        "realpath_calls": {
+          "floor": 14,
+          "measured": 31,
+          "budget": 33
+        },
+        "stat_calls": {
+          "floor": 14,
+          "measured": 267,
+          "budget": 281
+        },
+        "lstat_calls": {
+          "floor": 0,
+          "measured": 217,
+          "budget": 228
+        },
+        "scandir_calls": {
+          "floor": 0,
+          "measured": 2,
+          "budget": 6
+        },
+        "hash_objects": {
+          "floor": 0,
+          "measured": 8,
+          "budget": 9
+        },
+        "hashed_bytes": {
+          "floor": 0,
+          "measured": 75043,
+          "budget": 78796
+        }
+      },
+      "reason": "before resolve the command parses the lockfile 7 times (refusal paths rerun the read by design), proves 31 paths and writes 6 run-state files (install journal, hint record)",
+      "design": "every lockfile reader through the deps/lockfile_read_memo parse memo; lazy command imports for the 1021-module closure (perf-5838-l2-min-import)",
+      "cost": "cost: 17.9% of journey CPU (startup 11.3% + CLI validation 6.6%, floor record 7682494507)"
+    },
+    {
+      "phase": "resolve, policy gate and targets",
+      "buckets": [
+        "resolve",
+        "after resolve",
+        "policy_gate",
+        "after policy_gate",
+        "targets",
+        "after targets",
+        "copilot_activate",
+        "after copilot_activate",
+        "policy_target_check",
+        "after policy_target_check"
+      ],
+      "floor_work": "14 plugin-manifest reads; one staged manifest and one receipt per plugin (28 writes); no policy: 0",
+      "counters": {
+        "files_written": {
+          "floor": 28,
+          "measured": 213,
+          "budget": 224
+        },
+        "open_reads": {
+          "floor": 14,
+          "measured": 625,
+          "budget": 657
+        },
+        "lockfile_reads": {
+          "floor": 0,
+          "measured": 2,
+          "budget": 3
+        },
+        "realpath_calls": {
+          "floor": 0,
+          "measured": 233,
+          "budget": 245
+        },
+        "stat_calls": {
+          "floor": 14,
+          "measured": 5757,
+          "budget": 6045
+        },
+        "lstat_calls": {
+          "floor": 0,
+          "measured": 2220,
+          "budget": 2331
+        },
+        "scandir_calls": {
+          "floor": 0,
+          "measured": 750,
+          "budget": 788
+        },
+        "hash_objects": {
+          "floor": 0,
+          "measured": 432,
+          "budget": 454
+        },
+        "hashed_bytes": {
+          "floor": 0,
+          "measured": 2353863,
+          "budget": 2471557
+        }
+      },
+      "reason": "each local plugin is staged into an apm_modules image, normalized and validated on disk: 213 writes, 621 reads, 750 listings, 432 hashes",
+      "design": "decide from the one-pass sealed inventory instead of staging and re-walking each plugin image (upper-bound probe 0.92x Linux, 0.88x macOS; parked, comment 7682925091)",
+      "cost": "cost: 21.6% of journey CPU (floor record 7682494507)"
+    },
+    {
+      "phase": "download",
+      "buckets": [
+        "download",
+        "after download"
+      ],
+      "floor_work": "local sources: nothing to download",
+      "counters": {
+        "files_written": {
+          "floor": 0,
+          "measured": 0,
+          "budget": 1
+        },
+        "open_reads": {
+          "floor": 0,
+          "measured": 4,
+          "budget": 8
+        },
+        "lockfile_reads": {
+          "floor": 0,
+          "measured": 0,
+          "budget": 1
+        },
+        "realpath_calls": {
+          "floor": 0,
+          "measured": 1,
+          "budget": 2
+        },
+        "stat_calls": {
+          "floor": 0,
+          "measured": 29,
+          "budget": 35
+        },
+        "lstat_calls": {
+          "floor": 0,
+          "measured": 7,
+          "budget": 11
+        },
+        "scandir_calls": {
+          "floor": 0,
+          "measured": 30,
+          "budget": 34
+        },
+        "hash_objects": {
+          "floor": 0,
+          "measured": 2,
+          "budget": 3
+        },
+        "hashed_bytes": {
+          "floor": 0,
+          "measured": 84,
+          "budget": 89
+        }
+      },
+      "reason": "30 listings and 4 reads re-check the staged images between download and integrate",
+      "design": "carry the resolve seal into integrate so no staged image is listed again (as #5877 did for package digests)",
+      "cost": "cost: 2.3% of journey CPU, within noise (floor record 7682494507)"
+    },
+    {
+      "phase": "integrate",
+      "buckets": [
+        "integrate",
+        "after integrate"
+      ],
+      "floor_work": "one read and one scan-plus-sha256 of each source file (166, 1.12 MB), one absence probe per destination (260), one listing per source directory (~120), one containment proof per root (2); writes land at the commit",
+      "counters": {
+        "files_written": {
+          "floor": 0,
+          "measured": 158,
+          "budget": 166
+        },
+        "open_reads": {
+          "floor": 166,
+          "measured": 1365,
+          "budget": 1434
+        },
+        "lockfile_reads": {
+          "floor": 0,
+          "measured": 3,
+          "budget": 4
+        },
+        "realpath_calls": {
+          "floor": 2,
+          "measured": 552,
+          "budget": 580
+        },
+        "stat_calls": {
+          "floor": 260,
+          "measured": 15645,
+          "budget": 16428
+        },
+        "lstat_calls": {
+          "floor": 0,
+          "measured": 6251,
+          "budget": 6564
+        },
+        "scandir_calls": {
+          "floor": 120,
+          "measured": 1118,
+          "budget": 1174
+        },
+        "hash_objects": {
+          "floor": 166,
+          "measured": 640,
+          "budget": 672
+        },
+        "hashed_bytes": {
+          "floor": 1120000,
+          "measured": 5027151,
+          "budget": 5278509
+        }
+      },
+      "reason": "the preflight find_unmanaged_conflicts hashes whole package trees, and every file write re-proves path security and re-reads and re-hashes at the write seam (15590 stat, 6229 lstat, 1362 reads, 637 hashes); 158 deploy-store writes are staged here",
+      "design": "for a fresh install, one absence lstat per destination in the preflight and one containment proof per root, with the write seam trusting the seal it made",
+      "cost": "cost: 33.8% of journey CPU; the security floor stays (ContentScanner 1.2%, sha256 0.2%; floor record 7682494507)"
+    },
+    {
+      "phase": "cleanup, post-deps, audit and services",
+      "buckets": [
+        "cleanup",
+        "after cleanup",
+        "post_deps_local",
+        "after post_deps_local",
+        "audit",
+        "after audit",
+        "services",
+        "after services",
+        "codex_plugins",
+        "after codex_plugins",
+        "claude_plugins",
+        "after claude_plugins"
+      ],
+      "floor_work": "fresh install: no removals; the ledger records 260 paths in memory",
+      "counters": {
+        "files_written": {
+          "floor": 0,
+          "measured": 0,
+          "budget": 1
+        },
+        "open_reads": {
+          "floor": 0,
+          "measured": 213,
+          "budget": 224
+        },
+        "lockfile_reads": {
+          "floor": 0,
+          "measured": 5,
+          "budget": 6
+        },
+        "realpath_calls": {
+          "floor": 0,
+          "measured": 199,
+          "budget": 209
+        },
+        "stat_calls": {
+          "floor": 0,
+          "measured": 1693,
+          "budget": 1778
+        },
+        "lstat_calls": {
+          "floor": 0,
+          "measured": 1734,
+          "budget": 1821
+        },
+        "scandir_calls": {
+          "floor": 0,
+          "measured": 6,
+          "budget": 10
+        },
+        "hash_objects": {
+          "floor": 0,
+          "measured": 346,
+          "budget": 364
+        },
+        "hashed_bytes": {
+          "floor": 0,
+          "measured": 2247543,
+          "budget": 2359921
+        }
+      },
+      "reason": "ledger adoption converts each path through scoped_profile_or_none (Path.home().resolve per call) and re-hashes 342 objects (2.2 MB) to adopt user lockfile rows",
+      "design": "one root lookup per ledger conversion, and adopt rows from the integrate seal without re-hashing",
+      "cost": "cost: 11.7% of journey CPU (floor record 7682494507)"
+    },
+    {
+      "phase": "finalize, lockfile and commit",
+      "buckets": [
+        "finalize",
+        "after finalize"
+      ],
+      "floor_work": "260 deployed files land, one lockfile write and one manifest write",
+      "counters": {
+        "files_written": {
+          "floor": 262,
+          "measured": 297,
+          "budget": 312
+        },
+        "open_reads": {
+          "floor": 0,
+          "measured": 255,
+          "budget": 268
+        },
+        "lockfile_reads": {
+          "floor": 0,
+          "measured": 3,
+          "budget": 4
+        },
+        "realpath_calls": {
+          "floor": 0,
+          "measured": 3,
+          "budget": 4
+        },
+        "stat_calls": {
+          "floor": 0,
+          "measured": 100,
+          "budget": 106
+        },
+        "lstat_calls": {
+          "floor": 0,
+          "measured": 2011,
+          "budget": 2112
+        },
+        "scandir_calls": {
+          "floor": 0,
+          "measured": 196,
+          "budget": 206
+        },
+        "hash_objects": {
+          "floor": 0,
+          "measured": 157,
+          "budget": 165
+        },
+        "hashed_bytes": {
+          "floor": 0,
+          "measured": 1526896,
+          "budget": 1603241
+        }
+      },
+      "reason": "the deploy commit also writes deploy-store records and stamps (297 writes), re-hashes 1.5 MB, and the lockfile commit makes 15 YAML dumps and 129 loads",
+      "design": "one YAML dump per lockfile write with loads from the parse memo, and deploy-store records landed in one batch from the integrate seal",
+      "cost": "cost: 12.8% of journey CPU (floor record 7682494507)"
+    }
+  ]
+}

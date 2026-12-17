@@ -70,10 +70,21 @@ if _LOG:
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
+    # Opt-in (#5838 floor table): each fs count is also kept under the install
+    # phase running when it happened ("pre" before the first, "after <phase>" between
+    # one phase and the next, or after the last).
+    _PHASES_ON = os.environ.get("APM_PERF_COUNT_PHASES") == "1"
+    _phases = {}
+    _phase_stack = []
+    _phase_after = ["pre"]
 
     def _bump(table, key, by=1):
         with _bump_lock:  # counted calls run on parallel workers too
             table[key] = table.get(key, 0) + by
+            if _PHASES_ON and table is _fs:
+                phase = _phase_stack[-1] if _phase_stack else _phase_after[0]
+                counts = _phases.setdefault(phase, {})
+                counts[key] = counts.get(key, 0) + by
 
     def _split_command_line(text):
         """Split a ``list2cmdline`` string (Windows) on spaces outside double quotes."""
@@ -162,6 +173,8 @@ if _LOG:
             record["calls"] = _calls
         if _fallbacks:
             record["fallbacks"] = _fallbacks
+        if _phases:
+            record["phases"] = _phases
         flights = sys.modules.get("apm_cli.core.single_flight")
         if flights is not None:  # duplicate-fill diagnostic (#5838), never a budget row
             record["fills"] = flights.fill_counts()
@@ -282,6 +295,42 @@ if _LOG:
             return _real_home(cls)
 
         pathlib.Path.home = classmethod(_home)
+
+    if _PHASES_ON:
+        import importlib.abc
+        import importlib.machinery
+
+        class _PhaseTracker(importlib.abc.MetaPathFinder):
+            """Wrap ``pipeline._run_phase`` so fs counts know the phase they belong to."""
+
+            def find_spec(self, name, path, target=None):
+                if name != "apm_cli.install.pipeline":
+                    return None
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None or spec.loader is None:
+                    return spec
+                real_exec = spec.loader.exec_module
+
+                def exec_module(module):
+                    real_exec(module)
+                    real = module._run_phase
+
+                    def run_phase(name, phase, ctx):
+                        with _bump_lock:
+                            _phase_stack.append(name)
+                        try:
+                            return real(name, phase, ctx)
+                        finally:
+                            with _bump_lock:
+                                _phase_stack.pop()
+                                _phase_after[0] = "after " + name
+
+                    module._run_phase = run_phase
+
+                spec.loader.exec_module = exec_module
+                return spec
+
+        sys.meta_path.insert(0, _PhaseTracker())
 
     if os.environ.get("APM_PERF_COUNT_JOURNAL") == "1":
         import importlib.abc
