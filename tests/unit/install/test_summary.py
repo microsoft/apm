@@ -19,6 +19,8 @@ pytestmark = pytest.mark.unit
 def _make_logger() -> MagicMock:
     logger = MagicMock()
     logger.stale_cleaned_total = 0
+    # The summary falls back to the logger's collector when no pipeline ran (#6587).
+    logger.diagnostics = _make_diag()
     return logger
 
 
