@@ -3582,3 +3582,132 @@ def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_pa
     (bob.home / ".cursor").mkdir()
 
     assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
+
+
+_KIT_SKILL = "---\nname: kit\ndescription: Kit\n---\nUse the kit.\n"
+
+
+def _kit_team(world: TeamWorld, tmp_path: Path, dep: str) -> tuple[Dev, Dev]:
+    """Team [copilot] depends on org/kit v1.0.0 (one skill); Bob adds claude for this clone.
+
+    Returns (ana, bob) after Bob's first install wrote the team and personal copies.
+    """
+    tree = tmp_path / "kit-source"
+    (tree / ".apm" / "skills" / "kit").mkdir(parents=True)
+    (tree / "apm.yml").write_text("name: kit\nversion: 1.0.0\n", encoding="utf-8")
+    (tree / ".apm" / "skills" / "kit" / "SKILL.md").write_text(_KIT_SKILL, encoding="utf-8")
+    world.base.services.publish("org/kit", tree, tag="v1.0.0")
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n    - {dep}\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup with org/kit")
+    bob = world.dev("bob", harness="copilot")
+    added = bob.apm("targets", "add", "claude", "--local")
+    assert added.returncode == 0, _args(bob, added)
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    return ana, bob
+
+
+def _kit_v2_drops_its_skill(world: TeamWorld) -> None:
+    """org/kit v2.0.0 keeps its manifest and drops its one skill (its last personal output)."""
+    world.base.services.publish_revision(
+        "org/kit",
+        {
+            "apm.yml": "name: kit\nversion: 2.0.0\n",
+            ".apm/.gitkeep": "",  # still a package: its .apm/ stays, now with no primitive
+            ".apm/skills/kit/SKILL.md": None,
+        },
+        message="kit v2 drops its skill",
+        tag="v2.0.0",
+    )
+
+
+def _receipt_files(dev: Dev) -> list[str]:
+    state = json.loads((dev.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    return sorted(state["receipt"]["files"])
+
+
+def _kit_update(world: TeamWorld, bob: Dev, command: str):
+    _kit_v2_drops_its_skill(world)
+    if command == "update":
+        return bob.apm("update", "--yes")
+    if command == "named-update":
+        return bob.apm("update", "org/kit", "--yes")
+    if command == "teammate-pull":
+        ana = world.devs["ana"]
+        ana.pull()
+        updated = ana.apm("update", "--yes")
+        assert updated.returncode == 0, _args(ana, updated)
+        ana.commit_push("kit v2")
+        bob.pull()
+        return bob.apm("install")
+    manifest = (bob.project / "apm.yml").read_text(encoding="utf-8")
+    bob.write("apm.yml", manifest.replace("org/kit#v1.0.0", "org/kit#v2.0.0"))
+    return bob.apm("install")
+
+
+@pytest.mark.parametrize(
+    "command", ["update", "named-update", "teammate-pull", "install-bumped-pin"]
+)
+def test_an_update_that_drops_a_packages_last_personal_output_retires_it(
+    tmp_path: Path, lifecycle_world, command: str
+) -> None:
+    # #5955 clause #3(e), #6608 follow-up: org/kit v2 removes its only skill. The update
+    # retires Bob's personal claude copy (file, folder, receipt row, exclude line) and the
+    # team side updates as usual; apm.yml and apm.lock.yaml carry no personal trace.
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    dep = "org/kit#v1.0.0" if command == "install-bumped-pin" else "org/kit"
+    _, bob = _kit_team(world, tmp_path, dep)
+    mine = [p for p in _receipt_files(bob) if p.startswith(".claude/skills/kit/")]
+    assert mine and all((bob.project / p).is_file() for p in mine), _receipt_files(bob)
+    assert {f"/{p}" for p in mine} <= set(_exclude_block(bob) or ()), _exclude_block(bob)
+    team_skill = [p for p in bob.git("ls-files").stdout.split() if p.endswith("kit/SKILL.md")]
+    assert team_skill, bob.git("ls-files").stdout
+
+    result = _kit_update(world, bob, command)
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not any((bob.project / p).exists() for p in mine), args
+    assert not (bob.project / ".claude" / "skills" / "kit").exists(), args
+    assert not [p for p in _receipt_files(bob) if p in mine], (_receipt_files(bob), args)
+    assert not {f"/{p}" for p in mine} & set(_exclude_block(bob) or ()), (_exclude_block(bob), args)
+    lock = (world.lock_bytes(bob) or b"").decode("utf-8")
+    assert ".claude/" not in lock and "claude" not in (bob.project / "apm.yml").read_text(), args
+    # The team side updates as usual: the team copy goes and the lock moves to v2.
+    assert not any((bob.project / p).exists() for p in team_skill), args
+    assert "kit/SKILL.md" not in lock, args
+
+
+@pytest.mark.parametrize(
+    "command", ["update", "named-update", "teammate-pull", "install-bumped-pin"]
+)
+def test_an_update_keeps_and_names_an_edited_last_personal_output(
+    tmp_path: Path, lifecycle_world, command: str
+) -> None:
+    # #5955 T9 control for clause #3(e): Bob edited his personal copy, so the update
+    # keeps it, names it once, and keeps its receipt row and exclude line.
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    dep = "org/kit#v1.0.0" if command == "install-bumped-pin" else "org/kit"
+    _, bob = _kit_team(world, tmp_path, dep)
+    edited = next(p for p in _receipt_files(bob) if p == ".claude/skills/kit/SKILL.md")
+    path = bob.project / edited
+    path.write_text(path.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+
+    result = _kit_update(world, bob, command)
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "my edit" in path.read_text(encoding="utf-8"), args
+    named = [
+        line for line in result.stdout.splitlines() if "Kept your edited personal file" in line
+    ]
+    assert len(named) == 1 and edited in named[0], (named, args)
+    assert edited in _receipt_files(bob), args
+    assert f"/{edited}" in (_exclude_block(bob) or ()), (_exclude_block(bob), args)
