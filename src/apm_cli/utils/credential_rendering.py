@@ -384,13 +384,19 @@ def _posix_path_spelling(word: str) -> str:
 
     A POSIX shell reads ``to\\ken`` as ``token``: a word whose unescaped spelling holds
     a credential label or a known secret prefix is never a path, so it stays unchanged
-    and masks. Token shape is judged on the path segments, as for POSIX.
+    and masks. The prefix is also sought from each former separator on, since
+    ``.apm\\gh\\p_...`` reads as ``.apmghp_...`` with no word boundary before ``ghp_``
+    (one regex search per segment). Token shape is judged on the path segments, as for
+    POSIX.
     """
     if "\\" not in word or _WINDOWS_PATH_RE.fullmatch(word) is None:
         return word
-    unescaped = word.replace("\\", "")
+    segments = word.split("\\")
+    unescaped = "".join(segments)
     parts = [part for part in re.split(r"[/.]", unescaped) if part]
-    if SECRET_RE.search(unescaped) or any(map(_CREDENTIAL_WORD_RE.fullmatch, parts)):
+    if any(SECRET_RE.search("".join(segments[i:])) for i in range(len(segments))) or any(
+        map(_CREDENTIAL_WORD_RE.fullmatch, parts)
+    ):
         return word
     return word.replace("\\", "/")
 

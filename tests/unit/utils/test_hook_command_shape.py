@@ -1058,6 +1058,20 @@ def test_an_escaped_credential_label_masks_like_its_shell_reading(label: str) ->
     assert display_hook_command(command.replace("\\", "")) == f"tool {R}"
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".apm\\gh\\p_" + "a" * 36,
+        r".apm\gh\p_ab12\cd34\ef56\gh78\ij90\kl12\mn34\op56\qr78\st",
+    ],
+    ids=["mid-word", "segment-split"],
+)
+def test_a_token_split_by_backslashes_masks_like_its_shell_reading(path: str) -> None:
+    """A POSIX shell reads ``.apm\\gh\\p_...`` as ``.apmghp_...``: a known secret prefix
+    that starts at a former separator is never shown as a path (main masked it)."""
+    assert display_hook_command(f"cat {path}") == f"cat {R}"
+
+
 def test_a_declared_secret_inside_a_windows_path_is_still_masked() -> None:
     """Negative control: the structural keep runs BEFORE the by-value mask, never
     instead of it. A declared credential value inside a kept relative Windows path
