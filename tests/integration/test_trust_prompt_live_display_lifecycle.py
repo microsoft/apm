@@ -149,49 +149,57 @@ def _answering(
     steps = ((answer, before_answer), *then)
     controller, worker = pty.openpty()
     command = (str(binary),) if isinstance(binary, Path) else tuple(binary)
-    proc = subprocess.Popen(
-        (*command, *args),
-        cwd=cwd,
-        env=env,
-        stdin=worker,
-        stdout=worker,
-        stderr=worker,
-        close_fds=True,
-    )
-    os.close(worker)
+    try:
+        proc = subprocess.Popen(
+            (*command, *args),
+            cwd=cwd,
+            env=env,
+            stdin=worker,
+            stdout=worker,
+            stderr=worker,
+            close_fds=True,
+        )
+    except BaseException:
+        os.close(controller)
+        raise
+    finally:
+        os.close(worker)
     output, held, start = bytearray(), None, None
     asked_at, answered = None, 0
     deadline = time.monotonic() + 180
-    while time.monotonic() < deadline:
-        ready, _, _ = select.select([controller], [], [], 0.1)
-        if ready:
-            try:
-                chunk = os.read(controller, 65536)
-            except OSError:
+    try:  # a failing before_answer callback never leaks the child or the pty (#6825 review)
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([controller], [], [], 0.1)
+            if ready:
+                try:
+                    chunk = os.read(controller, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            asked = sum(output.count(question) for question in questions)
+            if asked_at is None and answered < len(steps) and asked > answered:
+                asked_at = time.monotonic()
+                if start is None:
+                    seen = next(question for question in questions if question in output)
+                    start = output.index(seen) + len(seen)
+            if asked_at is not None and time.monotonic() - asked_at >= hold:
+                held = bytes(output[start:]) if held is None else held
+                reply, before = steps[answered]
+                if before is not None:
+                    before()
+                os.write(controller, reply)
+                answered, asked_at = answered + 1, None
+            if not ready and proc.poll() is not None:
                 break
-            if not chunk:
-                break
-            output += chunk
-        asked = sum(output.count(question) for question in questions)
-        if asked_at is None and answered < len(steps) and asked > answered:
-            asked_at = time.monotonic()
-            if start is None:
-                seen = next(question for question in questions if question in output)
-                start = output.index(seen) + len(seen)
-        if asked_at is not None and time.monotonic() - asked_at >= hold:
-            held = bytes(output[start:]) if held is None else held
-            reply, before = steps[answered]
-            if before is not None:
-                before()
-            os.write(controller, reply)
-            answered, asked_at = answered + 1, None
-        if not ready and proc.poll() is not None:
-            break
-    if proc.poll() is None:
-        proc.kill()
-    os.close(controller)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        os.close(controller)
+        code = proc.wait(timeout=30)
     assert start is not None, output.decode("utf-8", "replace")
-    return _Run(proc.wait(timeout=30), held or b"", bytes(output))
+    return _Run(code, held or b"", bytes(output))
 
 
 def _deployed_hook_commands(project: Path) -> list[str]:
@@ -603,7 +611,12 @@ def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
     probe = "import builtins, io, os; o, b = os.open, builtins.open; import sitecustomize; "
     probe += "print(sitecustomize.__file__, os.open is o, builtins.open is b is io.open)"
     result = subprocess.run(
-        [sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=True
+        # -S: site never imports sitecustomize before the probe captures the originals.
+        [sys.executable, "-S", "-c", probe],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     origin, os_open_untouched, open_untouched = result.stdout.split()
     assert Path(origin).parent == _SWAP_SITE
@@ -930,6 +943,39 @@ def test_a_non_interactive_install_writes_no_changed_bin_without_trust_bin(
     assert row.get("native_plugin") == before["native_plugin"], row
     assert row.get("exec_status") == "deployed", row
     assert "--trust-bin" in output, output
+
+
+@pytest.mark.parametrize("refusal", ["user-deny", "org-deny", "pin-revoked"])
+def test_a_denied_or_revoked_plugin_with_a_changed_bin_parks_and_is_not_kept(
+    tmp_path: Path, apm_binary_path: Path, refusal: str
+) -> None:
+    """#6825 review (QL, L1): only a consent refusal holds a deployed plugin whose bin/
+    changed. A user deny, an org policy deny and a revoked pin win over the hold
+    (req-sc-009: policy before consent): a non-interactive install parks the plugin."""
+    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    (plugin / "bin" / "clawd-tool").write_bytes(b"#!/bin/sh\necho changed\n")
+    if refusal == "user-deny":
+        denied = _apm(apm_binary_path, cwd, env, "deny", str(plugin))
+        assert denied.returncode == 0, denied.stdout + denied.stderr
+    elif refusal == "org-deny":
+        policy = tmp_path / "org-policy.yml"
+        policy.write_text(
+            "name: org\nversion: '1.0'\nenforcement: block\nexecutables:\n  deny_all: true\n",
+            encoding="ascii",
+        )
+        env = {**env, "APM_POLICY_SOURCE": str(policy)}
+    else:
+        manifest = load_yaml(cwd / "apm.yml")
+        manifest["executables"] = {"allow": {}}
+        dump_yaml(manifest, cwd / "apm.yml")
+
+    run = _apm(apm_binary_path, cwd, env, "install")
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert "Kept the deployed copy" not in output, output
+    assert "Parked native plugin" in output, output
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") != "deployed", row
 
 
 def _on_pty(binary: Path, args: tuple[str, ...], cwd: Path, env: dict[str, str]) -> _Run:
