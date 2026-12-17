@@ -70,6 +70,16 @@ harness named with `--target` deploys for you, `apm.yml` and
 `apm.lock.yaml` stay unchanged, and the next install without that
 `--target` removes its files.
 
+Without `targets:`, a git checkout's team set is inferred: the harnesses
+`apm.lock.yaml` records (the committed lock; until one is committed, the
+one in your clone) plus harness folders git tracks, such as `.claude/` or
+`CLAUDE.md`. Every other harness you use is personal, so a checkout with
+neither installs only your personal harnesses. In a new project (no
+`apm.lock.yaml` yet), a harness folder you have not committed stays yours,
+and one `[i]` line says how to share it. If the lock or git cannot be
+read, one `[!]` line says so and no personal file is written. Declare the
+team with `apm targets add <harness>`.
+
 ### Personal harnesses (`--local`)
 
 A harness you use but the team does not is a personal harness. `--local`

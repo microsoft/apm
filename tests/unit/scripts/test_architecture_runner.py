@@ -722,6 +722,7 @@ install-deployment-manifest-text-read
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
 install-deployment-sealed-source-reader
+install-deployment-team-inference
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world

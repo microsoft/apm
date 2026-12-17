@@ -289,10 +289,13 @@ def linked_exclude(exclude: Path) -> str | None:
 
 
 def exclude_bytes(exclude: Path) -> bytes:
-    """git's exclude file, read only when :func:`linked_exclude` finds no link."""
+    """git's exclude file, read only when :func:`linked_exclude` finds no link, and only
+    as a regular file opened non-blocking: a FIFO there never hangs a run (#6608 C3i)."""
+    from apm_cli.utils.path_security import read_regular_file
+
     if (linked := linked_exclude(exclude)) is not None:
         raise ValueError(linked)
-    return exclude.read_bytes()
+    return read_regular_file(exclude)
 
 
 def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
@@ -322,10 +325,11 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     return tuple(harnesses)
 
 
-def withhold_unreadable_state(ctx) -> bool:
+def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
     """Whether this clone's overlay record cannot be read (#6608): then it is named once
     and kept byte for byte, and every personal write is withheld as an exclude block
-    APM cannot establish withholds them (FN7M0), so the team targets run as usual."""
+    APM cannot establish withholds them (FN7M0), so the team targets run as usual.
+    *harnesses* (a stated --target outside the team) stay personal, every write refused."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
     from apm_cli.install.overlay_state_file import (
         name_unreadable,
@@ -340,7 +344,7 @@ def withhold_unreadable_state(ctx) -> bool:
     else:
         name_unreadable(error)
     ctx.personal_exclude_refused = unreadable_line(error)
-    protect_tracked_personal((), (), refused=ctx.personal_exclude_refused)
+    protect_tracked_personal((), harnesses, refused=ctx.personal_exclude_refused)
     ctx.personal_missing = frozenset()
     return True
 
@@ -356,9 +360,9 @@ def establish_exclude(ctx) -> str | None:
     if located is None:
         return None
     exclude = located[0]
-    if (linked := linked_exclude(exclude)) is not None:
-        return linked
-    try:
+    try:  # an unsearchable info folder is a refusal too, never an aborted run (C3i)
+        if (linked := linked_exclude(exclude)) is not None:
+            return linked
         try:
             data = exclude_bytes(exclude)
         except FileNotFoundError:
@@ -563,11 +567,10 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     saved = read_saved_choice(project_root)
     if not saved:
         return []
-    from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.install.overlay_state import load_receipt
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return []
     team = {*split.team, *(split.declared or ())}
@@ -668,9 +671,28 @@ def personal_replay_refusal(
 
     if unreadable_state(project_root) is not None:
         return "personal harness record unreadable"  # the full run names it once
+    if _team_notice_due(project_root, manifest):
+        return "team notice pending"  # the full run prints the clone's one team line
     return _readable_replay_refusal(
         project_root, manifest, policy_constrains=policy_constrains, probe_home=probe_home
     )
+
+
+def _team_notice_due(project_root: Path, manifest) -> bool:
+    """An inferred run whose clone has not printed its team-set line yet (#6616): one
+    full run per clone, once; a claimed notice costs one state-file read."""
+    from apm_cli.core.team_inputs import team_notice_pending
+
+    if not team_notice_pending(project_root):
+        return False
+    if manifest is None:
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import APMPackage
+
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+    from apm_cli.install.team_split import manifest_split
+
+    return manifest_split(project_root, manifest).mode == "inferred"
 
 
 def _readable_replay_refusal(
@@ -694,10 +716,9 @@ def _readable_replay_refusal(
         manifest = APMPackage.from_apm_yml(manifest_file(project_root))
     if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
         return "personal harness set changed"
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return None
     team = {*split.team, *(split.declared or ())}
@@ -715,10 +736,9 @@ def _readable_replay_refusal(
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:
     """For a replay (no --target): receipted harnesses a full run would retire."""
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return set()
     return unstated_personal(project_root, (), {*split.team, *(split.declared or ())})

@@ -306,6 +306,10 @@ from scripts.architecture_linter.checks.install_stat_token_racy import (
     GUARD_RACY_STAMP,
     check_stat_token_racy,
 )
+from scripts.architecture_linter.checks.install_team_inference import (
+    GUARD_TEAM_INFERENCE,
+    check_team_inference,
+)
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
     GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
@@ -483,6 +487,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_REANCHOR_RECEIPT_HISTORY,
         "A re-anchored local owner's receipts keep their hash history.",
         check_reanchor_receipt_history,
+    ),
+    _rule(
+        GUARD_TEAM_INFERENCE,
+        "The inferred team harness set has one pure owner, core/team_inference.py.",
+        check_team_inference,
     ),
     _rule(
         GUARD_RACY_STAMP,

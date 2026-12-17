@@ -2,6 +2,13 @@
   "version": 1,
   "owners": [
     {
+      "id": "inferred-team-harness-set",
+      "decision": "Inferred team harness set on a shared project without apm.yml targets: the committed lock's harness rows plus the harnesses whose root marker git tracks; every other detected harness is personal and never enters the lock (#5955)",
+      "owner": "core/team_inference.py (infer_team_set, InferredTeam): pure, markers from target_detection.SIGNAL_WHITELIST; core/team_inputs.py (gather_team_inputs, inferred_team_notice) reads the committed lock and tracked markers and claims the once-per-clone notice through personal/store.py (checkout_state_file, name notices), with git through install/overlay_state.py (git_dir, tracked_paths, git_run); install/team_split.py (team_split, team_decision) is the single split_declared_targets call, read by personal routing and the team lockfile seam (install/team_lock.team_records), and keeps apm config target a personal default",
+      "selectors": ["src/apm_cli/core/team_inference.py", "src/apm_cli/core/team_inputs.py", "src/apm_cli/install/team_split.py"],
+      "guards": ["install-deployment-team-inference"]
+    },
+    {
       "id": "local-bundle-compile-staging",
       "decision": "Local bundle instructions staged under apm_modules/<slug>/.apm/ for compile-only targets are lockfile-proven, hash-bound compile input, never deployment claims",
       "owner": "deps/lockfile.py (local_staging_slug, LockFile.local_staged_files, local_staged_file_hashes, local_staging_slugs, absent_staging_slugs, retire_local_staging, carry_local_staging_from -- apm prune is the only retirement path; only lockfile.py and deployment_ledger.py write staged hashes; staged_hash_drift is the only staged-content verifier, used by apm audit content-integrity and apm compile) written by core/deployment_ledger.py (record_local_bundle_files staged=, staged_hashes=, staged_fallback_hashes=) from install/services.py (integrate_local_bundle staged_files, staged_file_hashes via compute_file_hash; staged_file_fallback_hashes bind collision-skipped files to the bundle bytes)",

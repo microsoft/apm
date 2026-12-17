@@ -38,7 +38,6 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     WITHHELD_EDITED,
     ReceiptEntry,
     RetireResult,
-    _checkout,
     _lock_roots,
     _read_state,
     _receipt_roots,
@@ -519,18 +518,9 @@ def _with_readers(produced: dict, personal: set[str]) -> dict:
 
 
 def _run_split(ctx) -> TargetSplit | None:
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import team_split
 
-    package = getattr(ctx, "apm_package", None)
-    if package is None:
-        return None
-    return split_declared_targets(
-        package_target_selection(package),
-        getattr(ctx, "target_override", None),
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
+    return team_split(ctx)
 
 
 def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]:
@@ -581,17 +571,22 @@ def selection_line(resolved, ctx) -> str:
 
     Same ``Targets: <names>  (source: ...)`` shape as the team-only line.
     """
-    from apm_cli.core.target_detection import format_provenance, provenance_line
+    from apm_cli.core.target_detection import TargetSplit, format_provenance, provenance_line
 
-    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in resolved.targets]
+    split = getattr(ctx, "target_split", None)
+    inferred = isinstance(split, TargetSplit) and split.mode == "inferred"
+    # An inferred run names its team from the split, not from what was detected.
+    team_set = split.team if inferred else resolved.targets
+    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in team_set]
     if not personal:
         return format_provenance(resolved)
-    team = ", ".join(resolved.targets) or "none"
+    targets = [t for t in resolved.targets if t not in personal]
+    team = ", ".join(targets) or "none"
     source = (
-        f"{team} from {resolved.source}; {', '.join(personal)} yours, "
-        f"{ctx.personal_source}, not in apm.lock.yaml"
+        f"{team} from {split.source if inferred else resolved.source}; "
+        f"{', '.join(personal)} yours, {ctx.personal_source}, not in apm.lock.yaml"
     )
-    return provenance_line([*resolved.targets, *personal], source)
+    return provenance_line([*targets, *personal], source)
 
 
 def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
@@ -612,8 +607,12 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return ()
     # Outside git the overlay is off: no personal state and no APM_HOME write (I5).
     # An unreadable record is named once and withholds every personal write.
-    if _checkout(ctx.project_root) is None or withhold_unreadable_state(ctx):
+    if not in_git_checkout(ctx.project_root):
         return ()
+    stated = personal_targets(split, PersonalChoice((), "")).harnesses
+    if withhold_unreadable_state(ctx, stated):  # a stated outside harness stays personal
+        ctx.personal_targets, ctx.personal_source = stated, SOURCE_FLAG if stated else ""
+        return stated
     from apm_cli.install.service import InstallService
 
     if is_ci() or InstallService.frozen_disposition(ctx).replay:

@@ -4224,6 +4224,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Target-scoped deployed-file contraction loses its canonical owner.",
     ),
     MutationCase(
+        guard_id="install-deployment-team-inference",
+        rule_id="install-deployment-team-inference",
+        path="src/apm_cli/core/team_inference.py",
+        old="        path = _repo_relative(raw)\n",
+        new="        path = _repo_relative(raw)\n        if not Path(path).exists():\n            continue\n",
+        intent="Team inference reads the working tree, so an untracked folder joins the team.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-team-inference",
+        rule_id="install-deployment-team-inference",
+        path="src/apm_cli/install/team_lock.py",
+        old="    split = team_split(ctx)\n",
+        new="    split = split_declared_targets(None, ctx.target_override)\n",
+        intent="The lockfile seam splits targets again, so it can disagree with personal routing.",
+    ),
+    MutationCase(
         guard_id="install-deployment-trust-fingerprint",
         rule_id="install-deployment-trust-fingerprint",
         path="src/apm_cli/integration/mcp_config_view.py",
@@ -4888,12 +4904,12 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="registry-delegation-checkout-state-owner",
         rule_id="registry_delegation.checkout_state_owner",
         path="src/apm_cli/install/overlay_state.py",
-        old="    checkout = _checkout(project_root)\n    return None if checkout is None",
+        old="    if checkout is None:\n        return None\n    try:\n",
         new=(
-            "    checkout = _checkout(project_root)\n"
-            "    if checkout is not None:\n"
-            '        (checkout.git_dir / "apm").mkdir(parents=True, exist_ok=True)\n'
-            "    return None if checkout is None"
+            "    if checkout is None:\n"
+            "        return None\n"
+            '    (checkout.git_dir / "apm").mkdir(parents=True, exist_ok=True)\n'
+            "    try:\n"
         ),
         intent="The overlay makes the per-clone <git-dir>/apm folder itself, beside the store.",
     ),

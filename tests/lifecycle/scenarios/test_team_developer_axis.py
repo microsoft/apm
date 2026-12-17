@@ -34,7 +34,6 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle import team_oracles as oracles
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.scenarios._autodetect_corpus import default_content, load_corpus
 from tests.lifecycle.team_world import Dev, TeamWorld
 
@@ -45,13 +44,6 @@ pytestmark = [
 ]
 
 _SKILL = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
-_INFERRED = KnownFailure(
-    "#5955",
-    "the team set inferred from the committed tree is wired by #6616; on #6608 alone "
-    "a project without targets: refuses",
-    r"No harness detected",
-    kind="deferred-design",
-)
 _AXIS = [c for c in load_corpus() if c.expected.personal is not None and not c.retired]
 
 
@@ -96,11 +88,37 @@ def _teammate(world: TeamWorld, entry) -> Dev:
     return dev
 
 
+def _lock_is_the_teams(before: bytes | None, after: bytes | None, personal, args) -> None:
+    """lock.team_stable, narrowed for a project with no committed lock (ruling on #6834):
+    with a committed lock the teammate leaves its bytes unchanged; without one, the lock
+    the teammate's first install creates records no deployment of a personal harness."""
+    if before is not None or after is None:
+        oracles.team_lock_stable(before, after, who="dev", args=args)
+        return
+    import yaml
+
+    roots = oracles._roots(personal)  # the folders each harness owns, as the oracles judge them
+    found: list[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if node.get("target") in personal:
+                found.append(f"target: {node['target']}")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+        elif isinstance(node, str) and any(node.startswith(f"{r}/") for r in roots):
+            found.append(node)
+
+    walk(yaml.safe_load(after.decode("utf-8")))
+    assert not found, f"lock.team_stable: the new lock records personal deployments {found}; {args}"
+
+
 def _rows():
     for entry in _AXIS:
-        inferred = not entry.expected.team and not entry.env.get("CI") and not entry.expected.error
-        marks = [_INFERRED.mark()] if inferred else []
-        yield pytest.param(entry, id=entry.id, marks=marks)
+        yield pytest.param(entry, id=entry.id)
 
 
 @pytest.mark.parametrize("entry", list(_rows()))
@@ -116,7 +134,7 @@ def test_each_developer_clone_installs_to_the_records_harnesses(tmp_path: Path, 
     args = (entry.id, result.returncode, result.stdout[-1500:], result.stderr[-1500:])
     after = dev.snapshot()
     assert (dev.project / "apm.yml").read_bytes() == manifest, args
-    oracles.team_lock_stable(lock_before, world.lock_bytes(dev), who="dev", args=args)
+    _lock_is_the_teams(lock_before, world.lock_bytes(dev), entry.expected.personal, args)
     oracles.no_cross_dev_deletes(dev, args=args)
     if not entry.expected.writes:
         assert after == before, args
@@ -139,7 +157,6 @@ def test_each_developer_clone_installs_to_the_records_harnesses(tmp_path: Path, 
 # --- reporter gap 2: only AGENTS.md, a harness in HOME --------------------------
 
 
-@_INFERRED.mark()
 @pytest.mark.parametrize("harness", ["claude", "grok-build"])
 @pytest.mark.parametrize("checkout", ["clone", "worktree"])
 def test_gap2_an_agents_md_checkout_installs_to_the_home_harness(
@@ -215,3 +232,20 @@ def test_gap3_a_harness_installed_later_is_named_once_and_added_only_on_request(
     oracles.harness_receives(dev, "codex", ["review"], args=("added", deployed.stdout[-1500:]))
     oracles.no_personal_files(dev, ["claude", "codex"], team=["copilot"], args=args)
     oracles.team_lock_stable(lock, world.lock_bytes(dev), who="dev", args=args)
+
+
+@pytest.mark.parametrize(
+    "lock",
+    [
+        "lockfile_version: '4'\ndependencies: []\ndeployments:\n- target: claude\n  value: x\n",
+        "lockfile_version: '4'\ndependencies:\n- repo_url: _local/review\n"
+        "  deployed_files:\n  - .claude/skills/review/SKILL.md\n",
+    ],
+    ids=["personal-target-row", "personal-deployed-path"],
+)
+def test_the_new_lock_oracle_flags_a_personal_deployment(lock: str) -> None:
+    """Negative control for the narrowed lock.team_stable: a lock the first install
+    creates must not record a personal harness, by target row or by deployed path."""
+    with pytest.raises(AssertionError, match=r"lock.team_stable: the new lock records"):
+        _lock_is_the_teams(None, lock.encode("utf-8"), ("claude",), ("control",))
+    _lock_is_the_teams(None, b"lockfile_version: '4'\ndependencies: []\n", ("claude",), ("ok",))
