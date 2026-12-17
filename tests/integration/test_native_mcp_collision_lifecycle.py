@@ -1501,6 +1501,8 @@ _TARGET_SOURCES = (
 )
 # Sources under which claude is certainly a selected runtime: its held entry stays.
 _SELECTS_CLAUDE = frozenset({"apm-yml", "config-target", "auto-detect"})
+# auto-detect finds .claude only; with no apm.yml targets the project keeps codex's
+# claim on disk out of the run (its config folder is the second harness).
 
 
 def _select_runtimes_by(scenario: _Scenario, source: str) -> None:
@@ -1523,10 +1525,24 @@ def _select_runtimes_by(scenario: _Scenario, source: str) -> None:
             scenario_id="native-mcp-collision-lifecycle",
         )
         assert configured.returncode == 0, configured.stdout + configured.stderr
-    if source in _SELECTS_CLAUDE:
-        base = scenario.isolated.home if scenario.user_scope else scenario.project
-        for marker in (".claude", ".codex"):  # what auto-detect finds
-            (base / marker).mkdir(exist_ok=True)
+    base = scenario.isolated.home if scenario.user_scope else scenario.project
+    if source == "auto-detect":
+        # One harness on disk, the pending runtime's: two would be ambiguous by design.
+        (base / ".claude").mkdir(exist_ok=True)
+        if not scenario.user_scope:
+            shutil.rmtree(scenario.project / ".codex", ignore_errors=True)
+    _pin_path(scenario)
+
+
+def _pin_path(scenario: _Scenario) -> None:
+    """Only git on PATH: a host-installed harness CLI never feeds runtime discovery."""
+    git = shutil.which("git")
+    assert git is not None
+    pinned = scenario.isolated.root / "pinned-bin"
+    pinned.mkdir(exist_ok=True)
+    if not (pinned / "git").exists():
+        (pinned / "git").symlink_to(git)
+    scenario.environment_overrides["PATH"] = os.pathsep.join([str(pinned), "/usr/bin", "/bin"])
 
 
 @pytest.mark.parametrize("shape", ["proven", "edited"])
@@ -1592,6 +1608,7 @@ def test_a_user_ledger_without_codex_never_retires_a_codex_entry_held_by_a_targe
     manifest = load_yaml(scenario.root / "apm.yml")
     manifest.pop("targets", None)
     dump_yaml(manifest, scenario.root / "apm.yml")
+    _pin_path(scenario)
     held = scenario.servers("codex")["notes"]
 
     audit = scenario.audit("--no-fail-fast")
