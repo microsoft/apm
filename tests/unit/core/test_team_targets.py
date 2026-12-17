@@ -23,7 +23,8 @@ _MANIFEST = (
 
 
 def _project(tmp_path: Path, text: str = _MANIFEST) -> Path:
-    (tmp_path / "apm.yml").write_text(text, encoding="utf-8")
+    # LF bytes on every platform: APM writes apm.yml deterministically as LF.
+    (tmp_path / "apm.yml").write_text(text, encoding="utf-8", newline="\n")
     return tmp_path
 
 
@@ -60,17 +61,21 @@ _COMMENTED = (
 )
 
 
-def test_add_then_remove_is_byte_identical_with_inline_comments(tmp_path: Path) -> None:
-    """A block list keeps every comment byte for byte (a flow list's comment column
-    may move; see the test above)."""
-    root = _project(tmp_path, _COMMENTED)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_add_then_remove_is_byte_identical_with_inline_comments(
+    tmp_path: Path, newline: str
+) -> None:
+    """A block list keeps every comment byte for byte, in the file's own line endings
+    (a flow list's comment column may move; see the test above)."""
+    (tmp_path / "apm.yml").write_bytes(_COMMENTED.replace("\n", newline).encode("utf-8"))
+    root = tmp_path
     original = (root / "apm.yml").read_bytes()
 
     add_team_target(root, ["cursor"])
-    added = (root / "apm.yml").read_text(encoding="utf-8")
+    added = (root / "apm.yml").read_bytes().decode("utf-8")
     remove_team_target(root, ["cursor"])
 
-    assert "  - claude  # Ana's harness\n" in added and "  - cursor\n" in added
+    assert f"  - claude  # Ana's harness{newline}" in added and f"  - cursor{newline}" in added
     assert (root / "apm.yml").read_bytes() == original
 
 
@@ -104,6 +109,25 @@ def test_a_singular_target_is_folded_into_the_team_list(tmp_path: Path) -> None:
     assert team == ["claude", "copilot"]
     assert "target:" not in text.replace("targets:", "")
     assert "targets:" in text and "copilot" in text
+
+
+def test_a_singular_token_without_a_targets_spelling_refuses_the_add(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`target: claude,intellij` has no targets: list; the add refuses, apm.yml untouched."""
+    from click.testing import CliRunner
+
+    from apm_cli.commands.targets import targets
+
+    root = _project(tmp_path, "name: team\nversion: 1.0.0\ntarget: claude,intellij\n")
+    original = (root / "apm.yml").read_bytes()
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(targets, ["add", "cursor"])
+
+    assert result.exit_code != 0, result.output
+    assert "intellij" in result.output
+    assert (root / "apm.yml").read_bytes() == original
 
 
 def test_a_bare_add_names_the_fix_and_writes_nothing(tmp_path: Path, monkeypatch) -> None:

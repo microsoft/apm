@@ -294,6 +294,30 @@ def local_deployment_plan(ctx: InstallContext, local: Any) -> PackageDeploymentP
     return plan
 
 
+def _personal_claimed(ctx, skill) -> frozenset[str]:
+    """This clone's unedited personal files, and those of a harness promoted to the team
+    this run, claimed from its overlay receipt (core.deployment_personal): APM's own,
+    like the files the lock claims (#6608)."""
+    promoted = getattr(ctx, "promoted_claims", None) or {}
+    if not getattr(ctx, "personal_targets", ()) and not promoted:
+        return frozenset(getattr(ctx, "personal_claimed", ()) or ())
+    from apm_cli.core.deployment_personal import adopt_personal_receipts, refuse_personal_edits
+    from apm_cli.install.overlay_state import personal_claims
+
+    claims = {**promoted, **personal_claims(ctx.project_root, ctx.personal_targets)}
+    session = getattr(skill, "_materialization_session", None)
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    kept: set[str] | None = None if denied else set()  # deny: an edit refuses, any route
+    refused: set[str] = set()
+    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept, refused)
+    refuse_personal_edits(session, refused)
+    if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
+        ctx.logger.record_kept_edited(kept)  # the deploy keeps and names each one (#6608)
+    ctx.managed_files |= ctx.personal_claimed  # the deploy writes them as APM's, too
+    return ctx.personal_claimed
+
+
 def preflight_skill_materializations(
     ctx: InstallContext,
     prepared: list[tuple[DependencySource, Materialization]],
@@ -314,7 +338,7 @@ def preflight_skill_materializations(
     conflicts = []
     skill = ctx.integrators["skill"]
     managed = BaseIntegrator.normalize_managed_files(
-        set(ctx.managed_files) | set(ctx.old_local_deployed)
+        set(ctx.managed_files) | set(ctx.old_local_deployed) | _personal_claimed(ctx, skill)
     )
 
     def check(package_info, plan: PackageDeploymentPlan, skill_pairing=None) -> None:
@@ -354,10 +378,11 @@ def preflight_skill_materializations(
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
         local_plan = local_deployment_plan(ctx, local)
         check(local, local_plan)
-    from apm_cli.install.harness_overlay import withhold_conflicting_personal
+    from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
 
     if withhold_conflicting_personal(ctx, conflicts):
         return preflight_skill_materializations(ctx, prepared)
+    conflicts = keep_edited_promoted(ctx, conflicts)
     unmanaged = [conflict for conflict in conflicts if not conflict.untrusted]
     if unmanaged:
         raise DirectDependencyError(format_skill_conflicts(unmanaged))
@@ -760,6 +785,7 @@ def _integrate_materialization(
                 )
         from apm_cli.install.diff_apply import capture_body
 
+        m.package_info.matches_lock_row = _matches_lock_row(ctx, dep_key, dep_ref)
         int_result = integrate_package_primitives(
             m.package_info,
             ctx.project_root,
@@ -849,3 +875,51 @@ def _integrate_materialization(
             logger.package_inline_warning(f"    [!] {_err_count} integration {noun}")
 
     return deltas
+
+
+def _matches_lock_row(ctx: Any, dep_key: str, dep_ref: Any) -> bool:
+    """Whether *dep_key* deploys what its apm.lock.yaml row recorded (#6261).
+
+    A dependency this run did not re-hash is the locked copy; one it hashed
+    matches only when the digests agree. No row, or no recorded hash, is new;
+    so is a dependency whose declared target selection changed since its row.
+    """
+    from apm_cli.utils.content_hash import same_package_digest
+
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    recorded = getattr(locked, "content_hash", None)
+    if not recorded or _declared_targets_changed(ctx, lockfile, locked, dep_ref):
+        return False
+    fresh = (getattr(ctx, "package_hashes", None) or {}).get(dep_key)
+    return fresh is None or same_package_digest(fresh, recorded)
+
+
+def _declared_targets_changed(ctx: Any, lockfile: Any, locked: Any, dep_ref: Any) -> bool:
+    """Whether the targets this dependency is declared for changed since the lock (#6261).
+
+    Two declarations are compared with what the lock recorded: the
+    dependency's own ``targets:`` subset (its row's ``target_subset``) and the
+    project's ``targets:`` (the lock's ``manifest_targets``). A target chosen
+    by ``--target`` or auto-detection is no declaration, so repeating it is
+    no change; the project comparison runs once per command.
+    """
+    previous = sorted(getattr(locked, "target_subset", None) or ())
+    if previous != sorted(getattr(dep_ref, "target_subset", None) or ()):
+        return True
+    recorded = getattr(lockfile, "manifest_targets", None)
+    if recorded is None:
+        return False
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.manifest_reconcile import declared_target_names
+
+    memo = invocation_memo("install-declared-targets-changed")
+    if memo is not None and "changed" in memo:
+        return memo["changed"]
+    root = getattr(ctx, "source_root", None) or ctx.project_root
+    declared = declared_target_names(root, user_scope=is_user_scope(getattr(ctx, "scope", None)))
+    changed = sorted(declared) != sorted(recorded)
+    if memo is not None:
+        memo["changed"] = changed
+    return changed

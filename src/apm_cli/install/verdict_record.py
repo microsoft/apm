@@ -406,6 +406,8 @@ def _inputs(
     git_system: str,
     deployed: frozenset[str],
     notice: str,
+    policy_files: list[str],
+    home_roots: list[str],
 ) -> None:
     """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state."""
     if os.path.lexists(os.path.join(root, ".apm")):
@@ -443,6 +445,10 @@ def _inputs(
     user = Path(os.path.expanduser("~"))
     for rel in _USER_SURFACES:
         digest.file(f"user:{rel}", user / rel)
+    from apm_cli.install import verdict_inputs
+
+    for path in home_roots:  # a harness installed later is a personal target (#6608 C3d)
+        digest.put(f"home-harness:{path}", verdict_inputs.home_root_kind(path))
     from apm_cli.native_plugins import claude_managed_policy
 
     # Read-only system policy whose allowlist changes install output (#6411).
@@ -467,7 +473,7 @@ def _inputs(
                 name = f"{rel}/{entry.name}" if rel else entry.name
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
-    _key_selected_policy_file(digest)
+    _key_policy_files(digest, policy_files)
     from apm_cli.install import verdict_inputs
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
@@ -490,19 +496,19 @@ def _inputs(
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
 
 
-def _key_selected_policy_file(digest: _Digest) -> None:
-    """A local APM_POLICY_SOURCE file is a live input (#5547); unset costs nothing.
+def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
+    """Every policy file the recorded run's loader opened, by content (#5547, #6475).
 
-    The selected-source owner computes the content identity; this only keys it.
+    The opened set's owner (policy/opened_files.py) builds the list and the
+    identity; this only keys them. No policy in use reads nothing.
     """
-    ref = (_env("APM_POLICY_SOURCE", read_by_run=True) or "").strip()
-    if not ref:
+    if not policy_files:
         return
-    from apm_cli.policy.selected_source import selected_file_fingerprint
+    from apm_cli.policy.opened_files import content_identity
 
-    value = selected_file_fingerprint(ref)
-    if value is not None:
-        digest.put("policy-source-file", value)
+    digest.put("policy-files", "\x00".join(policy_files).encode("utf-8", "surrogateescape"))
+    for path in policy_files:
+        digest.put(f"policy-file:{path}", content_identity(path).encode())
 
 
 # deps/lockfile.FRAMED_CONTENT_HASH_VERSION (asserted equal in the cells): importing
@@ -683,6 +689,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock_text = _read_nofollow(root / "apm.lock.yaml")
     run_env, surfaces = record.get("run_env"), record.get("surfaces")
     git_system, notice = record.get("git_system"), record.get("notice")
+    policy_files, home_roots = record.get("policy_files"), record.get("home_roots")
     if (record.get("kind") == ATTESTED) is not attested:
         raise _Miss("")  # an attested record has no output: only the engine consumes it
     if (
@@ -690,6 +697,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
         or record.get("v") != RECORD_VERSION
         or int(record.get("exit", 1)) != 0
         or not (_names(run_env) and _names(surfaces) and _names([git_system, notice]))
+        or not (_names(policy_files) and _names(home_roots))
     ):
         raise _Miss("")
     lock_tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
@@ -701,7 +709,19 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     digest = _Digest(key)
     rels = _deployed_rels(lock)
     keyed = _keyed_argv(record, argv) if attested else argv
-    _inputs(digest, root, keyed, lock_text, run_env, surfaces, git_system, rels, notice)
+    _inputs(
+        digest,
+        root,
+        keyed,
+        lock_text,
+        run_env,
+        surfaces,
+        git_system,
+        rels,
+        notice,
+        policy_files,
+        home_roots,
+    )
     if attested:
         digest.put("disposition", str(record.get("disposition")).encode())
     _body(digest, record)
@@ -715,6 +735,11 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
         raise _Miss(f"inputs changed: {', '.join(changed[:6])}")
     if not _deployed_intact(root, lock):
         raise _Miss("deployed bytes")
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    refusal = personal_replay_refusal
+    if why := refusal(root, None, policy_constrains=bool(policy_files), probe_home=False):
+        raise _Miss(why)  # the overlay owner proves the personal deploy (#6608)
     from apm_cli.install import verdict_policy
 
     return record, verdict_policy._render_ages(str(record.get("stdout", "")))

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -22,7 +22,7 @@ from apm_cli.integration.skill_adoption import (
     is_skill_dir_identical_to_source,
     skill_tree_baselines,
 )
-from apm_cli.integration.skill_support import skill_dir_has_content
+from apm_cli.integration.skill_support import skill_dir_has_content, skill_root_target_names
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens, skill_subset_selects_all
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
 from apm_cli.utils.paths import relative_to, resolve_path
@@ -160,7 +160,7 @@ def _plan_skill_files(
     if skill_pairing is not None and skill_targets:
         # Group targets by shared skills root, as skill deployment does. Only a
         # per-target pairing differs across them, so skip the resolves otherwise.
-        sharing = SkillIntegrator._skill_root_target_names(skill_targets, root_of).get(
+        sharing = skill_root_target_names(skill_targets, root_of).get(
             skills_root.resolve(), sharing
         )
     # The effective pairing deployment receives, not the raw dependency one.
@@ -313,9 +313,14 @@ class SkillConflict:
     untrusted: bool = False
     directory: str | None = None
     user_scope: bool = False
+    reason: str | None = None  # a refusal an owner already worded (policy, #6608)
+    # The bytes this run's deploy would write at *path*, read only when asked (#6608 8eW4).
+    planned: Callable[[], bytes] | None = field(default=None, compare=False, repr=False)
 
     def message(self) -> str:
         """Name the source, local file and affected targets in ordinary output."""
+        if self.reason:
+            return printable_ascii_text(self.reason)
         if self.untrusted:
             return printable_ascii_text(
                 untrusted_baseline_message(self.path, self.directory, user_scope=self.user_scope)
@@ -343,10 +348,9 @@ def _matches_deployed_file(
     A sealed image member is compared in its verified bytes (#5838).
     """
 
-    from apm_cli.utils.sealed_probe import loaded_sealed_files
+    from apm_cli.utils.sealed_probe import verified_bytes
 
-    registry = loaded_sealed_files()  # loaded only by install
-    verified = None if registry is None else registry.read_sealed(source)
+    verified = verified_bytes(source)  # a sealed member's verified bytes, else None
     if source.suffix == ".md":
         content = (
             source.read_text(encoding="utf-8")
@@ -366,6 +370,24 @@ def _matches_deployed_file(
         except OSError:
             return False
     return BaseIntegrator.is_content_identical_to_source(target, source)
+
+
+def _planned_bytes(
+    integrator: SkillIntegrator, resolver: tuple, source: Path, target: Path, source_root: Path
+) -> bytes:
+    """The bytes deployment writes at *target* for *source*: the copy plus optional
+    Markdown link rewriting, as :func:`_matches_deployed_file` compares them."""
+    from apm_cli.utils.sealed_probe import read_package_bytes, read_package_text
+
+    if source.suffix == ".md":
+        content = read_package_text(source)  # a sealed member's verified bytes, else the file
+        integrator.link_resolver, integrator._link_scope = resolver
+        resolved, count = integrator.resolve_links(
+            content, source, target, preserved_source_root=source_root
+        )
+        if count:
+            return resolved.encode("utf-8")
+    return read_package_bytes(source)
 
 
 def find_unmanaged_conflicts(
@@ -558,6 +580,14 @@ def find_unmanaged_conflicts(
                                 user_scope=user_scope,
                             ),
                             user_scope=user_scope,
+                            planned=partial(
+                                _planned_bytes,
+                                integrator,
+                                resolvers[destination.parent],
+                                source,
+                                path,
+                                source_root,
+                            ),
                         )
                     )
     return tuple(conflicts)

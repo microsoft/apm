@@ -20,8 +20,9 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+import yaml
 
-from tests.lifecycle import harness_contract, list_oracle
+from tests.lifecycle import driver, harness_contract, list_oracle
 from tests.lifecycle.scenarios._list_kit import Scene, _installed, _tree
 from tests.lifecycle.world import World
 from tests.utils.apm_launcher import apm_command, startup_env
@@ -66,6 +67,16 @@ def _target() -> str:
 
 @pytest.fixture
 def scene(lifecycle_world: World) -> Scene:
+    return _installed(lifecycle_world, _target(), harness_contract.PROJECT)
+
+
+@pytest.fixture
+def team_scene(lifecycle_world: World) -> Scene:
+    """The scene with its target declared by the team (#6608): its copy is locked."""
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["targets"] = [*(data.get("targets") or ()), _target()]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     return _installed(lifecycle_world, _target(), harness_contract.PROJECT)
 
 
@@ -216,31 +227,31 @@ def _audit_findings(stdout: str) -> set[tuple[str, str]]:
     return found
 
 
-def test_a_crlf_only_apm_copy_is_locked_and_audit_agrees(scene: Scene) -> None:
+def test_a_crlf_only_apm_copy_is_locked_and_audit_agrees(team_scene: Scene) -> None:
     """QL agreement cell (i): STATUS judges like install and audit (line endings normalized).
 
     Baseline-differential: the scene's audit already reports unrelated drift
     (hc-list.instructions.md, hc-list-review.prompt.md); the CRLF edit must add
     nothing to it, and list must still say locked.
     """
-    baseline = scene.apm("audit", "--ci", expect=None)
-    file = _skill_file(scene)
+    baseline = team_scene.apm("audit", "--ci", expect=None)
+    file = _skill_file(team_scene)
     text = file.read_bytes()
     if b"\r\n" in text or b"\n" not in text:
         pytest.skip("the installed file has no LF line endings to convert")
     file.write_bytes(text.replace(b"\n", b"\r\n"))
-    folder = _folder(scene)
+    folder = _folder(team_scene)
     location = os.path.realpath(folder if folder is not None else file)
-    audited = scene.apm("audit", "--ci", expect=None)
+    audited = team_scene.apm("audit", "--ci", expect=None)
     # (a) the same verdict; (b) the same set of findings (path + kind).
     assert audited.returncode == baseline.returncode, audited.stdout[-3000:]
     assert _audit_findings(audited.stdout) == _audit_findings(baseline.stdout)
     # (c) the CRLF-edited file appears nowhere in the audit output.
-    edited = file.relative_to(scene.deploy_root).as_posix()
+    edited = file.relative_to(team_scene.deploy_root).as_posix()
     assert edited not in baseline.stdout, "the probe file is already a baseline finding"
     assert edited not in audited.stdout
     # (d) list says locked for that copy.
-    listed = scene.apm("list", "-f", "json")
+    listed = team_scene.apm("list", "-f", "json")
     assert list_oracle.json_view(listed, "@apm_paths")[location] == "ok"
     statuses = {
         os.path.realpath(location_["path"]): location_["status"]
@@ -248,6 +259,132 @@ def test_a_crlf_only_apm_copy_is_locked_and_audit_agrees(scene: Scene) -> None:
         for location_ in item["locations"]
     }
     assert statuses[location] == "locked"
+
+
+def test_a_shared_root_personal_copy_is_personal_to_audit(scene: Scene) -> None:
+    """#5955 (c), as reachable: a personal write into a root no team harness reads is
+    receipted, never locked, kept out of git by APM's exclude block, and audit --ci
+    classifies it as personal (under a team-read root a distinct output is withheld
+    and an identical one is the team's).
+    Negative controls: the same copy edited, or with its exclude line removed (git
+    could commit it), is a finding again."""
+    from apm_cli.install.overlay_state import exclude_pattern
+
+    assert scene.personal
+    file = _skill_file(scene)
+    rel = file.relative_to(scene.deploy_root).as_posix()
+    lock = (scene.world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert rel not in lock
+    exclude = scene.world.project / ".git" / "info" / "exclude"
+    line = exclude_pattern(rel)
+    assert line in exclude.read_text(encoding="utf-8").splitlines()
+
+    clean = scene.apm("audit", "--ci", expect=None)
+    assert not {path for _, path in _audit_findings(clean.stdout)} & {rel}
+    # I3: install --frozen shares the receipt-orphan predicate, so it agrees: the
+    # proven personal copy is never a leftover it refuses on or removes.
+    frozen = scene.apm("install", "--frozen", expect=None)
+    assert rel not in frozen.stdout + frozen.stderr
+    assert file.is_file(), frozen.stdout + frozen.stderr
+
+    original = file.read_bytes()
+    file.write_bytes(original + b"\nmy own edit\n")
+    edited = scene.apm("audit", "--ci", expect=None)
+    assert rel in {path for _, path in _audit_findings(edited.stdout)}
+    file.write_bytes(original)
+
+    kept = [entry for entry in exclude.read_text(encoding="utf-8").splitlines() if entry != line]
+    exclude.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    exposed = scene.apm("audit", "--ci", expect=None)
+    assert rel in {path for _, path in _audit_findings(exposed.stdout)}
+
+
+_REMOVAL_TRAP = """
+import os, shutil
+_WATCH = {watch!r}
+_LOG = {log!r}
+
+def _watched(path):
+    try:
+        name = os.path.realpath(os.fspath(path))
+    except TypeError:
+        return False
+    return any(name == watched or name.startswith(watched + os.sep) for watched in _WATCH)
+
+def _trap(module, name):
+    real = getattr(module, name)
+
+    def trapped(path, *args, **kwargs):
+        if kwargs.get("dir_fd") is None and _watched(path):
+            with open(_LOG, "a", encoding="utf-8") as log:
+                log.write(name + " " + os.fspath(path) + "\\n")
+        return real(path, *args, **kwargs)
+
+    setattr(module, name, trapped)
+
+for _name in ("unlink", "remove", "rmdir", "rename", "replace"):
+    _trap(os, _name)
+_trap(shutil, "rmtree")
+"""
+
+
+def _personal_state(file: Path, receipt: Path) -> tuple[bytes, int, bytes]:
+    return file.read_bytes(), file.stat().st_ino, receipt.read_bytes()
+
+
+@pytest.mark.parametrize("path", ["frozen-refused", "dry-run", "policy-refused"])
+def test_no_personal_copy_is_retired_before_the_install_verdict(
+    scene: Scene, tmp_path: Path, path: str
+) -> None:
+    """#6608 I7 class (QL): personal retire and publish run only after an install's final
+    verdict. A refused --frozen install, a dry run and a policy-refused install never
+    unlink, rename or prune the clone's proven personal copy (a removal trap watches it
+    in the APM process), and its bytes, inode and receipt stay as they were."""
+    from tests.lifecycle.scenarios.test_policy_promises import _unmanaged_policy
+
+    file = _skill_file(scene)
+    receipt = scene.world.project / ".git" / "apm" / "harness-overlay.json"
+    before = _personal_state(file, receipt)
+    log = tmp_path / "removals.log"
+    watched = [os.path.realpath(file), os.path.realpath(file.parent)]
+    argv = {"frozen-refused": ["install", "--frozen"], "dry-run": ["install", "--dry-run"]}
+    if path == "policy-refused":
+        _unmanaged_policy(scene.world, "personal-verdict", action="deny")
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        manifest = yaml.safe_load((scene.world.project / "apm.yml").read_text(encoding="utf-8"))
+        team_root = KNOWN_TARGETS[manifest["targets"][0]].root_dir  # from the registry
+        unmanaged = scene.world.project / team_root / "instructions" / "hand.instructions.md"
+        unmanaged.parent.mkdir(parents=True, exist_ok=True)
+        unmanaged.write_text('---\napplyTo: "**"\n---\n\nBy hand.\n', encoding="utf-8")
+
+    result = driver.run(
+        scene.world,
+        argv.get(path, ["install"]),
+        scope=scene.scope,
+        preload=_REMOVAL_TRAP.format(watch=watched, log=str(log)),
+    )
+
+    text = result.stdout + result.stderr
+    assert (result.returncode == 0) is (path == "dry-run"), text
+    assert path != "policy-refused" or "hand.instructions.md" in text, text
+    assert not log.exists(), log.read_text(encoding="utf-8")
+    assert _personal_state(file, receipt) == before
+
+
+def test_an_accepted_install_settles_the_personal_copy_after_its_verdict(scene: Scene) -> None:
+    """Control: an accepted install does run the queued personal retire. The team deploy
+    now records the same copy, so the copy leaves the receipt and stays on disk, locked."""
+    file = _skill_file(scene)
+    rel = file.relative_to(scene.deploy_root).as_posix()
+    receipt = scene.world.project / ".git" / "apm" / "harness-overlay.json"
+    assert rel in receipt.read_text(encoding="utf-8")
+
+    accepted = scene.apm("install", "--no-frozen")
+
+    assert file.is_file(), accepted.stdout
+    assert rel not in receipt.read_text(encoding="utf-8")
+    assert rel in (scene.world.project / "apm.lock.yaml").read_text(encoding="utf-8")
 
 
 # -- Step 9: every printed [>] hint is a literal command that works ---------------

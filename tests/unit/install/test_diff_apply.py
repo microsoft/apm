@@ -795,9 +795,9 @@ def test_a_replay_serves_only_the_target_set_the_install_would_choose(
     targets = [KNOWN_TARGETS[recorded]]
     if declines:
         with pytest.raises(Decline, match="target set"):
-            diff_apply._refuse_target_switch(tmp_path, targets)
+            diff_apply._refuse_target_switch(tmp_path, targets, None)
     else:
-        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets)
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets, None)
         assert resolved.targets == [chosen]  # resolved once, reused by the render
 
 
@@ -1109,7 +1109,7 @@ def test_a_proven_subdirectory_copy_is_planned_and_a_missing_one_declines(
 def _personal_clone(tmp_path: Path, team: str, saved: list[str], served: list[str]):
     """A clone whose team declares *team*, with a saved personal choice and a receipt."""
     from apm_cli.install.harness_overlay import save_choice
-    from apm_cli.install.overlay_state import ReceiptEntry, save_receipt
+    from apm_cli.install.overlay_state import ReceiptEntry, file_digest, save_receipt
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     # A git checkout written by hand: a unit module spawns no process.
@@ -1120,11 +1120,14 @@ def _personal_clone(tmp_path: Path, team: str, saved: list[str], served: list[st
         f"name: demo\nversion: 1.0.0\ntargets: [{team}]\n", encoding="utf-8"
     )
     save_choice(tmp_path, saved)
-    if served:
-        save_receipt(
-            tmp_path,
-            {f".{name}/rules/r.md": ReceiptEntry(name, "0" * 64) for name in served},
-        )
+    if served:  # each served row's file is on disk with the receipt's bytes
+        rows = {}
+        for name in served:
+            path = tmp_path / f".{name}" / "rules" / "r.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("rule\n", encoding="utf-8")
+            rows[f".{name}/rules/r.md"] = ReceiptEntry(name, file_digest(path))
+        save_receipt(tmp_path, rows)
     return [KNOWN_TARGETS[team]]
 
 
@@ -1145,7 +1148,7 @@ def test_a_replay_never_skips_a_newly_saved_personal_harness(
     targets = _personal_clone(tmp_path, "claude", saved, served)
     if declines:
         with pytest.raises(Decline, match="personal harness"):
-            diff_apply._refuse_target_switch(tmp_path, targets)
+            diff_apply._refuse_target_switch(tmp_path, targets, None)
     else:
-        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets)
+        _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets, None)
         assert resolved.targets == ["claude"]

@@ -229,7 +229,9 @@ class DependencyReference(ProviderCoordinateMixin):
         Returns one of:
 
         * ``"semver"`` -- ``reference`` parses as a valid semver range
-          (``^1.2.0``, ``~2.1``, ``>=1.0 <2.0``, ``1.2.x``, exact ``1.2.3``).
+          (``^1.2.0``, ``~2.1``, ``>=1.0 <2.0``, ``1.2.x``, ``^1 || ^2``,
+          exact ``1.2.3``) under OpenAPM v0.1 section 7.3.1. A bare partial
+          such as ``1.4`` is a literal branch or tag, not a range.
           The install pipeline resolves it against the remote's tags via
           :class:`~apm_cli.deps.git_semver_resolver.GitSemverResolver`.
         * ``"literal"`` -- ``reference`` is a non-empty string that does
@@ -256,11 +258,12 @@ class DependencyReference(ProviderCoordinateMixin):
         if _is_valid_registry_semver_range(self.reference):
             return "semver"
         if _looks_like_invalid_semver_range(self.reference):
+            from ...marketplace.semver import RANGE_FORMS_HINT
+
             raise InvalidSemverRangeError(
                 f"Invalid semver range in ref {self.reference!r}. "
-                "The ref field expects a plain semver range. "
-                "Use a range like '^1.2.0' or pin a literal tag like "
-                "'pkg-a-v1.2.0'."
+                f"Use a range such as {RANGE_FORMS_HINT}, or pin a literal "
+                "tag like 'pkg-a-v1.2.0'."
             )
         return "literal"
 
@@ -759,7 +762,9 @@ class DependencyReference(ProviderCoordinateMixin):
                 )
             _MARKETPLACE_KEYS = {"name", "marketplace", "version"}
             unknown = set(entry.keys()) - _MARKETPLACE_KEYS
-            if unknown:
+            from ..manifest_contract import unknown_fields_ignored
+
+            if unknown and not unknown_fields_ignored():
                 raise ValueError(
                     f"Unknown keys in marketplace dependency: {sorted(unknown)}. "
                     f"Allowed keys: {sorted(_MARKETPLACE_KEYS)}"
@@ -787,6 +792,11 @@ class DependencyReference(ProviderCoordinateMixin):
                 if not isinstance(version_spec, str) or not version_spec.strip():
                     raise ValueError("'version' field must be a non-empty string")
                 version_spec = version_spec.strip()
+                from ...marketplace.version_resolver import unreadable_version_reason
+
+                reason = unreadable_version_reason(version_spec)
+                if reason is not None:
+                    raise ValueError(reason)
             return cls(
                 repo_url=f"_marketplace/{marketplace}/{name}",
                 is_marketplace=True,

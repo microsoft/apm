@@ -360,8 +360,14 @@ def _persist_uninstall_lockfile(
 def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger) -> None:
     """A removed package's personal-harness files go too (#5955 S4); edits are kept."""
     from ...install.overlay_state import retire_uninstalled
+    from ...install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
-    for note in retire_uninstalled(lockfile_path.parent, lockfile):
+    try:
+        notes = retire_uninstalled(lockfile_path.parent, lockfile)
+    except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
+        name_unreadable(error, logger.warning)
+        return
+    for note in notes:
         logger.warning(note)
 
 

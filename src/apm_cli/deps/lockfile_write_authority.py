@@ -433,6 +433,7 @@ def restore_lockfile_bytes(path: Path, data: bytes) -> None:
         scope.pending.pop(_key(path), None)
     atomic_write_text(path, data.decode("utf-8"), normalize_line_endings=False)
     forget_lockfile_read(path)
+    _note_published(path, data)
 
 
 def replaced_lockfile(path: Path) -> tuple[bool, bytes | None]:
@@ -697,6 +698,16 @@ def _commit(scope: _WriteScope) -> None:
             scope.pending.clear()
             scope.pending.update(batch)
         raise
+    for key, document, on_disk, _ in rendered:
+        if not on_disk:
+            _note_published(key, None if isinstance(document, _Removed) else document.encode())
     actions, scope.after_commit = scope.after_commit, []
     for action in actions:
         action()
+
+
+def _note_published(path: Path, data: bytes | None) -> None:
+    """Tell the previous-generation owner what this command left at *path* (#6330)."""
+    from .previous_user_state import note_published
+
+    note_published(_key(path), data)

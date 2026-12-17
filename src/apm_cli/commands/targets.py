@@ -280,6 +280,7 @@ def remove(names: tuple[str, ...], local: bool) -> None:
 def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.install import harness_overlay
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_line
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_success, _rich_warning
 
     if not names:
@@ -297,6 +298,9 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     except (TargetResolutionError, click.UsageError, ValueError) as exc:
         _rich_error(str(exc))
         raise SystemExit(2) from exc
+    except OverlayStateUnreadable as exc:  # never written over: it keeps its bytes
+        _rich_error(unreadable_line(exc))
+        raise SystemExit(2) from exc
     state = "already one of your harnesses" if action == "add" else "not one of your harnesses"
     for name in unchanged:
         _rich_info(f"{name} is {state}; nothing changed for it")
@@ -313,6 +317,8 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
             ),
             symbol="warning",
         )
+    for line in retired.unknown_lines() if retired is not None else ():
+        _rich_warning(line, symbol="warning")
     shown = ", ".join(harnesses) if harnesses else "none"
     _rich_success(f"Your harnesses in this clone: {shown} (not in apm.yml or apm.lock.yaml)")
     if action == "add":

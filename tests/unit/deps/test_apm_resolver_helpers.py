@@ -259,43 +259,54 @@ class TestValidateDependencyReference:
 
 
 class TestIsRemoteParent:
+    """The declarer's reference decides, never ``pkg.source`` (req-mf-016 (e), #2818)."""
+
     def test_none_parent_returns_false(self) -> None:
-        assert APMDependencyResolver._is_remote_parent(None) is False
+        assert APMDependencyResolver._is_remote_parent(None, None) is False
 
     def test_parent_with_no_source_returns_false(self) -> None:
         pkg = MagicMock()
         pkg.source = None
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        local = DependencyReference.parse("./mypkg")
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
     def test_local_prefix_returns_false(self) -> None:
         pkg = MagicMock()
-        pkg.source = "_local/mypkg"
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        pkg.source = "https://github.com/org/repo"
+        local = DependencyReference(
+            repo_url="_local/mypkg", source="local", is_local=True, local_path="./mypkg"
+        )
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
     def test_https_source_returns_true(self) -> None:
         pkg = MagicMock()
-        pkg.source = "https://github.com/org/repo"
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg.source = "./looks/local"
+        remote = DependencyReference.parse("https://github.com/org/repo")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_git_at_source_returns_true(self) -> None:
         pkg = MagicMock()
-        pkg.source = "git@github.com:org/repo.git"
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg.source = "_local/repo"
+        remote = DependencyReference.parse("git@github.com:org/repo.git")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_owner_repo_shorthand_returns_true(self) -> None:
         pkg = MagicMock()
-        pkg.source = "org/repo"
-        assert APMDependencyResolver._is_remote_parent(pkg) is True
+        pkg.source = "mystery-kind"
+        remote = DependencyReference.parse("org/repo")
+        assert APMDependencyResolver._is_remote_parent(remote, pkg) is True
 
     def test_relative_local_path_returns_false(self) -> None:
         pkg = MagicMock()
-        pkg.source = "../relative/path"
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        pkg.source = "org/repo"
+        local = DependencyReference.parse("../relative/path")
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
     def test_absolute_local_path_returns_false(self) -> None:
         pkg = MagicMock()
-        pkg.source = "/abs/local/path"
-        assert APMDependencyResolver._is_remote_parent(pkg) is False
+        pkg.source = "org/repo"
+        local = DependencyReference.parse("/abs/local/path")
+        assert APMDependencyResolver._is_remote_parent(local, pkg) is False
 
 
 # ---------------------------------------------------------------------------
