@@ -126,21 +126,24 @@ def _swap_after_move(
     project's old offset in the current checkout holding that identity proves the swap
     (one stat).
     """
+    import json
+
     from apm_cli.install.overlay_state import _worktree_root
 
-    recorded: dict[tuple, str] = {}
+    # Identities nest lists (the git dirs' (dev, ino) pairs): keyed by their JSON text.
+    recorded: dict[str, str] = {}
     for row in previous.values():
         if isinstance(row, dict) and isinstance(row.get("root"), list):
-            recorded.setdefault(tuple(row["root"]), row.get("project", "."))
+            recorded.setdefault(json.dumps(row["root"]), row.get("project", "."))
 
     def checkout(root: str, ident: list) -> Path | None:
-        project = recorded.get(tuple(ident))
+        project = recorded.get(json.dumps(ident))
         parts = () if project in (None, ".") else Path(project).parts
         if project is None or Path(root).parts[len(Path(root).parts) - len(parts) :] != parts:
             return None
         return Path(*Path(root).parts[: len(Path(root).parts) - len(parts)])
 
-    old = recorded.get(tuple(identity))
+    old = recorded.get(json.dumps(identity))
     if old in (None, offset):
         return None
     worktree = _worktree_root(project_root)
@@ -151,7 +154,7 @@ def _swap_after_move(
             other
             for path, other in roots.items()
             if other != identity
-            and recorded.get(tuple(other)) == offset
+            and recorded.get(json.dumps(other)) == offset
             and checkout(path, other) == base
         ]
         if not here:
