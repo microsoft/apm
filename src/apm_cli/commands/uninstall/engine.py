@@ -1654,23 +1654,24 @@ def _sync_integrations_after_uninstall(
 
             failures_before = reintegration_diagnostics.failed_package_count
             try:
-                integration_result = integrate_package_primitives(
-                    pkg_info,
-                    project_root,
-                    targets=authorized_targets,
-                    integrators=_integrator_bundle,
-                    force=False,
-                    managed_files=None,
-                    diagnostics=reintegration_diagnostics,
-                    package_name=dep_ref.get_identity(),
-                    logger=_SurvivorRebuildLogger(logger),
-                    scope=_rebuild_scope,
-                    skill_subset=selection.skill_subset,
-                    skill_pairing=selection.skill_pairing,
-                    allow_executables=_allow_executables,
-                    trust_bin=False,
-                    bin_skip_reason_override="not_retrusted_on_uninstall",
-                )
+                with BaseIntegrator.survivor_ownership(lockfile, dep_key, project_root):
+                    integration_result = integrate_package_primitives(
+                        pkg_info,
+                        project_root,
+                        targets=authorized_targets,
+                        integrators=_integrator_bundle,
+                        force=False,
+                        managed_files=None,
+                        diagnostics=reintegration_diagnostics,
+                        package_name=dep_ref.get_identity(),
+                        logger=_SurvivorRebuildLogger(logger),
+                        scope=_rebuild_scope,
+                        skill_subset=selection.skill_subset,
+                        skill_pairing=selection.skill_pairing,
+                        allow_executables=_allow_executables,
+                        trust_bin=False,
+                        bin_skip_reason_override="not_retrusted_on_uninstall",
+                    )
                 deployed_files.extend(integration_result["deployed_files"])
             except Exception as exc:
                 pkg_id = _dependency_public_label(dep_ref)

@@ -54,7 +54,7 @@ from ..native_plugins.uninstall import (
 )
 from ..utils.path_security import safe_rmtree
 from ._helpers import _scan_installed_packages
-from .uninstall.lockfile_state import lockfile_has_persisted_state
+from .uninstall.lockfile_state import lockfile_kept
 
 
 def _orphan_decision(
@@ -829,7 +829,7 @@ def prune(ctx, dry_run):
                 pruned_keys,
             )
             try:
-                if lockfile_has_persisted_state(lockfile):
+                if lockfile_kept(lockfile):
                     lockfile.write(lockfile_path)
                     flush_lockfile_writes()
                 else:

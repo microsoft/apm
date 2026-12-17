@@ -1,0 +1,20 @@
+{
+  "issue": 6976,
+  "pr": 6997,
+  "fixed_in": "Unreleased",
+  "summary": "On an undeclared team (a legacy target: null) 'apm targets remove' refused with exit 2 but printed the refusal without an error mark, so it read as no error (G1 S9); a teammate's 'apm prune' deleted the tracked empty apm.lock.yaml that 'apm uninstall' deliberately keeps (#3188, G1 S11). Every targets refusal is now an [x] error with its remedy, and one owner decides lockfile keep for uninstall and prune.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.previous_user_state_kept"
+  ],
+  "why_missed": "the targets refusal cells asserted the message text and exit code, never that the line carried the error mark the exit contract implies (S9); prune and uninstall each decided lockfile keep with their own predicate, and no cell ran a teammate's prune after a committed empty lock (S11)",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_targets_cli.py::test_removing_from_an_undeclared_team_never_declares_an_empty_one",
+    "tests/lifecycle/scenarios/test_team_targets_cli.py::test_a_teammates_prune_keeps_the_tracked_empty_lockfile"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_team_targets_cli.py::test_a_teammates_prune_keeps_the_tracked_empty_lockfile: red at f2a509cf (prune deletes the committed empty apm.lock.yaml); test_removing_from_an_undeclared_team_never_declares_an_empty_one[omitted|null] red at f2a509cf (no [x] mark)"
+}
