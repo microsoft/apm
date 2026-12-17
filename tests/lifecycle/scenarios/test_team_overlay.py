@@ -2242,9 +2242,10 @@ def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> 
     assert "Not writing" not in result.stdout + result.stderr, args
 
 
-def test_a_recorded_personal_rule_still_refreshes_when_git_cannot_say(tmp_path: Path) -> None:
-    # The control: APM's own recorded, unmodified personal rule is managed, so it still
-    # refreshes under --force in the unknown state.
+def test_a_recorded_personal_rule_is_kept_and_named_when_git_cannot_say(tmp_path: Path) -> None:
+    # Rule (e), QL (#6608 FT9Y9): APM's own recorded personal rule may have been force-added
+    # to git since, so in the unknown state it is kept and named once, never refreshed,
+    # even under --force ("managed" never outranks "cannot prove it is untracked").
     world = TeamWorld(tmp_path)
     ana = _rule_team(world, tracked_rule=None)
     bob = world.dev("bob", harness="cursor")
@@ -2266,7 +2267,10 @@ def test_a_recorded_personal_rule_still_refreshes_when_git_cannot_say(tmp_path: 
     )
 
     args = (_args(bob, first), _args(bob, result))
-    assert b"Also q." in (bob.project / rule_rel).read_bytes(), args
+    assert b"Also q." not in (bob.project / rule_rel).read_bytes(), args
+    lines = (result.stdout + result.stderr).splitlines()
+    said = [ln for ln in lines if "[!]" in ln and rule_rel in ln]
+    assert len(said) == 1 and "could not" in said[0], (said, args)
 
 
 _SUB = "---\nname: foo-skill\ndescription: Foo\n---\nDo foo.\n"
