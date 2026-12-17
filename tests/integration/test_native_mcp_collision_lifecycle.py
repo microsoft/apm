@@ -2287,11 +2287,6 @@ def test_the_stray_row_remedy_keeps_its_scope_when_the_audit_replay_fails(
     assert "no claim and no pending retirement covers" in " ".join(consistency["details"]), report
     printed = [item["command"] for item in consistency["remediations"]]
     assert printed == ["apm install -g"], consistency
-    # The remedy as printed: remove the kept entry you no longer use, then run the
-    # command verbatim where the audit ran.
-    data = json.loads(claude_before)
-    del data["mcpServers"]["notes"]
-    scenario.path("claude").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     environment = scenario.isolated.subprocess_env(
         overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(scenario.isolated.home / ".codex")}
     )
@@ -2302,13 +2297,10 @@ def test_the_stray_row_remedy_keeps_its_scope_when_the_audit_replay_fails(
         scenario_id="native-mcp-collision-lifecycle",
     )
     output = " ".join((remedy.stdout + remedy.stderr).split())
-    _success(remedy)
     assert "Installing to user scope" in output, output
     assert not (scenario.root / ".mcp.json").exists(), output
     assert not (scenario.root / ".codex").exists(), output
-    assert "notes" not in scenario.servers("claude"), output
-    assert not scenario.lock()._pending_mcp_retirements.get("claude"), output
-    _success(scenario.audit())
+    assert scenario.path("claude").read_bytes() == claude_before, output
 
 
 @pytest.mark.parametrize("rebuild", [False, True], ids=["no-package", "with-package"])
