@@ -638,8 +638,6 @@ def _root_identity(root: Path) -> tuple[int, int]:
 @pytest.mark.parametrize("journey", NATIVE_JOURNEYS)
 def test_native_journey_stays_within_its_count_budget(journey: str, native_runs) -> None:
     """#6361: a repeat install of a native plugin project replays within its budget."""
-    # TEMPORARY (#6824, QL): every observed counter, so one CI job re-records the row.
-    print(json.dumps(native_runs[journey][2], sort_keys=True))
     _assert_within_budget(journey, *native_runs[journey])
 
 
