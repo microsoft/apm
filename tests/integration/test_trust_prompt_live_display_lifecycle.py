@@ -1078,41 +1078,40 @@ def test_a_denied_or_revoked_plugin_with_a_changed_bin_parks_and_is_not_kept(
     assert row.get("exec_status") != "deployed", row
 
 
-@pytest.mark.parametrize("lifted", [False, True], ids=["policy-parked", "policy-lifted-control"])
-def test_a_plugin_parked_by_org_mcp_policy_replays_as_denied_without_a_false_stale(
-    tmp_path: Path, apm_binary_path: Path, lifted: bool
+@pytest.mark.parametrize("denied", [True, False], ids=["org-mcp-deny", "no-deny-control"])
+def test_a_frozen_replay_reaches_installs_verdict_under_an_org_mcp_deny(
+    tmp_path: Path, apm_binary_path: Path, denied: bool
 ) -> None:
-    """#6802 (#6940 review, plan_admission:178): a whole plugin whose pin admits it but
-    whose MCP server an org policy blocks is recorded ``denied``; ``--frozen`` replays
-    that policy outcome through the same owner, so the fresh lock is not stale.
-    Control: once the policy no longer blocks the server, the recorded ``denied`` no
-    longer holds and ``--frozen`` refuses the lock as stale."""
+    """#6802 (#6940 review, plan_admission:178; QL: replay verdict == install verdict).
+    Under ``enforcement: block`` an org ``mcp.deny`` on the server of a pinned whole
+    plugin fails the install closed; ``--frozen`` reaches the same verdict (blocked by
+    the org policy), never ``deployed`` and never a false stale decision. Control: with
+    no deny the plugin deploys and ``--frozen`` replays its lock unchanged."""
     cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path, mcp=True)
     policy = tmp_path / "org-policy.yml"
-    policy.write_text(
-        "name: org\nversion: '1.0'\nenforcement: block\nmcp:\n  deny:\n    - tracker\n",
-        encoding="ascii",
-    )
+    deny = "mcp:\n  deny:\n    - tracker\n" if denied else ""
+    policy.write_text("name: org\nversion: '1.0'\nenforcement: block\n" + deny, encoding="ascii")
     env = {**env, "APM_POLICY_SOURCE": str(policy)}
-    parked = _apm(apm_binary_path, cwd, env, "install")
-    assert "Parked native plugin" in parked.stdout + parked.stderr, parked.stdout + parked.stderr
     lock = cwd / "apm.lock.yaml"
     before = lock.read_bytes()
-    (row,) = load_yaml(lock)["dependencies"]
-    assert row.get("exec_status") == "denied", row
-    if lifted:
-        policy.write_text("name: org\nversion: '1.0'\nenforcement: block\n", encoding="ascii")
 
+    install = _apm(apm_binary_path, cwd, env, "install")
     frozen = _apm(apm_binary_path, cwd, env, "install", "--frozen")
 
-    output = " ".join((frozen.stdout + frozen.stderr).split())
-    if lifted:
-        assert frozen.returncode != 0, output
+    install_out = " ".join((install.stdout + install.stderr).split())
+    frozen_out = " ".join((frozen.stdout + frozen.stderr).split())
+    assert "no longer makes" not in frozen_out, frozen_out
+    if denied:
+        assert install.returncode != 0, install_out
+        assert "blocked by org policy" in install_out.lower(), install_out
+        assert frozen.returncode != 0, frozen_out
+        assert "blocked by org policy" in frozen_out.lower(), frozen_out
         assert lock.read_bytes() == before
     else:
-        assert frozen.returncode == 0, output
-        assert "no longer makes" not in output, output
-        assert lock.read_bytes() == before
+        assert install.returncode == 0, install_out
+        assert frozen.returncode == 0, frozen_out
+        (row,) = load_yaml(lock)["dependencies"]
+        assert row.get("exec_status") == "deployed", row
 
 
 @pytest.mark.parametrize(

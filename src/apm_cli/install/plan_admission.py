@@ -159,11 +159,7 @@ def _recorded_deployed_types(dep: Any, exec_types: tuple[str, ...]) -> tuple[str
 
 
 def locked_exec_decision(
-    trust_ctx: Any,
-    package_info: Any,
-    dep: Any,
-    targets: Any,
-    policy_provider: Any = None,
+    trust_ctx: Any, package_info: Any, dep: Any, targets: Any
 ) -> tuple[str | None, tuple[str, ...]]:
     """The gate's decision now for one locked row, routed whole or split by the one
     routing owner (``replays_whole`` -> ``loads_whole``, #6825 review): every
@@ -172,28 +168,14 @@ def locked_exec_decision(
     A whole plugin parked only for its ``bin/`` keeps its recorded gated status
     (#6825 review): its pin admits it, but a replay writes no ``bin/`` without
     ``--trust-bin`` (OpenAPM req-sc-014), so install would park it again.
-
-    A whole plugin an org MCP policy blocks replays as ``denied``, as install
-    recorded it (``native_policy_violation``, #6940 review), whatever its pin says;
-    *policy_provider* returns the org policy the caller fetched.
     """
-    from apm_cli.claude_plugins.admission import native_policy_violation
     from apm_cli.install.exec_gate import current_exec_decision
     from apm_cli.native_plugins.scopes import replays_whole
-    from apm_cli.security.executables import TRUST_DENIED, TRUST_DEPLOYED, TRUST_GATED
+    from apm_cli.security.executables import TRUST_DEPLOYED, TRUST_GATED
 
     key = dep.get_unique_key()
     whole = replays_whole(dep, package_info, targets, key)
     decision = current_exec_decision(trust_ctx, package_info, key, whole=whole)
-    if (
-        whole
-        and decision[0] == TRUST_DEPLOYED
-        and policy_provider is not None
-        and native_policy_violation(
-            Path(package_info.install_path), policy_provider(), transitive=dep.depth > 1
-        )
-    ):
-        return TRUST_DENIED, ()
     if (
         whole
         and decision[0] == TRUST_DEPLOYED

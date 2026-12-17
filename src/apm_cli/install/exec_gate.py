@@ -633,14 +633,16 @@ def stale_exec_decisions(
 ) -> tuple[list[StaleExecDecision], bool]:
     """Return the lock rows whose executables decision no longer holds.
 
-    The second value is true when the answer is indeterminate: an unreadable package, or
-    *policy_provider* raising :class:`ExecPolicyUnavailable`. ``apm update`` treats that as
-    stale and runs the gate; ``apm install --frozen`` and ``apm audit --ci`` report only
-    determinate rows (#4053). A row recorded while the gate was off is compared against the
-    effective gate, org policy included, so a policy that newly gates executables is stale as
-    ``apm install`` would re-gate it (#3990). Packages are read the way audit replay reads them,
-    under the *targets*' native registration capability. Trust (and *policy_provider*) resolve
-    only when a package declares executables.
+    The second value is true when the answer is indeterminate: an unreadable
+    package, or *policy_provider* raising :class:`ExecPolicyUnavailable`.
+    ``apm update`` treats that as stale and runs the gate; ``apm install
+    --frozen`` and ``apm audit --ci`` report only determinate rows (#4053).
+    A row recorded while the gate was off is compared against the effective
+    gate, org policy included, so a policy that newly gates executables is
+    stale as ``apm install`` would re-gate it (#3990). Packages are read the
+    way audit replay reads them, under the *targets*' native registration
+    capability. Trust (and *policy_provider*) resolve only when a package
+    declares executables.
     """
     from apm_cli.copilot_plugins.capability import native_registration_scope
     from apm_cli.install.drift import _build_package_info
@@ -675,9 +677,7 @@ def stale_exec_decisions(
             key = dep.get_unique_key()
             try:
                 package_info = _build_package_info(dep, install_path)
-                status, allowed_types = locked_exec_decision(
-                    _trust_ctx, package_info, dep, targets, policy_provider
-                )
+                status, allowed_types = locked_exec_decision(_trust_ctx, package_info, dep, targets)
             except ExecPolicyUnavailable:
                 return stale, True
             except (OSError, ValueError):
@@ -937,7 +937,7 @@ class ReplayExecAllowMap:
             from apm_cli.install.plan_admission import locked_exec_decision
 
             current, _ = locked_exec_decision(
-                self._trust_ctx, package_info, lock_dep, self._targets, self._policy_provider
+                self._trust_ctx, package_info, lock_dep, self._targets
             )
             if not recorded_exec_status_is_stale(status, current):
                 return authorized_exec_map(AUTHORIZED_REPLAY)
