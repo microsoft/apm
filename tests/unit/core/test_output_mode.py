@@ -108,13 +108,18 @@ def test_grouped_short_flags_carry_the_format_value_as_click_parses_them(
         (("update", "-gfjson"), True),
         (("update", "-gf", "json"), True),
         (("policy", "status", "-ojson"), True),
+        (("pack", "-o", "-gfjson", "--dry-run"), False),
+        (("pack", "--output", "-gfjson"), False),
+        (("pack", "--output=-gfjson"), False),
+        (("update", "-g", "-f", "json"), True),
     ],
 )
 def test_an_attached_option_value_never_reads_as_grouped_flags(
     argv: tuple[str, ...], machine: bool
 ) -> None:
-    """#6919 review (output_mode.py:48): ``pack -ofjson`` is ``-o fjson`` (an output
-    folder), so it stays human; the value-taking short options come from the real
+    """#6919 review (output_mode.py:48, :38): ``pack -ofjson`` is ``-o fjson`` and
+    ``pack -o -gfjson`` gives -o the value ``-gfjson`` (an output folder), so both stay
+    human; the value-taking short options come from the real
     Click commands, so ``update -gfjson`` still reserves stdout for JSON."""
     import click
 
