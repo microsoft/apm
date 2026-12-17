@@ -24,7 +24,7 @@ See also: [`apm init` reference](../../reference/cli/init/)
 ### `[!] apm.yml uses the deprecated 'target:' key`
 
 ```
-[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. Replace 'target: claude,copilot' with 'targets: [claude, copilot]'.
+[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in v2.0.0 or later (not before 2027-02-17) in favor of 'targets:'. Replace 'target: claude,copilot' with 'targets: [claude, copilot]'.
 ```
 
 Cause: the project `apm.yml` (or `~/.apm/apm.yml`) declares the singular `target:` key. It still works, prints once per run on stderr, and does not change the exit code.

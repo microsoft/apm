@@ -15,7 +15,7 @@ from apm_cli.models.manifest_targets import (
 pytestmark = pytest.mark.component
 
 _TARGET_DEPRECATION = (
-    "uses the deprecated 'target:' key; 'target:' will be removed in v0.43.0 or "
+    "uses the deprecated 'target:' key; 'target:' will be removed in v2.0.0 or "
     "later (not before 2027-02-17) in favor of 'targets:'."
 )
 _TARGET_WARNING = (
