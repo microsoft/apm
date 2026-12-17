@@ -320,6 +320,41 @@ def test_a_personal_only_dependency_on_the_teams_shared_root_is_withheld_and_nam
     assert world.lock_bytes(bob) == lock_before, args
 
 
+def test_a_personal_only_package_without_skills_still_deploys_beside_a_shared_root(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    # #6865 review (overlay_withhold:965, QL FOLD): the shared-root veto judges a
+    # package's PLANNED outputs, not every root its harness could use. Team [copilot]
+    # and a [cursor]-only dependency that ships one instruction (.cursor/rules only,
+    # nothing in .agents): Bob's personal cursor deploys it and nothing is withheld.
+    # The vetoed shared-root case is pinned by the cell above.
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/rules/apm.yml", "name: rules\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.write(
+        "packages/rules/.apm/instructions/style.instructions.md",
+        '---\napplyTo: "**/*.py"\ndescription: Style\n---\n\nUse four spaces.\n',
+    )
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/rules\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with a cursor-only rules package")
+    bob = world.dev("bob", harness=("copilot", "cursor"))
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".cursor" / "rules" / "style.mdc").is_file(), args
+    assert not [line for line in _warned(result) if "a team harness reads" in line], args
+    assert world.lock_bytes(bob) == lock_before, args
+
+
 def test_a_native_skill_first_written_by_a_personal_sharer_counts_as_changed(
     tmp_path: Path,
 ) -> None:

@@ -375,7 +375,9 @@ def preflight_skill_materializations(
         plan = dependency_deployment_plan(ctx, source, materialization)
         # Collisions are judged on the full plan, so a replaced team file is still refused.
         check(materialization.package_info, plan, selection.skill_pairing)
-        plans[materialization.dep_key] = veto.narrow(materialization.dep_key, plan)
+        plans[materialization.dep_key] = veto.narrow(
+            materialization.dep_key, plan, materialization.package_info
+        )
         pairings[materialization.dep_key] = selection.skill_pairing
         subsets[materialization.dep_key] = selection.skill_subset
 
@@ -384,7 +386,7 @@ def preflight_skill_materializations(
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
         local_plan = local_deployment_plan(ctx, local)
         check(local, local_plan)
-        local_plan = veto.narrow(".", local_plan)
+        local_plan = veto.narrow(".", local_plan, local)
     from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
 
     if withhold_conflicting_personal(ctx, conflicts):
