@@ -378,7 +378,12 @@ _OUTCOME = {"install-cold": "attested", "install-noop-replay": "hit", "copy-14-p
 
 
 def _bench_journeys(
-    root: Path, ratios: dict, pairs: int, untraced: str = "", control_pairs: int | None = None
+    root: Path,
+    ratios: dict,
+    pairs: int,
+    untraced: str = "",
+    control_pairs: int | None = None,
+    oracle_mismatch: str = "",
 ) -> None:
     for pair in range(pairs):
         for side in ("base", "new"):
@@ -389,15 +394,18 @@ def _bench_journeys(
                         continue
                 value = ratio[pair % len(ratio)] if isinstance(ratio, list) else ratio
                 outcome = None if journey == untraced else _OUTCOME[journey]
-                results.append(
-                    {
-                        "fixture": "tree-10",
-                        "journey": journey,
-                        "rtt_ms": 30,
-                        "cpu_p50_s": value if side == "new" else 1.0,
-                        "samples": [{"replay": outcome} if outcome else {}],
-                    }
-                )
+                sample = {"replay": outcome} if outcome else {}
+                record = {
+                    "fixture": "tree-10",
+                    "journey": journey,
+                    "rtt_ms": 30,
+                    "cpu_p50_s": value if side == "new" else 1.0,
+                    "samples": [sample],
+                }
+                if journey == oracle_mismatch:
+                    sample["oracle"] = {"deployed": 3 if side == "base" else 4}
+                    record["oracle"] = sample["oracle"]
+                results.append(record)
             run = root / "shard-1" / "runs" / f"{side}-{pair:02d}"
             run.mkdir(parents=True)
             (run / "journeys-1.json").write_text(json.dumps({"results": results}), encoding="utf-8")
@@ -463,4 +471,24 @@ def test_an_incomplete_control_voids_every_cell_before_judging(
     judged = json.loads((first / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
     assert {c["cell"]: c["verdict"] for c in judged["cells"]}[_KEY] == cold
     assert judged["rerun"] is (cold == "PASS")
+    assert code == (1 if cold == "VOID" else 3)
+
+
+@pytest.mark.parametrize(("mismatch", "cold"), [("install-cold", "VOID"), ("", "PASS")])
+def test_a_cell_whose_outputs_differ_is_void_never_a_carried_pass(
+    mismatch: str, cold: str, tmp_path: Path
+) -> None:
+    """Copilot ci_bench:694: a cold oracle mismatch must not save cold=PASS that a rerun
+    then carries. The cell is VOID and not rerunnable; the equal-output run still judges."""
+    budget = {"population": "binary", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+    first = tmp_path / "a"
+    ratios = {"install-cold": 1.0, "install-noop-replay": [0.9, 1.0, 1.1], "copy-14-plugins": 1.0}
+    _bench_journeys(first, ratios, 15, oracle_mismatch=mismatch)
+
+    code = _budget_report(first, budget)
+
+    judged = json.loads((first / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    by_cell = {c["cell"]: c for c in judged["cells"]}
+    assert by_cell[_KEY]["verdict"] == cold
+    assert by_cell[_KEY]["rerunnable"] is False
     assert code == (1 if cold == "VOID" else 3)

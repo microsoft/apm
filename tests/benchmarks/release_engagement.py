@@ -230,6 +230,8 @@ def parse_budget(data: object, source: str = "budget") -> dict:
     reported = data.get("reported", [])
     if not isinstance(gated, dict) or not isinstance(reported, list):
         raise BudgetError(f"{source}: 'gated' must map cells to T and 'reported' list cells")
+    if any(not isinstance(cell, str) for cell in reported):
+        raise BudgetError(f"{source}: every 'reported' entry must be a cell name string")
     bad = [k for k, t in gated.items() if not _finite(t) or t < 0]
     if bad:
         raise BudgetError(f"{source}: T must be a finite number >= 0 (cells: {', '.join(bad)})")

@@ -690,6 +690,7 @@ def report(args: argparse.Namespace) -> int:
         cells = release_engagement.evaluate(
             _load(Path(args.root)), Path(args.root), population, expected
         )
+        _void_incomplete_cells(cells, rows, args)
         meta["release"] = {"population": population, "cells": cells}
         text += "\n".join(release_engagement.render(cells, population)) + "\n"
         if getattr(args, "budget", None):
@@ -741,12 +742,39 @@ def _void_an_incomplete_control(result: dict, rows: list[dict], args: argparse.N
     control = result.get("control")
     if result.get("verdict") != "VALID" or not control:
         return
-    if any(_incomplete(r, args) for r in rows if r["journey"] == control):
+    control_rows = [r for r in rows if r["journey"] == control]
+    if any(_incomplete(r, args) for r in control_rows):
         result["verdict"] = "VOID"
         result["reason"] = (
             f"control journey {control!r} is incomplete (a failed sample, unequal outputs "
             "or fewer samples than runners x pairs)"
         )
+    elif str(args.shards).isdigit() and str(args.pairs).isdigit():
+        expected = int(args.shards) * int(args.pairs)
+        paired = min((r.get("paired_n", 0) for r in control_rows), default=0)
+        if paired < expected:  # samples a side can match while pairs do not (ci_bench:744)
+            result["verdict"] = "VOID"
+            result["reason"] = (
+                f"control journey {control!r} has {paired} matched pairs, "
+                f"fewer matched pairs than runners x pairs ({expected})"
+            )
+
+
+def _void_incomplete_cells(cells: list[dict], rows: list[dict], args: argparse.Namespace) -> None:
+    """A cell with a failed sample, unequal outputs or missing samples is VOID.
+
+    Checked before judging and saving, so an invalid measurement is never a PASS a
+    rerun could carry (Copilot ci_bench:694).
+    """
+    incomplete = {_cell(r) for r in rows if _incomplete(r, args)}
+    for cell in cells:
+        key = release_engagement.cell_key(cell["fixture"], cell["journey"], cell["rtt_ms"])
+        if key in incomplete and cell["verdict"] != "VOID":
+            cell["verdict"] = "VOID"
+            cell["reasons"] = [
+                *cell.get("reasons", []),
+                "incomplete measurement (a failed sample, unequal outputs or missing samples)",
+            ]
 
 
 def _cell(row: dict) -> str:

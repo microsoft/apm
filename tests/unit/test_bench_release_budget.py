@@ -445,3 +445,13 @@ def test_a_non_finite_measurement_is_void_on_either_attempt(p50) -> None:
 def test_a_t_file_that_is_not_an_object_is_refused(data) -> None:
     with pytest.raises(release_engagement.BudgetError, match="JSON object"):
         release_engagement.parse_budget(data)
+
+
+@pytest.mark.parametrize("entry", [None, 3, ["a"]], ids=["null", "number", "list"])
+def test_a_reported_entry_that_is_not_a_cell_name_is_refused(entry) -> None:
+    """Copilot release_engagement:232: a malformed entry is the budget refusal (exit 2),
+    never a TypeError traceback."""
+    data = {"population": "pypi", "gated": {}, "reported": [_KEY, entry]}
+
+    with pytest.raises(release_engagement.BudgetError, match="reported"):
+        release_engagement.parse_budget(data)
