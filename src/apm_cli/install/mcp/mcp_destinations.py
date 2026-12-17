@@ -91,14 +91,17 @@ def held_destinations(
     )
 
 
-class _Everywhere(frozenset):
-    """Every destination: no entry is promised away where install cannot decide."""
+class _Everywhere:
+    """Every destination: no entry is promised away where install cannot decide.
+
+    Membership only; it is no set, so a set operation on it fails loudly.
+    """
 
     def __contains__(self, _destination: object) -> bool:
         return True
 
 
-def held_everywhere(_runtimes: Iterable[str]) -> frozenset:
+def held_everywhere(_runtimes: Iterable[str]) -> _Everywhere:
     """What an undecided run (:data:`UNRESOLVED_RUNTIMES`) holds: every destination."""
     return _Everywhere()
 
