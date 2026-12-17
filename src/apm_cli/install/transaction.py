@@ -861,9 +861,9 @@ class InstallTransaction:
         for path, reason in issues:
             self._logger.warning(f"Deploy restore path {path}: {reason}")
 
-    def stage_consent(self, allow: dict, deny: dict, baseline: dict | None = None) -> None:
-        """Hold a trust "yes" until this install's lockfile write lands (#6825 review)."""
-        self._staged_consent = (allow, deny, baseline)
+    def stage_consent(self, *consent: Any) -> None:
+        """Hold a trust "yes" (allow, deny, baseline, user scope) until the lockfile lands."""
+        self._staged_consent = consent
 
     def rollback(self) -> None:
         """Restore the manifest, journaled deploy paths and resolution paths."""

@@ -91,7 +91,10 @@ def record_user_trust(
     if stage_user_executables(allow, deny, baseline):
         transaction = getattr(ctx, "transaction", None)
         if transaction is not None:
-            transaction.stage_consent(allow, deny, staged_consent_baseline())
+            from apm_cli.core.scope import is_user_scope
+
+            user_scope = is_user_scope(getattr(ctx, "scope", None))
+            transaction.stage_consent(allow, deny, staged_consent_baseline(), user_scope)
         return True
     save_user_executables(allow, deny)
     return False
@@ -164,6 +167,24 @@ def ask_trust_before_deploying(
     return effective_allow_map(ctx)
 
 
+def _refused_approval(key: str, denied: Any, user_scope: bool) -> str:
+    """Why a staged approval was not saved: the deny it hit, with its existing remedy."""
+    if not denied:
+        return (
+            f"Your approval of {key} was not saved: its saved consent changed since the "
+            "question (a revoke or another approval wins). The next interactive install "
+            "asks again."
+        )
+    from apm_cli.security.trust import approve_command
+
+    types = ", ".join(sorted(t for t, v in denied.items() if v)) if isinstance(denied, dict) else ""
+    remedy = approve_command(key, user_scope=user_scope, user_store=True)
+    return (
+        f"Your approval of {key} was not saved: your personal deny ({types or 'all'}), "
+        f"saved since the question, wins. To approve it, run '{remedy}'."
+    )
+
+
 def persist_staged_trust(staged: tuple | None = None) -> None:
     """Save the personal consent a "yes" staged this command (*staged*, else the one this
     command's memo holds); the install commit runs it once its lockfile write lands.
@@ -187,12 +208,9 @@ def persist_staged_trust(staged: tuple | None = None) -> None:
         allow, deny, refused = staged[0], staged[1], []
         if len(staged) > 2 and staged[2] is not None:
             allow, deny, refused = merge_staged_consent(staged[0], staged[2])
+        user_scope = len(staged) > 3 and bool(staged[3])
         for key in refused:
-            _rich_warning(
-                f"Your approval of {key} was not saved: its saved consent changed since the "
-                "question (a deny or revoke wins). The next interactive install asks again.",
-                symbol="warning",
-            )
+            _rich_warning(_refused_approval(key, deny.get(key), user_scope), symbol="warning")
         try:
             save_user_executables(allow, deny)
         except OSError as exc:  # the install stands; the approval is not saved (#6825)

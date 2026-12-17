@@ -593,29 +593,39 @@ def test_a_deny_of_another_type_keeps_a_hooks_approval_saved(
 
 
 def test_a_bin_deny_saved_during_the_question_refuses_a_whole_plugin_pin(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     """#6802 (#6940 review, executables:1808): a native plugin's approval is one
     whole-plugin pin, which grants its bin/ too. A bin deny saved while the question is
     open therefore conflicts with it: the commit keeps the deny and does not save the
-    pin (the next install asks again rather than reporting an approval it refuses)."""
+    pin (the next install asks again rather than reporting an approval it refuses). The
+    install still succeeds, and the refusal names the deny it hit and the existing
+    remedy for changing consent, bound to the install's scope."""
     import json
 
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.install.trust_question import persist_staged_trust, record_user_trust
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.trust_question import record_user_trust
+    from apm_cli.models.results import InstallResult
 
     config = tmp_path / "config.json"
     monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
     config.write_text(json.dumps({"executables": {"allow": {}, "deny": {}}}), encoding="utf-8")
     pin = {"acme/clawd": {"plugin": "sha256:" + "4" * 64}}
     deny = {"acme/clawd": {"bin": True}}
+    ctx = SimpleNamespace(scope=InstallScope.USER)
     with invocation_scope():
-        assert record_user_trust(pin, {}) is True
+        ctx.transaction = _transaction(tmp_path / "project")
+        assert record_user_trust(pin, {}, ctx=ctx) is True
         config.write_text(
             json.dumps({"executables": {"allow": {}, "deny": deny}}), encoding="utf-8"
         )
-        persist_staged_trust()
+        result = ctx.transaction.complete(InstallResult())
 
+    said = " ".join(" ".join(capsys.readouterr()).split())
     saved = json.loads(config.read_text(encoding="utf-8"))["executables"]
+    assert result.committed is True
     assert saved["deny"] == deny
     assert "acme/clawd" not in saved["allow"]
+    assert "approval of acme/clawd was not saved: your personal deny (bin)" in said, said
+    assert "run 'apm approve -g --user acme/clawd'" in said, said
