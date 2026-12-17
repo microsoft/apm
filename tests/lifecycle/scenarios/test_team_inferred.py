@@ -372,3 +372,67 @@ def test_a_dry_run_says_it_previews_without_the_inferred_team(tmp_path: Path) ->
     ]
     assert len(said) == 1 and said[0].startswith("[i]"), (said, args)
     assert bob.snapshot() == before, args
+
+
+def _new_project(world: TeamWorld, harness: str | None) -> Dev:
+    ana = world.dev("ana", harness=harness)
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("project")
+    return ana
+
+
+def _lock_rows(dev: Dev) -> str:
+    path = dev.project / "apm.lock.yaml"
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def test_a_config_all_with_an_empty_team_installs_the_home_harness_as_yours(
+    tmp_path: Path,
+) -> None:
+    """INT on #6616 (2): an empty inferred team is the team, so `apm config set target
+    all` deploys no team harness and locks none; #6608 ignores `all` as a personal
+    source, so the developer's home claude still installs, as theirs."""
+    world = TeamWorld(tmp_path)
+    ana = _new_project(world, "claude")
+    assert ana.apm("config", "set", "target", "all").returncode == 0
+
+    result = ana.apm("install")
+
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    oracles.harness_receives(ana, "claude", ["review"], args=args)
+    assert "target:" not in _lock_rows(ana), (_lock_rows(ana), args)
+
+
+def test_a_config_all_with_an_empty_team_and_no_harness_locks_nothing(tmp_path: Path) -> None:
+    """INT on #6616 (2): `all`, no team and no harness anywhere: the team line says none,
+    nothing deploys as anyone's and the lock records no harness row."""
+    world = TeamWorld(tmp_path)
+    ana = _new_project(world, None)
+    assert ana.apm("config", "set", "target", "all").returncode == 0
+
+    result = ana.apm("install")
+
+    args = _args(ana, result)
+    assert "target:" not in _lock_rows(ana), (_lock_rows(ana), args)
+    assert not (ana.project / ".claude").exists() and not (ana.project / ".cursor").exists()
+
+
+def test_a_named_config_target_with_an_empty_team_installs_as_yours(tmp_path: Path) -> None:
+    """INT on #6616 (2): a config default naming cursor, with an empty inferred team,
+    deploys cursor as the developer's own and locks no harness row."""
+    world = TeamWorld(tmp_path)
+    ana = _new_project(world, None)
+    assert ana.apm("config", "set", "target", "cursor").returncode == 0
+
+    result = ana.apm("install")
+
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    oracles.harness_receives(ana, "cursor", ["review"], args=args)
+    assert "target:" not in _lock_rows(ana), (_lock_rows(ana), args)
