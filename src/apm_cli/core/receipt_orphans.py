@@ -438,10 +438,13 @@ def remove_receipt_orphans(
 
 
 def _personal_or_all(project_root: Path, paths: list[str]) -> frozenset[str]:
-    """The *paths* this clone's personal receipt claims; all of them when it is unreadable."""
+    """The *paths* this clone's personal receipt claims; all of them when it is unreadable,
+    even once this command named it (its read then sees no state: unreadable_state does not)."""
     from apm_cli.install.overlay_state import load_receipt
-    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
 
+    if unreadable_state(project_root) is not None:
+        return frozenset(paths)
     try:
         return frozenset(load_receipt(project_root)).intersection(paths)
     except OverlayStateUnreadable:  # nothing proves a path is not personal: delete none
