@@ -50,7 +50,7 @@ def key_native_rows(digest: Any, rows: list[dict], root: str, *, lock: Any) -> N
 def _key_source_modes(digest: Any, root: str, row: dict) -> None:
     """The mode of every file in the row's source copy (the native digest's exec bit)."""
     from apm_cli.install.verdict_inputs import walk_governed
-    from apm_cli.install.verdict_record import _key_modes, _package_parts
+    from apm_cli.install.verdict_record import _package_parts
 
     parts = _package_parts(row.get)
     if parts is None:
@@ -58,14 +58,20 @@ def _key_source_modes(digest: Any, root: str, row: dict) -> None:
     base = os.path.join(root, "apm_modules", *parts)
     rel_base = "/".join(("apm_modules", *parts))
     for rel, files, _dirs in walk_governed(base):
-        _key_modes(digest, f"{rel_base}/{rel}" if rel else rel_base, files)
+        key_modes(digest, f"{rel_base}/{rel}" if rel else rel_base, files)
 
 
 def _key_claude_rows(digest: Any, rows: list[tuple[str, str]], root: str) -> None:
-    """Key Claude's registry entries for each native row Claude may load in *root*."""
+    """Key Claude's registry entries for each native row Claude may load in *root*.
+
+    Every native row's full run reaches Claude's registry (registering, or
+    unregistering a row Claude does not load), and the registry owner refuses a
+    linked registry there (claude_marketplaces._refuse_linked), so its location is
+    checked first, for a Copilot-only row too; the entries are keyed for Claude rows.
+    """
+    plugins = _plugins_dir()
     if not rows:
         return
-    plugins = _plugins_dir()
     digest.put("claude-plugins", plugins.encode("utf-8", "surrogateescape"))
     # Folder trust gates the registration check (claude_marketplaces.claude_trusts); it
     # lives under CLAUDE_CONFIG_DIR when set, which the user surfaces do not cover.
@@ -167,20 +173,27 @@ def _trust_file() -> str:
 
 def _plugins_dir() -> str:
     """Claude's plugins directory, from the user-root owner, no link in it. The owner is
-    a leaf module: the target registry costs a hit more than the whole replay (#6824)."""
+    a leaf module: the target registry costs a hit more than the whole replay (#6824).
+
+    Each registry is checked on the configured path as given, through the registry
+    owner's own refusal (claude_marketplaces._refuse_linked, as its _registry does),
+    before any normalization: a ``..`` stepping back over a link is a link. The
+    normalized path only serves the install-tree containment check after it.
+    """
     from pathlib import Path
 
     from apm_cli.integration.user_root_paths import resolve_user_root
-    from apm_cli.utils.path_security import user_config_crosses_link
+    from apm_cli.native_plugins import claude_marketplaces
 
-    root = os.path.abspath(resolve_user_root("claude"))
-    plugins = os.path.join(root, "plugins")
+    root = Path(resolve_user_root("claude"))
+    if not root.is_absolute():
+        raise ValueError("relative claude config dir")  # the owner's own refusal
     for name in (_KNOWN, _INSTALLED):
-        # The registry owner's own refusal (claude_marketplaces._registry): a registry
-        # that is, or is reached through, a link; under HOME every component counts.
-        if user_config_crosses_link(Path(plugins, name), Path(root)):
-            raise ValueError("linked claude registry")
-    return plugins
+        try:
+            claude_marketplaces._refuse_linked(root / "plugins" / name, root)
+        except claude_marketplaces._Skip as exc:
+            raise ValueError("linked claude registry") from exc
+    return os.path.join(os.path.abspath(root), "plugins")
 
 
 def _registry(path: str) -> dict:
@@ -220,6 +233,8 @@ def _key_install_tree(digest: Any, plugins: str, install_path: Any) -> None:
     # hide a linked component, so the key would hash a tree Claude does not load.
     if has_symlink_component(Path(plugins), Path(install_path)):
         raise ValueError("claude install path link")
+    if not _dotdot_resolves(install_path):
+        raise ValueError("claude install path")  # a folder Claude cannot load through
     tree = os.path.normpath(install_path)
     if tree == plugins or os.path.commonpath([tree, plugins]) != plugins:
         raise ValueError("claude install path")
@@ -240,3 +255,33 @@ def _key_install_tree(digest: Any, plugins: str, install_path: Any) -> None:
             mode = entry.stat(follow_symlinks=False).st_mode & 0o7777
             digest.put(f"{here}/{entry.name}:mode", b"%o" % mode)
             digest.file(f"{here}/{entry.name}", entry.path)
+
+
+def _dotdot_resolves(path: str) -> bool:
+    """Whether every folder a ``..`` in the RAW *path* steps back over is a folder.
+
+    The OS resolves ``a/..`` only through an existing ``a``, so a registered path
+    over a removed folder names nothing, while a lexical normalization (and Windows'
+    own) still names the hashed tree. One stat per ``..``; none for a path without one.
+    """
+    from pathlib import PurePath
+
+    here = ""
+    for part in PurePath(path).parts:
+        if part != "..":
+            here = os.path.join(here, part) if here else part
+        elif not os.path.isdir(here):
+            return False
+        else:
+            here = os.path.dirname(here)
+    return True
+
+
+def key_modes(digest: Any, here: str, files: list[os.DirEntry[str]]) -> None:
+    """A native root's permission bits, besides its bytes: the full run narrows a file
+    wider than owner-only (registrar._wider_than_owner), so a changed mode is a
+    changed deployment (#6332). Links are keyed by their target, never by a mode."""
+    for entry in files:
+        if not entry.is_symlink():
+            mode = entry.stat(follow_symlinks=False).st_mode & 0o7777
+            digest.put(f"mode:{here}/{entry.name}", b"%o" % mode)

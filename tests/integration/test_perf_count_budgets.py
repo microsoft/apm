@@ -540,19 +540,33 @@ def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
 def native_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
     """The same plugin on claude + copilot, a native plugin, installed again (#6361).
 
-    The counted repeat writes a verdict record, whose timestamps it hashes, so the
-    clock is pinned to one width (#6824, QL). A second world counts the same
-    repeat again: the determinism cell compares the two.
+    Two rows (#6824, QL): the first repeat after the setup install proves the
+    no-op and writes the verified-state record (``-record-write``, paid once per
+    change); the install after it is the steady state a user's every later no-op
+    pays, a record hit (``install-noop-native-plugin``). Both count into one log
+    path, so the hit sees the writer's environment. The record hashes timestamps,
+    so the clock is pinned to one width; a second world counts both again and the
+    determinism cell compares them.
     """
+    journey, writer = NATIVE_JOURNEYS
+    hit = "install fast path: no-op (verified-state record)"
     runs: dict[str, tuple] = {}
     works = [Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT)) for _ in range(2)]
     try:
         for index, work in enumerate(works):
-            journey = "install-noop-native-plugin"
             counted = _run_plugin_noop_journey(
-                work, list(apm_engine_command), journey, ("claude", "copilot"), pin_clock=True
+                work,
+                list(apm_engine_command),
+                journey,
+                ("claude", "copilot"),
+                pin_clock=True,
+                overlays=({}, {}),
+                shared_log=True,
             )
-            runs[journey if index == 0 else f"{journey}@again"] = counted[journey]
+            again = "" if index == 0 else "@again"
+            runs[f"{writer}{again}"] = counted[journey]
+            result, _replayed, observed = counted[f"{journey}+1"]
+            runs[f"{journey}{again}"] = (result, hit in result.stderr, observed)
         yield runs
     finally:
         for work in works:
@@ -667,12 +681,17 @@ def test_native_journey_stays_within_its_count_budget(journey: str, native_runs)
 
 def test_the_native_count_row_is_deterministic_under_the_pinned_clock(native_runs) -> None:
     """#6824 (QL, the #6849 lesson): two fresh worlds count the same record-writing
-    repeat; any counter that differs names an input the pinned clock leaves loose."""
-    journey = NATIVE_JOURNEYS[0]
-    first, again = native_runs[journey][2], native_runs[f"{journey}@again"][2]
+    repeat and the same hit; any counter that differs names an input the pinned
+    clock leaves loose."""
+    drift = {}
+    for journey in NATIVE_JOURNEYS:
+        assert native_runs[journey][0].returncode == 0, native_runs[journey][0].stderr
+        first, again = native_runs[journey][2], native_runs[f"{journey}@again"][2]
+        drift |= {
+            f"{journey} {k}": (v, again.get(k)) for k, v in first.items() if again.get(k) != v
+        }
 
-    assert native_runs[journey][0].returncode == 0
-    assert {k: (v, again.get(k)) for k, v in first.items() if again.get(k) != v} == {}, again
+    assert drift == {}, drift
 
 
 @pytest.fixture(scope="module")
