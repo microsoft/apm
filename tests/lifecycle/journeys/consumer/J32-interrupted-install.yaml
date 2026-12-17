@@ -101,17 +101,3 @@ steps:
     run: [apm install]
     exit: 0
     files: [apm_modules/, .claude/skills/s1/SKILL.md]
-known_cells:
-  # #6966: the failed uninstall keeps its deployed-file removal (out of scope there:
-  # step 10's printed install redeploys it).
-  - id: uninstall-lock-commit-keeps-its-writes
-    law: I7
-    tracking: "#6966"
-    step: 9
-    match: ".*"
-  # The same removal: the restored lock still records the deleted skill until step 10.
-  - id: uninstall-lock-commit-keeps-deleted-files-recorded
-    law: I1
-    tracking: "#6966"
-    step: 9
-    match: "recorded file is missing: \\.claude/skills/s1"
