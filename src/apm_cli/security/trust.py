@@ -520,16 +520,28 @@ def hook_subject(
 class HookFileAdmission:
     """Per-hook-file admission predicate; remembers what it parked and why."""
 
-    def __init__(self, ctx: ExecTrustContext, package_keys: tuple[str, ...], package_path: Path):
+    def __init__(
+        self,
+        ctx: ExecTrustContext,
+        package_keys: tuple[str, ...],
+        package_path: Path,
+        *,
+        seal: bool = False,
+    ):
         self._ctx = ctx
         self._keys = package_keys
         self._path = package_path
+        self._seal = seal
         self.parked: list[tuple[str, str]] = []
         self._verdicts: dict[str, bool] = {}
 
     def __call__(self, hook_file: Path) -> bool:
         item = hook_item_key(self._path, hook_file)
         if item not in self._verdicts:
+            if self._seal:
+                from .trust_fingerprint import seal_hook_bundle
+
+                seal_hook_bundle(self._path, hook_file)
             verdict = admit(self._ctx, hook_subject(self._keys, self._path, hook_file))
             if not verdict.allowed:
                 self.parked.append((item, str(verdict.reason)))
@@ -537,8 +549,9 @@ class HookFileAdmission:
         return self._verdicts[item]
 
     def fresh(self) -> HookFileAdmission:
-        """The same admission with no remembered verdicts, to judge the bytes as they are now."""
-        return HookFileAdmission(self._ctx, self._keys, self._path)
+        """The admission a package's write uses: each hook file's bundle is read once
+        and sealed, then judged on those bytes, which are the bytes written (#6802)."""
+        return HookFileAdmission(self._ctx, self._keys, self._path, seal=True)
 
     def admits_any(self) -> bool:
         """Return whether some hook file of the package is admitted on its pin."""

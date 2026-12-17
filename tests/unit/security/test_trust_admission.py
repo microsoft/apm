@@ -1258,3 +1258,46 @@ def test_hook_pin_names_prompt_and_agent_handlers(
     assert "Stop: lint-run" in shown, shown
     assert "Stop: [prompt hook]" in shown, shown
     assert "PreToolUse: [agent hook]" in shown, shown
+
+
+@pytest.mark.parametrize("dropped", [None, "script", "bundle", "package-json"])
+def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, dropped) -> None:
+    """#6802: the seal a hook is written from holds exactly what its pin binds.
+
+    After the seal every file of the package is overwritten on disk: the pin,
+    computed from the seal, is unchanged. Sealing all but one member (the
+    negative control) lets the disk change through and the pin moves.
+    """
+    from apm_cli.security.trust_fingerprint import seal_hook_bundle
+    from apm_cli.utils import sealed_files
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    (plugin / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    hook = plugin / "hooks" / "hooks.json"
+    pin = hook_file_fingerprint(plugin, hook)
+    sealed_files.reset()
+    try:
+        members = seal_hook_bundle(plugin, hook)
+        names = {path.relative_to(plugin.resolve()).as_posix() for path in members}
+        assert names == {
+            "hooks/hooks.json",
+            "hooks/run-hook.cmd",
+            "hooks/session-start",
+            "package.json",
+        }
+        if dropped is not None:
+            gone = {"script": "hooks/run-hook.cmd", "bundle": "hooks/session-start"}
+            gone["package-json"] = "package.json"
+            sealed_files.reset()
+            kept = [path for path in members if not path.as_posix().endswith(gone[dropped])]
+            sealed_files.bind_files({str(path): path.read_bytes() for path in kept})
+        for path in plugin.rglob("*"):
+            if path.is_file():
+                path.write_bytes(b'{"type": "commonjs"}' if path.name == "package.json" else b"x")
+        after = hook_file_fingerprint(plugin, hook)
+    finally:
+        sealed_files.reset()
+    if dropped is None:
+        assert after == pin
+    else:
+        assert after != pin

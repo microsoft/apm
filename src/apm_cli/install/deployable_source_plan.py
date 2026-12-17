@@ -8,9 +8,11 @@ because it happens to be scanned.
 
 from __future__ import annotations
 
+import os
 import stat
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+import sys
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -102,6 +104,17 @@ class DeployableSourcePlan:
     skill_discovery_complete: bool = False
     skill_source_roots: frozenset[str] = frozenset()
     skill_source_files: frozenset[str] = frozenset()
+    # Builds this plan again with another hook admission (#6802).
+    rebuild: Callable[[Any], DeployableSourcePlan] | None = field(
+        default=None, compare=False, repr=False
+    )
+
+    def with_hook_admission(self, admission: Callable[[Path], bool]) -> DeployableSourcePlan:
+        """This plan built again from the same inputs, each hook file judged by *admission*.
+
+        A file another primitive authorizes stays planned when a hook is dropped.
+        """
+        return self if self.rebuild is None else self.rebuild(admission)
 
     def __post_init__(self) -> None:
         """Index authorized parents for constant-time copy filtering."""
@@ -137,6 +150,7 @@ class DeployableSourcePlan:
         *shadowed_skills* names skills the project ships itself: local files win
         on collision, so a dependency's skill of the same name is not deployed.
         """
+        inputs = {k: v for k, v in locals().items() if k not in ("cls", "hook_file_admitted")}
         from apm_cli.integration.base_integrator import BaseIntegrator
 
         source_root = Path(package_info.install_path).resolve()
@@ -356,8 +370,10 @@ class DeployableSourcePlan:
         if plugin_bin_deployable:
             add_tree(source_root / "bin")
             add_file(source_root / ".claude-plugin" / "plugin.json")
+        _require_sealed_members_present(source_root, paths, Path(package_info.install_path))
 
         return cls(
+            rebuild=lambda admission: cls.create(**inputs, hook_file_admitted=admission),
             source_root=source_root,
             paths=frozenset(paths),
             selected_skill_names=selected_skill_names,
@@ -450,6 +466,87 @@ def _require_sealed_skills(
             and (wanted is None or name in wanted)
         ):
             raise registry.changed_error(source_root / member)
+
+
+def _require_sealed_members_present(
+    source_root: Path, planned: Iterable[str], install_path: Path
+) -> None:
+    """Refuse a sealed image that lost any member after its seal (#6704).
+
+    The plan lists only what it will deploy, so a removed member (a root SKILL.md,
+    a prompt, a whole folder) would otherwise just be left out under the kept
+    digest. Members the plan listed were just seen; only the others are checked, one
+    lstat per path component, so a folder swapped for a link is refused too.
+    A sealed *install_path* that now resolves to a folder without its own seal
+    (unsealed, or another image's) was swapped for a link after the keep and is
+    refused, never read raw or under the other seal: registry lookups, no syscall.
+    """
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    members = None if registry is None else registry.members_under(source_root)
+    if registry is not None:
+        # The resolved root must carry the logical path's own seal: unsealed, or
+        # another image's seal, means the root was swapped for a link after the keep.
+        sealed = registry.members_under(install_path)
+        if sealed and registry.seal_identity(source_root) is not registry.seal_identity(
+            install_path
+        ):
+            raise registry.changed_error(install_path / sorted(sealed)[0])
+    if not members:
+        return
+    listed = {registry.member_name(path) for path in planned}
+    listings: dict[str, dict[str, os.DirEntry] | None] = {}  # one scandir per folder
+    for member in sorted(members - listed):
+        if not _present_without_links(source_root, member, listings):
+            raise registry.changed_error(source_root / member)
+
+
+def _present_without_links(
+    root: Path, member: str, listings: dict[str, dict[str, os.DirEntry] | None]
+) -> bool:
+    """Whether *member* is still a regular file under *root* with no link on the way:
+    a folder or file swapped for a link, a FIFO or a directory is not what the seal
+    verified. Each folder on the way is listed once per check (*listings*) and its
+    entries' types come from that listing, so no component is lstat'd."""
+    parts = member.split("/")
+    folder = ""
+    for index, part in enumerate(parts):
+        entries = _folder_entries(root, folder, listings)
+        entry = None if entries is None else entries.get(part)
+        if entry is None or entry.is_symlink() or _is_reparse_link(entry):
+            return False
+        if index == len(parts) - 1:
+            return entry.is_file(follow_symlinks=False)
+        if not entry.is_dir(follow_symlinks=False):
+            return False
+        folder = f"{folder}/{part}" if folder else part
+    return False
+
+
+def _is_reparse_link(entry: os.DirEntry) -> bool:
+    """A Windows junction or other name-surrogate reparse point, which
+    ``is_symlink`` misses (``path_security.is_link_stat``, the one owner). Windows
+    serves ``DirEntry.stat`` from the listing, so it costs no syscall; elsewhere
+    there are none and it is not asked."""
+    if sys.platform != "win32":
+        return False
+    from apm_cli.utils.path_security import is_link_stat
+
+    return is_link_stat(entry.stat(follow_symlinks=False))
+
+
+def _folder_entries(
+    root: Path, folder: str, listings: dict[str, dict[str, os.DirEntry] | None]
+) -> dict[str, os.DirEntry] | None:
+    """*folder*'s entries keyed as seal member names fold them (case on Windows)."""
+    if folder not in listings:
+        try:
+            with os.scandir(root / folder if folder else root) as scan:
+                listings[folder] = {os.path.normcase(entry.name): entry for entry in scan}
+        except OSError:
+            listings[folder] = None
+    return listings[folder]
 
 
 def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:

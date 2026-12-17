@@ -57,8 +57,10 @@ class PackageDeploymentPlan:
         default=None, compare=False
     )
 
-    def recheck_hook_pins(self, source: DeployableSourcePlan) -> DeployableSourcePlan:
+    def recheck_hook_pins(self, source: DeployableSourcePlan | None) -> DeployableSourcePlan:
         """*source* with every pinned hook file re-checked just before writing (#6802)."""
+        if source is None:
+            raise RuntimeError("Selected targets require an authorized source plan")
         return source if self.hook_recheck is None else self.hook_recheck(source)
 
     @property
@@ -531,12 +533,6 @@ def _recheck_hook_pins(
     question holds the run open, so the earlier verdict on read bytes is not
     enough: each hook file is judged again as it is when its package is written.
     """
-    from dataclasses import replace
-
-    from apm_cli.utils.paths import portable_relpath
-
-    from .deployable_source_plan import _select_admitted_hook_sources
-
     selection = source.hook_source_selection
     if selection is None:
         return source
@@ -546,11 +542,11 @@ def _recheck_hook_pins(
     ]
     if all(now(path) for path in planned):
         return source
-    names = sorted({*selection.descriptor_files, *selection.bundle_files})
-    kept = _select_admitted_hook_sources(source.source_root, names, now)
-    dropped = {portable_relpath(path, source.source_root) for path in selection.files - kept.files}
+    # Rebuilt, not subtracted: a file another primitive authorizes (a skill's
+    # script a hook also runs) stays planned when the hook is dropped.
+    rebuilt = source.with_hook_admission(now)
     report(now, hooks=True)
-    return replace(source, paths=source.paths - dropped, hook_source_selection=kept)
+    return rebuilt
 
 
 def carry_kept_loose_into_replay(

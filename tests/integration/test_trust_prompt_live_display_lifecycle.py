@@ -16,6 +16,7 @@ import os
 import re
 import select
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,8 +24,9 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
 from apm_cli.security.trust_fingerprint import hook_file_fingerprint
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -40,6 +42,11 @@ pty = pytest.importorskip("pty")  # no pseudo-terminals on Windows
 
 _HOOK = '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo guard"}]}]}}\n'
 _QUESTION = b"[y/N]"
+_SKILL = b"---\nname: tool\ndescription: a tool skill\n---\nRun run.sh.\n"
+# A hook that runs the tool skill's own script.
+_SKILL_HOOK = _HOOK.replace(
+    '"command":"echo guard"', '"command":"bash ${CLAUDE_PLUGIN_ROOT}/.apm/skills/tool/run.sh"'
+)
 _HOLD_S = 3.0  # the question stays up this long before it is answered
 _CURSOR_UP = b"\x1b[1A"
 _ANSI = re.compile(
@@ -55,7 +62,7 @@ class _Run:
 
 
 def _world(
-    tmp_path: Path, names: tuple[str, ...] = ("hooky",)
+    tmp_path: Path, names: tuple[str, ...] = ("hooky",), *, hook: str = _HOOK
 ) -> tuple[Path, dict[str, str], bytes]:
     """A project depending on ``acme/<name>#v1.0.0`` git packages with one hook each.
 
@@ -76,7 +83,12 @@ def _world(
         hooks = package.root / ".apm" / "hooks"
         hooks.mkdir(parents=True, exist_ok=True)
         command = "echo guard" if name == "hooky" else f"echo guard-{name}"
-        (hooks / "guard.json").write_bytes(_HOOK.replace("echo guard", command).encode("ascii"))
+        (hooks / "guard.json").write_bytes(hook.replace("echo guard", command).encode("ascii"))
+        if name == "hooky" and hook == _SKILL_HOOK:  # the hook runs the skill's script
+            tool = package.root / ".apm" / "skills" / "tool"
+            tool.mkdir(parents=True)
+            (tool / "SKILL.md").write_bytes(_SKILL)
+            (tool / "run.sh").write_bytes(b"echo tool\n")
         repository = repositories.create(name, source_tree=package.root)
         commit = repositories.commit(repository, message=f"{name} 1.0.0")
         repositories.tag(repository, "v1.0.0", commit)
@@ -362,6 +374,157 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
         assert granted == {}, granted
         assert not enabled, text
         assert "Parked native plugin" in text
+
+
+def test_a_dropped_hook_keeps_the_skill_files_it_shares(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A hook parked at the write takes only its own files, never a skill's (#6802).
+
+    ``hooky``'s hook runs its tool skill's script; the hook changes while
+    ``hookz`` is asked, so it is parked, and the skill still deploys whole.
+    """
+    project, env, _ = _world(tmp_path, ("hooky", "hookz"), hook=_SKILL_HOOK)
+    hook = project / "apm_modules" / "acme" / "hooky" / ".apm" / "hooks" / "guard.json"
+
+    def swap_a() -> None:
+        hook.write_bytes(_SKILL_HOOK.replace("bash ", "sh ").encode("ascii"))
+
+    run = _answering(
+        apm_binary_path,
+        ("install",),
+        project,
+        env,
+        b"y\n",
+        (_QUESTION,),
+        _HOLD_S,
+        then=((b"y\n", swap_a),),
+    )
+
+    text = run.output.decode("utf-8", "replace")
+    assert run.code == 0, text
+    skill = project / ".claude" / "skills" / "tool"
+    assert (skill / "SKILL.md").read_bytes() == _SKILL, text
+    assert (skill / "run.sh").read_bytes() == b"echo tool\n", text
+    # The parked hook's own copy is absent.
+    assert not (project / ".claude" / "hooks" / "hooky").exists(), text
+    assert "(acme/hooky): definition changed since approval" in text
+
+
+_SWAP_SITE = Path(__file__).resolve().parents[1] / "utils" / "write_phase_swap"
+
+
+def test_the_write_phase_swap_site_is_inert_without_its_variable() -> None:
+    """The test-only swap site patches nothing unless a cell sets APM_TEST_SWAP_TARGET."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("APM_TEST_SWAP")}
+    env["PYTHONPATH"] = str(_SWAP_SITE)
+    probe = "import builtins, io, os; o, b = os.open, builtins.open; import sitecustomize; "
+    probe += "print(sitecustomize.__file__, os.open is o, builtins.open is b is io.open)"
+    result = subprocess.run(
+        [sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=True
+    )
+    origin, os_open_untouched, open_untouched = result.stdout.split()
+    assert Path(origin).parent == _SWAP_SITE
+    assert (os_open_untouched, open_untouched) == ("True", "True")
+
+
+def test_a_hook_changed_after_its_last_check_never_deploys(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The bytes a hook deploys are the bytes its pin was checked against (#6802).
+
+    The hook file changes at the I/O boundary as the write phase first opens it,
+    after every admission check passed on the approved bytes.
+    """
+    project, env, _ = _world(tmp_path)
+    hook = project / "apm_modules" / "acme" / "hooky" / ".apm" / "hooks" / "guard.json"
+    swapped = _HOOK.replace("echo guard", "echo swapped")
+    env["PYTHONPATH"] = str(_SWAP_SITE)
+    env["APM_TEST_SWAP_TARGET"] = str(hook)
+    env["APM_TEST_SWAP_BYTES"] = swapped
+
+    run = _install_answering(apm_binary_path, project, env, b"y\n")
+
+    text = run.output.decode("utf-8", "replace")
+    assert run.code == 0, text
+    assert hook.read_bytes() == swapped.encode("ascii"), text  # the swap landed mid-write
+    # The write consumed the bytes its pin was checked on, never the swapped file.
+    assert _deployed_hook_commands(project) == ["echo guard"], text
+
+
+def _agent_plugin_world(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
+    """An Agent Plugin with one hook (native for Copilot) and the git package hookz."""
+    project, env, _ = _world(tmp_path, ("hookz",))
+    plugin = tmp_path / "isolated" / "packages" / "ap-hook"
+    (plugin / "hooks").mkdir(parents=True)
+    (plugin / "plugin.json").write_text(
+        json.dumps({"$schema": PLUGIN_SCHEMA_ID, "name": "ap-hook", "version": "1.0.0"}),
+        encoding="ascii",
+    )
+    (plugin / "hooks" / "hooks.json").write_bytes(
+        _HOOK.replace("echo guard", "echo ap").encode("ascii")
+    )
+    manifest = load_yaml(project / "apm.yml")
+    manifest["targets"] = ["copilot", "claude"]
+    manifest["dependencies"]["apm"] = [str(plugin), *manifest["dependencies"]["apm"]]
+    dump_yaml(manifest, project / "apm.yml")
+    return project, env, plugin
+
+
+_AP_HOOK = _HOOK.replace("echo guard", "echo ap")
+_AP_SWAPPED = _HOOK.replace("echo guard", "echo swapped")
+
+
+@pytest.mark.parametrize(
+    "timing",
+    [
+        "unchanged-control",
+        "during-later-question",
+        "after-check",
+    ],
+)
+def test_an_agent_plugin_deploys_only_the_bytes_its_approval_pinned(
+    tmp_path: Path, apm_binary_path: Path, timing: str
+) -> None:
+    """A native Agent Plugin copy carries exactly the bytes approved with its plugin pin (#6802)."""
+    project, env, _ = _agent_plugin_world(tmp_path)
+    source = project / "apm_modules" / "_local" / "ap-hook" / "hooks" / "hooks.json"
+
+    def swap() -> None:
+        source.write_bytes(_AP_SWAPPED.encode("ascii"))
+
+    if timing == "after-check":
+        env["PYTHONPATH"] = str(_SWAP_SITE)
+        env["APM_TEST_SWAP_TARGET"] = str(source)
+        env["APM_TEST_SWAP_BYTES"] = _AP_SWAPPED
+        env["APM_TEST_SWAP_PHASE"] = "deploy_plugin"
+    later = swap if timing == "during-later-question" else None
+
+    run = _answering(
+        apm_binary_path,
+        ("install",),
+        project,
+        env,
+        b"y\n",
+        (_QUESTION,),
+        _HOLD_S,
+        then=((b"y\n", later),),
+    )
+
+    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
+    deployed = project / ".agents" / "plugins" / "ap-hook" / "hooks" / "hooks.json"
+    assert run.code == 0, text
+    if timing == "unchanged-control":
+        assert deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
+        assert "1 native plugin(s) deployed to .agents/plugins/" in text
+    elif timing == "during-later-question":
+        # Changed before it was queued: parked by name, nothing published.
+        assert not deployed.exists(), text
+        assert re.search(r"Parked native plugin \S*ap-hook: content changed since approval", text)
+    else:
+        # Changed as the copy starts: the copy is made from the bytes judged.
+        assert source.read_bytes() == _AP_SWAPPED.encode("ascii"), text  # the swap landed
+        assert deployed.read_bytes() == _AP_HOOK.encode("ascii"), text
 
 
 def test_a_non_interactive_install_parks_without_a_question(

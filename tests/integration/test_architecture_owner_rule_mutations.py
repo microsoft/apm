@@ -3313,6 +3313,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A user-scope parked MCP notice prints an approve command that cannot work there.",
     ),
     MutationCase(
+        guard_id="install-deployment-approved-bytes",
+        rule_id="install-deployment-approved-bytes",
+        path="src/apm_cli/security/trust.py",
+        old="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=True)\n",
+        new="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=False)\n",
+        intent="The write-time hook admission judges the disk again, not the sealed bytes.",
+    ),
+    MutationCase(
         guard_id="install-deployment-audit-replay",
         rule_id="install-deployment-audit-replay",
         path="src/apm_cli/install/audit_replay.py",
@@ -4085,6 +4093,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    registry = loaded_sealed_files()\n",
         new='    registry = sys.modules.get("apm_cli.utils.sealed_files")\n',
         intent="A second probe site reads a registry another thread is still importing.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-sealed-source-reader",
+        rule_id="install-deployment-sealed-source-reader",
+        path="src/apm_cli/integration/prompt_integrator.py",
+        old="        content = read_package_text(source)\n",
+        new='        content = source.read_text(encoding="utf-8")\n',
+        intent="A prompt deploy reads its package source from disk, past the seal.",
     ),
     MutationCase(
         guard_id="install-deployment-selection-merge",
@@ -4934,6 +4950,16 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="LSP user config re-reads COPILOT_HOME outside the user-root owner.",
     ),
     MutationCase(
+        guard_id="registry-delegation-init-discovery-user-profiles",
+        rule_id="registry_delegation.init_discovery_user_profiles",
+        path="src/apm_cli/adopt/discovery.py",
+        old=(
+            "                root, user_scope=user_scope, explicit_target=name, create_config=False,\n"
+        ),
+        new='                root, user_scope=user_scope, explicit_target="all", create_config=False,\n',
+        intent="init expands raw user profiles again instead of install's scoped owner.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-install-layering",
         rule_id="registry_delegation.install_layering",
         path="src/apm_cli/install/summary.py",
@@ -5079,6 +5105,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    _route_sigterm_to_interrupt()\n",
         new="",
         intent="The CLI entry stops routing SIGTERM to the interrupt rollback path.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-project-scope-eligibility",
+        rule_id="registry_delegation.project_scope_eligibility",
+        path="src/apm_cli/install/phases/targets.py",
+        old="        _user_only = [t.name for t in targets if not t.project_scope_supported]\n",
+        new='        _user_only = [t.name for t in targets if t.name == "copilot-cowork"]\n',
+        intent="Install's project-scope gate checks a literal name again, not the profile owner.",
     ),
     MutationCase(
         guard_id="registry-delegation-runtime-descriptors",
