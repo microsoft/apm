@@ -46,6 +46,7 @@ def adopt_personal_receipts(
         return frozenset()
     adopted: set[str] = set()
     folders: dict[str, bool] = {}
+    recorded: set[str] = set()
     for key, record in session._records.items():
         physical = session._destinations.get(key)
         if physical is None:
@@ -54,6 +55,7 @@ def adopt_personal_receipts(
             value = deployed_path_entry(Path(physical), session.root, targets)
         except (RuntimeError, ValueError):
             continue
+        recorded.add(value)
         claim = claims.get(value)
         locked = session._claims.get(value)
         # A path the lock already claims is adopted only while this installation holds
@@ -93,7 +95,41 @@ def adopt_personal_receipts(
         # (a gone member is redeployed); one edited member keeps the folder the user's.
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
             folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
+    _adopt_unrecorded(session, claims, recorded, targets, adopted, folders)
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
+
+
+def _adopt_unrecorded(session, claims, recorded, targets, adopted, folders) -> None:
+    """Adopt the claims this installation's receipt has no record of (APM_HOME emptied or
+    new), proven by the clone's overlay receipt alone: the lock does not claim the path
+    and the file still holds the recorded bytes. The proof is re-recorded as the
+    session's evidence, so the deploy refreshes the copy as APM's own instead of skipping
+    it as unmanaged and retirement deleting it (#6978)."""
+    from apm_cli.install.deployed_paths import skill_dir_entry
+    from apm_cli.install.overlay_state import contained_file, file_digest
+    from apm_cli.utils.realpath import resolve_path
+
+    for value, (owner, content_hash, stamp, verified_at) in claims.items():
+        if value in recorded or session._claims.get(value) or not owner:
+            continue
+        path = session.root / value
+        if not contained_file(session.root, value):
+            continue
+        try:
+            held = _token_holds(path, stamp, verified_at) or (
+                f"sha256:{file_digest(path)}" == content_hash
+            )
+            if held:
+                session.record({path: content_hash}, targets, owner, evidence_only=True)
+        except (OSError, ValueError):
+            held = False
+        if held and (key := session._physical_keys.get(resolve_path(path).as_posix())):
+            session._claims[value] = [session._records[key]]
+            session._bindings[key] = [owner, session._claim_signature(value)]
+            adopted.add(value)
+        for target in targets:
+            for folder in skill_dir_entry(path, session.root, target.name, targets):
+                folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
 
 
 def _not_absent(path: Path) -> bool:

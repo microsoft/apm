@@ -255,17 +255,23 @@ def test_an_unedited_personal_copy_follows_an_update(
     assert "Not deploying your claude" not in _out(result), args
 
 
-_WIPED_HOME_DELETES = KnownFailure(
-    tracking="#6978",
-    reason="after a pull with an empty APM_HOME, install deletes an unedited personal file",
-    match=r"personal file deleted after a pull with an empty APM_HOME",
-)
+_TEAMS = pytest.mark.parametrize("targets", ["[]", "[copilot]"], ids=["empty", "declared"])
+_HOMES = pytest.mark.parametrize("shared", [False, True], ids=["bot-home", "shared-home"])
 
 
-def _pull_with_apm_home(tmp_path: Path, lifecycle_world, *, wiped: bool):
+def _pull_with_apm_home(tmp_path: Path, lifecycle_world, targets: str, shared: bool, *, wiped):
+    """ana pulls a bot's bump and installs. *shared*: the bot ran in ana's own HOME and
+    APM_HOME (CI=true, no claude home), as a journey's clones do (#6978, J2's repro)."""
     world = TeamWorld(tmp_path, base=lifecycle_world)
-    ana = _team(world, deps=(KIT, NOTES))
+    ana = _team(world, deps=(KIT, NOTES), targets=targets)
     bot = world.ci("bot")
+    if shared:
+        bot.env.update(
+            HOME=str(ana.home),
+            USERPROFILE=str(ana.home),
+            APM_HOME=ana.env["APM_HOME"],
+            CLAUDE_CONFIG_DIR="no-harness-home",
+        )
     _move(world, KIT, "kit v2")
     assert bot.apm("update", "--yes", KIT).returncode == 0
     bot.commit_push("bot: bump kit")
@@ -276,13 +282,14 @@ def _pull_with_apm_home(tmp_path: Path, lifecycle_world, *, wiped: bool):
     return ana, ana.apm("install")
 
 
-@_WIPED_HOME_DELETES.mark()
+@_TEAMS
+@_HOMES
 def test_a_pull_with_an_empty_apm_home_keeps_and_refreshes_the_personal_file(
-    tmp_path: Path, lifecycle_world
+    tmp_path: Path, lifecycle_world, targets: str, shared: bool
 ) -> None:
     """QL (22:12): the file exists after install, no "(files unchanged)" while a personal
-    file changed, and any skip line names its path; a rerun converges."""
-    ana, result = _pull_with_apm_home(tmp_path, lifecycle_world, wiped=True)
+    file changed, and any skip line names its path; a rerun converges and keeps it."""
+    ana, result = _pull_with_apm_home(tmp_path, lifecycle_world, targets, shared, wiped=True)
 
     args = _args(ana, result)
     output = _out(result)
@@ -295,13 +302,19 @@ def test_a_pull_with_an_empty_apm_home_keeps_and_refreshes_the_personal_file(
     assert "(files unchanged)" not in _block(output, KIT), args
     skipped = [line for line in output.splitlines() if "skipped" in line]
     assert all("/" in line for line in skipped), (skipped, args)
+    rerun = ana.apm("install")
+    assert rerun.returncode == 0, _args(ana, rerun)
+    assert "kit v2" in (ana.project / _RULE).read_text(encoding="utf-8"), _args(ana, rerun)
+    assert ana.status() == [], (ana.status(), _args(ana, rerun))
 
 
+@_TEAMS
+@_HOMES
 def test_a_pull_with_a_kept_apm_home_refreshes_the_personal_file(
-    tmp_path: Path, lifecycle_world
+    tmp_path: Path, lifecycle_world, targets: str, shared: bool
 ) -> None:
     """Negative control for #6978: the same pull with APM_HOME kept."""
-    ana, result = _pull_with_apm_home(tmp_path, lifecycle_world, wiped=False)
+    ana, result = _pull_with_apm_home(tmp_path, lifecycle_world, targets, shared, wiped=False)
 
     args = _args(ana, result)
     assert result.returncode == 0, args

@@ -893,6 +893,9 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
+        from apm_cli.install.overlay_pull_risk import skipped_by_run
+
+        keep |= skipped_by_run(ctx, previous)  # a skipped file was never re-produced (#6978)
         retired = retire_personal(root, keep | local | set(produced))
         name_kept_personal(ctx, retired)
         current = load_receipt(root)
