@@ -260,7 +260,9 @@ def publish_journaled_manifest(path: Path, data: Any) -> bool:
     """
     journal = _ACTIVE
     if journal is None or Path(os.path.abspath(path)) != journal.manifest_path:
-        return False
+        from apm_cli.install.manifest_restore import note_direct_write
+
+        return note_direct_write(path)  # the caller writes it: its owner knows (#6664)
     from apm_cli.utils.yaml_io import yaml_roundtrip_for
 
     journal.publish(yaml_roundtrip_for(path, data))
@@ -551,17 +553,15 @@ def publish_now(journal: ManifestJournal) -> Callable[[], None]:
 def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
     """Roll back an apm.yml this attempt only staged (#6383): it never reached disk.
 
-    Dropping the staged bytes is its restore, reported as one. ``False`` when
-    nothing was staged (the caller restores the file from its snapshot).
-    """
+    ``False`` when nothing was staged; the outcome names what is on disk (#6664)."""
     if journal is None or journal.staged is None:
         return False
     if journal._publishing:  # interrupted mid-publish: the caller restores apm.yml
         journal._forget_staged()
         return False
-    journal.discard()
-    if logger is not None:
-        logger.progress("apm.yml restored to its previous state.")
+    from apm_cli.install.manifest_restore import report_dropped
+
+    report_dropped(journal, logger)  # discards the record, then names the outcome
     return True
 
 
@@ -946,18 +946,21 @@ def rollback_manifest(
                     "Inspect and remove that new manifest before retrying."
                 )
         return
+    from apm_cli.install import manifest_restore as _mr
     from apm_cli.install.manifest_restore import ManifestKept, keep_unrestored_snapshot, note_kept
     from apm_cli.utils.atomic_io import entries_identity
 
     try:  # the entries the ownership check below proves: a save after it is kept (#6649)
         judged = entries_identity(manifest_path, _resolved(manifest_path))
         if snapshot is None or restore_overwrites_user(manifest_path):
-            return  # nothing to put back, or the user's bytes are there now (#6467)
+            return None if snapshot is None else _mr.keep_user_save(manifest_path, logger)
         if link is not None and manifest_link_identity(manifest_path) != link:
             keep_unrestored_snapshot(manifest_path, snapshot, logger)
             return
         if _regular_or_none(manifest_path) == snapshot:
             return
+        if journal is None and _mr.kept_unjournaled_save(manifest_path, snapshot, logger):
+            return  # this command never wrote apm.yml: the bytes there are the user's
         restore_manifest_from_snapshot(manifest_path, snapshot, judged)  # a link stays a link
         if logger is not None:
             logger.progress("apm.yml restored to its previous state.")
