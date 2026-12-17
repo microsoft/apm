@@ -17,7 +17,19 @@ _TEAM = b"---\nname: review\n---\nReview.\n"
 _MINE = b"# Our team rules\nWrite tests.\n"
 
 
-def _state(files, *, tracked=(), team=None, applied=None, personal=None, manifest=None):
+def _state(
+    files,
+    *,
+    tracked=(),
+    team=None,
+    applied=None,
+    personal=None,
+    manifest=None,
+    exclude=None,
+    mcp=None,
+    writes=(),
+    names=(),
+):
     return law_a.Ownership(
         files=dict(files),
         tracked=frozenset(tracked),
@@ -26,6 +38,10 @@ def _state(files, *, tracked=(), team=None, applied=None, personal=None, manifes
         applied=dict(applied or {}),
         personal=dict(personal or {}),
         manifest=manifest,
+        exclude=exclude,
+        mcp={(_CONFIG, k): v for k, v in (mcp or {}).items()},
+        mcp_writes=frozenset((_CONFIG, k) for k in writes),
+        mcp_names=frozenset(names),
     )
 
 
@@ -35,6 +51,19 @@ def _sha(data: bytes) -> str:
 
 _SKILL = ".claude/skills/review/SKILL.md"
 _PERSONAL = ".agents/skills/solo/SKILL.md"
+_LOCAL = "CLAUDE.local.md"
+_CONFIG = "/home/.claude.json"
+_ENTRY = '{"url": "http://127.0.0.1:8000/registered"}'
+_SERVER = "io.example/registered"
+_KEY = "/repo"
+
+
+def _block(*lines: str) -> bytes:
+    body = "".join(f"{line}\n" for line in lines)
+    return (
+        f"# >>> APM-managed personal harness files: {_KEY}\n{body}"
+        f"# <<< APM-managed personal harness files: {_KEY}\n"
+    ).encode()
 
 
 @pytest.mark.parametrize(
@@ -61,7 +90,21 @@ _PERSONAL = ".agents/skills/solo/SKILL.md"
             _state({_PERSONAL: _TEAM}, tracked=[_PERSONAL]),
             _state({_PERSONAL: _TEAM}, tracked=[_PERSONAL], personal={_PERSONAL: _sha(_TEAM)}),
             (),
-            "A2 tracked",
+            "A2 team",
+        ),
+        # A lock claim spelled ./CLAUDE.local.md: a personal compile claims the path (#6761).
+        (
+            _state({}, team={f"./{_LOCAL}": None}),
+            _state({_LOCAL: _MINE}, team={f"./{_LOCAL}": None}, personal={_LOCAL: _sha(_MINE)}),
+            (),
+            "A2 team CLAUDE.local.md entered the personal receipt",
+        ),
+        # A lock claim in another letter case: the personal compile git-excludes it (#6761).
+        (
+            _state({}, team={"claude.LOCAL.md": None}, exclude=b""),
+            _state({_LOCAL: _MINE}, team={"claude.LOCAL.md": None}, exclude=_block(f"/{_LOCAL}")),
+            (),
+            "A2 team claude.local.md entered the git-exclude block",
         ),
         # Bytes outside a managed section change.
         (
@@ -91,6 +134,28 @@ _PERSONAL = ".agents/skills/solo/SKILL.md"
             (),
             "A5 .gitignore",
         ),
+        # A user line in .git/info/exclude is dropped while APM rewrites its block.
+        (
+            _state({}, exclude=b"*.log\n" + _block("/a.md")),
+            _state({}, exclude=_block("/a.md", "/b.md")),
+            (),
+            "A5 .git/info/exclude",
+        ),
+        # A user-added entry nothing claims is removed (A6).
+        (
+            _state({}, mcp={"mine": _ENTRY}),
+            _state({}, mcp={}),
+            ("--force",),
+            "A6 removed the user's MCP entry 'mine'",
+        ),
+        # #6655: the same entry at both keys of one lock-claimed server, no write record:
+        # ambiguous, so neither key is APM's to remove.
+        (
+            _state({}, mcp={"registered": _ENTRY, _SERVER: _ENTRY}, names=[_SERVER]),
+            _state({}, mcp={_SERVER: _ENTRY}, names=[_SERVER]),
+            (),
+            "A6 removed the user's MCP entry 'registered'",
+        ),
     ],
     ids=[
         "hand-authored-root",
@@ -101,6 +166,11 @@ _PERSONAL = ".agents/skills/solo/SKILL.md"
         "manifest-comment",
         "manifest-key-order",
         "gitignore-user-line",
+        "claim-dot-slash-into-personal",
+        "claim-case-variant-excluded",
+        "exclude-user-line",
+        "mcp-user-entry",
+        "mcp-other-key-ambiguous",
     ],
 )
 def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) -> None:
@@ -142,6 +212,30 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
             _state({".gitignore": b"node_modules/\napm_modules/\n"}),
             (),
         ),
+        # A personal path nobody claims enters the receipt and APM's exclude block, which
+        # APM rewrites while the user's exclude line stays.
+        (
+            _state({}, team={_SKILL: None}, exclude=b"*.log\n" + _block("/a.md")),
+            _state(
+                {_LOCAL: _MINE},
+                team={_SKILL: None},
+                personal={_LOCAL: _sha(_MINE)},
+                exclude=b"*.log\n" + _block(f"/{_LOCAL}"),
+            ),
+            (),
+        ),
+        # An entry a write record names is APM's to retire.
+        (
+            _state({}, mcp={"registered": _ENTRY, "mine": _ENTRY}, writes=["registered"]),
+            _state({}, mcp={"mine": _ENTRY}),
+            (),
+        ),
+        # Without a write record, the one entry at a claimed server's keys is APM's.
+        (
+            _state({}, mcp={"registered": _ENTRY}, names=[_SERVER]),
+            _state({}, mcp={}),
+            (),
+        ),
     ],
     ids=[
         "team-unedited",
@@ -151,6 +245,9 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "inside-section",
         "manifest-asked-key",
         "gitignore-append",
+        "personal-unclaimed-excluded",
+        "mcp-write-recorded",
+        "mcp-one-claimed-key",
     ],
 )
 def test_a_write_its_writer_owns_is_silent(before, after, args) -> None:
