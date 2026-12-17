@@ -589,6 +589,34 @@ def test_retire_keeps_every_personal_file_when_the_team_lock_cannot_be_read(
     assert len(lines) == 1 and "apm.lock.yaml cannot be read" in lines[0], lines
 
 
+def _lock_claiming(project: Path, claim: str) -> None:
+    (project / "apm.lock.yaml").write_text(
+        "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+        "  - repo_url: owner/repo\n    resolved_ref: v1.0.0\n    deployed_files:\n"
+        f"      - {claim}\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("claim", [".cursor/rules/", ".Cursor/rules/a.mdc"])
+def test_a_folder_or_case_variant_lock_claim_makes_a_receipted_file_the_teams(
+    tmp_path: Path, home: Path, claim: str
+) -> None:
+    """#6846 Copilot (data, overlay_state:844/:585): the lock claiming a receipted file's
+    folder, or the file in another letter case, makes it the team's: retirement never
+    deletes it and personal_entries never records it as personal."""
+    project = _repo(tmp_path / "p")
+    entry = _written(project, ".cursor/rules/a.mdc")
+    overlay.save_receipt(project, {".cursor/rules/a.mdc": entry})
+    _lock_claiming(project, claim)
+
+    personal = overlay.personal_entries(project, {".cursor/rules/a.mdc": entry})
+    result = overlay.retire_personal(project, keep=[])
+
+    assert personal == {}, personal
+    assert result.deleted == () and (project / ".cursor" / "rules" / "a.mdc").is_file(), result
+
+
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
