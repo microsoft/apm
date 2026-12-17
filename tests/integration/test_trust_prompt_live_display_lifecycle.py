@@ -907,6 +907,37 @@ def test_a_whole_claude_plugin_without_matching_consent_still_parks(
     assert row.get("exec_status") != "deployed", row
 
 
+@pytest.mark.parametrize("changed", [False, True], ids=["fresh-lock", "source-changed-control"])
+def test_a_plugin_parked_by_no_trust_bin_replays_without_a_false_stale(
+    tmp_path: Path, apm_binary_path: Path, changed: bool
+) -> None:
+    """#6802 (#6825 review, plan_admission:172): a whole plugin parked only because the
+    run wrote no bin/ keeps its recorded gated status on replay. Its pin admits it,
+    yet ``--frozen`` and ``audit --ci`` (which write no bin/ either) must not call
+    the fresh lock stale. Control: a real source change is still refused."""
+    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    parked = _apm(apm_binary_path, cwd, env, "install", "--no-trust-bin")
+    assert parked.returncode == 0, parked.stdout + parked.stderr
+    lock = cwd / "apm.lock.yaml"
+    before = lock.read_bytes()
+    (row,) = load_yaml(lock)["dependencies"]
+    assert row.get("exec_status") == "gated_pending_approval", row
+    if changed:
+        (plugin / "bin" / "clawd-tool").write_bytes(b"#!/bin/sh\necho changed\n")
+
+    frozen = _apm(apm_binary_path, cwd, env, "install", "--frozen")
+    audit = _apm(apm_binary_path, cwd, env, "audit", "--ci")
+
+    frozen_out = " ".join((frozen.stdout + frozen.stderr).split())
+    audit_out = " ".join((audit.stdout + audit.stderr).split())
+    assert lock.read_bytes() == before
+    if changed:
+        assert frozen.returncode != 0 or audit.returncode != 0, frozen_out + audit_out
+    else:
+        assert frozen.returncode == 0, frozen_out
+        assert audit.returncode == 0, audit_out
+
+
 @pytest.mark.parametrize(
     ("approved", "trust_bin"),
     [(False, False), (True, False), (True, True)],
