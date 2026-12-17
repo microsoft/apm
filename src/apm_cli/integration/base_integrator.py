@@ -7,6 +7,7 @@ import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
@@ -33,6 +34,10 @@ from apm_cli.utils.sealed_files import member_digest
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
     from apm_cli.integration.cleanup import DeploymentEvidence
+
+
+# The survivor rebuild in scope (BaseIntegrator.survivor_ownership), else None.
+_SURVIVOR_OWNS: ContextVar[Callable[[str], bool] | None] = ContextVar("survivor_owns", default=None)
 
 
 def discover_primitives(*args: Any, **kwargs: Any) -> Any:
@@ -413,7 +418,7 @@ class BaseIntegrator:
             )
             return True
         rel_key = rel_path.replace("\\", "/")
-        managed = rel_key in (managed_files or set())
+        managed = rel_key in (managed_files or set()) or BaseIntegrator.survivor_owns(rel_key)
         exclude_before_write([(rel_key, target_path)])  # excluded before written (FPpIu)
         if BaseIntegrator.keeps_tracked(target_path, rel_key, managed, force, diagnostics):
             return True
@@ -451,6 +456,8 @@ class BaseIntegrator:
         managed_files = set() if managed_files is None else managed_files
         rel_key = rel_path.replace("\\", "/")
         if not target_path.exists() or rel_key in managed_files or force:
+            return "write"
+        if BaseIntegrator.survivor_owns(rel_key):
             return "write"
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
@@ -549,25 +556,41 @@ class BaseIntegrator:
             yield root, is_primary, root_targets[resolved]
 
     @staticmethod
-    def survivor_recorded_files(lockfile, dep_key: str, deploy_root: Path) -> set[str] | None:
-        """The survivor's lock-recorded files that still hold the recorded bytes.
+    @contextmanager
+    def survivor_ownership(lockfile, dep_key: str, deploy_root: Path) -> Iterator[None]:
+        """Scope one survivor's rebuild (uninstall, prune) so its own files are its own.
 
-        Removing one package keeps a survivor's files (a gated hook, a canvas
-        bundle); rebuilding the survivor then meets them on disk. Judged with no
-        managed set, each was reported as a local file not managed by APM, with a
-        hint to move it aside. Only a path whose bytes match the lock's recorded
-        hash is the survivor's: an edited or unhashed file stays unmanaged, so a
-        rebuild never overwrites a user's edit.
+        Removing one package keeps a survivor's files (a gated hook, a canvas); the
+        rebuild then meets them on disk. Judged with no managed set, each was reported
+        as a local file not managed by APM, with a hint to move it aside. Inside this
+        scope a collision consults :meth:`survivor_owns`, which hashes only that path:
+        it is the survivor's when its bytes match the lock's recorded hash, so an edited
+        file stays the user's and is never overwritten. No collision, no hashing.
         """
-        from apm_cli.install.phases.lockfile import compute_deployed_hashes
-
         locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
-        if locked is None or not locked.deployed_file_hashes:
-            return None
-        recorded = locked.deployed_file_hashes
-        current = compute_deployed_hashes(list(recorded), deploy_root)
-        intact = {path for path, digest in recorded.items() if current.get(path) == digest}
-        return BaseIntegrator.normalize_managed_files(intact) or None
+        recorded = dict(getattr(locked, "deployed_file_hashes", None) or {})
+        verdicts: dict[str, bool] = {}
+
+        def owns(rel_key: str) -> bool:
+            if rel_key not in verdicts:
+                from apm_cli.install.phases.lockfile import compute_deployed_hashes
+
+                digest = recorded.get(rel_key)
+                current = compute_deployed_hashes([rel_key], deploy_root) if digest else {}
+                verdicts[rel_key] = digest is not None and current.get(rel_key) == digest
+            return verdicts[rel_key]
+
+        token = _SURVIVOR_OWNS.set(owns if recorded else None)
+        try:
+            yield
+        finally:
+            _SURVIVOR_OWNS.reset(token)
+
+    @staticmethod
+    def survivor_owns(rel_path: str) -> bool:
+        """Whether the survivor being rebuilt owns *rel_path* with its recorded bytes."""
+        owns = _SURVIVOR_OWNS.get()
+        return owns is not None and owns(rel_path.replace("\\", "/"))
 
     @staticmethod
     def normalize_managed_files(managed_files: set[str] | None) -> set[str] | None:

@@ -1,4 +1,4 @@
-"""survivor_recorded_files: the survivor's files a rebuild may treat as its own."""
+"""BaseIntegrator.survivor_ownership: a survivor's rebuild owns only its intact files."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _lock(hashes: dict[str, str]) -> SimpleNamespace:
     return SimpleNamespace(get_dependency=lambda key: locked if key == "kit" else None)
 
 
-def test_only_recorded_files_still_holding_the_recorded_bytes_are_the_survivors(
+def test_inside_the_scope_only_files_holding_the_recorded_bytes_are_the_survivors(
     tmp_path: Path,
 ) -> None:
     hooks = tmp_path / ".github" / "hooks"
@@ -37,12 +37,27 @@ def test_only_recorded_files_still_holding_the_recorded_bytes_are_the_survivors(
         }
     )
 
-    assert BaseIntegrator.survivor_recorded_files(lock, "kit", tmp_path) == {
-        ".github/hooks/kit.json"
+    with BaseIntegrator.survivor_ownership(lock, "kit", tmp_path):
+        owned = {
+            path: BaseIntegrator.survivor_owns(path)
+            for path in (
+                ".github/hooks/kit.json",
+                ".github/hooks/edited.json",
+                ".github/hooks/missing.json",
+                ".github/hooks/unrecorded.json",
+            )
+        }
+    assert owned == {
+        ".github/hooks/kit.json": True,
+        ".github/hooks/edited.json": False,
+        ".github/hooks/missing.json": False,
+        ".github/hooks/unrecorded.json": False,
     }
+    assert BaseIntegrator.survivor_owns(".github/hooks/kit.json") is False
 
 
-def test_no_lock_row_means_no_managed_set(tmp_path: Path) -> None:
-    assert BaseIntegrator.survivor_recorded_files(_lock({}), "kit", tmp_path) is None
-    assert BaseIntegrator.survivor_recorded_files(_lock({}), "other", tmp_path) is None
-    assert BaseIntegrator.survivor_recorded_files(None, "kit", tmp_path) is None
+def test_a_survivor_with_no_lock_row_owns_nothing(tmp_path: Path) -> None:
+    (tmp_path / "f").write_text("{}\n", encoding="ascii")
+    for lock, key in ((_lock({}), "kit"), (_lock({"f": _digest("{}\n")}), "other"), (None, "kit")):
+        with BaseIntegrator.survivor_ownership(lock, key, tmp_path):
+            assert BaseIntegrator.survivor_owns("f") is False

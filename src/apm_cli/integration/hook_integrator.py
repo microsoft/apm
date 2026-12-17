@@ -2000,17 +2000,16 @@ class HookIntegrator(BaseIntegrator):
         )
 
         for dep_ref, pkg_info, target_selection, source_plan in rebuild_plan:
-            owned = self.survivor_recorded_files(lockfile, dep_ref.get_unique_key(), project_root)
             try:
-                for target in target_selection.targets:
-                    self.integrate_hooks_for_target(
-                        target,
-                        pkg_info,
-                        project_root,
-                        managed_files=owned,
-                        user_scope=user_scope,
-                        source_plan=source_plan,
-                    )
+                with self.survivor_ownership(lockfile, dep_ref.get_unique_key(), project_root):
+                    for target in target_selection.targets:
+                        self.integrate_hooks_for_target(
+                            target,
+                            pkg_info,
+                            project_root,
+                            user_scope=user_scope,
+                            source_plan=source_plan,
+                        )
             except Exception as e:
                 stats["errors"] = stats.get("errors", 0) + 1
                 pkg_id = (
