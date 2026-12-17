@@ -1,0 +1,45 @@
+"""The write-time trust recheck keeps the lock's exec status honest (#6802, #6825 review).
+
+PROMISE: a package whose last executable item is dropped before the write records no
+``deployed`` (or other) exec status in the lock: nothing it deploys executes.
+owner: install/deployment_plan.py _report_parked_hooks (at the write)
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from apm_cli.install.deployment_plan import _report_parked_hooks
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-executable-item-admission")]
+
+
+def test_dropping_the_last_hook_before_the_write_clears_its_deployed_status() -> None:
+    """FY0KE: planning recorded ``deployed``; the write-time recheck finds no
+    executable left (``current_exec_decision`` returns no status), so the earlier
+    status is cleared and the lock row carries none."""
+    ctx = SimpleNamespace(
+        exec_trust_ctx=object(),
+        package_exec_status={"acme/hooks": "deployed"},
+        package_exec_allowed_types={"acme/hooks": ("hooks",)},
+    )
+    package_info = SimpleNamespace(dependency_ref=None, package=None)
+
+    with patch("apm_cli.install.exec_gate.current_exec_decision", return_value=(None, ())):
+        _report_parked_hooks(
+            SimpleNamespace(parked=[]),
+            hooks=True,
+            package_info=package_info,
+            package_name="acme/hooks",
+            scope=None,
+            diagnostics=None,
+            logger=None,
+            ctx=ctx,
+            at_write=True,
+        )
+
+    assert "acme/hooks" not in ctx.package_exec_status
+    assert "acme/hooks" not in ctx.package_exec_allowed_types
