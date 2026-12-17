@@ -1000,3 +1000,37 @@ class TestUninstallDeletionCandidates:
         )
 
         assert ".agents/skills/beta/SKILL.md" in candidates
+
+
+def test_a_survivor_rebuild_owns_only_its_intact_recorded_files(tmp_path) -> None:
+    """QL (ii): a survivor file Phase 1 kept is the survivor's own when its bytes match
+    the lock's recorded hash, so its rebuild never reports it as a local file not managed
+    by APM; an edited file is not claimed (the rebuild never overwrites a user's edit)."""
+    from apm_cli.commands.uninstall.engine import _survivor_recorded_files
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    hooks = tmp_path / ".github" / "hooks"
+    hooks.mkdir(parents=True)
+    intact, edited = hooks / "kit-session.json", hooks / "kit-edited.json"
+    intact.write_text('{"hooks": {}}\n', encoding="utf-8")
+    edited.write_text('{"hooks": {}}\n', encoding="utf-8")
+    recorded = {
+        ".github/hooks/kit-session.json": compute_file_hash(intact),
+        ".github/hooks/kit-edited.json": compute_file_hash(edited),
+    }
+    edited.write_text('{"hooks": {"mine": []}}\n', encoding="utf-8")
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="acme/kit",
+            resolved_commit="abc",
+            deployed_files=sorted(recorded),
+            deployed_file_hashes=recorded,
+        )
+    )
+
+    owned = _survivor_recorded_files(lock, "acme/kit", tmp_path)
+
+    assert owned == {".github/hooks/kit-session.json"}
+    assert _survivor_recorded_files(lock, "acme/other", tmp_path) is None
+    assert _survivor_recorded_files(None, "acme/kit", tmp_path) is None

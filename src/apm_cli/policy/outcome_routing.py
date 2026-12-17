@@ -483,6 +483,14 @@ def _report_miss_neutrally(logger, *, outcome: str, source: str = "", error=None
         message = (
             f"Org policy not applied (outcome={outcome}, source={source or 'unknown'}){detail}"
         )
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    # One miss is reported once per command, however many trust readers resolve it (I9).
+    reported = invocation_memo("policy-miss-reported")
+    if reported is not None:
+        if message in reported:
+            return
+        reported[message] = True
     _rich_warning(message, symbol="warning")
 
 

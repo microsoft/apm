@@ -1259,6 +1259,29 @@ def _without_tracked_personal(
     return set(managed) - kept
 
 
+def _survivor_recorded_files(
+    lockfile: LockFile | None, dep_key: str, project_root: Path
+) -> set[str] | None:
+    """The survivor's own lock-recorded files still holding the recorded bytes.
+
+    Phase 1 may keep a survivor's file (a gated hook, a canvas bundle); its rebuild
+    then meets it on disk and, judged with no managed set, reported it as a local
+    file not managed by APM with a false move-aside hint (QL (ii)). Only a path whose
+    bytes match the lock's recorded hash is the survivor's: an edited or unhashed
+    file stays unmanaged, so the rebuild never overwrites a user's edit.
+    """
+    from ...install.phases.lockfile import compute_deployed_hashes
+    from ...integration.base_integrator import BaseIntegrator
+
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    if locked is None or not locked.deployed_file_hashes:
+        return None
+    recorded = locked.deployed_file_hashes
+    current = compute_deployed_hashes(list(recorded), project_root)
+    intact = {path for path, digest in recorded.items() if current.get(path) == digest}
+    return BaseIntegrator.normalize_managed_files(intact) or None
+
+
 def _sync_integrations_after_uninstall(
     apm_package: object,
     project_root: Path,
@@ -1660,7 +1683,7 @@ def _sync_integrations_after_uninstall(
                     targets=authorized_targets,
                     integrators=_integrator_bundle,
                     force=False,
-                    managed_files=None,
+                    managed_files=_survivor_recorded_files(lockfile, dep_key, project_root),
                     diagnostics=reintegration_diagnostics,
                     package_name=dep_ref.get_identity(),
                     logger=_SurvivorRebuildLogger(logger),
