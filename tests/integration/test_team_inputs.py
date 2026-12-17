@@ -20,6 +20,7 @@ from apm_cli.core.deployment_state import (
     DeploymentRecord,
     LocatorKind,
 )
+from apm_cli.core.target_detection import FLAG_TARGET_SOURCE, EffectiveTargetDecision
 from apm_cli.core.team_inference import (
     INFERRED_FROM_LOCK,
     INFERRED_FROM_LOCK_AND_MARKERS,
@@ -444,3 +445,67 @@ def test_every_manifest_only_split_sees_installs_inferred_team(tmp_path: Path, s
         assert [record.locator.target for record in added.values()] == ["claude"], added
 
     assert state.read_bytes() == state_before
+
+
+def test_the_service_stage_splits_against_the_lock_inferred_team(tmp_path: Path) -> None:
+    """#6616 (Copilot service_integration:100, T8): the MCP/LSP stage runs on the command
+    context, which carries no package or run split; a --target outside the lock-inferred
+    team stays outside, so its service config never enters the team lock."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.install.team_split import split_against_team
+    from apm_cli.models.apm_package import APMPackage
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.yml", "name: team\nversion: 1.0.0\n")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.yml", "apm.lock.yaml")
+    package = APMPackage.from_apm_yml(project / "apm.yml")
+    command_ctx = SimpleNamespace(project_root=project, scope=None)
+    before = _tree(project)
+
+    split = split_against_team(command_ctx, package, ["cursor"])
+    decision = team_service_decision(
+        command_ctx, EffectiveTargetDecision(["cursor"], FLAG_TARGET_SOURCE), package
+    )
+
+    assert (split.mode, split.outside) == ("inferred", ("cursor",))
+    assert "cursor" not in set(decision.canonical_targets or ())
+    _assert_tree_unchanged(project, before)
+
+
+def test_a_committed_lock_git_cannot_show_makes_the_team_unknown(tmp_path: Path) -> None:
+    """#6616 (Copilot team_inputs:72): HEAD names a lock whose object is gone; that is
+    not "no committed lock", so the working-tree lock never stands in: unknown."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    blob = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "HEAD:apm.lock.yaml"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    (project / ".git" / "objects" / blob[:2] / blob[2:]).unlink()  # a corrupt object store
+    before = _tree(project)
+
+    with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_explicit_target_narrows_the_run_but_not_team_ownership() -> None:
+    """#6616 (Copilot target_detection:1024): --target claude in an inferred
+    {claude, cursor} team deploys claude only, yet cursor stays the team's, so a saved
+    cursor is never made personal."""
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.install.harness_overlay import PersonalChoice, personal_targets
+
+    inferred = InferredTeam(frozenset({"claude", "cursor"}), INFERRED_FROM_LOCK)
+    split = split_declared_targets(None, "claude", inferred)
+
+    assert (split.mode, split.team) == ("inferred", ("claude",))
+    assert personal_targets(split, PersonalChoice(("cursor",), "saved")).harnesses == ()

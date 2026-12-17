@@ -11,10 +11,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from apm_cli.core.target_detection import (
-    CONFIG_TARGET_SOURCE,
+    FLAG_TARGET_SOURCE,
+    MANIFEST_TARGET_SOURCE,
     EffectiveTargetDecision,
     TargetSplit,
 )
+
+# Sources the user chose: the inferred team never replaces them.
+_CHOSEN = frozenset({FLAG_TARGET_SOURCE, MANIFEST_TARGET_SOURCE})
 
 
 def team_split(ctx) -> TargetSplit | None:
@@ -68,7 +72,30 @@ def _new_project(project_root) -> bool:
 
 
 def _inferred_team(project_root: Path):
-    """The inferred team of a project without ``targets:``; ``None`` outside git or unknown."""
+    """The inferred team of a project without ``targets:``; ``None`` outside git or unknown.
+
+    Inferred once per command (an invocation memo by project): every stage of one run,
+    the service stage included, splits against the same team.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.write_seam import is_previewing
+
+    memo = invocation_memo(_TEAM_MEMO)
+    key = Path(project_root).resolve().as_posix()
+    if memo is not None and key in memo:
+        return memo[key]
+    if is_previewing():
+        return None  # a preview spawns no git: it previews today's (legacy) selection
+    team = _infer(Path(project_root))
+    if memo is not None:
+        memo[key] = team
+    return team
+
+
+_TEAM_MEMO = "inferred-team"
+
+
+def _infer(project_root: Path):
     from apm_cli.core.team_inference import infer_team_set
     from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
 
@@ -129,24 +156,42 @@ def split_against_team(ctx, package, names: list[str] | None) -> TargetSplit:
     from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.models.apm_package import package_target_selection
 
-    inferred = getattr(ctx, "inferred_team", None) if team_split(ctx) is not None else None
+    manifest_target = package_target_selection(package)
+    if team_split(ctx) is not None:
+        inferred = getattr(ctx, "inferred_team", None)
+    else:
+        # The service stage's command context carries no run split: the same core, and
+        # the run's one inference (memoized per command), never legacy (#6616 :100).
+        root = getattr(ctx, "project_root", None)
+        bare = manifest_target is None and root is not None and not _user_scope(ctx)
+        inferred = _inferred_team(Path(root)) if bare else None
     return split_declared_targets(
-        package_target_selection(package), names, inferred=inferred, user_scope=_user_scope(ctx)
+        manifest_target, names, inferred=inferred, user_scope=_user_scope(ctx)
     )
 
 
 def team_decision(ctx, decision: EffectiveTargetDecision) -> EffectiveTargetDecision:
-    """Deploy the inferred team when only a saved default chose the targets (#6612).
+    """Deploy the inferred team unless the user chose the targets (#6612, #6616).
 
-    ``--target``, apm.yml ``targets:`` and auto-detection keep their decision;
-    so does a run with no inferred team, an empty one, or a default that already
-    names exactly the team (today's selection and output).
+    ``--target`` and apm.yml ``targets:`` keep their decision. A saved ``apm config
+    target``, auto-detection and the recorded fallback give way to the inferred team
+    (the lock's harnesses plus the git-tracked root markers), so a lock-recorded
+    harness is never dropped and an untracked folder never joins the team.
     """
-    if decision.source != CONFIG_TARGET_SOURCE or decision.value is None:
+    if decision.source in _CHOSEN:
         return decision
-    split = team_split(ctx)
-    if split is None or split.mode != "inferred" or not split.team:
+    return reteamed(decision, team_split(ctx))
+
+
+def reteamed(decision: EffectiveTargetDecision, split) -> EffectiveTargetDecision:
+    """*decision* replaced by the inferred team when they differ: the one rule
+    :func:`team_decision` and the fast path's target set share."""
+    if decision.source in _CHOSEN or split is None or split.mode != "inferred":
         return decision
+    if not split.team:
+        # An empty inferred team is the team (INT #6616 (2)): nothing deploys as the
+        # team's; the run's harnesses come from the personal side alone.
+        return decision if decision.value is None else EffectiveTargetDecision(None, split.source)
     if set(decision.canonical_targets or ()) == set(split.team):
         return decision
     return EffectiveTargetDecision(list(split.team), split.source)
@@ -176,6 +221,9 @@ def announce_inferred_team(ctx) -> None:
     """
     inferred = getattr(ctx, "inferred_team", None)
     logger = getattr(ctx, "logger", None)
+    if logger is not None and _previewed_without_inference(ctx):
+        logger.info(PREVIEW_UNINFERRED)  # an honest preview: it cannot run git (#6616)
+        return
     quiet = getattr(ctx, "dry_run", False) or getattr(ctx, "lockfile_only", False)
     if inferred is None or quiet or logger is None:
         return
@@ -187,6 +235,47 @@ def announce_inferred_team(ctx) -> None:
     for line in (team_line, uncommitted_harness_hint(ctx.project_root, inferred)):
         if line:
             logger.info(line)
+
+
+PREVIEW_UNINFERRED = (
+    "The team set is inferred from git at install time; this preview shows the "
+    "selection without that inference."
+)
+
+
+def announce_preview_uninferred(ctx) -> None:
+    """``--dry-run``'s one ``[i]`` that it previews without the inferred team (#6616)."""
+    logger = getattr(ctx, "logger", None)
+    if logger is not None and _previewed_without_inference(ctx):
+        logger.info(PREVIEW_UNINFERRED)
+
+
+def _previewed_without_inference(ctx) -> bool:
+    """A preview of a git project without apm.yml ``targets:``, said once per command.
+
+    Inference needs git, which a preview never spawns, so the preview names that
+    instead of showing another selection silently. Filesystem checks only.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.utils.paths import nearest_git_entry
+
+    package = getattr(ctx, "apm_package", None)
+    root = getattr(ctx, "project_root", None)
+    previewing = is_previewing() or getattr(ctx, "dry_run", False)
+    if not previewing or package is None or root is None or _user_scope(ctx):
+        return False
+    if package_target_selection(package) is not None:
+        return False
+    if nearest_git_entry(Path(root).resolve()) is None:
+        return False
+    memo = invocation_memo("preview-uninferred")
+    if memo is not None:
+        if memo:
+            return False
+        memo[True] = True
+    return True
 
 
 def _named_by_recorded_fallback(ctx, inferred) -> bool:
