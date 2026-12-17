@@ -11,7 +11,8 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/integration/test_init_discover_target_matrix.py::test_discovery_after_a_global_install_into_an_outside_hermes_home_completes"
+    "tests/integration/test_init_discover_target_matrix.py::test_discovery_after_a_global_install_into_an_outside_hermes_home_completes",
+    "tests/integration/test_init_discover_target_matrix.py::test_a_claim_outside_every_read_root_is_named_once_and_never_offered"
   ],
   "negative_control": "tests/integration/test_init_discover_target_matrix.py::test_a_link_out_of_an_outside_hermes_home_is_refused"
 }

@@ -624,3 +624,37 @@ def test_discovery_after_a_global_install_into_an_outside_hermes_home_completes(
     report = json.loads(again.stdout)
     named = [f for f in report["findings"] if "demo" in f["path"]]
     assert named, report["findings"]
+
+
+def test_a_claim_outside_every_read_root_is_named_once_and_never_offered(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL on #6941: a deployment claim under no root discovery reads (HERMES_HOME was
+    unset after a global install into it) is skipped and named once; its file is never
+    reported as unmanaged or offered for adoption, and discovery still completes."""
+    env = _env(tmp_path)
+    hermes = env.work_root / "external-hermes"
+    _skill(hermes, "skills")
+    cwd = env.work_root / "cwd"
+    cwd.mkdir()
+    with_root = {**env.subprocess_env(), "HERMES_HOME": str(hermes)}
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    applied = runner.run(
+        ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=with_root
+    )
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    installed = runner.run(("install", "--global", "--target", "hermes"), cwd=cwd, env=with_root)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    again = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=env.subprocess_env())
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    findings = json.loads(again.stdout)["findings"]
+    named = [f for f in findings if "every configured client root" in f["reason"]]
+    paths = [f["path"] for f in named]
+    # Two claims (the skill folder and its SKILL.md), each named once, never offered.
+    assert len(set(paths)) == len(paths) == 2, findings
+    assert sum("SKILL.md" in path for path in paths) == 1, findings
+    assert {f["status"] for f in named} == {"unsupported"}, findings
+    others = [f for f in findings if f not in named and "demo" in f["path"]]
+    assert others == [], findings

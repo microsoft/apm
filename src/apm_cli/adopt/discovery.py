@@ -264,17 +264,19 @@ def _finding_path(path: Path, root: Path, boundary: Path) -> str:
     return str(path)
 
 
-def _managed_paths(consumer: Path, root: Path) -> set[Path]:
-    """Read actual deployment claims through the canonical ledger codec."""
+def _managed_paths(consumer: Path, root: Path) -> tuple[set[Path], list[Path]]:
+    """Read actual deployment claims through the canonical ledger codec: the claims
+    checked within a root discovery reads, and those it skipped (named once)."""
     path = resolve_lockfile_path_for_read(consumer, read_only=True)
     checked_path(path, root)
     if not path.exists():
-        return set()
+        return set(), []
     checked_file(path, root)
     lockfile = LockFile.read(path)
     if lockfile is None:
-        return set()
+        return set(), []
     result: set[Path] = set()
+    skipped: list[Path] = []
     for record in DeploymentLedgerCodec.from_lockfile(lockfile).records.values():
         if record.locator.kind is LocatorKind.URI:
             continue
@@ -284,29 +286,38 @@ def _managed_paths(consumer: Path, root: Path) -> set[Path]:
             if profile is None:
                 continue
         claim = _claim_within(record.locator, profile, root)
-        if claim is not None:
+        if isinstance(claim, Path):
             result.add(claim)
-    return result
+        else:
+            skipped.append(claim[0])
+    return result, list(dict.fromkeys(skipped))  # one name per claimed path
 
 
-def _claim_within(locator, profile, root: Path) -> Path | None:
+def _claim_within(locator, profile, root: Path) -> Path | tuple[Path]:
     """A deployment claim resolved and checked within the scan root, else within the
     env-configured client root install wrote it under (HERMES_HOME outside HOME; the one
-    owner, policy.unmanaged_scan.client_roots). A claim under no such root cannot shadow
-    anything discovery reads, so it is skipped, never an abort (Copilot on #6930)."""
+    owner, policy.unmanaged_scan.client_roots). A claim lexically under no such root is
+    returned as ``(path,)``, skipped and named, never an abort (Copilot on #6930); one
+    under the scan root that no root admits still fails closed."""
     from apm_cli.policy.unmanaged_scan import client_roots
     from apm_cli.utils.path_security import PathTraversalError
 
+    refused: PathTraversalError | None = None
     for base in (root, *client_roots()):
         try:
             candidate = DeploymentLedgerCodec.resolve_locator(
                 locator, project_root=base, target=profile
             )
-        except PathTraversalError:
+        except PathTraversalError as error:
+            refused = refused or error
             continue
         checked_path(candidate, base)
         return candidate
-    return None
+    raw = Path(locator.value)
+    lexical = raw if raw.is_absolute() else root / raw
+    if refused is not None and _within(lexical, root):
+        raise refused  # a scanned path no root admits: never left to look unmanaged
+    return (lexical,)
 
 
 def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[str, Any]:
@@ -320,7 +331,8 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             identity = local_directory(ref, consumer) if ref.is_local else ref.get_unique_key()
             slot = ref.get_install_path(consumer / "apm_modules")
             slots.setdefault(slot, set()).add(identity)
-    managed = {Path(os.path.realpath(owned)) for owned in _managed_paths(consumer, root)}
+    owned_paths, skipped_claims = _managed_paths(consumer, root)
+    managed = {Path(os.path.realpath(owned)) for owned in owned_paths}
     declared = {Path(os.path.realpath(source)) for source in declared}
     real_consumer = Path(os.path.realpath(consumer))
     settled: dict[Path, dict[str, Any]] = {}
@@ -336,6 +348,24 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
                         "Existing dependency install identity collision at "
                         f"{slot.relative_to(consumer).as_posix()}. "
                         "Remove conflicting references and retry."
+                    ),
+                    "dependency": None,
+                }
+            )
+    if skipped_claims:
+        from apm_cli.core.json_envelope import local_path_field
+
+        where = "the home folder" if user_scope else "the project"
+        for claimed in skipped_claims:
+            label = local_path_field(claimed, mode="text")  # CI logs never name its parents
+            findings.append(
+                {
+                    "path": label,
+                    "kind": "native",
+                    "status": "unsupported",
+                    "reason": (
+                        f"The deployment recorded at {label} is outside {where} and every "
+                        "configured client root, so it was not checked or offered for adoption."
                     ),
                     "dependency": None,
                 }
