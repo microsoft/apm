@@ -238,6 +238,7 @@ def current_exec_decision(
     package_name: str,
     *,
     whole: bool = False,
+    withheld: tuple[str, ...] = (),
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return ``(exec_status, allowed_types)`` the install gate would decide now.
 
@@ -249,7 +250,7 @@ def current_exec_decision(
     disabled. ``allowed_types`` names the types still allowed when others
     are not, as the lock records them (``exec_allowed_types``, #3991).
     *trust_ctx_provider* is called only for a package that declares some.
-    *whole* is the routing owner's answer (``loads_whole``) for this package.
+    *whole* is the routing owner's answer (``loads_whole``); *withheld*: see the owner.
     """
     from apm_cli.security.trust import package_exec_decision
 
@@ -259,7 +260,12 @@ def current_exec_decision(
     if not exec_types:
         return None, ()
     return package_exec_decision(
-        trust_ctx_provider(), tuple(_candidate_keys(pkg_key)), install, exec_types, native=native
+        trust_ctx_provider(),
+        tuple(_candidate_keys(pkg_key)),
+        install,
+        exec_types,
+        native=native,
+        withheld=withheld,
     )
 
 
