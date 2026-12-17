@@ -64,6 +64,7 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
     read_saved_choice,
     render_exclude,
     retire_personal,
+    retired_line,
     save_receipt,
     stamped_digest,
     state_path,
@@ -889,8 +890,10 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retired = retire_personal(root, keep | local | set(produced))
+        retired = retire_personal(root, keep | local | {*produced, *ctx.kept_edits})
         name_kept_personal(ctx, retired)
+        if retired.deleted and ctx.logger:  # each retired file is named (G4)
+            ctx.logger.info(retired_line(retired.deleted))
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)

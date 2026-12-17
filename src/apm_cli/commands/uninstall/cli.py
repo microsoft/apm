@@ -333,8 +333,12 @@ def _persist_uninstall_lockfile(
     """
     from ...deps.lockfile import LockfileSymlinkError, ensure_lockfile_writable
     from ...deps.lockfile_write_authority import persist_retired_lockfile
+    from ...install.overlay_pull_risk import personal_state_present
+    from ...install.overlay_state import committed_live_owners
     from .lockfile_state import lockfile_has_persisted_state
 
+    root = lockfile_path.parent  # the owners installed before: only theirs retire (G4)
+    before = committed_live_owners(root) if personal_state_present(root) else None
     try:
         if keep_empty or lockfile_has_persisted_state(lockfile):
             persist_retired_lockfile(lockfile, lockfile_path)
@@ -354,17 +358,19 @@ def _persist_uninstall_lockfile(
         if integration_cleanup.materialization_session is not None:
             integration_cleanup.materialization_session.bind_committed_claims(lockfile)
         saved = True
-        _retire_personal_outputs(lockfile, lockfile_path, logger)
+        _retire_personal_outputs(lockfile, lockfile_path, logger, before)
     return _LockPersistence(saved=saved)
 
 
-def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger) -> None:
+def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger, before=None) -> None:
     """A removed package's personal-harness files go too (#5955 S4); edits are kept."""
     from ...install.overlay_state import retire_uninstalled
     from ...install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
     try:
-        notes = retire_uninstalled(lockfile_path.parent, lockfile)
+        notes = retire_uninstalled(
+            lockfile_path.parent, lockfile, before=before, named=logger.progress
+        )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
         return

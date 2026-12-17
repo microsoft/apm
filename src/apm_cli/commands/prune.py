@@ -984,7 +984,7 @@ def _retire_personal_outputs(project_root: Path, lockfile, logger) -> None:
     from ..install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
     try:
-        notes = retire_uninstalled(project_root, lockfile)
+        notes = retire_uninstalled(project_root, lockfile, named=logger.progress)
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
         return
