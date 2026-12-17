@@ -70,6 +70,18 @@ class InstallContext:
     # populated from the configured default (``apm config target``), this is
     # set to "apm config target" so provenance output is not misattributed.
     target_override_source: str | None = None
+    # This developer's harnesses this run (install/harness_overlay.py, #5955).
+    personal_targets: tuple[str, ...] = ()
+    # This clone's personal files the deployment session claimed from its overlay receipt.
+    personal_claimed: frozenset[str] = frozenset()
+    # Overlay claims of harnesses promoted to the team this run, read before promotion.
+    promoted_claims: dict[str, tuple] = field(default_factory=dict)
+    # Kept edits of a promoted harness -> the digest of this run's render (#6608 8eW4).
+    promoted_render: dict[str, str] = field(default_factory=dict)
+    # Personal files this run wrote, receipted when it commits (unmanaged_files counts them).
+    personal_outputs: frozenset[str] = frozenset()
+    personal_source: str = ""
+    personal_withheld: dict[str, frozenset[str]] = field(default_factory=dict)
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     trust_bin: bool | None = None

@@ -18,7 +18,7 @@ from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundar
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
 from . import deployed_paths as _paths
-from .deployed_paths import bundle_entry_within
+from .deployed_paths import bundle_entry_within, log_package_tail, team_paths
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
 from .deployed_paths import destination_tree_lines as _destination_tree_lines
 from .deployed_paths import format_target_collapse as _format_target_collapse
@@ -38,6 +38,7 @@ from .local_bundle_paths import deployable_bundle_pack_files as _deployable_pack
 from .local_bundle_paths import known_bundle_deploy_prefixes as _known_bundle_prefixes
 from .local_bundle_paths import superseded_bundle_renderings as _superseded_renderings
 from .local_bundle_paths import target_bundle_deploy_prefixes as _target_bundle_prefixes
+from .local_bundle_paths import warn_bundle_skips as _warn_bundle_skips
 from .local_bundle_renderings import normalized_bundle_text as _normalized_bundle_text
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
 from .local_bundle_renderings import warn_superseded_renderings as _warn_superseded
@@ -550,9 +551,10 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _call_kwargs["is_first_party"] = is_first_party
                 _call_kwargs["package_name"] = package_name
             with recorded_writes(integrators.skill, _integrator, [_target], package_info):
-                _int_result = getattr(_integrator, _entry.integrate_method)(
-                    _target, package_info, project_root, **_call_kwargs
-                )
+                with _paths.writing_as(_target):  # the tracked-file keep is the writer's (F-E)
+                    _int_result = getattr(_integrator, _entry.integrate_method)(
+                        _target, package_info, project_root, **_call_kwargs
+                    )
             result["links_resolved"] += _int_result.links_resolved
             for tp in _int_result.target_paths:
                 deployed.append(_deployed_path_entry(tp, project_root, targets))
@@ -579,7 +581,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                     package_name, retired_hook_lines(_retired, project_root, scope)
                 )
             _hook_state += _paths.hook_state_paths(_prim_name, _target, _int_result)
-            if _int_result.files_integrated <= 0 and _adopted <= 0:
+            if _paths.no_team_line(ctx, _target, _int_result, _adopted):
                 continue
             _agg_files += _int_result.files_integrated
             _agg_adopted += _adopted
@@ -667,7 +669,7 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan=source_plan,
         )
     _skill_target_paths = _skill_summary_paths(
-        skill_result.target_paths, project_root, targets
+        team_paths(ctx, skill_result.target_paths, project_root), project_root, targets
     ) or ["skills/"]
     _skill_suffix, _skill_expansion = _format_target_collapse(_skill_target_paths, _verbose)
     if skill_result.skill_created:
@@ -722,8 +724,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["hooks_contributed"] = _hooks_registered
     _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
     _hooks_retired += _direct if isinstance(_direct, int) else 0
-    if _total_integrated == 0 and not _hooks_retired:
-        _log_integration("  |-- (files unchanged)")
+    log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration, targets)
 
     from apm_cli.claude_plugins.admission import queue_native_claude
 
@@ -900,7 +901,7 @@ def integrate_local_bundle(
     staged_files: list[str] = []
     staged_hashes: dict[str, str] = {}
     staged_fallback_hashes: dict[str, str] = {}
-    skipped = 0
+    skipped, _skips = 0, []  # skip warnings wait for the hook stage (#6823)
 
     slug = alias or bundle_info.package_id
     _renderings = _bundle_renderings(bundle_info)  # #3686: rendering provenance
@@ -1017,11 +1018,7 @@ def integrate_local_bundle(
                     canvas_approved=_canvas_ok,
                     source=src,
                 ):
-                    if diagnostics is not None:
-                        diagnostics.warn(message=_skip_warning, package=str(slug))
-                    elif logger is not None:
-                        logger.warning(_skip_warning)
-                    skipped += 1
+                    _skips.append((_rel_norm, _skip_warning))
                 continue
             _first_seg = _deploy_rel.split("/", 1)[0] if "/" in _deploy_rel else ""
             _staged = _first_seg == "instructions" and "instructions" not in target.primitives
@@ -1186,6 +1183,7 @@ def integrate_local_bundle(
         logger=logger,
     )
     deployed_files.extend(record for record in hook_result.scripts if record not in deployed_hashes)
+    skipped += _warn_bundle_skips(_skips, hook_result.scripts, str(slug), diagnostics, logger)
     written_files.extend(hook_result.written)
     deployed_hashes.update(hook_result.script_hashes)
     skipped += hook_result.skipped

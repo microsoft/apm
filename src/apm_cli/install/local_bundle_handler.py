@@ -31,6 +31,7 @@ import click
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
+from .bundle_route import refuse_plugin_root_servers
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills, preview_bundle_legacy_skills
@@ -178,13 +179,16 @@ def install_local_bundle(  # noqa: PLR0913
 
         from ..bundle.local_bundle import bundle_declares_mcp
 
-        bundle_mcp_deps: list[MCPDependency] = (
+        bundle_mcp_deps: list[MCPDependency] = refuse_plugin_root_servers(
             _parse_legacy_bundle_mcp_servers(
                 bundle_info.source_dir,
                 bundle_format=bundle_info.format,
             )
             if bundle_declares_mcp(bundle_info) and bundle_info.source_dir is not None
-            else []
+            else [],
+            bundle_arg=bundle_arg,
+            archive=bundle_info.is_archive,
+            logger=logger,
         )
         bundle_lsp_deps = (
             _parse_bundle_lsp_servers(bundle_info.source_dir)
@@ -549,6 +553,9 @@ def _parse_legacy_bundle_mcp_servers(
                 continue
             if parsed.username or parsed.password or parsed.fragment:
                 continue
+        if not transport and "command" in spec:
+            # The declared plugin parser's rule (_mcp_servers_to_apm_deps): a command is stdio.
+            spec["transport"] = "stdio"
         spec["name"] = name
         spec["registry"] = False
         try:

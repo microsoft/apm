@@ -311,6 +311,20 @@ def write_text_lf(path: Path, data: str) -> None:
     bytes (and therefore their content hash) are identical on every OS.
     """
     path.write_text(normalize_crlf_to_lf(data), encoding="utf-8", newline="")
+    forget_manifest_parse(path)
+
+
+def forget_manifest_parse(path: Path) -> None:
+    """Drop the parse cache's entry for an apm.yml this process just rewrote.
+
+    The cache (``APMPackage.from_apm_yml``) holds a manifest for the process
+    lifetime and requires every rewrite to invalidate it; the writers do it here,
+    so a read after any write sees the new file (#6823).
+    """
+    if Path(path).name == "apm.yml":
+        from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
+
+        invalidate_apm_yml_cache_entry(Path(path))
 
 
 def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
@@ -330,8 +344,11 @@ def atomic_write_text(
     create_only: bool = False,
     before_publish: Callable[[], bool] | None = None,
     file_mode: int | None = None,
+    errors: str = "strict",
 ) -> bool:
     """Atomically write ``data`` (UTF-8) to ``path``; return whether it was published.
+
+    ``errors="surrogateescape"`` writes back bytes a ``surrogateescape`` read kept.
 
     The temp file is created in ``path.parent`` so the eventual
     ``os.replace`` is a same-filesystem rename. Caller is responsible
@@ -383,7 +400,7 @@ def atomic_write_text(
         if mode is not None and hasattr(os, "fchmod"):
             with contextlib.suppress(OSError):
                 os.fchmod(fd, mode)
-        fh = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        fh = os.fdopen(fd, "w", encoding="utf-8", errors=errors, newline="")
         fd_wrapped = True
         with fh:
             fh.write(normalize_crlf_to_lf(data) if normalize_line_endings else data)
@@ -404,4 +421,5 @@ def atomic_write_text(
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+    forget_manifest_parse(path)
     return True

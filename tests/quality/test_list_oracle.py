@@ -79,6 +79,7 @@ def test_the_summary_block_parses_to_the_json_copies_shape() -> None:
     assert list_oracle.summary(TEXT) == {
         "total": 3,
         "locked": 1,
+        "personal": 0,
         "modified": 1,
         "missing": 0,
         "orphaned": 0,
