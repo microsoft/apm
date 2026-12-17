@@ -11,7 +11,7 @@
     "outcome.printed_remedy_converges"
   ],
   "regression_tests": [
-    "tests/lifecycle/journeys/test_journeys.py::test_journey"
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J15]"
   ],
   "negative_control": "tests/integration/test_brownfield_lifecycle.py::test_a_pin_is_declared_not_installed_until_a_plain_install"
 }
