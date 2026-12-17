@@ -564,24 +564,17 @@ def test_native_plugin_seam_keeps_admitting_after_a_mode_only_change(tmp_path: P
     assert admit_native_plugin(effective, (PKG,), plugin).allowed
 
 
-def test_native_plugin_pin_ignores_exec_bits_but_integrity_checks_them(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@_POSIX_MODES
+def test_native_plugin_pin_ignores_exec_bits_but_integrity_checks_them(tmp_path: Path) -> None:
     """Windows reads exec bits from file extensions, so pins must not depend on them."""
-    from types import SimpleNamespace
-
     from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
     from apm_cli.utils.content_hash import compute_native_plugin_hash
 
     plugin = _superpowers_plugin(tmp_path / "superpowers")
     pin, integrity = native_plugin_fingerprint(plugin), compute_native_plugin_hash(plugin)
-    real_stat = Path.stat
-
-    def _flipped_exec(self: Path, *args, **kwargs):
-        result = real_stat(self, *args, **kwargs)
-        return SimpleNamespace(st_mode=result.st_mode ^ 0o100, st_size=result.st_size)
-
-    monkeypatch.setattr(Path, "stat", _flipped_exec)
+    # A real exec-bit flip: the digest reads each member's mode from its opened file.
+    hook = plugin / "hooks" / "session-start"
+    hook.chmod(hook.stat().st_mode ^ 0o100)
     assert native_plugin_fingerprint(plugin) == pin
     assert compute_native_plugin_hash(plugin) != integrity
 

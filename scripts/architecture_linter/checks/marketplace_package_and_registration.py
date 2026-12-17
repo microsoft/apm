@@ -811,7 +811,7 @@ def _check_codex_lifecycle(provider: FactsProvider) -> tuple[Violation, ...]:
         ),
         "src/apm_cli/utils/content_hash.py": (
             "_package_files(package_path, native=True)",
-            "path.stat().st_mode & stat.S_IXUSR",
+            '(b"x" if mode & stat.S_IXUSR else b"-")',
         ),
         "src/apm_cli/deps/package_validator.py": (
             'getattr(package, "codex_plugin", None) is not None',

@@ -15,8 +15,9 @@ every ``apm ...`` command the CLI prints, whatever words lead it ("Run",
 
 A row is mapped when it names the journey step that executes it
 (``"J13:3"``, see ``hint`` / ``remediate`` / ``diagnose`` in
-tests/lifecycle/journeys/test_journeys.py) and the outcome that step asserts,
-or a ``known`` entry citing an issue. The count of unmapped rows is a
+tests/lifecycle/journeys/test_journeys.py) and the outcome that step asserts.
+A ``known`` entry maps nothing: ``check`` refuses it, since no issue-state owner
+reads it (#6342), so a row is mapped only by a step. The count of unmapped rows is a
 shrink-only ratchet (``unmapped_ceiling``): it may only fall, at the base ref
 too, so a new unmapped remedy fails closed.
 

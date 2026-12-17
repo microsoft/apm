@@ -3,5 +3,8 @@
   "phase": 0,
   "oracle_tier": "semantic",
   "law": "The parsed text summary equals the JSON summary, and the parsed text rows equal the JSON items collapsed by the published rule.",
-  "forward": "#6315"
+  "credit": {
+    "test": "tests/lifecycle/scenarios/test_list_laws.py::test_the_text_view_agrees_with_the_json",
+    "fault": "law-text-collapse-differs"
+  }
 }
