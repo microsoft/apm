@@ -49,8 +49,11 @@ def _evidence(who: str, result) -> tuple:
 
 
 def test_a_one_off_target_never_enters_the_team_lock(tmp_path: Path) -> None:
-    """Declared mode: a harness outside apm.yml targets: is refused before any write,
-    naming how to add it, and the team lockfile keeps its bytes (no orphaned outputs)."""
+    """Declared mode: a harness outside apm.yml targets: never enters the team lock.
+
+    It deploys as the developer's personal harness (S4), so the team lockfile
+    keeps its bytes; tests/lifecycle/scenarios/test_team_overlay.py proves the
+    personal deploy and that it stays out of git."""
     world = TeamWorld(tmp_path)
     ana = _team(world, "[claude]")
     setup = ana.apm("install")
@@ -63,10 +66,8 @@ def test_a_one_off_target_never_enters_the_team_lock(tmp_path: Path) -> None:
 
     args = _evidence("bob", result)
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
-    assert bob.snapshot() == before, args
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, args
-    assert "not a team target" in output and "apm targets add cursor" in output, args
+    assert result.returncode == 0, args
+    assert not [path for path in oracles.changed(before, bob.snapshot()) if path == "apm.yml"], args
 
 
 def _kit(dev: Dev) -> Path:

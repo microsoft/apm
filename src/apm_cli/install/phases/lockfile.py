@@ -34,7 +34,6 @@ from apm_cli.install.phases.lockfile_deploy_records import (
     stage_package_records,
 )
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
-from apm_cli.install.team_lock import apply_team_records
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -434,6 +433,8 @@ class LockfileBuilder:
                 continue
             canonical_records.update(ledger.records)
             authoritative_empty |= completed is not None and not files
+        from apm_cli.install.team_lock import apply_team_records
+
         apply_team_records(self.ctx, lockfile, canonical_records, prior_ledger, authoritative_empty)
         logger = getattr(self.ctx, "logger", None)
         if logger and ghost_count:

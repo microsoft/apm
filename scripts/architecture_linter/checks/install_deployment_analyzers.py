@@ -102,6 +102,10 @@ from scripts.architecture_linter.checks.install_gate_retirement import (
     GUARD_GATE_RETIREMENT,
     check_gate_retirement,
 )
+from scripts.architecture_linter.checks.install_harness_overlay import (
+    GUARD_HARNESS_OVERLAY,
+    check_harness_overlay_owner,
+)
 from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
     check_lifecycle_serialization_closed_world,
@@ -298,6 +302,10 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
     _GUARD_SKILLS_ROOT,
     check_skills_root_derivation,
 )
+from scripts.architecture_linter.checks.install_stat_token_racy import (
+    GUARD_RACY_STAMP,
+    check_stat_token_racy,
+)
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
     GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
@@ -475,6 +483,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_REANCHOR_RECEIPT_HISTORY,
         "A re-anchored local owner's receipts keep their hash history.",
         check_reanchor_receipt_history,
+    ),
+    _rule(
+        GUARD_RACY_STAMP,
+        "The stat-token racy rule has one owner, utils/stat_token.py (#6608).",
+        check_stat_token_racy,
     ),
     _rule(
         GUARD_CARRY_EQUIVALENCE,
@@ -705,6 +718,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_DEPLOY_WRITE_SEAM,
         "Every integrator file write goes through the seam the install transaction journals.",
         check_deploy_write_seam,
+    ),
+    _rule(
+        GUARD_HARNESS_OVERLAY,
+        "One owner keeps personal harness files out of git and holds their receipts.",
+        check_harness_overlay_owner,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,

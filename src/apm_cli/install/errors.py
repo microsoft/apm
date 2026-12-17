@@ -48,40 +48,6 @@ class DirectDependencyError(RuntimeError):
     """
 
 
-class NotATeamTarget(SystemExit):
-    """A ``--target`` names a harness outside apm.yml's declared ``targets:`` (#5955).
-
-    Refused before any write with exit 2: an output the lockfile does not record
-    would be orphaned, so it is not deployed until it is a team target.
-    TEMPORARY until personal harnesses ship (S4, #5955): that change replaces this
-    refusal at its one call site with the personal overlay, not a second owner.
-    """
-
-    def __init__(self) -> None:
-        super().__init__(2)
-
-
-def refuse_outside_targets(split: Any, logger: Any) -> None:
-    """Refuse a declared-mode run whose ``--target`` reaches outside the team set.
-
-    The single refusal of declared mode; *split* is a ``TargetSplit``.
-    """
-    if split.mode != "declared" or not split.outside:
-        return  # inferred mode keeps today's behaviour until personal harnesses (S4)
-    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
-
-    for name in split.outside:
-        remedy = TEAM_TARGETS_DECLARE.with_command(f"apm targets add {name}")
-        message = f"{name} is not a team target in apm.yml. {remedy.sentence()}"
-        if logger is not None:
-            logger.error(message, symbol="error")
-        else:
-            from apm_cli.utils.console import _rich_error
-
-            _rich_error(message)
-    raise NotATeamTarget
-
-
 class NoEnabledTargetRequested(SystemExit):
     """Every ``--target`` is a disabled experimental target; hints are printed.
 
@@ -162,7 +128,7 @@ def reject_manifest_before_write(
     twice raises :class:`DirectDependencyError`; a ``--target`` (*cli_target*) naming only
     disabled experimental targets prints the enable hints and raises
     :class:`NoEnabledTargetRequested` (#6328); a ``--target`` outside apm.yml's
-    declared ``targets:`` raises :class:`NotATeamTarget` (#5955), at project scope only.
+    declared ``targets:`` deploys as a personal harness (install/harness_overlay.py, #5955).
     """
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
     from apm_cli.install.target_hints import only_disabled_experimental_targets
@@ -171,14 +137,6 @@ def reject_manifest_before_write(
     reject_duplicate_local_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
         raise NoEnabledTargetRequested
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
-
-    split = split_declared_targets(
-        package_target_selection(apm_package), cli_target, user_scope=scope is InstallScope.USER
-    )
-    refuse_outside_targets(split, logger)
 
 
 def _declared_local_refs(data: Any) -> list[Any]:
