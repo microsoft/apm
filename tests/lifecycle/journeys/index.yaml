@@ -4678,9 +4678,19 @@ journeys:
       - acme/live-kit
     kind: apm
     exit: 0
-    key_lines: []
-    forbidden_lines: []
-    files: []
+    key_lines:
+    - '  - .github/instructions/live.instructions.md'
+    forbidden_lines:
+    - '[x]'
+    - '[!]'
+    - .claude
+    files:
+    - apm_modules/
+    - apm.yml
+    - apm.lock.yaml
+    - .gitattributes
+    - .agents/skills/live/SKILL.md
+    - .github/instructions/live.instructions.md
     oracles:
     - O3
     - O4
@@ -4688,20 +4698,14 @@ journeys:
     - O6
     - O9
   - n: 5
-    cmd: git pull -q --ff-only ../teammate main
+    cmd: git -C ../project pull -q --ff-only ../teammate main
     kind: shell
     exit: 0
     key_lines: []
     forbidden_lines: []
-    files:
-    - apm.yml
-    - apm.lock.yaml
-    - .gitattributes
-    - .agents/skills/live/SKILL.md
-    - .github/instructions/live.instructions.md
+    files: []
     oracles:
     - O5
-    - O9
   - n: 6
     cmd: apm install
     argv:
@@ -4774,6 +4778,120 @@ journeys:
     - '[x]'
     - triage
     - live
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 10
+    cmd: git init -q --initial-branch=main ../shared
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 11
+    cmd: 'apm init -y --target agent-skills; apm install acme/release-kit#v1.1.0; apm install acme/live-kit#main; git add -A; git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: agent-skills"'
+    argv:
+    - - apm
+      - init
+      - -y
+      - --target
+      - agent-skills
+    - - apm
+      - install
+      - acme/release-kit#v1.1.0
+    - - apm
+      - install
+      - acme/live-kit#main
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    files:
+    - '*'
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 12
+    cmd: apm targets add pi --local; apm install
+    argv:
+    - - apm
+      - targets
+      - add
+      - pi
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - 'Your harnesses in this clone: pi (not in apm.yml or apm.lock.yaml)'
+    forbidden_lines:
+    - '[x]'
+    - personal file
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 13
+    cmd: apm uninstall acme/live-kit
+    argv:
+    - - apm
+      - uninstall
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    - personal file
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - .gitattributes
+    - apm_modules/
+    - .agents/skills/live/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 14
+    cmd: git clone -q ../project ../ci
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 15
+    cmd: apm install; apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    - .claude
     files: []
     oracles:
     - O3

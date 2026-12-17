@@ -52,13 +52,20 @@ steps:
       - git add -A
       - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: drop live-kit"'
     exit: 0
-    chdir: ../project
-    files: []
+    git_clean: true
+    files: [apm_modules/, apm.yml, apm.lock.yaml, .gitattributes, .agents/skills/live/SKILL.md, .github/instructions/live.instructions.md]
+    key_lines: ["  - .github/instructions/live.instructions.md"]
+    forbidden_lines: ["[x]", "[!]", ".claude"]
+    note: B's clone (no personal harness) removes live-kit and commits it
   - n: 5
-    run: [git pull -q --ff-only ../teammate main]
+    run: [git -C ../project pull -q --ff-only ../teammate main]
     exit: 0
-    files: [apm.yml, apm.lock.yaml, .gitattributes, .agents/skills/live/SKILL.md, .github/instructions/live.instructions.md]
-    note: the pull removes the team copies of live-kit; A's personal claude copies are excluded, so git leaves them
+    chdir: ../project
+    file_lines:
+      apm.yml: [acme/release-kit]
+    note: >-
+      A pulls B's commit: git removes the team copies of live-kit; A's personal
+      claude copies are excluded, so git leaves them on disk
   - n: 6
     run: [apm install]
     exit: 0
@@ -104,6 +111,59 @@ steps:
     note: >-
       only the kept edited copy is listed (as modified); no retired personal row
       (triage, live) is left behind
+  # Steps 10-13: a shared root. The team declares agent-skills and commits its
+  # .agents/skills outputs; A's personal pi reads the same folder. Nothing there
+  # is personal, so uninstall removes only the uninstalled package's team copies
+  # (a git change) and never a team-tracked file pi also reads (Law A).
+  - n: 10
+    run: [git init -q --initial-branch=main ../shared]
+    exit: 0
+    chdir: ../shared
+  - n: 11
+    run:
+      - apm init -y --target agent-skills
+      - apm install acme/release-kit#v1.1.0
+      - apm install acme/live-kit#main
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: agent-skills"'
+    exit: 0
+    git_clean: true
+    files: ["*"]
+    forbidden_lines: ["[x]"]
+  - n: 12
+    run: [apm targets add pi --local, apm install]
+    exit: 0
+    git_clean: true
+    files: []
+    key_lines: ["Your harnesses in this clone: pi (not in apm.yml or apm.lock.yaml)"]
+    forbidden_lines: ["[x]", "personal file"]
+    note: pi reads the team's .agents/skills, so it adds no personal file and no exclude entry
+  - n: 13
+    run: [apm uninstall acme/live-kit]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .gitattributes, apm_modules/, .agents/skills/live/SKILL.md]
+    file_lines:
+      .agents/skills/review/SKILL.md: ["name: review"]
+      .agents/skills/triage/SKILL.md: ["name: triage"]
+    forbidden_lines: ["[x]", "personal file"]
+    note: >-
+      only live-kit's team copy goes; the team-tracked review and triage skills that
+      the team target and the personal pi both read keep their bytes (O9 exact set)
+  - n: 14
+    run: [git clone -q ../project ../ci]
+    exit: 0
+    chdir: ../ci
+    fresh_home: true
+    cold_cache: true
+    note: CI checks out A's last commit on a fresh runner
+  - n: 15
+    run: [apm install, apm audit --ci]
+    exit: 0
+    env: {CI: "true"}
+    git_clean: true
+    files: []
+    forbidden_lines: ["[x]", ".claude"]
+    note: the team state A committed after the uninstall passes the CI gate, with no personal trace
 known_cells:
   - id: overlay-edit-withholds-harness-skips-retire
     law: O9
