@@ -1531,6 +1531,7 @@ def test_a_linked_parent_folder_never_proves_a_swap(tmp_path: Path, home: Path) 
     assert (repo / "e" / "x" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
 
 
+@pytest.mark.windows_compat
 @pytest.mark.skipif(os.name != "nt", reason="directory junctions exist only on Windows")
 def test_a_junctioned_parent_folder_never_proves_a_swap(tmp_path: Path, home: Path) -> None:
     """#5955 (#6863 review, FaPdv): as the linked-parent cell, with d a Windows directory
