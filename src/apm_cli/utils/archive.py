@@ -435,8 +435,10 @@ class _LinkTable:
     def directory(self, name: str) -> None:
         self.modes[_tree_path(name)] = "040000"
 
-    def link(self, name: str, read: Callable[[], bytes]) -> None:
+    def link(self, name: str, read: Callable[[], bytes], error_type: type[_ErrorT]) -> None:
         path = _tree_path(name)
+        if path in self.links:
+            _raise(error_type, f"Refusing to extract duplicate entry: {name}")
         self.modes[path] = "120000"
         self.links[path] = read
 
@@ -492,13 +494,17 @@ class _LinkTable:
 
 
 def _hard_link_text(name: str, target: str) -> bytes:
-    """A tar hard link as the relative link text that reaches the same member."""
-    import posixpath
+    """A tar hard link as the link text that reaches the same member from *name*.
 
+    A hard link names its target from the archive root, so the text climbs
+    from the link's directory to the root and descends into *target*
+    unchanged; the resolver judges any ``..`` or absolute form. Never
+    normalized against the process working directory.
+    """
     if target.startswith("/") or PureWindowsPath(target).drive:
         return os.fsencode(target)
-    parent = posixpath.dirname(_tree_path(name)) or "."
-    return os.fsencode(posixpath.relpath(_tree_path(target) or ".", parent))
+    depth = len(_tree_path(name).split("/")) - 1
+    return os.fsencode("../" * depth + target)
 
 
 def safe_extract_tar(
@@ -555,7 +561,7 @@ def safe_extract_tar(
             text = os.fsencode(member.linkname)
             if member.islnk():
                 text = _hard_link_text(member.name, member.linkname)
-            table.link(member.name, lambda t=text: t)
+            table.link(member.name, lambda t=text: t, error_type)
             continue
         claims.claim(member.name, is_dir=member.isdir(), error_type=error_type)
         if member.isdir():
@@ -682,7 +688,9 @@ def safe_extract_zip(
             continue
         opener = functools.partial(zf.open, info, "r")
         if file_type == _ZIP_SYMLINK:
-            table.link(member_name, lambda o=opener: _bounded_link_text(o(), error_type))
+            table.link(
+                member_name, lambda o=opener: _bounded_link_text(o(), error_type), error_type
+            )
             continue
         claims.claim(member_name, is_dir=info.is_dir(), error_type=error_type)
         if info.is_dir():

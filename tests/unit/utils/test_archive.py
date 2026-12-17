@@ -841,3 +841,60 @@ def test_bundle_extraction_still_refuses_links(tmp_path: Path) -> None:
     zf = _linked_zip({"CLAUDE.md": b"# a\n"}, {"AGENTS.md": "CLAUDE.md"})
     with pytest.raises(ArchiveError, match="Refusing to extract symlink"):
         archive_mod.safe_extract_zip(zf, tmp_path / "out", error_type=ArchiveError)
+
+
+@pytest.mark.parametrize(
+    ("linkname", "refused"),
+    [
+        ("CLAUDE.md", None),
+        ("../../etc/passwd", "resolves outside the repository"),
+        ("/etc/passwd", "resolves outside the repository"),
+        ("d/../../x", "is not a tracked file"),
+    ],
+)
+def test_tar_hard_link_resolves_from_the_archive_root_wherever_the_process_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linkname: str, refused: str | None
+) -> None:
+    monkeypatch.chdir("/")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo("CLAUDE.md")
+        info.size = 4
+        tf.addfile(info, io.BytesIO(b"# a\n"))
+        link = tarfile.TarInfo("sub/AGENTS.md")
+        link.type, link.linkname = tarfile.LNKTYPE, linkname
+        tf.addfile(link)
+    out = tmp_path / "out"
+    with tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf:
+        if refused:
+            with pytest.raises(ArchiveError, match=refused):
+                archive_mod.safe_extract_tar(
+                    tf, out, error_type=ArchiveError, materialize_links=True
+                )
+            assert not out.exists()
+            return
+        archive_mod.safe_extract_tar(tf, out, error_type=ArchiveError, materialize_links=True)
+    assert (out / "sub" / "AGENTS.md").read_bytes() == b"# a\n"
+    assert not (out / "sub" / "AGENTS.md").is_symlink()
+
+
+def test_a_duplicate_link_member_is_refused(tmp_path: Path) -> None:
+    import stat
+
+    buf = io.BytesIO()
+    with pytest.warns(UserWarning, match="Duplicate"), zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.md", b"a\n")
+        zf.writestr("b.md", b"b\n")
+        for target in ("a.md", "b.md"):
+            member = zipfile.ZipInfo("x.md")
+            member.create_system = 3
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(member, target)
+    with (
+        zipfile.ZipFile(io.BytesIO(buf.getvalue())) as zf,
+        pytest.raises(ArchiveError, match="duplicate entry"),
+    ):
+        archive_mod.safe_extract_zip(
+            zf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    assert not (tmp_path / "out").exists()
