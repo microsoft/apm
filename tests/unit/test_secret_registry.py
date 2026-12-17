@@ -641,6 +641,28 @@ def test_click_private_console_hook_keeps_the_contract_the_masker_routes():
         assert "_get_windows_console_stream" in getter.__code__.co_names, name
 
 
+def test_interleaved_text_and_byte_writes_share_one_holdback(monkeypatch):
+    """Copilot credential_rendering:1352: a secret split between text writes and
+    stream.buffer writes is masked, and the output keeps its order: the text and
+    binary layers hold back through one buffer."""
+    import io
+
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    secret = _random_secret()
+    _env_precedence(monkeypatch, secret)
+    raw = io.BytesIO()
+    stream = _MaskingStream(io.TextIOWrapper(raw, encoding="utf-8", write_through=True))
+    half = len(secret) // 2
+
+    for _ in range(2):
+        stream.write(secret[:half])
+        stream.buffer.write(secret[half:].encode())
+    stream.drain()
+
+    assert raw.getvalue() == b"[REDACTED][REDACTED]", raw.getvalue()
+
+
 def test_the_masked_buffer_writes_every_byte_it_does_not_mask(monkeypatch):
     import io
 
