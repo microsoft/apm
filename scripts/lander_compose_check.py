@@ -33,7 +33,8 @@ It prints ``COMPOSED_MAIN=<sha> COMPOSED_HEAD=<sha>``: the lander passes the sig
 head and the fetched main, and re-composes if main moves before the merge.
 
 Every gate runs inside an OS sandbox (``detect_sandbox``: ``sandbox-exec`` on
-macOS, ``bwrap`` on Linux) with no network, no writes under HOME and no reads of
+macOS, ``bwrap`` on Linux) with no network, no writes outside the temp, device
+and scratch dirs, and no reads of
 the lander's secrets; with no sandbox it fails closed and runs no gate (exit 2).
 A gate is capped at 3600 s. A ratchet script missing from the composed tree is
 SKIPPED-MISSING, never a pass. When the landing tree is the one the cited green
@@ -413,7 +414,8 @@ def _sbpl(path: str) -> str:
 
 
 def macos_profile(home: Path, scratch: Path) -> str:
-    """A sandbox-exec profile: no network, no writes under HOME, no reads of secrets."""
+    """A sandbox-exec profile: no network, no writes outside the temp/device/scratch
+    dirs (so no host path a later credentialed run executes), no reads of secrets."""
     home_ = os.path.realpath(home)
     secrets = " ".join(f"(subpath {_sbpl(f'{home_}/{rel}')})" for rel in SECRET_PATHS)
     files = " ".join(f"(literal {_sbpl(f'{home_}/{rel}')})" for rel in SECRET_FILES)
@@ -421,7 +423,7 @@ def macos_profile(home: Path, scratch: Path) -> str:
     allowed = " ".join(f"(subpath {_sbpl(path)})" for path in writable)
     return (
         "(version 1)\n(allow default)\n(deny network*)\n"
-        f"(deny file-write* (subpath {_sbpl(home_)}))\n"
+        "(deny file-write*)\n"
         f"(allow file-write* {allowed})\n"
         f"(deny file-read* {secrets} {files})\n"
     )
@@ -466,9 +468,9 @@ def detect_sandbox(
     home = Path.home() if home is None else home
     sandbox = None
     if platform == "darwin" and (binary := which("sandbox-exec")):
-        profile = scratch / "gate.sb"
-        _write_new(Path(os.path.realpath(scratch)), profile, macos_profile(home, scratch))
-        sandbox = Sandbox("sandbox-exec", (binary, "-f", str(profile)))
+        # Inline (-p), never a file: the scratch dir is gate-writable, so a profile
+        # file there could be rewritten by one gate to unjail the next.
+        sandbox = Sandbox("sandbox-exec", (binary, "-p", macos_profile(home, scratch)))
     elif platform.startswith("linux") and (binary := which("bwrap")):
         sandbox = Sandbox("bwrap", _bwrap_prefix(binary, home, scratch))
     return sandbox if sandbox is not None and probe(sandbox.prefix) else None

@@ -214,17 +214,48 @@ def test_a_gate_sandbox_is_the_os_one_or_none(
         assert chosen.wrap(["python", "-V"])[-2:] == ("python", "-V")
 
 
-def test_the_macos_profile_denies_network_home_writes_and_secret_reads(tmp_path: Path) -> None:
-    profile = lander.macos_profile(Path("/Users/lander"), tmp_path)
+def test_the_macos_profile_denies_every_write_but_the_temp_device_and_scratch_dirs(
+    tmp_path: Path,
+) -> None:
+    home = "/Users/lander"
 
-    assert "(deny network*)" in profile
-    assert '(deny file-write* (subpath "/Users/lander"))' in profile
-    for secret in (".config/gh", ".ssh", ".copilot", "Library/Keychains"):
-        assert f'(subpath "/Users/lander/{secret}")' in profile
-    for secret in (".git-credentials", ".netrc"):
-        assert f'(literal "/Users/lander/{secret}")' in profile
-    # The secret-read deny comes last, so no later allow can reopen it.
-    assert profile.splitlines()[-1].startswith("(deny file-read*")
+    profile = lander.macos_profile(Path(home), tmp_path).splitlines()
+
+    scratch = os.path.realpath(tmp_path)
+    secrets = " ".join(
+        f'(subpath "{home}/{rel}")'
+        for rel in (".config/gh", ".ssh", ".copilot", "Library/Keychains")
+    )
+    files = f'(literal "{home}/.git-credentials") (literal "{home}/.netrc")'
+    assert profile == [
+        "(version 1)",
+        "(allow default)",
+        "(deny network*)",
+        "(deny file-write*)",
+        '(allow file-write* (subpath "/private/var/folders") (subpath "/private/tmp")'
+        f' (subpath "/dev") (subpath "{scratch}"))',
+        f"(deny file-read* {secrets} {files})",
+    ]
+
+
+def test_the_macos_sandbox_takes_its_profile_inline_never_from_a_gate_writable_file(
+    tmp_path: Path,
+) -> None:
+    chosen = lander.detect_sandbox(
+        tmp_path,
+        home=Path("/Users/lander"),
+        platform="darwin",
+        which=lambda name: f"/usr/bin/{name}",
+        probe=lambda prefix: True,
+    )
+
+    assert chosen is not None
+    assert chosen.prefix == (
+        "/usr/bin/sandbox-exec",
+        "-p",
+        lander.macos_profile(Path("/Users/lander"), tmp_path),
+    )
+    assert list(tmp_path.iterdir()) == []
 
 
 ROOT_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "lander_compose_check.py"

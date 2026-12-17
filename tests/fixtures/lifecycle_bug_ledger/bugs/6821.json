@@ -24,7 +24,7 @@
     "tests/unit/scripts/test_lander_compose_check.py::test_only_the_quality_modules_whose_inputs_changed_run",
     "tests/unit/scripts/test_lander_compose_check.py::test_the_arch_linter_uses_four_workers_only_on_a_quiet_host_with_no_other_linter",
     "tests/unit/scripts/test_lander_compose_check.py::test_the_gate_env_is_an_allowlist_with_a_throwaway_home",
-    "tests/integration/test_lander_compose_check.py::test_a_rerun_after_main_moved_does_not_refresh_the_pr_ci",
+    "tests/integration/test_lander_compose_check.py::test_a_backdated_main_commit_cannot_make_a_stale_run_count",
     "tests/integration/test_lander_compose_check.py::test_the_cli_prints_the_main_and_head_it_composed",
     "tests/integration/test_lander_compose_check.py::test_a_gate_that_times_out_or_cannot_start_is_undecided",
     "tests/integration/test_lander_compose_check.py::test_a_failing_gate_shows_its_output_tail_and_log",

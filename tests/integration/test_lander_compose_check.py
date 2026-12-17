@@ -975,3 +975,36 @@ def test_no_cli_flag_turns_the_sandbox_off(
 
     assert stopped.value.code == 2
     assert "unrecognized arguments" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(shutil.which("sandbox-exec") is None, reason="macOS sandbox-exec only")
+def test_the_macos_sandbox_denies_a_write_outside_the_temp_and_scratch_dirs(
+    repo: Path, tmp_path: Path
+) -> None:
+    """/Users/Shared is world-writable and outside HOME: a HOME-only deny let a gate
+    plant files there (red at 329d3dfb); the global write deny stops it."""
+    target = Path("/Users/Shared") / f"apm-lander-probe-{os.getpid()}-{tmp_path.name}"
+    head = _pr(repo, "pr", {"docs/x.md": "x\n"})
+    probe = (
+        "import sys\n"
+        "try:\n    open(sys.argv[1], 'w').write('planted')\n    print('write ok')\n"
+        "except OSError as exc:\n    print('write', type(exc).__name__)\n"
+    )
+    gate = lander.Step("quality", (sys.executable, "-c", probe, str(target)))
+    home = tmp_path / "lander-home"
+    home.mkdir()
+
+    try:
+        result = _check(
+            repo,
+            head,
+            steps=[gate],
+            sandbox=lambda scratch: lander.detect_sandbox(scratch, home=home),
+        )
+        planted = target.exists()
+    finally:
+        target.unlink(missing_ok=True)
+
+    assert result.exit_code == 0
+    assert result.tails["quality"] == "write PermissionError"
+    assert planted is False
