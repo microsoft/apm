@@ -130,6 +130,19 @@ def _identity(st: os.stat_result | None) -> tuple[int, int] | None:
 _apm_yml_read_names: set[str] = set()
 
 
+def _manifest_key(path: Path) -> Path:
+    """``Path.resolve()``'s answer for a manifest path, without its loop-check stat.
+
+    On Python 3.12 and earlier ``Path.resolve`` follows ``os.path.realpath`` with
+    a ``stat`` that only detects a symlink loop; a write's invalidation must not
+    pay it (#6826, one identity stat per manifest-named write on every Python). A
+    loop just misses the cache: invalidation is no containment decision. Equal to
+    :func:`apm_cli.utils.realpath.resolve_path`, the store and lookup key (pinned
+    by a cell), so the two cannot diverge.
+    """
+    return Path(os.path.realpath(path))
+
+
 def needs_manifest_identity(name: str) -> bool:
     """Whether a write named *name* must be matched by file identity (#6826).
 
@@ -188,7 +201,7 @@ def invalidate_apm_yml_cache_entry(
     neither the lockfile record nor a fresh install's tree.
     """
     global _apm_yml_cache_generation
-    resolved = apm_yml_path.resolve()
+    resolved = _manifest_key(apm_yml_path)
     ident = _identity(identity)
     with _apm_yml_cache_lock:
         _apm_yml_cache_generation += 1
