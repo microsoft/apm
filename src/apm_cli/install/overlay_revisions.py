@@ -18,11 +18,15 @@ _RENDERED = "rendered"  # overlay state: the revision each package's personal fi
 def package_revision(dep, personal=()) -> str:
     """The locked revision a package's personal outputs are rendered from: commit and
     content, the package's own selection (its skill and target subsets and their
-    pairings) and the personal harnesses they were rendered for (#6616), so a note left
-    by another selection of either kind never proves this one's files."""
+    pairings), the personal harnesses they were rendered for and the APM version that
+    rendered them (#6616), so a note left by another selection of either kind, or by
+    another renderer, never proves this one's files."""
+    from apm_cli.version import get_version
+
     commit = getattr(dep, "resolved_commit", None) or ""
     harnesses = ",".join(sorted({str(name) for name in personal}))
-    return f"{commit}:{getattr(dep, 'content_hash', None) or ''}|{harnesses}|{_selected(dep)}"
+    content = getattr(dep, "content_hash", None) or ""
+    return f"{commit}:{content}|{harnesses}|{_selected(dep)}|apm={get_version()}"
 
 
 def _selected(dep) -> str:
