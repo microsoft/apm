@@ -147,3 +147,62 @@ def test_a_staged_yes_is_never_reported_as_saved(
     said = " ".join(str(call.args[0]) for call in ctx.logger.info.call_args_list)
     assert "Updated" not in said, said
     assert "staged" in said, said
+
+
+def _stage_a_yes(ctx: SimpleNamespace) -> None:
+    """Answer "y" at the trust question (the grant is staged for this command)."""
+    with (
+        patch(
+            "apm_cli.install.exec_gate.check_executable_approval",
+            side_effect=lambda *a, **k: ctx.blocked_executables.append(_DECL),
+        ),
+        patch("apm_cli.security.executables.prompt_executable_approval", return_value=_APPROVED),
+        patch("apm_cli.install.template.effective_allow_map", return_value=_APPROVED),
+    ):
+        ask_trust_before_deploying(ctx, "acme/hooks", SimpleNamespace(), {}, read_only=False)
+
+
+@pytest.mark.parametrize(
+    "ending", ["rollback", "failed", "unchanged-lock-then-rollback", "success"]
+)
+def test_a_staged_yes_is_saved_only_when_the_install_commits(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """#6825 review FaJPt: the grant is saved only at the install's final commit
+    (InstallTransaction.commit). A refusal or rollback, a failed result, and an
+    unchanged lockfile (whose commit gate runs with nothing staged) save nothing."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.commit_gate import check_before_lockfile
+    from apm_cli.install.transaction import InstallTransaction
+    from apm_cli.models.results import InstallDisposition, InstallResult
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    project = tmp_path / "project"
+    project.mkdir()
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    with invocation_scope():
+        transaction = InstallTransaction(
+            manifest_path=project / "apm.yml",
+            apm_modules_dir=project / "apm_modules",
+            validation=None,
+            logger=None,
+            acquire_lock=False,
+            recover_deploys=False,
+        )
+        _stage_a_yes(ctx)
+        if ending == "rollback":
+            transaction.rollback()
+        elif ending == "failed":
+            transaction.complete(InstallResult(disposition=InstallDisposition.FAILED))
+        elif ending == "unchanged-lock-then-rollback":
+            check_before_lockfile(SimpleNamespace(no_policy=True), None)
+            transaction.rollback()
+        else:
+            transaction.complete(InstallResult())
+
+    if ending == "success":
+        assert "acme/hooks" in config.read_text(encoding="utf-8")
+    else:
+        assert not config.exists()
