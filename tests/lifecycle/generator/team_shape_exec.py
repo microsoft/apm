@@ -61,7 +61,72 @@ def _replace(src, dst, *args, **kwargs):
 
 _os.replace = _replace
 """
-FAULTS: Mapping[str, str | None] = {"none": None, "lock-write": LOCK_WRITE_FAULT}
+# The personal layer's state folder (.git/apm: receipt, warned-edit record) refuses
+# every write, as a read-only folder does for a non-root user (#6938 used chmod 0500).
+PERSONAL_SAVE_FAULT = """
+import builtins as _builtins
+import errno as _errno
+import io as _io
+import os as _os
+
+_real = (_os.replace, _os.rename, _os.open, _os.mkdir, _builtins.open)
+_DIR = _os.sep + _os.path.join(".git", "apm")
+
+
+def _personal(path):
+    try:
+        text = _os.fspath(path)
+    except TypeError:
+        return False
+    text = text.decode() if isinstance(text, bytes) else text
+    full = _os.path.abspath(text)
+    return (_DIR + _os.sep) in full or full.endswith(_DIR)
+
+
+def _deny(path):
+    raise PermissionError(_errno.EACCES, "Permission denied", _os.fspath(path))
+
+
+def _replace(src, dst, *args, **kwargs):
+    if _personal(dst):
+        _deny(dst)
+    return _real[0](src, dst, *args, **kwargs)
+
+
+def _rename(src, dst, *args, **kwargs):
+    if _personal(dst):
+        _deny(dst)
+    return _real[1](src, dst, *args, **kwargs)
+
+
+def _os_open(path, flags, *args, **kwargs):
+    if flags & (_os.O_WRONLY | _os.O_RDWR | _os.O_CREAT) and _personal(path):
+        _deny(path)
+    return _real[2](path, flags, *args, **kwargs)
+
+
+def _mkdir(path, *args, **kwargs):
+    if _personal(path) and not _os.path.isdir(path):
+        _deny(path)
+    return _real[3](path, *args, **kwargs)
+
+
+def _open(file, mode="r", *args, **kwargs):
+    if isinstance(mode, str) and set(mode) & set("wax+") and _personal(file):
+        _deny(file)
+    return _real[4](file, mode, *args, **kwargs)
+
+
+_os.replace, _os.rename, _os.open, _os.mkdir = _replace, _rename, _os_open, _mkdir
+_builtins.open = _io.open = _open
+"""
+FAULTS: Mapping[str, str | None] = {
+    "none": None,
+    "lock-write": LOCK_WRITE_FAULT,
+    "personal-init": PERSONAL_SAVE_FAULT,
+    "personal-save": PERSONAL_SAVE_FAULT,
+}
+PERSONAL_FAULTS = ("personal-init", "personal-save")
 _REMOVED = re.compile(r"^\s*(?:\[.\]\s*)?Removed (?P<path>[^\s:]+)", re.MULTILINE)
 _UNCHANGED_CLAIM = "apm.yml unchanged"
 _COMPLETE = re.compile(r"^\s*\[[*+]\] [^\n]*\bcomplete\b", re.MULTILINE | re.IGNORECASE)
@@ -254,6 +319,48 @@ def policy_ruling(row: TsRow, exit_code: int) -> list[str]:
     return []
 
 
+PERSONAL_EDIT = "my edit\n"
+
+
+def edit_deployed(project: Path) -> list[str]:
+    """Append a user edit to every deployed copy of the kept skill; their paths."""
+    edited = []
+    for path in sorted(project.rglob(f"skills/{PACKAGES[0]}/SKILL.md")):
+        relative = path.relative_to(project).as_posix()
+        if relative.split("/")[0] in ("packages", "apm_modules", ".git"):
+            continue
+        path.write_text(path.read_text(encoding="utf-8") + PERSONAL_EDIT, encoding="utf-8")
+        edited.append(relative)
+    return edited
+
+
+def personal_failure_never_aborts_team(row: TsRow, exit_code: int, given_ok: bool) -> list[str]:
+    """team.personal_failure_never_aborts_team (#6608 C3i): a personal-layer save that
+    fails never fails an install or update the team set allows."""
+    op = row.cell["OP"]
+    if row.cell["FAULT"] not in PERSONAL_FAULTS or op not in ("install", "update"):
+        return []
+    first = op == "install" and row.cell["FAULT"] == "personal-init"
+    if (not first and not given_ok) or row.cell["POLICY"].startswith("enforce"):
+        return []
+    if exit_code != 0:
+        return [f"a failed personal-layer save aborted the team {op} (exit {exit_code})"]
+    return []
+
+
+def edits_kept(project: Path, edited: Mapping[str, bytes]) -> list[str]:
+    """Law A: a file the user edited keeps its bytes."""
+    problems = []
+    for relative, data in edited.items():
+        path = project / relative
+        now = path.read_bytes() if path.is_file() else None
+        if now != data:
+            problems.append(
+                f"the user-edited {relative} was {'deleted' if now is None else 'rewritten'}"
+            )
+    return problems
+
+
 def output_contract(exit_code: int, stdout: str, stderr: str) -> list[str]:
     problems = [] if exit_code in (0, 1, 2) else [f"exit {exit_code} outside 0/1/2"]
     if "Traceback (most recent call last)" in stdout + stderr:
@@ -275,6 +382,7 @@ class TsOutcome:
     problems: list[str] = field(default_factory=list)
     asserted: list[str] = field(default_factory=list)
     evidence: str = ""
+    edited: dict[str, bytes] = field(default_factory=dict)
 
 
 def build_team(world: TeamWorld, tmp_path: Path, row: TsRow) -> Dev:
@@ -294,7 +402,9 @@ def build_team(world: TeamWorld, tmp_path: Path, row: TsRow) -> Dev:
 
 
 def _given(ana: Dev, row: TsRow, outcome: TsOutcome) -> None:
-    if row.cell["OP"] == "install":
+    # A first install measures install, except under personal-save, which needs a
+    # deployed file to edit and an existing state folder.
+    if row.cell["OP"] == "install" and row.cell["FAULT"] != "personal-save":
         return
     result = ana.apm("install")
     outcome.given.append((("install",), result.returncode))
@@ -304,6 +414,8 @@ def _given(ana: Dev, row: TsRow, outcome: TsOutcome) -> None:
     if row.cell["OP"] == "prune":
         kept = [name for name in PACKAGES if name != DROPPED]
         ana.write("apm.yml", manifest_text(row.cell["TEAM"], team_harnesses()[0], kept))
+    if row.cell["FAULT"] == "personal-save":  # the edit makes install record a warned edit
+        outcome.edited = {p: (ana.project / p).read_bytes() for p in edit_deployed(ana.project)}
 
 
 def _failed_state(ana, row, exit_code, states, output, lock_before, outcome) -> list[str]:
@@ -354,6 +466,10 @@ def execute(world: TeamWorld, tmp_path: Path, row: TsRow) -> TsOutcome:
         "team.noop_edit_keeps_declaration": declaration_kept(row, old_text, new_text),
         "targets edit lands": edit_lands(row, result.returncode, old_text, new_text),
         "compilation.target policy ruling (#6968)": policy_ruling(row, result.returncode),
+        "team.personal_failure_never_aborts_team": personal_failure_never_aborts_team(
+            row, result.returncode, outcome.given == [(("install",), 0)]
+        ),
+        "Law A: user edits kept": edits_kept(ana.project, outcome.edited),
     }
     for name, problems in checks.items():
         outcome.asserted.append(name)

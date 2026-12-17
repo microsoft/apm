@@ -53,8 +53,11 @@ TS_FACTORS: Mapping[str, tuple[str, ...]] = {
     # The harness a targets op names: a team member (the edit is a no-op for add,
     # a removal for remove) or an outsider (an addition, or a no-op removal).
     "NAMED": ("none", "member", "outsider"),
-    # lock-write: the lockfile commit fails (ENOSPC on its atomic rename).
-    "FAULT": ("none", "lock-write"),
+    # lock-write: the lockfile commit fails (ENOSPC on its atomic rename);
+    # personal-init: the personal layer's state folder .git/apm is absent and cannot
+    # be created; personal-save: a deployed file is user-edited and the existing
+    # .git/apm (receipt, warned-edit record) refuses every write.
+    "FAULT": ("none", "lock-write", "personal-init", "personal-save"),
     # The org policy's compilation.target: none, allow: [<member>], enforce: <member>,
     # or enforce: <member> with allow: [<outsider>] (allow is still judged under enforce).
     "POLICY": ("none", "allow-list", "enforce", "enforce-and-allow"),
@@ -124,6 +127,15 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
         ),
         Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
     ),
+    # journal_modes.py private_dir (mkdir .git/apm) -- the state folder is created.
+    ("FAULT", "personal-init"): (
+        Branch("src/apm_cli/install/journal_modes.py", "def private_dir("),
+    ),
+    # overlay_state_file.py _write_state (atomic_write_text into .git/apm) -- the
+    # personal layer's record and receipt saves (#6608 C3i, #6938).
+    ("FAULT", "personal-save"): (
+        Branch("src/apm_cli/install/overlay_state_file.py", "atomic_write_text(path, text)"),
+    ),
     # policy_checks.py:954 (train cd966c07) -- with enforce set, the allow branch is skipped.
     ("POLICY", "enforce-and-allow"): (
         Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
@@ -149,6 +161,10 @@ class Constraint:
     reason: str
 
 
+def _admits(cell: Mapping[str, str]) -> bool:
+    return cell["FAULT"] == "none" or cell["POLICY"] in ("none", "allow-list")
+
+
 CONSTRAINTS: tuple[Constraint, ...] = (
     Constraint(
         "TSC1-only-a-targets-op-names-a-harness",
@@ -163,6 +179,26 @@ CONSTRAINTS: tuple[Constraint, ...] = (
         lambda c: c["TEAM"] == "explicit" or c["NAMED"] != "member",
         "an empty list, an omitted key and a null legacy key declare no harness, so no "
         "named harness can be a member",
+    ),
+    Constraint(
+        "TSC3-a-fault-runs-under-a-policy-that-admits-the-install",
+        ("FAULT", "POLICY"),
+        _admits,
+        "an enforce policy may refuse the install before the faulted write (#6968), so a "
+        "lockfile or personal-layer fault would be unobservable",
+    ),
+    Constraint(
+        "TSC4-the-state-folder-is-first-made-by-a-first-install",
+        ("FAULT", "OP"),
+        lambda c: c["FAULT"] != "personal-init" or c["OP"] == "install",
+        "only a first install creates .git/apm; removing it before another op deletes the "
+        "personal receipt the op reads, a state no APM command leaves",
+    ),
+    Constraint(
+        "TSC5-a-first-install-names-no-harness",
+        ("FAULT", "NAMED"),
+        lambda c: c["FAULT"] != "personal-init" or c["NAMED"] == "none",
+        "personal-init is a first install (TSC4), which takes no harness argument",
     ),
 )
 

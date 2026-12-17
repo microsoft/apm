@@ -64,10 +64,28 @@ _TARGET_POLICY = KnownFailure(
 )
 
 
+# A personal-layer state write that fails after the lockfile commit (the state folder
+# cannot be created on a first install, or its receipt cannot be rewritten by
+# uninstall or prune) fails the command and keeps its writes.
+_PERSONAL_SAVE_AFTER_COMMIT = KnownFailure(
+    "#6982",
+    "a personal-layer save failure after the lockfile commit fails the command, keeps writes",
+    r"failed_command_preserves_state: |personal_failure_never_aborts_team: ",
+)
+_PERSONAL_AFTER_COMMIT_CELLS = {
+    ("install", "personal-init"),
+    ("uninstall", "personal-save"),
+    ("prune", "personal-save"),
+}
+
+
 def _known(row: ts.TsRow) -> KnownFailure | None:
     cell = row.cell
     if (cell["OP"], cell["FAULT"]) == ("uninstall", "lock-write"):
         return _UNINSTALL_LOCK_COMMIT
+    personal = (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS
+    if personal and cell["TEAM"] != "explicit":  # only an undeclared or empty team
+        return _PERSONAL_SAVE_AFTER_COMMIT
     if policy_refuses(row):
         return _TARGET_POLICY
     return None
