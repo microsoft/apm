@@ -72,6 +72,10 @@ def test_an_approved_plugin_root_lsp_server_is_skipped_and_named(
     world = _World(tmp_path / "world", apm_binary_path)
     bundle = _lsp_bundle(world)
     project = world.project("consumer")
+    # The executables gate is opt-in (executables: {} turns it on), so the valid
+    # server parks for a real approval instead of deploying with the gate off.
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "executables: {}\n", "utf-8")
     argv = ("install", "--no-policy", "--target", "claude", str(bundle))
 
     first = world.apm(project, *argv)
