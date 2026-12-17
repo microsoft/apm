@@ -217,45 +217,63 @@ def test_agents_md_is_byte_identical_whoever_compiles(tmp_path: Path, variant: s
 
 
 _STALE_BLOCK = KnownFailure(
-    "#6609",
-    "audit --ci does not detect a managed AGENTS.md block a dependency bump left stale (T12)",
+    "#6981",
+    "audit --ci does not run the compile check, so a stale managed AGENTS.md block passes",
     r"stale managed AGENTS.md block passed audit --ci",
-    kind="deferred-design",
 )
+_REMEDY = "apm compile"
 
 
-@_STALE_BLOCK.mark()
-def test_a_stale_managed_block_fails_audit_ci_and_the_remedy_converges(tmp_path: Path) -> None:
-    """#6609 T12: the kit moves to 2.0.0 and nobody recompiles, so the committed
-    managed block is stale. CI fails and names AGENTS.md; a hand edit outside the
-    markers is never flagged; recompiling and committing makes CI green."""
-    world = TeamWorld(tmp_path)
-    ledger = _Ledger("managed")
+def _codex_team_with_managed_block(world: TeamWorld, ledger: _Ledger) -> tuple[Dev, Dev]:
     ana = _team(world, "[codex]", "managed")
     ledger.run(ana, "install")
     ledger.run(ana, "compile")
     ana.commit_push("team compiles AGENTS.md")
-
     ci = world.ci()
-    fresh = ledger.run(ci, "audit", "--ci", ok=False)
-    assert fresh.returncode == 0, (
-        f"a fresh managed block fails audit --ci: {_evidence('ci', fresh)}"
-    )
+    ledger.run(ci, "install", "--frozen")
+    return ana, ci
 
-    ana.write("AGENTS.md", _agents(ana).replace(HAND_BOTTOM, HAND_BOTTOM + "One more rule.\n"))
-    ledger.hand = _hand(_agents(ana))
+
+@_STALE_BLOCK.mark()
+def test_a_stale_managed_block_fails_audit_ci_and_its_remedy_converges(tmp_path: Path) -> None:
+    """#6981 (a): the kit moves to 2.0.0 and nobody recompiles, so the APM-owned block
+    is stale. ``apm audit --ci`` fails, names AGENTS.md and prints the compile remedy;
+    running that remedy and committing makes CI green (O8a)."""
+    world = TeamWorld(tmp_path)
+    ledger = _Ledger("managed")
+    ana, ci = _codex_team_with_managed_block(world, ledger)
     _kit(ana, "2.0.0")
     ledger.run(ana, "install")
-    ana.commit_push("bump kit, edit the hand-written part, no recompile")
+    ana.commit_push("bump kit, no recompile")
     ci.pull()
+    ledger.run(ci, "install", "--frozen")
+
     stale = ledger.run(ci, "audit", "--ci", ok=False)
+
     output = stale.stdout + stale.stderr
-    assert stale.returncode != 0 and "AGENTS.md" in output, (
+    assert stale.returncode != 0 and "AGENTS.md" in output and _REMEDY in output, (
         f"stale managed AGENTS.md block passed audit --ci: {_evidence('ci', stale)}"
     )
-
-    ledger.run(ana, "compile")
+    ledger.run(ana, *_REMEDY.split()[1:])
     ana.commit_push("recompile AGENTS.md")
     ci.pull()
     green = ledger.run(ci, "audit", "--ci", ok=False)
-    assert green.returncode == 0, f"the remedy does not converge: {_evidence('ci', green)}"
+    assert green.returncode == 0, f"the compile remedy does not converge: {_evidence('ci', green)}"
+
+
+def test_a_hand_edit_outside_the_managed_block_never_fails_audit_ci(tmp_path: Path) -> None:
+    """#6981 (b): the compile check judges only APM-owned content: a teammate's edit of
+    the hand-written text around the managed block keeps ``apm audit --ci`` green."""
+    world = TeamWorld(tmp_path)
+    ledger = _Ledger("managed")
+    ana, ci = _codex_team_with_managed_block(world, ledger)
+    edited = _agents(ana).replace(HAND_BOTTOM, HAND_BOTTOM + "Pair on risky migrations.\n")
+    ana.write("AGENTS.md", edited)
+    ledger.hand = _hand(edited)
+    ana.commit_push("edit the hand-written part of AGENTS.md")
+    ci.pull()
+
+    result = ledger.run(ci, "audit", "--ci", ok=False)
+
+    assert result.returncode == 0, f"a hand edit fails audit --ci: {_evidence('ci', result)}"
+    assert _agents(ci) == edited, _evidence("ci", result)
