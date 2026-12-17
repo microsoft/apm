@@ -159,15 +159,32 @@ def _swap_after_move(
         ]
         if not here:
             continue
-        try:
-            # lstat: a link left at the old folder is never swap proof (#6863 review).
-            status = os.lstat(worktree if old == "." else worktree / old)
-        except OSError:
+        status = _unlinked_folder(worktree, old)
+        if status is None:
             continue
         for other in here:
             if list(other)[:2] == [status.st_dev, status.st_ino]:
                 return other, old
     return None
+
+
+def _unlinked_folder(worktree: Path, relative: str) -> os.stat_result | None:
+    """``lstat`` of *worktree*/*relative* when no component below *worktree* is a link,
+    else None: a folder reached through a link (the leaf or any parent) is never swap
+    proof (#6863 review). cost: one lstat per path component."""
+    import stat
+
+    path, status = worktree, None
+    try:
+        status = os.lstat(path)
+        for part in () if relative == "." else Path(relative).parts:
+            path = path / part
+            status = os.lstat(path)
+            if stat.S_ISLNK(status.st_mode):
+                return None
+    except OSError:
+        return None
+    return status
 
 
 def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
