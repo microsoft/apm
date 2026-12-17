@@ -118,3 +118,32 @@ def test_a_yes_is_staged_until_the_install_commits(
 
     assert saved.call_count == 1
     assert saved.call_args.args[0] == _APPROVED
+
+
+def test_a_staged_yes_is_never_reported_as_saved(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6825 review FaJQ5: while the grant is only staged the question never says the
+    config was updated; the update is named once the save actually happens."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    monkeypatch.setattr(
+        "apm_cli.security.executables._user_config_file", lambda: tmp_path / "config.json"
+    )
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    with (
+        invocation_scope(),
+        patch(
+            "apm_cli.install.exec_gate.check_executable_approval",
+            side_effect=lambda *a, **k: ctx.blocked_executables.append(_DECL),
+        ),
+        patch("apm_cli.security.executables.prompt_executable_approval", return_value=_APPROVED),
+        patch("apm_cli.security.executables.save_user_executables"),
+        patch("apm_cli.install.template.effective_allow_map", return_value=_APPROVED),
+    ):
+        ask_trust_before_deploying(ctx, "acme/hooks", SimpleNamespace(), {}, read_only=False)
+
+    said = " ".join(str(call.args[0]) for call in ctx.logger.info.call_args_list)
+    assert "Updated" not in said, said
+    assert "staged" in said, said
