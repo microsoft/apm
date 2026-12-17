@@ -116,11 +116,11 @@ def _preload_dir(preload: str) -> Path:
 
 def _seed_world_homes(world: DriverWorld) -> None:
     """A user-scope command runs for a developer who has the world's harnesses."""
-    from tests.lifecycle.world.builder import seed_home_harnesses
+    from tests.lifecycle.world.builder import seed_home_harnesses_once
     from tests.lifecycle.world.contract import World
 
     if isinstance(world, World):
-        seed_home_harnesses(world.home)
+        seed_home_harnesses_once(world.home)
 
 
 def run(

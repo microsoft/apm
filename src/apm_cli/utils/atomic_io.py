@@ -330,8 +330,11 @@ def atomic_write_text(
     create_only: bool = False,
     before_publish: Callable[[], bool] | None = None,
     file_mode: int | None = None,
+    errors: str = "strict",
 ) -> bool:
     """Atomically write ``data`` (UTF-8) to ``path``; return whether it was published.
+
+    ``errors="surrogateescape"`` writes back bytes a ``surrogateescape`` read kept.
 
     The temp file is created in ``path.parent`` so the eventual
     ``os.replace`` is a same-filesystem rename. Caller is responsible
@@ -383,7 +386,7 @@ def atomic_write_text(
         if mode is not None and hasattr(os, "fchmod"):
             with contextlib.suppress(OSError):
                 os.fchmod(fd, mode)
-        fh = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        fh = os.fdopen(fd, "w", encoding="utf-8", errors=errors, newline="")
         fd_wrapped = True
         with fh:
             fh.write(normalize_crlf_to_lf(data) if normalize_line_endings else data)

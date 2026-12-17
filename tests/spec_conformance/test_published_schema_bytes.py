@@ -222,13 +222,13 @@ def test_a_new_versioned_resource_passes_against_the_merge_base(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     schemas = repo / SCHEMA_DIR
-    source = json.loads((schemas / "manifest-v0.1.48.schema.json").read_text(encoding="utf-8"))
-    source["$id"] = "https://microsoft.github.io/apm/specs/schemas/manifest-v9.9.schema.json"
-    added = schemas / "manifest-v9.9.schema.json"
+    source = json.loads((schemas / "lockfile-v0.1.68.schema.json").read_text(encoding="utf-8"))
+    source["$id"] = "https://microsoft.github.io/apm/specs/schemas/lockfile-v9.9.schema.json"
+    added = schemas / "lockfile-v9.9.schema.json"
     added.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
     _append_to_ledger(repo, added)
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "publish v9.9")
+    _git(repo, "commit", "-q", "-m", "publish lockfile v9.9")
 
     code, out = _run(repo, capsys)
 

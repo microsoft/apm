@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pytest
 
 from scripts.lifecycle_ledger import read_ledger
+from tests.quality.taxonomy import behavioral_marker
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 _FAILURE_MODES = frozenset(
@@ -130,7 +132,8 @@ def test_lifecycle_bug_ledger_regression_nodeids_exist() -> None:
     for row in ledger["bugs"]:
         for nodeid in row["regression_tests"]:
             path_text, separator, test_name = nodeid.partition("::")
-            leaf_name = test_name.split("::")[-1]
+            # A parametrized node (``test_journey[J05]``) names its defined function.
+            leaf_name = test_name.split("::")[-1].split("[", 1)[0]
             assert separator and leaf_name.startswith("test_"), f"Invalid test nodeid: {nodeid}"
             path = _REPOSITORY_ROOT / path_text
             assert path.is_file(), f"Missing regression test file: {path_text}"
@@ -443,3 +446,169 @@ def test_a_module_wide_skip_voids_every_strict_mark() -> None:
     assert _bounded_by_strict_known_failure("cell.py::test_cell", source)
     skipped = source + '\npytestmark = [pytest.mark.integration, pytest.mark.skip(reason="x")]\n'
     assert not _bounded_by_strict_known_failure("cell.py::test_cell", skipped)
+
+
+# -- A bug row names the cell that models its class (Regent standing hold) ----------
+#
+# A row's class is modelled when one regression test lives in an e2e module, as
+# the taxonomy owner classifies it (tests.quality.taxonomy.behavioral_marker: the
+# module's pytestmark, else its directory), or drives a real harness
+# (scripts/real_harness). A component module under tests/integration does not
+# count. A row whose class has no lifecycle surface says so with
+# ``component_only: "<kind>: <why>"``. Rows unmodelled when the rule landed are
+# frozen in ledger_modelling_baseline.json: a row is pruned once modelled, and
+# scripts/check_ledger_modelling_baseline.py keeps the file shrink-only against
+# the base revision (lint chain).
+
+_HARNESS_ROOT = "scripts/real_harness/"
+_MODELLING_TIER = "e2e"
+_COMPONENT_ONLY_KINDS = frozenset({"ci-gate", "oracle", "pure-function"})
+_MODELLING_BASELINE = Path(__file__).resolve().parent / "ledger_modelling_baseline.json"
+
+
+def _module_tier(module: str) -> str | None:
+    """The behavioral marker of test module *module*, from the taxonomy owner."""
+    path = _REPOSITORY_ROOT / module
+    if not path.is_file():
+        return None
+    return behavioral_marker(module, ast.parse(path.read_text(encoding="utf-8")))
+
+
+def _models(test: str, tier: Callable[[str], str | None]) -> bool:
+    module = test.partition("::")[0]
+    return module.startswith(_HARNESS_ROOT) or tier(module) == _MODELLING_TIER
+
+
+def _component_only_problem(row: dict) -> str | None:
+    """Why *row*'s ``component_only`` is malformed, else None."""
+    kind, separator, why = str(row["component_only"]).partition(":")
+    if kind not in _COMPONENT_ONLY_KINDS or not separator or not why.strip():
+        kinds = "|".join(sorted(_COMPONENT_ONLY_KINDS))
+        return f"{row['issue']}: component_only must be '<{kinds}>: <why>'"
+    return None
+
+
+def _modelling_problems(
+    rows: list[dict], baseline: set[int], tier: Callable[[str], str | None] = _module_tier
+) -> list[str]:
+    """Rows naming no modelling cell outside *baseline*, and stale baseline entries."""
+    problems = []
+    unmodelled = set()
+    for row in rows:
+        if "component_only" in row:
+            problem = _component_only_problem(row)
+            if problem is None:
+                continue
+            problems.append(problem)
+        elif any(_models(test, tier) for test in row["regression_tests"]):
+            continue
+        unmodelled.add(row["issue"])
+        if row["issue"] not in baseline:
+            problems.append(
+                f"{row['issue']}: no regression test in an e2e module or {_HARNESS_ROOT} "
+                "models this class; add one, or component_only '<kind>: <why>'"
+            )
+    problems.extend(
+        f"{issue}: modelled now, prune it from {_MODELLING_BASELINE.name}"
+        for issue in sorted(baseline - unmodelled)
+    )
+    return problems
+
+
+def _modelling_baseline() -> set[int]:
+    payload = json.loads(_MODELLING_BASELINE.read_text(encoding="utf-8"))
+    issues = payload["unmodelled"]
+    assert issues == sorted(set(issues)), "keep the baseline sorted and unique"
+    return set(issues)
+
+
+def test_every_bug_row_names_a_modelling_cell() -> None:
+    problems = _modelling_problems(_load_ledger()["bugs"], _modelling_baseline())
+    assert problems == [], problems
+
+
+_UNIT = "tests/unit/test_a.py::test_a"
+_COMPONENT = "tests/integration/test_c.py::test_c"
+_E2E = "tests/integration/test_e.py::test_e"
+_LIFE = "tests/lifecycle/scenarios/test_l.py::test_l"
+_HARNESS = "scripts/real_harness/test_h.py::test_h"
+_TIERS = {
+    "tests/unit/test_a.py": "unit",
+    "tests/integration/test_c.py": "component",
+    "tests/integration/test_e.py": "e2e",
+    "tests/lifecycle/scenarios/test_l.py": "e2e",
+}
+
+
+def _problems(rows: list[dict], baseline: set[int]) -> list[str]:
+    return _modelling_problems(rows, baseline, _TIERS.get)
+
+
+def test_a_new_unmodelled_row_fails_and_a_modelled_one_passes() -> None:
+    unmodelled = (
+        "7000: no regression test in an e2e module or scripts/real_harness/ models this "
+        "class; add one, or component_only '<kind>: <why>'"
+    )
+    for tests in ([_UNIT], [_COMPONENT], [_UNIT, _COMPONENT]):
+        assert _problems([{"issue": 7000, "regression_tests": tests}], set()) == [unmodelled]
+        assert _problems([{"issue": 7000, "regression_tests": tests}], {7000}) == []
+    for cell in (_E2E, _LIFE, _HARNESS):
+        assert _problems([{"issue": 7000, "regression_tests": [_UNIT, cell]}], set()) == []
+
+
+def test_the_taxonomy_owner_classifies_a_cited_module() -> None:
+    # A component module under tests/integration is not a modelling cell.
+    assert (
+        _module_tier("tests/integration/marketplace/test_pack_lock_commit_check.py") == "component"
+    )
+    assert _module_tier("tests/integration/test_perf_count_budgets.py") == "e2e"
+    assert _module_tier("tests/lifecycle/journeys/test_journeys.py") == "e2e"
+    assert _module_tier("tests/unit/test_auth_command.py") in (None, "unit")
+    assert _module_tier("tests/integration/test_no_such_module.py") is None
+
+
+def test_a_modelled_row_left_in_the_baseline_fails() -> None:
+    stale = "7000: modelled now, prune it from ledger_modelling_baseline.json"
+    assert _problems([{"issue": 7000, "regression_tests": [_LIFE]}], {7000}) == [stale]
+    assert _problems([], {7000}) == [stale]
+    owned = [{"issue": 7000, "regression_tests": [_UNIT], "component_only": "oracle: O2"}]
+    assert _problems(owned, {7000}) == [stale]
+
+
+def test_component_only_needs_a_known_kind_and_a_reason() -> None:
+    for kind in sorted(_COMPONENT_ONLY_KINDS):
+        row = {"issue": 7000, "regression_tests": [_UNIT], "component_only": f"{kind}: why"}
+        assert _problems([row], set()) == []
+    malformed = "7000: component_only must be '<ci-gate|oracle|pure-function>: <why>'"
+    for value in ("ci-gate:", "ci-gate:  ", "ci-gate", "unit: a helper", "", "CI-gate: why"):
+        row = {"issue": 7000, "regression_tests": [_UNIT], "component_only": value}
+        problems = _problems([row], set())
+        assert problems[0] == malformed, value
+        assert len(problems) == 2, problems  # malformed, and so still unmodelled
+
+
+def test_a_baseline_entry_added_beside_its_unmodelled_row_fails_the_shrink_only_check() -> None:
+    from scripts.check_ledger_modelling_baseline import growth
+
+    rows = [{"issue": issue, "regression_tests": [_UNIT]} for issue in (6999, 7000)]
+    assert _problems(rows, {6999, 7000}) == []  # the row rule alone is satisfied
+    assert growth({6999, 7000}, {6999}) == [
+        "7000: added to tests/quality/ledger_modelling_baseline.json; model the row "
+        "instead, the baseline only shrinks"
+    ]
+    assert growth({6999}, {6999, 7000}) == []
+    assert growth({6999, 7000}, {6999, 7000}) == []
+
+
+def test_a_base_with_the_gate_but_no_baseline_fails_closed() -> None:
+    from scripts.check_ledger_modelling_baseline import bootstrap_problem
+
+    gate = (_REPOSITORY_ROOT / "tests" / "quality" / "test_lifecycle_bug_ledger.py").read_text(
+        encoding="utf-8"
+    )
+    assert bootstrap_problem(gate) == (
+        "the base revision runs the modelling gate but has no "
+        "tests/quality/ledger_modelling_baseline.json; restore the baseline instead of deleting it"
+    )
+    assert bootstrap_problem(None) is None  # the rule's first landing
+    assert bootstrap_problem("def test_lifecycle_bug_ledger_regression_nodeids_exist():") is None

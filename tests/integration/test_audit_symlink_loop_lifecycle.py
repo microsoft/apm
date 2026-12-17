@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -41,6 +42,9 @@ def _check_names(output: str) -> list[str]:
     return list(_rows(output))
 
 
+# A target that carries hooks, so the hook-path check has a package to withhold
+# (registry-derived: Windsurf, the earlier pick, carries no hooks since #6694).
+_HOOK_TARGET = sorted(_MERGE_HOOK_TARGETS)[0]
 _HOOK_ROW = (
     "[x]",
     "1 withheld package(s) whose hook paths cannot be checked -- fix the reported read "
@@ -62,7 +66,7 @@ def _installed(tmp_path: Path, apm_binary_path: Path, name: str):
         {
             "name": "alpha",
             "version": "1.0.0",
-            "targets": ["windsurf"],
+            "targets": [_HOOK_TARGET],
             "dependencies": {"apm": ["./pkg"]},
         },
         project / "apm.yml",
@@ -170,7 +174,7 @@ def test_install_with_a_looping_apm_modules_ends_in_a_clear_refusal(
         {
             "name": "alpha",
             "version": "1.0.0",
-            "targets": ["windsurf"],
+            "targets": [_HOOK_TARGET],
             "dependencies": {"apm": ["./pkg"]},
         },
         project / "apm.yml",

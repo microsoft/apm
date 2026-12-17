@@ -392,3 +392,17 @@ def test_an_interpolated_catalog_command_resolves_or_fails(tmp_path: Path) -> No
     assert [(row["id"], row["catalog"]) for row in rows] == [
         ("src/apm_cli/commands/fixture.py::refuse | apm install", ["retry"])
     ]
+
+
+def test_a_double_delimited_remedy_is_inventoried(tmp_path: Path) -> None:
+    """A printed command that holds a single quote is wrapped in double quotes
+    (Remediation.option, #6713); the scan still reads it as a remedy, the same row as
+    its single-delimited form, so no quoted remedy drops out of the inventory."""
+    src = _package(
+        tmp_path,
+        "def f():\n"
+        '    _rich_info("then run \\"apm install --root \'/a b\'\\" to restore it")\n'
+        "    _rich_info(\"then run 'apm install -g' to restore it\")\n",
+    )
+    rows = sorted(row["command"] for row in inventory.collect(src, _NAMES))
+    assert rows == ["apm install --root '/a b'", "apm install -g"]

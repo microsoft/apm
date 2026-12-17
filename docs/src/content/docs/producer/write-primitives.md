@@ -156,7 +156,9 @@ so a bare-string entry fails its install with `Invalid hook descriptor <file>`; 
 entry as an object. Claude Code gets only the events its
 [hooks reference](https://code.claude.com/docs/en/hooks) documents; an unknown event such
 as `PreToolUseX` is skipped for Claude Code with one warning; a malformed name (control bytes,
-punctuation) fails the install before anything is written.
+punctuation) fails the install before anything is written. Every other hook harness likewise
+gets only the events its docs list: an unknown event is skipped for that harness with one
+warning, never written as a hook it would not run.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
 APM prints hook commands as their program, flags, script paths and hosts, with values masked.
 

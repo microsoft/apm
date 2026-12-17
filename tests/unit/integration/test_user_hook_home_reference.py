@@ -157,6 +157,19 @@ class TestRewrite:
         )
 
 
+# One document per user-scope hook target with no verified home reference; the
+# registry picks the rows, so a target without one fails collection (#6694).
+_UNVERIFIED_DOCUMENTS = {
+    "codex": _nested({"command": "sh ./run.sh"}),
+    "cursor": _flat({"command": "sh ./run.sh"}, event="preToolUse"),
+}
+_UNVERIFIED_ROWS = [
+    (name, _UNVERIFIED_DOCUMENTS[name])
+    for name, profile in sorted(KNOWN_TARGETS.items())
+    if profile.supports_at_user_scope("hooks") and profile.user_hook_home_reference is None
+]
+
+
 class TestUserScopeInstall:
     @pytest.mark.parametrize(
         ("target_name", "document", "expected"),
@@ -187,16 +200,12 @@ class TestUserScopeInstall:
         [
             ("claude", _nested({"command": "./run.sh", "args": ["--check"]})),
             ("claude", _nested({"command": "sh ./run.sh", "shell": "powershell"})),
-            ("codex", _nested({"command": "sh ./run.sh"})),
-            ("cursor", _flat({"command": "sh ./run.sh"}, event="preToolUse")),
-            ("windsurf", _flat({"command": "sh ./run.sh"}, event="pre_run_command")),
+            *_UNVERIFIED_ROWS,
         ],
         ids=[
             "claude-exec-form",
             "claude-powershell",
-            "codex-unverified",
-            "cursor-unverified",
-            "windsurf-unverified",
+            *[f"{name}-unverified" for name, _ in _UNVERIFIED_ROWS],
         ],
     )
     def test_unverified_or_non_shell_handlers_keep_absolute_paths(

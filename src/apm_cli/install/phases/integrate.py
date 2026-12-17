@@ -38,6 +38,7 @@ from apm_cli.install.template import (
     prepare_integration_materialization,
     run_integration_template,
 )
+from apm_cli.integration.same_name_winners import integration_order
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -734,7 +735,7 @@ def run(ctx: InstallContext) -> None:
     # in-place mutations by helpers are visible through ctx.  Int
     # counters are accumulated into locals and written back at the end.
     # ------------------------------------------------------------------
-    deps_to_install = ctx.deps_to_install
+    deps_to_install = integration_order(ctx, ctx.deps_to_install)  # #6610
     apm_modules_dir = ctx.apm_modules_dir
     if apm_modules_dir is None:
         raise RuntimeError("Resolution must set apm_modules_dir before integration")

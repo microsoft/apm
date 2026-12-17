@@ -1006,8 +1006,9 @@ def split_declared_targets(
     if user_scope:
         return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
     if manifest_target is not None:
-        declared = _target_tokens(manifest_target)
-        declared = declared if "all" in declared else _deployed_profiles(declared)
+        # ``all`` expands to the harnesses it deploys: personal comparisons and
+        # team-root lookups need names, never the sentinel (#6608 C3d).
+        declared = _deployed_profiles(manifest_target)
         team, outside = _split_against(declared, requested)
         return TargetSplit(
             declared, team, outside, flag_source or MANIFEST_TARGET_SOURCE, "declared"

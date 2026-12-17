@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -121,6 +121,15 @@ def run_service_integrations(  # noqa: PLR0913
         logger=ctx.logger,
         claude_native_keys=claude_native_keys,
     )
+    from apm_cli.install.overlay_services import judged_service_writes
+
+    # A server the target policy never judged is not written (#6608 FPpH4).
+    prepared_lsp = replace(
+        prepared_lsp,
+        dependencies=judged_service_writes(
+            prepared_lsp.dependencies, target_decision, ctx.logger, "LSP"
+        ),
+    )
     prepared_lsp.require_capable_target()
     if judge_unmanaged_files:
         from apm_cli.install.config_writes import refuse_unmanaged_service_writes
@@ -224,6 +233,7 @@ def run_service_integrations(  # noqa: PLR0913
         )
     from apm_cli.install.mcp.ownership import frozen_unrecorded_mcp_pairs
     from apm_cli.install.mcp.write_receipts import journal_mcp_writes
+    from apm_cli.install.phases.policy_gate import direct_mcp_policy_brought
 
     lock_before_mcp = _staged_lockfile_state(lock_path)
     with (
@@ -267,6 +277,8 @@ def run_service_integrations(  # noqa: PLR0913
             resolved_targets=resolved_mcp_targets,
             # apm install <pkg> integrates only what the named packages add (#5555).
             targeted=named_install(ctx),
+            # The pin rule judges the root servers the one owner selects (#6590).
+            root_mcp_brought=direct_mcp_policy_brought(ctx),
         )
     lsp_count = run_lsp_integration(
         apm_package=apm_package,

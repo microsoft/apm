@@ -22,6 +22,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
+# The unmanaged-files gate lives in its sibling; re-exported for existing callers.
+from .unmanaged_files_gate import (
+    judges_unmanaged_files,
+    refuse_unmanaged_files,
+    warn_unmanaged_files,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
@@ -165,11 +172,14 @@ def enforce_mcp_policy(
     *effective_target* projection so target policy is judged in the same call.
     """
     from apm_cli.policy.install_preflight import RequireOnlySubjects, run_policy_preflight
+    from apm_cli.policy.mcp_version_pinning import pin_roots
 
+    roots = pin_roots(mcp_deps) or []
     subjects = policy_subject_mcp_deps(
         mcp_deps, runtime=runtime, target_decision=target_decision, user_scope=user_scope
     )
-    if not subjects and effective_target is None:
+    # Root declarations are judged even when no server is written here (#6590).
+    if not subjects and not roots and effective_target is None:
         return
     from apm_cli.core.scope import manifest_root
 
@@ -177,7 +187,7 @@ def enforce_mcp_policy(
         # Org policy is discovered from the scope manifest ($APM_HOME under -g).
         project_root=manifest_root(project_root, user_scope=user_scope),
         apm_deps=RequireOnlySubjects(require_deps),
-        mcp_deps=subjects,
+        mcp_deps=mcp_deps.narrowed(subjects),
         mcp_brought_in_by=brought_in_by,
         no_policy=no_policy,
         logger=logger,
@@ -299,6 +309,8 @@ def _prepare_merged_mcp(
 def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None:
     """Collect the merged MCP set from acquired packages and enforce policy."""
     from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.phases.policy_gate import direct_mcp_policy_brought
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
     user_scope = is_user_scope(ctx.scope)
     prepared = _prepare_merged_mcp(ctx, prospective)
@@ -315,7 +327,9 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     ctx.preview_mcp_dependencies = tuple(prepared.dependencies)
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
-        list(prepared.dependencies),
+        mcp_policy_subjects(
+            list(prepared.dependencies), ctx.apm_package, brought=direct_mcp_policy_brought(ctx)
+        ),
         require_deps=lambda: pipeline_require_deps(ctx),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=ctx.mcp_runtime,
@@ -508,7 +522,7 @@ def judge_mcp_install_files(
                 logger, policies[policy_root], found, dry_run=dry_run, source=None
             )
     if unmanaged is not None:
-        _warn_unmanaged_files(logger, files_policy, unmanaged)
+        warn_unmanaged_files(logger, files_policy, unmanaged)
 
 
 def judge_bundle_manifest_scripts(
@@ -667,10 +681,14 @@ def _refuse_native_mcp_collisions(
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
     from apm_cli.install.mcp.collision_preflight import refuse_projected_mcp_collisions
+    from apm_cli.install.overlay_services import service_preflight_decision
     from apm_cli.install.service import InstallService
 
     filters = ctx.lsp_preflight
-    if filters is None or ctx.target_decision is None or not ctx.preview_mcp_dependencies:
+    if filters is None or not ctx.preview_mcp_dependencies:
+        return
+    decision = service_preflight_decision(ctx)
+    if decision is None:
         return
     native_keys = frozenset(
         package_info.dependency_ref.get_unique_key()
@@ -693,8 +711,8 @@ def _refuse_native_mcp_collisions(
         runtime=filters.runtime,
         exclude=filters.exclude,
         apm_config=lsp_target_config(ctx.apm_package),
-        explicit_target=ctx.target_decision.value,
-        target_decision=ctx.target_decision,
+        explicit_target=decision.value,
+        target_decision=decision,
         scope=ctx.scope,
     )
 
@@ -735,9 +753,14 @@ def _refuse_unproven_overwrites(ctx: InstallContext, write_plan: Sequence[Planne
         for owner, path, edit in _planned_keeps(ctx, skill, package_info, plan, managed)
     ]
     user_scope = ctx.scope is InstallScope.USER
+    from apm_cli.core.deployment_personal import personal_edit_refusal
+
     for owner, path, edit in kept:
         entry = deployed_path_entry(path, ctx.project_root, ctx.targets)
-        message = kept_edit_message(entry, user_scope=user_scope, proven_edit=edit is not None)
+        # A personal edit deny refused names the policy, on every branch (#6608 F-B).
+        message = personal_edit_refusal(None, entry) or kept_edit_message(
+            entry, user_scope=user_scope, proven_edit=edit is not None
+        )
         ctx.diagnostics.error(message, package=owner)
     ctx.overwrite_preflight_refused = bool(kept)
 
@@ -883,6 +906,8 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
         dry_run=ctx.dry_run,
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
         projected_writes=_projected_config_writes(ctx, policy),
+        # This run's own personal files and the clone's receipted ones adoption proved.
+        personal_files=tuple({*ctx.personal_outputs, *ctx.personal_claimed}),
     )
 
 
@@ -893,54 +918,6 @@ def _projected_config_writes(ctx: InstallContext, policy: Any) -> tuple[str, ...
     from apm_cli.install.config_writes import pipeline_config_files
 
     return pipeline_config_files(ctx)
-
-
-def refuse_unmanaged_files(
-    logger: Any,
-    policy: Any,
-    project_root: Path,
-    lockfile: LockFile | None,
-    *,
-    dry_run: bool,
-    source: str | None = None,
-    projected_writes: Sequence[str] = (),
-) -> Any:
-    """Refuse a governed file no row of *lockfile* claims under ``unmanaged_files: deny``.
-
-    Under ``warn`` the same check reports the files without blocking.
-    *projected_writes* are the config files the install is about to write through
-    server ownership; they are judged with the files already on disk (#4956).
-    Returns the check, or ``None`` when the policy does not judge them.
-    """
-    if not judges_unmanaged_files(policy):
-        return
-    from apm_cli.policy.policy_checks import _check_unmanaged_files
-
-    check = _check_unmanaged_files(
-        project_root,
-        lockfile,
-        policy.unmanaged_files,
-        projected_writes=projected_writes,
-    )
-    _report_install_policy_checks(logger, policy, [check], dry_run=dry_run, source=source)
-    _warn_unmanaged_files(logger, policy, check, source=source)
-    return check
-
-
-def judges_unmanaged_files(policy: Any) -> bool:
-    """Whether *policy* has the install judge ``unmanaged_files`` (``deny`` or ``warn``)."""
-    return policy is not None and policy.unmanaged_files.effective_action in ("deny", "warn")
-
-
-def _warn_unmanaged_files(
-    logger: Any, policy: Any, check: Any, *, source: str | None = None
-) -> None:
-    """Report a passing ``unmanaged_files: warn`` result, which blocks nothing."""
-    if logger is None or policy.unmanaged_files.effective_action != "warn":
-        return
-    from apm_cli.policy.install_preflight import emit_passed_check_warnings
-
-    emit_passed_check_warnings(logger, [check], source=source)
 
 
 def _enforced_install_policy(ctx: InstallContext) -> Any:
