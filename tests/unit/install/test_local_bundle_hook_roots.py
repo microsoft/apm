@@ -138,3 +138,27 @@ def test_a_handler_normalization_copied_is_dropped_everywhere_and_named_once(
     assert len(logger.lines) == 1, logger.lines
     for config in (source, copy):
         assert "absent.sh" not in config.read_text(encoding="utf-8")
+
+
+def test_a_root_reference_to_a_shipped_folder_keeps_the_native_route(tmp_path: Path) -> None:
+    """FU-6826c (#6826 Copilot local_bundle_hook_roots:59): a hook that changes into
+    ``${CLAUDE_PLUGIN_ROOT}/scripts`` while the bundle ships ``scripts/`` lacks only the
+    plugin root. It is still skipped, but told to declare the bundle natively, never to
+    repack a bundle that already has the folder."""
+    stage = tmp_path / "stage"
+    (stage / "scripts").mkdir(parents=True)
+    (stage / "scripts" / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    hooks = _write(
+        stage / "hooks" / "hooks.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"cd {ROOT}/scripts && ./run.sh"}]}},
+    )
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
+
+    (line,) = logger.lines
+    assert line.endswith("Declare the bundle folder natively."), line
+    assert "repack" not in line and "does not ship" not in line, line
+    assert json.loads(hooks.read_text(encoding="utf-8"))["hooks"].get("Stop") in (None, []), (
+        hooks.read_text(encoding="utf-8")
+    )

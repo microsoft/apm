@@ -55,7 +55,9 @@ def _missing_asset(command: str, stage: Path) -> str | None:
             source = resolve_plugin_root_hook_script(stage, relative)
         except PathTraversalError:
             return str(relative)
-        if not source.is_file() or source.is_symlink():
+        # A shipped folder (`cd ${CLAUDE_PLUGIN_ROOT}/scripts`) is present: only the
+        # root is missing, so the native route is the remedy, never a repack.
+        if source.is_symlink() or not (source.is_file() or source.is_dir()):
             return str(relative)
     return None
 
