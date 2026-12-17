@@ -862,13 +862,15 @@ def name_stageable_personal(ctx) -> None:
     from apm_cli.install.frozen_withdrawal import after_frozen_verdict
 
     def check() -> None:
-        from apm_cli.install.overlay_ignore import published_negations
+        from apm_cli.install.overlay_ignore import (
+            ignore_rules,
+            published_negations,
+            stageable_rule,
+        )
         from apm_cli.install.overlay_state import (
             contained_file,
-            ignore_rules,
             load_receipt,
             name_shared_exclusion,
-            stageable_rule,
         )
 
         root = ctx.project_root
