@@ -49,6 +49,8 @@ Downloads the runtime binary from its official source and writes a default APM c
 
 After installing, setup runs the runtime's `--version` check. If that check fails, setup exits `1` with a remedy (reinstall, or pin a known-good version with `--version` or `npm install -g <package>@<version>`) and does not report success.
 
+On Intel Macs, upstream Copilot CLI 1.0.128 crashes at load (`dyld: failed to set up thread local variables`). Run `apm runtime setup copilot --version 1.0.127` until a fixed release ships.
+
 For Codex, APM verifies the GitHub Releases SHA-256 asset digest before extracting the archive and fails if the digest is missing or mismatched.
 
 On Linux and macOS, Codex archive downloads through curl reject HTTP errors and
