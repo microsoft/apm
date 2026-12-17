@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import verdict
@@ -67,6 +67,16 @@ class ApmLayer:
     roots: tuple[str, ...] = field(default_factory=tuple)
     mcp: tuple[McpClaim, ...] = ()
     plugins: tuple[PluginClaim, ...] = ()
+    in_place: tuple[InPlaceClaim, ...] = ()
+
+
+@dataclass(frozen=True)
+class InPlaceClaim:
+    """A local dependency the lock records at its own folder: managed in place (#6550)."""
+
+    path: str
+    source: Source
+    evidence_source: str
 
 
 @dataclass(frozen=True)
@@ -800,6 +810,7 @@ def read_layer(scope_ctx: ScopeContext, *, max_walk_entries: int = MAX_WALK_ENTR
         roots=tuple(sorted({str(entry.base) for entry in entries})),
         mcp=_mcp_claims(mcp_rows, lockfile, scope_ctx.scope, str(lock_path), declared_in),
         plugins=_plugin_claims(lockfile, scope_ctx, str(lock_path), declared_in),
+        in_place=_in_place_claims(lockfile, scope_ctx, str(lock_path), declared_in),
     )
 
 
@@ -880,6 +891,54 @@ def _plugin_claims(
         if CLAUDE in own.activated
     ]
     return tuple(sorted(claims, key=lambda claim: claim.plugin_id))
+
+
+def _in_place_claims(
+    lockfile, ctx: ScopeContext, lock_path: str, declared_in: str
+) -> tuple[InPlaceClaim, ...]:
+    """Project folders a lock row records as its own ``local_path`` (an init pin, #6550).
+
+    Only a path confined to the project counts; user scope pins nothing in place.
+    """
+    if ctx.scope != "project":
+        return ()
+    claims = []
+    for key, dependency in lockfile.dependencies.items():
+        local_path = getattr(dependency, "local_path", None)
+        parts = _confined_parts(local_path) if isinstance(local_path, str) else None
+        if parts:
+            claims.append(
+                InPlaceClaim(
+                    path=str(ctx.deploy_root.joinpath(*parts)),
+                    source=_apm_source(lockfile, key, ctx.scope, declared_in),
+                    evidence_source=lock_path,
+                )
+            )
+    return tuple(sorted(claims, key=lambda claim: claim.path))
+
+
+def claimed_in_place(item: Item, claim: InPlaceClaim) -> Item:
+    """A native folder its lock row records in place: that package's, edits not tracked.
+
+    The row's fingerprint is not an install's integrity record, so the bytes are not
+    compared (``unverifiable``) until an install records the files (#6550).
+    """
+    source = replace(claim.source, where=item.source.where)
+    locations = tuple(
+        replace(
+            location,
+            evidence=replace(
+                location.evidence,
+                declared="yes",
+                content="not-checked",
+                evidence_source=claim.evidence_source,
+                reason="recorded in place; its edits are tracked once apm install records it",
+            ),
+        )
+        for location in item.locations
+    )
+    state = verdict.item_state(verdict.state(location.evidence) for location in locations)
+    return replace(item, source=source, locations=locations, state=state)
 
 
 def _root_present(root: Path) -> Present:

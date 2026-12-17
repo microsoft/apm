@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import verdict
-from .apm_layers import ApmLayer, PluginClaim, ScopeContext, read_layer
+from .apm_layers import ApmLayer, PluginClaim, ScopeContext, claimed_in_place, read_layer
 from .model import (
     APM_LAYERS,
     CoverageCell,
@@ -206,6 +206,9 @@ def join(
         for claim in layer.plugins
     }
     seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
+    in_place = {
+        (layer.scope, _norm(claim.path)): claim for layer in layers for claim in layer.in_place
+    }
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
             continue  # only the ledger makes an APM claim
@@ -219,7 +222,17 @@ def join(
         if not kept:
             continue
         item = replace(native, locations=tuple(kept), state="found")
-        items.append(_judged(item, native, plugins, unreadable))
+        pin = next(
+            (
+                claim
+                for location in kept
+                if (claim := in_place.get((native.scope, _norm(location.path)))) is not None
+            ),
+            None,
+        )
+        items.append(
+            claimed_in_place(item, pin) if pin else _judged(item, native, plugins, unreadable)
+        )
     return items
 
 
