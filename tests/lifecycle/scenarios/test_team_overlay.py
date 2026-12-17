@@ -2515,7 +2515,7 @@ def test_force_still_refreshes_an_untracked_personal_rule_apm_wrote(tmp_path: Pa
     assert rule.read_bytes() != old and b"Also q." in rule.read_bytes(), args
 
 
-@pytest.mark.parametrize("enforcement", ["block", "warn"])
+@pytest.mark.parametrize("enforcement", ["block", "warn", "off"])
 def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
     tmp_path: Path, enforcement: str
 ) -> None:
@@ -2578,6 +2578,11 @@ def test_deny_on_pull_names_the_policy_for_an_edited_personal_rule(
         assert result.returncode == 0, args
         assert rule.read_bytes() == mine, args
         assert len(named) == 1, (named, args)
+        return
+    if enforcement == "off":
+        # #6858 FX8Ig: only active block enforcement refuses; off keeps the edit.
+        assert result.returncode == 0, args
+        assert rule.read_bytes() == mine, args
         return
     assert result.returncode == 1, args
     assert rule.read_bytes() == mine, args
