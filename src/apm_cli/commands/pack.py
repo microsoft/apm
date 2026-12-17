@@ -952,7 +952,9 @@ def _render_bundle_result(
                 # No .claude-plugin/plugin.json: the declared route would park it at -g
                 # (#6823 FfeAw); the imperative install deploys it loose at either scope.
                 # Absolute, like the declared block: it runs from any consumer folder.
-                bundle_path = shlex.quote(str(share.resolve()))
+                bundle_path = str(share.resolve())
+                if any(ch.isspace() or ch in "'\"" for ch in bundle_path):
+                    bundle_path = f'"{bundle_path}"'  # one argument in POSIX shells and PowerShell
                 logger.info(f"Share with: apm install {bundle_path}")
             elif fmt == BundleFormat.CLAUDE_PLUGIN and archive:
                 # The declared route reads a folder, never an archive (#6823).

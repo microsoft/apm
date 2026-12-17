@@ -51,7 +51,7 @@ def _bundle(root: Path) -> dict[str, str]:
     for relative, text in _FILES.items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))  # no newline translation (Windows)
         digests[relative] = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return digests
 
@@ -121,7 +121,7 @@ def _write(root: Path, files: dict[str, str]) -> dict[str, str]:
     for relative, text in files.items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))  # no newline translation (Windows)
         digests[relative] = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return digests
 
