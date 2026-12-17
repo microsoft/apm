@@ -170,9 +170,10 @@ def _swap_after_move(
 
 def _unlinked_folder(worktree: Path, relative: str) -> os.stat_result | None:
     """``lstat`` of *worktree*/*relative* when no component below *worktree* is a link,
-    else None: a folder reached through a link (the leaf or any parent) is never swap
-    proof (#6863 review). cost: one lstat per path component."""
-    import stat
+    else None: a folder reached through a link (the leaf or any parent; a symlink or a
+    Windows junction) is never swap proof (#6863 review). cost: one lstat per path
+    component."""
+    from apm_cli.utils.path_security import is_link_stat
 
     path, status = worktree, None
     try:
@@ -180,7 +181,7 @@ def _unlinked_folder(worktree: Path, relative: str) -> os.stat_result | None:
         for part in () if relative == "." else Path(relative).parts:
             path = path / part
             status = os.lstat(path)
-            if stat.S_ISLNK(status.st_mode):
+            if is_link_stat(status):
                 return None
     except OSError:
         return None
