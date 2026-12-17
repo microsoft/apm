@@ -1673,9 +1673,9 @@
         "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 180612,
-        "measured": 180612,
-        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB)",
+        "budget": 180656,
+        "measured": 180656,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; on main each hit still keys a per-input digest per input (#6578 removes them on a hit, so the composed row is far lower); installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); hashed_bytes +44 at 3994519d (the :189 fold: the raw-path registry refusal through claude_marketplaces), every other counter unchanged, Lifecycle Smoke Shard 4 Linux job 154082425441 (run 49987150080)",
         "pr": "#6824"
       },
       "fs.lockfile_reads": {
@@ -1747,9 +1747,9 @@
         "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 181028,
-        "measured": 181028,
-        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main",
+        "budget": 181072,
+        "measured": 181072,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, Lifecycle Smoke Shard 4 Linux job 154059538102 (run 49980306690) at #6824's two-row head on main; hashed_bytes +44 at 3994519d (the :189 fold: the raw-path registry refusal through claude_marketplaces), every other counter unchanged, Lifecycle Smoke Shard 4 Linux job 154082425441 (run 49987150080)",
         "pr": "#6824"
       },
       "fs.lockfile_reads": {
