@@ -894,3 +894,49 @@ def test_a_whole_claude_plugin_without_matching_consent_still_parks(
     assert "Parked native plugin" in output, output
     (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
     assert row.get("exec_status") != "deployed", row
+
+
+def _on_pty(binary: Path, args: tuple[str, ...], cwd: Path, env: dict[str, str]) -> _Run:
+    """Run the CLI on a pseudo-terminal; any trust question is answered "n"."""
+    controller, worker = pty.openpty()
+    proc = subprocess.Popen(
+        (str(binary), *args), cwd=cwd, env=env, stdin=worker, stdout=worker, stderr=worker
+    )
+    os.close(worker)
+    output, answered = bytearray(), 0
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([controller], [], [], 0.1)
+        if ready:
+            try:
+                chunk = os.read(controller, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+        if output.count(_QUESTION) > answered:
+            os.write(controller, b"n\n")
+            answered += 1
+        if not ready and proc.poll() is not None:
+            break
+    if proc.poll() is None:
+        proc.kill()
+    os.close(controller)
+    return _Run(proc.wait(timeout=30), b"", bytes(output))
+
+
+def test_an_approved_whole_claude_plugin_is_not_asked_again(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review (QL): an interactive re-install of a whole plugin whose approved
+    pin still matches its sealed bytes asks nothing and keeps it deployed."""
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    before = (cwd / "apm.lock.yaml").read_bytes()
+
+    run = _on_pty(apm_binary_path, ("install",), cwd, env)
+
+    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
+    assert run.code == 0, text
+    assert _QUESTION.decode() not in text, text
+    assert (cwd / "apm.lock.yaml").read_bytes() == before, text
