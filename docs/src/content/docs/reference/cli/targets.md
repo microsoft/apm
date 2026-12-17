@@ -138,6 +138,43 @@ apm targets remove cursor --local   # removes its deployed files
   read, one `[!]` line names it, no personal file is written and the team
   install runs; move it aside with the `mv` command that line prints, then rerun.
 
+### Personal instructions
+
+`apm compile` also gives a personal harness the team's instructions, but
+only in a file that harness documents as personal and uncommitted. Compile
+decides which harnesses are the team's exactly as install does (declared
+`targets:`, or the inferred team set above). For now that file is Claude
+Code's `CLAUDE.local.md`:
+
+- APM writes between its own markers; your lines outside them are kept. A
+  `CLAUDE.local.md` without APM's markers is never overwritten: it is kept
+  and named.
+- The path is kept out of git by the same `.git/info/exclude` block, and
+  the file is written only once that block is in place. If the exclude
+  file cannot be found or updated, a repository `.gitignore` un-ignores
+  the file, or git cannot report what it tracks, nothing is written and
+  one warning says why.
+  `apm.lock.yaml` and every team file stay byte-identical.
+- The section is rendered as the team compile renders it: pre-compile
+  scripts run first, links resolve from each instruction's own file, and
+  `--no-links`, `compilation.resolve_links`, `local_only` and `exclude`
+  apply, and the constitution leads the section unless `--no-constitution`.
+  When nothing is left to render, the section is taken out.
+- The record follows the project, not its path: after you move the project
+  folder, the next compile excludes the file at its new path and drops the
+  old line.
+- It is not written when git tracks `CLAUDE.local.md`, or when the
+  repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
+  stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line
+  says why.
+- Any other personal harness has no such file. Compile prints one `[i]`
+  line and writes nothing. CI, `--dry-run` and a folder outside git write
+  nothing; there, every `--target` compiles as a team target.
+- `--watch` with a `--target` outside the team's `targets:` is refused.
+- `apm targets remove claude --local` removes only APM's section. A section
+  you edited, or a file that is no longer UTF-8, is kept and named. A file
+  that still holds your own lines stays excluded from git.
+
 ## Options
 
 | Flag | Description |

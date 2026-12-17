@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.install.overlay_choice import write_choice
-from apm_cli.install.overlay_hints import _read_hinted, _write_hinted, new_harness_hints
+from apm_cli.install.overlay_hints import new_harness_hints
 from apm_cli.install.overlay_policy import policy_admitted, policy_withheld, save_unwithheld
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     _under,
@@ -95,6 +95,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     withheld_kinds,
     withhold_unreadable_state,
 )
+from apm_cli.install.personal_target_edit import remove_personal_target  # noqa: F401
 from apm_cli.policy.schema import unmanaged_deny_refuses
 
 if TYPE_CHECKING:
@@ -468,27 +469,6 @@ def add_personal_target(
     return updated, unchanged
 
 
-def remove_personal_target(
-    project_root: Path, names: Iterable[str], excluded: list | None = None
-) -> tuple[list[str], list[str], RetireResult]:
-    """Drop *names* from this clone's harnesses and retire only their files."""
-    current = _current_personal(project_root, excluded)  # a default only decides what stays
-    removed = _personal_names(names, saved=read_saved_choice(project_root) or ())
-    unchanged = [name for name in removed if name not in current]
-    updated = sorted(name for name in current if name not in removed)
-    save_choice(project_root, updated)
-    _write_hinted(project_root, _read_hinted(project_root) | set(removed))  # never re-suggested
-    receipt = {  # A shared file (e.g. .agents/skills) stays while another harness still uses it.
-        path: _without_consumers(entry, set(removed))
-        for path, entry in load_receipt(project_root).items()
-    }
-    keep = [path for path, entry in receipt.items() if entry is not None]
-    retired = retire_personal(project_root, keep)
-    left = load_receipt(project_root)
-    save_receipt(project_root, {path: receipt[path] or left[path] for path in left})
-    return updated, unchanged, retired
-
-
 def _with_readers(produced: dict, personal: set[str]) -> dict:
     """*produced* with every personal harness that reads a file's root recorded as
     one of its users (e.g. .agents/skills), whichever harness the record names."""
@@ -613,7 +593,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         **promoted_claims(ctx.project_root, split.team),
         **personal_claims(ctx.project_root, split.team),
     }
-    # Retired only once the install commits: a refused run keeps the receipt (F-A).
+    # Retired only once the install commits: a refused run keeps the receipt and the
+    # personal instruction section (#6761 review).
     _after_commit(ctx, lambda: promote_personal(ctx.project_root, split.team))
     _remember_left_team(ctx.project_root, split.team)
     saved = read_saved_choice(ctx.project_root)
@@ -682,7 +663,16 @@ def _preview_personal(ctx, split: TargetSplit) -> tuple[str, ...]:
     return personal.harnesses
 
 
-def promote_personal(project_root: Path, names: Iterable[str], *, stash: bool = False) -> list[str]:
+def retire_promoted_instructions(project_root: Path, names: Iterable[str]) -> None:
+    """Take out the personal instruction section of harnesses apm.yml now names (#6761)."""
+    from apm_cli.compilation.personal_instructions import promote_personal_instructions
+
+    promote_personal_instructions(project_root, set(names))
+
+
+def promote_personal(
+    project_root: Path, names: Iterable[str], *, stash: bool = False, instructions: bool = True
+) -> list[str]:
     """Hand personal harnesses *names* to the team (R6): retire only their personal state.
 
     Their files stay where they are for the team's install to adopt: the saved
@@ -690,9 +680,15 @@ def promote_personal(project_root: Path, names: Iterable[str], *, stash: bool = 
     lines, so the team can stage the promoted files. Returns the harnesses
     promoted (those that were personal). With *stash* (``apm targets add``, which
     promotes before any install runs) their claims are kept for the next install,
-    so it still tells an edited file from APM's copy (#6608 F4).
+    so it still tells an edited file from APM's copy (#6608 F4). Without *instructions*
+    the personal instruction section stays: the caller retires it once apm.yml names
+    the harness (#6761 review).
     """
     promoted = set(names)
+    if instructions:
+        from apm_cli.compilation.personal_instructions import promote_personal_instructions
+
+        promote_personal_instructions(project_root, promoted)
     saved = read_saved_choice(project_root)
     receipt = load_receipt(project_root)
     held = {name for entry in receipt.values() for name in entry.consumers}
