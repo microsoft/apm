@@ -1036,10 +1036,17 @@ def yaml_flow_scalar(value: str) -> str:
     """*value* as one YAML scalar on one line, quoted only when it must be.
 
     For a value printed inside a YAML block a user pastes: ``#``, ``: `` or a
-    leading quote stay part of the value, and no width folds it (#6823).
+    leading quote stay part of the value, and no width folds it (#6823). A
+    newline in the value (POSIX paths may hold one) is escaped in a double-quoted
+    scalar, never broken across lines.
     """
+    style = '"' if "\n" in value or "\r" in value else None
     text = yaml.dump(
-        [value], Dumper=_NoAliasSafeDumper, default_flow_style=False, width=float("inf")
+        [value],
+        Dumper=_NoAliasSafeDumper,
+        default_flow_style=False,
+        default_style=style,
+        width=float("inf"),
     )
     return text[2:].rstrip("\n")
 

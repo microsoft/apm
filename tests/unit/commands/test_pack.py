@@ -526,6 +526,20 @@ class TestRenderBundleResult:
         entry = str(Path("build/release #1/my-bundle").resolve())
         assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
 
+    def test_a_bundle_path_with_a_newline_stays_one_line_in_the_share_block(self) -> None:
+        """#6826 Fgix5: a POSIX path may hold a newline; the entry is escaped in a
+        double-quoted scalar on its one line, so the pasted block names the path."""
+        import yaml
+
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path="build/two\nlines/my-bundle")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
+        entry = str(Path("build/two\nlines/my-bundle").resolve())
+        assert len(block.splitlines()) == 3, block
+        assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
+
     def test_a_directory_named_like_an_archive_is_declared_not_extracted(self) -> None:
         """#6826 FZzvp: a version such as 1.2.3-rc.zip names a directory without --archive;
         the renderer reads the --archive decision, never the suffix."""

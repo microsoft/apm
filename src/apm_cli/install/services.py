@@ -1182,7 +1182,7 @@ def integrate_local_bundle(
         logger=logger,
     )
     deployed_files.extend(record for record in hook_result.scripts if record not in deployed_hashes)
-    skipped += _warn_bundle_skips(_skips, hook_result.scripts, str(slug), diagnostics, logger)
+    skipped += _warn_bundle_skips(_skips, hook_result.sources, str(slug), diagnostics, logger)
     written_files.extend(hook_result.written)
     deployed_hashes.update(hook_result.script_hashes)
     skipped += hook_result.skipped
