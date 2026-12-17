@@ -239,7 +239,8 @@ policy: other sources only tighten it.
   reference, or `owner/repo` and `org` shorthand is refused when the file is read,
   before any request. Distribute the full policy file instead.
 - **`required: true`.** `--no-policy` and `APM_POLICY_DISABLE=1` are refused, with
-  one error naming the file. Without it, both bypasses work as before.
+  one error naming the file. A file APM cannot trust, read or parse refuses them too,
+  and the error names that failure. Without either, both bypasses work as before.
 
 Only an administrator can recover: edit or remove the file. `apm policy status`
 prints its path.
