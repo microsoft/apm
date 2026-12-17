@@ -1062,8 +1062,8 @@ def test_a_held_plugin_with_loose_targets_writes_no_target(
 ) -> None:
     """#6825 review FgqqS (QL): a held plugin deploys nothing for ANY target. In a
     Claude plus OpenCode workspace a non-interactive install of a deployed, approved
-    plugin whose bin/ and skill changed writes no loose OpenCode file and keeps its
-    lock row; one line names ``--trust-bin``."""
+    plugin whose bin/ and skill changed rewrites no loose skill (.agents/skills, which
+    OpenCode reads) and keeps its lock row; one line names ``--trust-bin``."""
     cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
     dump_yaml(
         {
@@ -1084,8 +1084,9 @@ def test_a_held_plugin_with_loose_targets_writes_no_target(
     tool.chmod(0o755)
     first = _answering(apm_binary_path, ("install",), cwd, env, b"y\n", (_QUESTION,), _HOLD_S)
     assert first.code == 0, first.output.decode("utf-8", "replace")
-    loose = cwd / ".opencode"
+    loose = cwd / ".agents" / "skills"
     before = {p: p.read_bytes() for p in sorted(loose.rglob("*")) if p.is_file()}
+    assert before, sorted(cwd.rglob("*"))  # the first install wrote the loose skill
     (row_before,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
     tool.write_text("#!/bin/sh\necho changed\n", encoding="ascii")
     skill.write_text("---\nname: clawd-skill\ndescription: v2\n---\n# v2\n", encoding="ascii")
