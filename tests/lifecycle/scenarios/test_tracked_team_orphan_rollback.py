@@ -106,9 +106,12 @@ def test_install_and_both_gates_agree_on_a_tracked_team_orphan(tmp_path: Path) -
     assert all(_TRIAGE not in text for text in after), args
 
 
-def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path) -> None:
+@pytest.mark.parametrize("then", ["once", "reinstall", "harness-removed"])
+def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then: str) -> None:
     # Negative control (8eXZ): Bob's cursor-only skill on the shared .agents/skills
-    # root is his personal output; force-added to git it is the team's, never retired.
+    # root is his personal output; force-added to git it is the team's, never retired,
+    # however many installs follow and after Bob drops cursor (Copilot on #6886: the
+    # claim survives personal retirement).
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
@@ -130,9 +133,15 @@ def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path) -> N
     assert first.returncode == 0 and solo.is_file(), _args(first)
     bob.git("add", "-f", ".agents/skills/solo/SKILL.md")
 
-    result = bob.apm("install")
+    steps = {
+        "once": [()],
+        "reinstall": [(), ()],
+        "harness-removed": [("targets", "remove", "cursor", "--local"), ()],
+    }
 
-    args = (_args(first), _args(result))
-    assert result.returncode == 0, args
+    runs = [bob.apm(*(step or ("install",))) for step in steps[then]]
+
+    args = (_args(first), *(_args(run) for run in runs))
+    assert all(run.returncode == 0 for run in runs), args
     assert solo.read_text(encoding="utf-8") == _skill("solo"), args
     assert bob.git("ls-files", "--error-unmatch", ".agents/skills/solo/SKILL.md").returncode == 0
