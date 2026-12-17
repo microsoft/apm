@@ -544,14 +544,31 @@ def loose_plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
 
 @pytest.fixture(scope="module")
 def native_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
-    """The same plugin on claude + copilot, a native plugin, installed again (#6361)."""
-    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    """The same plugin on claude + copilot, a native plugin, installed again (#6361).
+
+    The setup install attests its state (#6578), so the counted repeat is the
+    attested no-op a user's next install takes; a verdict record hashes timestamps,
+    so the clock is pinned to one width (#6824, QL). A second world counts the same
+    repeat again: the determinism cell compares the two.
+    """
+    runs: dict[str, tuple] = {}
+    works = [Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT)) for _ in range(2)]
     try:
-        yield _run_plugin_noop_journey(
-            work, list(apm_engine_command), "install-noop-native-plugin", ("claude", "copilot")
-        )
+        for index, work in enumerate(works):
+            journey = "install-noop-native-plugin"
+            counted = _run_plugin_noop_journey(
+                work,
+                list(apm_engine_command),
+                journey,
+                ("claude", "copilot"),
+                pin_clock=True,
+                fast_path=_NOOP_ATTESTED,
+            )
+            runs[journey if index == 0 else f"{journey}@again"] = counted[journey]
+        yield runs
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        for work in works:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _claude_plugin_tree(root: Path, targets: tuple[str, ...]) -> TreeFixture:
@@ -586,6 +603,7 @@ def _run_plugin_noop_journey(
     targets: tuple[str, ...],
     pin_clock: bool = False,
     overlays: tuple[dict[str, str], ...] = ({},),
+    shared_log: bool = False,
     *,
     fast_path: str = _NOOP_REPLAY,
     replay_journey: str | None = None,
@@ -599,6 +617,9 @@ def _run_plugin_noop_journey(
     ``st_dev:st_ino`` text is a verdict input of the width its digits have).
     *replay_journey* then counts the engine replay on a path users hit: the user adds
     a note of their own under a target root, so no record proves the run any more.
+    *shared_log* counts every overlay into one log path: the counters hand it to
+    the child in APM_PERF_SPAWN_LOG, which a git child's environment copy keys,
+    so a per-run path makes each replay's environment differ (#6824).
     """
     tree = _claude_plugin_tree(work / "plugin", targets)
     with serve_offline(tree, work / "world") as world:
@@ -624,7 +645,10 @@ def _run_plugin_noop_journey(
             name = f"{journey}+{index}" if index else journey
             world.reset_traffic()
             result, counts = run_counted(
-                [*apm, "install"], cwd=project, env={**env, **overlay}, log=work / f"{name}.jsonl"
+                [*apm, "install"],
+                cwd=project,
+                env={**env, **overlay},
+                log=work / f"{journey if shared_log else name}.jsonl",
             )
             replayed = fast_path in result.stderr
             runs[name] = (result, replayed, flatten(counts, world.traffic().as_dict()))
@@ -650,7 +674,71 @@ def _root_identity(root: Path) -> tuple[int, int]:
 @pytest.mark.parametrize("journey", NATIVE_JOURNEYS)
 def test_native_journey_stays_within_its_count_budget(journey: str, native_runs) -> None:
     """#6361: a repeat install of a native plugin project replays within its budget."""
+    # TEMPORARY (t4 resolution of #6824, QL): the composed decision line and every
+    # counter, so one CI job re-records the row.
+    print(native_runs[journey][0].stderr, json.dumps(native_runs[journey][2], sort_keys=True))
     _assert_within_budget(journey, *native_runs[journey])
+
+
+def test_the_native_count_row_is_deterministic_under_the_pinned_clock(native_runs) -> None:
+    """#6824 (QL, the #6849 lesson): two fresh worlds count the same record-writing
+    repeat; any counter that differs names an input the pinned clock leaves loose."""
+    journey = NATIVE_JOURNEYS[0]
+    first, again = native_runs[journey][2], native_runs[f"{journey}@again"][2]
+
+    assert native_runs[journey][0].returncode == 0
+    assert {k: (v, again.get(k)) for k, v in first.items() if again.get(k) != v} == {}, again
+
+
+@pytest.fixture(scope="module")
+def native_next_install(apm_engine_command) -> tuple[dict, tuple]:
+    """The native journey's counted writer and the install after it (#6824).
+
+    Both runs count into one log path, so the next install sees the same
+    environment; its verdict diagnostics name any miss (APM_INSTALL_FAST_PATH is
+    never keyed).
+    """
+    journey = NATIVE_JOURNEYS[0]
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        runs = _run_plugin_noop_journey(
+            work,
+            list(apm_engine_command),
+            journey,
+            ("claude", "copilot"),
+            overlays=({}, {"APM_INSTALL_FAST_PATH": "verdict"}),
+            shared_log=True,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return runs[journey][2], runs[f"{journey}+1"]
+
+
+def test_the_native_journey_s_next_install_is_a_verified_state_record_hit(
+    native_next_install: tuple[dict, tuple],
+) -> None:
+    """#6824 (QL): native rows now record, so the counted repeat of
+    install-noop-native-plugin is the proving no-op that writes the record (as the
+    loose-plugin row's has been since #6346). The install after it is a hit within
+    the old files_written budget (8) and never hashes more than the writer."""
+    writer, (result, _replayed, observed) = native_next_install
+
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert "[i] verdict record: hit" in result.stderr, result.stderr
+    assert observed["fs.files_written"] <= 8, observed
+    assert observed["fs.hash_objects"] <= writer["fs.hash_objects"], (observed, writer)
+
+
+def test_the_native_journey_s_next_install_hit_is_within_the_old_hash_budget(
+    native_next_install: tuple[dict, tuple],
+) -> None:
+    """#6824 (QL, rule A+B): the hit after the native writer hashes within the old
+    native no-op budget (32 hash objects): composed with #6578, a matching hit keys no
+    per-input digest (rule (e): the strict xfail mark removed in the t4 resolution)."""
+    _writer, (result, _replayed, observed) = native_next_install
+
+    assert "[i] verdict record: hit" in result.stderr, result.stderr
+    assert observed["fs.hash_objects"] <= 32, observed
 
 
 @pytest.mark.parametrize("journey", LOOSE_PLUGIN_JOURNEYS)
