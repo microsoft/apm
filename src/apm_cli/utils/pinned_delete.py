@@ -52,10 +52,10 @@ def retire_file(project_root: Path, relative: str, expected: str) -> str:
     """Delete *relative* when it still holds the *expected* digest (the receipt's
     ``content_hash.canonical_digest``: CRLF read as LF for text).
 
-    Returns ``"deleted"``, ``"missing"`` (no such regular file), ``"edited"``
-    (other bytes, or not a regular file; kept), ``"moved"`` (a folder on the way
-    is a link, or the name changed while it was checked; kept) or ``"denied"`` (the
-    OS refused the delete; kept).
+    Returns ``"deleted"``, ``"missing"`` (nothing at the name), ``"edited"``
+    (other bytes, not a regular file, or unreadable; kept), ``"moved"`` (a folder on the way
+    is a link, or the name changed while it was checked; kept) or ``"denied"`` (the OS
+    refused the delete; kept).
     """
     if os.name == "nt":
         return _retire_windows(project_root / relative, expected)
@@ -144,8 +144,9 @@ def _retire_windows(path: Path, expected: str) -> str:
 
 def _read_named(path: Path) -> tuple[str, tuple[int, ...]] | str:
     """``(canonical digest, stat token)`` of the regular file at *path*, as ``_held_file``
-    reads it on POSIX; ``"missing"`` only for ENOENT (or no regular file), ``"edited"``
-    for a name whose metadata or bytes cannot be read, kept and named (FSN04)."""
+    reads it on POSIX; ``"missing"`` only for ENOENT, ``"edited"`` for another entry at
+    the name (a folder or link, #6836 FYurY) or one whose metadata or bytes cannot be
+    read, kept and named (FSN04)."""
     try:
         named = os.lstat(path)
     except FileNotFoundError:
@@ -153,7 +154,7 @@ def _read_named(path: Path) -> tuple[str, tuple[int, ...]] | str:
     except OSError:
         return _EDITED
     if not stat.S_ISREG(named.st_mode):
-        return _MISSING
+        return _EDITED
     try:
         with open(path, "rb") as handle:  # the token is the handle's: the bytes it read
             token = stamp_of(os.fstat(handle.fileno()))
@@ -165,14 +166,26 @@ def _read_named(path: Path) -> tuple[str, tuple[int, ...]] | str:
 def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
     """Whether the name still holds the hashed file, unchanged, as on POSIX (FWc6S):
     ``"missing"``, ``"moved"`` (another file took the name) or ``"edited"`` (rewritten
-    in place after the hash), else ``None``."""
+    in place after the hash), else ``None``.
+
+    The name is re-opened and that handle's stat compared with the handle stat the
+    token came from, like with like: on NTFS a path stat can come from a lazily
+    updated directory entry and read an unchanged file as edited (#6868). Only
+    (dev, ino, size, mtime) compare; a link at the name is never followed.
+    cost: one extra open, on Windows only.
+    """
+    if path.is_symlink():
+        return _MOVED
     try:
-        named = os.lstat(path)
+        with open(path, "rb") as handle:
+            named = os.fstat(handle.fileno())
     except FileNotFoundError:
         return _MISSING
+    except OSError:
+        return _EDITED
     if (named.st_dev, named.st_ino) != token[:2]:
         return _MOVED
-    if stamp_of(named) != token:
+    if stamp_of(named)[:4] != token[:4]:
         return _EDITED
     return None
 
