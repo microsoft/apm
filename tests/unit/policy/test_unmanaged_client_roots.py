@@ -147,3 +147,34 @@ def test_an_absent_external_claude_lsp_config_a_user_install_would_create_is_unm
     assert not result.passed
     assert any(config.as_posix() in line for line in result.details), result.details
     assert not config.exists()
+
+
+def test_an_absent_config_under_a_symlinked_client_root_is_unmanaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6734 SECURITY (Copilot unmanaged_scan:188): ``CODEX_HOME`` reached through a
+    directory link (``/alias/codex`` -> ``/real/codex``). A deny of the alias governs
+    the real root too, so the absent ``config.toml`` a user install would create is
+    refused before the write, under either spelling of the root."""
+    from apm_cli.install.config_writes import mcp_config_files
+
+    for variable in USER_ROOT_VARIABLES.values():
+        monkeypatch.delenv(variable.env_var, raising=False)
+    scope_root = tmp_path / "home" / ".apm"
+    scope_root.mkdir(parents=True)
+    real = tmp_path / "real" / "codex"
+    (real / "agents").mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.mkdir()
+    (alias / "codex").symlink_to(real, target_is_directory=True)
+    monkeypatch.setenv("CODEX_HOME", str(alias / "codex"))
+    config = real / "config.toml"
+    projected = mcp_config_files(["codex"], project_root=scope_root, user_scope=True)
+
+    for governed in (alias / "codex", real):
+        policy = UnmanagedFilesPolicy(action="deny", directories=[governed.as_posix()])
+        result = _check_unmanaged_files(scope_root, None, policy, projected_writes=projected)
+
+        assert not result.passed, (governed, projected, result.details)
+        assert any("config.toml" in line for line in result.details), result.details
+    assert not config.exists()

@@ -185,6 +185,11 @@ def _projection_roots(project_root: Path, entry: str) -> set[str]:
     """
     label = _walked_label(project_root, project_root / entry)
     if os.path.isabs(entry):
+        # Projected client-root writes carry canonical labels; a linked root also
+        # governs its real path, within a configured client root only (#6734).
+        real = Path(os.path.realpath(entry))
+        if any(real == root or root in real.parents for root in client_roots()):
+            return {label, real.as_posix()}
         return {label}
     try:
         real = _relpath(os.path.realpath(project_root / entry), os.path.realpath(project_root))

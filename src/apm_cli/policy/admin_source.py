@@ -728,7 +728,7 @@ def _below_row(
     elif not user_scope:
         rows.append(layer_row(below.source or "none", below, "project discovery"))
     elif below.outcome != "absent":
-        rows.append(layer_row(below.source or "none", below, "user scope"))
+        rows.append(layer_row(below.source or "none", below, "user key"))
     return rows
 
 

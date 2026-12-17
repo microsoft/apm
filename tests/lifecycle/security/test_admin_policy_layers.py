@@ -184,7 +184,7 @@ def test_policy_status_lists_the_user_key_layer_at_user_scope(lifecycle_world: W
     configured = driver.run(world, ["config", "set", "policy-source", str(user)])
     assert configured.returncode == 0, _output(configured)
 
-    layers = _layers(world, "-g", scope="user")
+    layers = _layers(world, "-g")
 
     assert [layer["layer"] for layer in layers] == ["test seam", "user key"], layers
     assert str(user) in layers[1]["source"], layers
