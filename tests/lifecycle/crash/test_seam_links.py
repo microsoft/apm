@@ -239,9 +239,15 @@ def test_the_next_install_must_match_the_controls(tmp_path: Path) -> None:
     """The cache oracle: the excluded cache may change no outcome. The same output
     (its root and timing aside) keeps the law; another line or exit code breaks it."""
     same = "[i] {root}/project is up to date in 0.4s.\n"
-    assert law_problems(_next_install_cell(tmp_path / "a", same, same.replace("0.4", "1.2"))) == []
+    alike = _next_install_cell(tmp_path / "a", same, same.replace("0.4", "1.2"))
+    assert alike.next_install.stdout != alike.control_next.stdout  # root and timing differ
+    assert law_problems(alike) == []
 
-    other = law_problems(_next_install_cell(tmp_path / "b", "[+] Installed 1\n", same))
-    assert any("prints otherwise than the control's" in p for p in other), other
-    failed = law_problems(_next_install_cell(tmp_path / "c", same, same, code=1))
-    assert any("the next install exits 1, the control's 0" in p for p in failed), failed
+    other = _next_install_cell(tmp_path / "b", "[+] Installed 1\n", same)
+    assert other.next_install.stdout == "[+] Installed 1\n"
+    problems = law_problems(other)
+    assert any("prints otherwise than the control's" in p for p in problems), problems
+    failed = _next_install_cell(tmp_path / "c", same, same, code=1)
+    assert failed.next_install.returncode == 1
+    problems = law_problems(failed)
+    assert any("the next install exits 1, the control's 0" in p for p in problems), problems
