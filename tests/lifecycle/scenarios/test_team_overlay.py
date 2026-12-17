@@ -4772,3 +4772,35 @@ def test_personal_commands_in_a_folder_no_team_harness_reads_are_written(tmp_pat
     assert result.returncode == 0, args
     assert (bob.project / ".claude" / "commands" / "run.md").is_file(), args
     assert "Not deploying" not in f"{result.stdout}\n{result.stderr}", args
+
+
+def test_a_package_with_cross_read_agents_and_unread_commands_is_withheld_whole(
+    tmp_path: Path,
+) -> None:
+    """D1 option 2, per package (QL precision check, rule b): a package's source plan is
+    one for every harness, team and personal (DeployableSourcePlan), and the veto can
+    only drop a harness from that package's target selection. A package shipping agents
+    (in .claude/agents, read by the team's cursor) AND commands (read by no one) is
+    therefore withheld whole for the personal claude: neither lands, and one [!] names
+    the package, the reader and the folder."""
+    world = TeamWorld(tmp_path)
+    _team_with_extra(
+        world,
+        "cursor",
+        {".apm/agents/helper.agent.md": _AGENT, ".apm/prompts/run.prompt.md": _PROMPT},
+    )
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    assert not (bob.project / ".claude" / "agents" / "helper.md").exists(), args
+    assert not (bob.project / ".claude" / "commands" / "run.md").exists(), args
+    named = [
+        line
+        for line in output.splitlines()
+        if "Not deploying" in line and "kit" in line and "cursor reads .claude/agents" in line
+    ]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
