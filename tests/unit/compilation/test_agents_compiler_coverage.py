@@ -752,7 +752,7 @@ class TestClaudeCompileSkipInstructions(unittest.TestCase):
         # Collect all progress messages
         progress_calls = [str(call) for call in mock_logger.progress.call_args_list]
         joined = " ".join(progress_calls)
-        self.assertIn("Instructions already in .claude/rules/", joined)
+        self.assertIn("Instructions .claude/rules/ delivers to Claude", joined)
         self.assertIn("CLAUDE.md not generated", joined)
         self.assertFalse((Path(self.tmp_resolved) / "CLAUDE.md").exists())
 

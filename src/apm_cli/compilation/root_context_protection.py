@@ -100,6 +100,97 @@ def _build_expected_rule_filenames(
     }
 
 
+# Where a harness reads an instruction file natively without APM deploying it.
+_NATIVE_INSTRUCTION_DIRS = {"copilot": (".github", "instructions")}
+
+
+def declared_rule_target(base_dir: Path, target_key: str) -> bool | None:
+    """Whether apm.yml ``targets:`` declares *target_key* (None: nothing declared).
+
+    ``None`` is a legacy project (no explicit declaration): its compile target comes
+    from ``--target`` or folder detection, so install may never deliver rules there.
+    """
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
+        if declaration is None or not declaration.explicit:
+            return None
+        return target_key in (declaration.restriction() or ())
+    except Exception:
+        return None
+
+
+def compile_outside_declared_team(base_dir: Path, target: object) -> bool:
+    """Whether *target* compiles for a harness apm.yml ``targets:`` does not declare (#6975).
+
+    Such a compile serves your personal harness, so it never deletes team files.
+    A legacy project (nothing declared) is the team's compile, as before.
+    """
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.core.target_catalog import get_target_capability
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    def family(name: str) -> str:
+        try:
+            return get_target_capability(name).compile_family or name
+        except KeyError:
+            return name
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
+        if declaration is None or not declaration.explicit:
+            return False
+        team = {family(name) for name in declaration.restriction() or ()}
+    except Exception:
+        return True
+    names = target if isinstance(target, (frozenset, set, list, tuple)) else (target,)
+    return not {family(str(name)) for name in names} <= team
+
+
+def _install_deploys(instruction: Instruction) -> bool:
+    """``apm install`` deploys exactly ``<package>/.apm/instructions/*.instructions.md``."""
+    parent = instruction.file_path.parent
+    return parent.name == "instructions" and parent.parent.name == ".apm"
+
+
+def install_delivered_instructions(
+    target_key: str, instructions: list[Instruction], base_dir: Path
+) -> frozenset[Path]:
+    """Source paths of the *instructions* *target_key* receives as native rules (#6981).
+
+    Decided from the sources alone, never from the rule files on disk, so every
+    actor and install state compiles the same AGENTS.md: an instruction install
+    deploys (two sources sharing one rule name: install keeps one, so neither
+    counts), or one in the harness's own native directory. For Claude, install
+    keeps a routed (always-on or directory) instruction in AGENTS.md instead,
+    unless a hand-authored root file blocks that route.
+    """
+    native = _NATIVE_INSTRUCTION_DIRS.get(target_key)
+    native_dir = base_dir.joinpath(*native).resolve() if native else None
+    deployed: dict[str, list[Instruction]] = {}
+    delivered: list[Instruction] = []
+    for instruction in instructions:
+        name = _instruction_rule_filename(target_key, instruction)
+        if name is None:
+            continue
+        if native_dir is not None and instruction.file_path.parent.resolve() == native_dir:
+            delivered.append(instruction)
+        elif _install_deploys(instruction):
+            deployed.setdefault(name, []).append(instruction)
+    delivered.extend(group[0] for group in deployed.values() if len(group) == 1)
+    if target_key == "claude":
+        from .claude_agents_md import claude_agents_md_blocker, routes_to_agents_md
+
+        cache: dict = {}
+        if claude_agents_md_blocker(base_dir, cache) is None:
+            delivered = [
+                i for i in delivered if not routes_to_agents_md(i.apply_to, base_dir, cache=cache)
+            ]
+    return frozenset(i.file_path for i in delivered)
+
+
 def root_context_filename(compile_family: str | None) -> str | None:
     """Return the known context filename for one catalog compile family."""
     contract = _ROOT_CONTEXT_BY_COMPILE_FAMILY.get(compile_family)

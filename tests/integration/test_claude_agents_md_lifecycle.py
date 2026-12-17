@@ -57,14 +57,13 @@ def test_claude_install_then_compile_routes_instructions_to_agents_md(
 
     installed = output(scenario.run("install", "--no-policy", cwd=project))
     rules = project / ".claude" / "rules"
-    # Routed rules stay until a compiled AGENTS.md carries them (#5343); a 0.38
-    # project that compiled has none, so model it before compiling.
+    # Routed rules stay until a compiled AGENTS.md carries them (#5343).
     assert sorted(path.name for path in rules.glob("*.md")) == ["py.md", "src.md", "style.md"]
     assert "Run 'apm compile' to update AGENTS.md / CLAUDE.md." in installed, installed
-    (rules / "src.md").unlink()
-    (rules / "style.md").unlink()
     py_rule = (rules / "py.md").read_bytes()
 
+    # The printed remedy, run once as printed, carries them although their rules
+    # are still on disk (#6981: compile decides from the sources, not the rules).
     scenario.run("compile", cwd=project)
 
     root_agents = (project / "AGENTS.md").read_text(encoding="utf-8")
@@ -108,11 +107,14 @@ def test_hand_authored_claude_md_keeps_rules_until_it_imports_agents_md(
     scenario.run("compile", cwd=project)
     scenario.run("install", "--no-policy", cwd=project)
 
-    # The rules stay (#5343) and compile's Claude dedup keeps them out of
-    # AGENTS.md: Claude has exactly one copy of each.
-    assert sorted(path.name for path in rules.glob("*.md")) == ["py.md", "src.md", "style.md"]
-    agents = project / "AGENTS.md"
-    assert "STYLE_BODY" not in (agents.read_text(encoding="utf-8") if agents.is_file() else "")
+    # Once CLAUDE.md imports AGENTS.md the route opens: one compile carries the
+    # routed instructions and the next install retires their rules (#6981 closes
+    # the loop where compile kept omitting them because their rules existed).
+    # Claude has exactly one copy of each.
+    assert sorted(path.name for path in rules.glob("*.md")) == ["py.md"]
+    agents = (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "STYLE_BODY" in agents
+    assert "PY_BODY" not in agents
     assert (project / "CLAUDE.md").read_text(encoding="ascii") == "@AGENTS.md\n# Team notes\n"
 
 

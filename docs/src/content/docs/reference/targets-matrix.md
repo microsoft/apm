@@ -201,8 +201,9 @@ Claude Code.
   Claude Code at the project root (or `/cd` there). See
   [Start Claude Code at the project root](../../consumer/install-plugins/#start-claude-code-at-the-project-root).
 - **Compile output.** Root and nested `AGENTS.md`, plus a `CLAUDE.md`
-  beside each that imports `@AGENTS.md`. A Claude-only compile omits
-  instructions already under `.claude/rules/`. A hand-authored root
+  beside each that imports `@AGENTS.md`. A Claude-only compile omits the
+  path-scoped instructions `apm install` delivers to `.claude/rules/`,
+  decided from the sources and `targets:`. A hand-authored root
   `CLAUDE.md` without `@AGENTS.md` keeps every instruction in
   `.claude/rules/`. User scope keeps every instruction in
   `~/.claude/rules/`. See

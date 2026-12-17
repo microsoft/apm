@@ -5,6 +5,7 @@ full content assembly. This keeps repeated compiles byte-identical when source
 primitives & constitution are unchanged.
 """
 
+import copy
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -58,7 +59,10 @@ from .root_context_protection import (
     _build_expected_rule_filenames,
     _get_deployed_instruction_filenames,
     _instruction_rule_filename,
+    compile_outside_declared_team,
+    declared_rule_target,
     hand_authored_root_context_blocks_write,
+    install_delivered_instructions,
 )
 from .template_builder import (
     TemplateData,
@@ -529,7 +533,7 @@ class AgentsCompiler:
             if claude_primitives is not primitives:
                 self._log(
                     "progress",
-                    "Instructions already in .claude/rules/ -- omitting them from"
+                    "Instructions .claude/rules/ delivers to Claude -- omitting them from"
                     " AGENTS.md to avoid duplicate context",
                     symbol="info",
                 )
@@ -548,6 +552,65 @@ class AgentsCompiler:
             result = self._compile_single_file(config, primitives)
 
         return self._maybe_emit_copilot_root_instructions(config, primitives, result)
+
+    def _dedup_rule_instructions(
+        self, config: CompilationConfig, primitives: PrimitiveCollection
+    ) -> tuple[PrimitiveCollection, bool, str]:
+        """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
+
+        With declared targets the omitted instructions are exactly those install
+        delivers as native rules, decided from the sources (#6981); a legacy project
+        keeps the check of the rules directory on disk.
+        """
+        dedup_coverage = "deployed rules already cover this target"
+        if config.no_dedup:
+            self._log(
+                "progress",
+                "Including instructions in AGENTS.md (--force-instructions overrides deduplication)",
+                symbol="info",
+            )
+            return primitives, False, dedup_coverage
+        dedup_rules = get_dedup_rules_dir(config.target)
+        if dedup_rules is None:
+            return primitives, False, dedup_coverage
+        rules_dir_rel, target_key = dedup_rules
+        log_dep_dir = f"{rules_dir_rel}/"
+        dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
+        declared = declared_rule_target(self.base_dir, target_key)
+        if declared is None:
+            skip_instructions = _detect_deployed_instructions(
+                self.base_dir / rules_dir_rel,
+                self.base_dir,
+                lambda msg: self._log("warning", msg),
+                expected_filenames=_build_expected_rule_filenames(target_key, primitives),
+            )
+            if skip_instructions:
+                self._log(
+                    "progress",
+                    f"Instructions already in {log_dep_dir} -- omitting from"
+                    " AGENTS.md to avoid duplicate context",
+                    symbol="info",
+                )
+            return primitives, skip_instructions, dedup_coverage
+        delivered = (
+            install_delivered_instructions(target_key, primitives.instructions, self.base_dir)
+            if declared
+            else frozenset()
+        )
+        if not delivered:
+            return primitives, False, dedup_coverage
+        self._log(
+            "progress",
+            f"Instructions install deploys to {log_dep_dir} -- omitting them from"
+            " AGENTS.md to avoid duplicate context",
+            symbol="info",
+        )
+        remaining = [i for i in primitives.instructions if i.file_path not in delivered]
+        if not remaining:
+            return primitives, True, dedup_coverage
+        filtered = copy.copy(primitives)
+        filtered.instructions = remaining
+        return filtered, False, dedup_coverage
 
     def _compile_distributed(
         self, config: CompilationConfig, primitives: PrimitiveCollection
@@ -591,39 +654,9 @@ class AgentsCompiler:
         # AGENTS.md for instructions, so dedup must not fire for those
         # targets (issue #1678).
         # --force-instructions / --no-dedup lets users opt out entirely.
-        dedup_coverage = "deployed rules already cover this target"
-        if config.no_dedup:
-            skip_instructions = False
-            self._log(
-                "progress",
-                "Including instructions in AGENTS.md (--force-instructions overrides deduplication)",
-                symbol="info",
-            )
-        else:
-            dedup_rules = get_dedup_rules_dir(config.target)
-            if dedup_rules is None:
-                skip_instructions = False
-            else:
-                rules_dir_rel, target_key = dedup_rules
-                dep_dir = self.base_dir / rules_dir_rel
-                log_dep_dir = f"{rules_dir_rel}/"
-                dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
-
-                expected_filenames = _build_expected_rule_filenames(target_key, primitives)
-
-                skip_instructions = _detect_deployed_instructions(
-                    dep_dir,
-                    self.base_dir,
-                    lambda msg: self._log("warning", msg),
-                    expected_filenames=expected_filenames,
-                )
-                if skip_instructions:
-                    self._log(
-                        "progress",
-                        f"Instructions already in {log_dep_dir} -- omitting from"
-                        " AGENTS.md to avoid duplicate context",
-                        symbol="info",
-                    )
+        primitives, skip_instructions, dedup_coverage = self._dedup_rule_instructions(
+            config, primitives
+        )
 
         # Prepare configuration for distributed compilation
         distributed_config = {
@@ -632,6 +665,7 @@ class AgentsCompiler:
             "source_attribution": config.source_attribution,
             "debug": config.debug,
             "clean_orphaned": config.clean_orphaned,
+            "personal_compile": compile_outside_declared_team(self.base_dir, config.target),
             "defer_orphan_cleanup": True,
             "defer_orphan_warnings": config.agents_md_mode == "managed_section",
             "dry_run": config.dry_run,

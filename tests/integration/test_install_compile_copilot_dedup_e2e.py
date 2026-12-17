@@ -10,8 +10,9 @@ duplicate content into its context window.
 This is the parity guard for #1550 (sibling of the Claude dedup in #1445).
 The unit suite covers the compiler logic in isolation; this regression trap
 fires if a future refactor of ``apm install``'s write path silently breaks
-the filesystem contract that ``apm compile`` reads (any ``.md`` file under
-``.github/instructions/`` triggers the skip).
+the contract between them: under a declared ``targets: [copilot]``, compile
+leaves out of AGENTS.md exactly what install deploys to
+``.github/instructions/``, decided from the sources, not the files on disk (#6981).
 
 Both stages run through the real CLI as subprocesses to exercise the full
 code path, not just the unit logic.
@@ -127,11 +128,15 @@ def test_install_then_compile_skips_duplicated_instructions(
 
 
 @pytest.mark.integration
-def test_compile_without_github_instructions_includes_content(
+def test_compile_before_install_already_leaves_out_what_install_deploys(
     project_with_instruction, apm_binary_path: Path
 ):
-    """Without .github/instructions/ populated, compile should include
-    instruction content in AGENTS.md (the non-dedup baseline).
+    """#6981: the team declares ``targets: [copilot]``, so ``apm install`` delivers
+    the project's .apm/ instruction to Copilot through .github/instructions/.
+    Compile decides that from the sources and the declaration, not from the rule
+    files on disk: a compile before any install already leaves it out of
+    AGENTS.md, exactly as the compile after install does. (Projects with no
+    ``targets:`` keep the on-disk check: install may never deliver there.)
     """
     proj = project_with_instruction
 
@@ -140,14 +145,13 @@ def test_compile_without_github_instructions_includes_content(
         f"compile stdout:\n{compile_res.stdout}\ncompile stderr:\n{compile_res.stderr}"
     )
 
+    assert not (proj / ".github" / "instructions").exists()
     agents_files = sorted(proj.rglob("AGENTS.md"))
-    assert agents_files, "compile --target agents must generate at least one AGENTS.md"
-
-    all_content = "\n".join(f.read_text(encoding="utf-8") for f in agents_files)
-    assert INSTRUCTION_SENTINEL in all_content, (
-        "Without .github/instructions/ populated, AGENTS.md must include "
-        "the instruction content. Content was:\n" + all_content
+    assert not agents_files, (
+        "AGENTS.md must already omit what install deploys to .github/instructions/. "
+        f"Found: {agents_files}"
     )
+    assert "AGENTS.md not generated" in compile_res.stdout
 
 
 @pytest.mark.integration
