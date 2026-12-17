@@ -568,6 +568,81 @@ def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
     assert said.count("Kept the personal-file block for " + project.as_posix()) == 1, said
 
 
+@pytest.mark.parametrize(
+    "lock", ["<<<<<<< HEAD\nlockfile_version: '1'\n=======\n>>>>>>> theirs\n", "\x00\xff not yaml"]
+)
+def test_retire_keeps_every_personal_file_when_the_team_lock_cannot_be_read(
+    tmp_path: Path, home: Path, lock: str
+) -> None:
+    """#6846 Copilot (data, :557): an unreadable or conflicted apm.lock.yaml is not
+    "no claims": the team may own any receipted path, so retirement deletes nothing,
+    keeps each file and names the unreadable lock once per file."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    (project / "apm.lock.yaml").write_text(lock, encoding="utf-8", errors="surrogateescape")
+
+    result = overlay.retire_personal(project, keep=[])
+
+    assert result.deleted == () and (project / ".cursor" / "a.mdc").is_file(), result
+    assert result.kept_unknown == (".cursor/a.mdc",), result
+    lines = result.unknown_lines()
+    assert len(lines) == 1 and "apm.lock.yaml cannot be read" in lines[0], lines
+
+
+def _lock_claiming(project: Path, claim: str) -> None:
+    (project / "apm.lock.yaml").write_text(
+        "lockfile_version: '1'\ngenerated_at: '2025-01-01T00:00:00Z'\ndependencies:\n"
+        "  - repo_url: owner/repo\n    resolved_ref: v1.0.0\n    deployed_files:\n"
+        f"      - {claim}\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("claim", [".cursor/rules/", ".Cursor/rules/a.mdc"])
+def test_a_folder_or_case_variant_lock_claim_makes_a_receipted_file_the_teams(
+    tmp_path: Path, home: Path, claim: str
+) -> None:
+    """#6846 Copilot (data, overlay_state:844/:585): the lock claiming a receipted file's
+    folder, or the file in another letter case, makes it the team's: retirement never
+    deletes it and personal_entries never records it as personal."""
+    project = _repo(tmp_path / "p")
+    entry = _written(project, ".cursor/rules/a.mdc")
+    overlay.save_receipt(project, {".cursor/rules/a.mdc": entry})
+    _lock_claiming(project, claim)
+
+    personal = overlay.personal_entries(project, {".cursor/rules/a.mdc": entry})
+    result = overlay.retire_personal(project, keep=[])
+
+    assert personal == {}, personal
+    assert result.deleted == () and (project / ".cursor" / "rules" / "a.mdc").is_file(), result
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="POSIX mode 000"
+)
+def test_an_unreadable_receipted_file_is_named_once_and_never_aborts_the_check(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#6846 Copilot (overlay_state:498): a receipted personal file that cannot be read
+    is not proven personal; the check names it once and goes on, never aborting the
+    team install or audit (#5955: a personal-layer failure never stops the team's)."""
+    project = _repo(tmp_path / "p")
+    overlay.save_receipt(project, {".cursor/a.mdc": _written(project, ".cursor/a.mdc")})
+    unreadable = project / ".cursor" / "a.mdc"
+    unreadable.chmod(0o000)
+    capsys.readouterr()
+    from apm_cli.install import overlay_state
+
+    try:
+        personal = overlay_state.excluded_personal_files(project)
+    finally:
+        unreadable.chmod(0o644)
+
+    assert personal == frozenset(), personal
+    said = capsys.readouterr()
+    assert (said.out + said.err).count(".cursor/a.mdc") == 1, said
+
+
 def test_retire_prunes_only_folders_it_emptied(tmp_path: Path, home: Path) -> None:
     project = _repo(tmp_path / "p")
     overlay.save_receipt(project, {".cursor/rules/a.mdc": _written(project, ".cursor/rules/a.mdc")})
@@ -1030,6 +1105,39 @@ def test_an_install_refused_after_the_team_adds_claude_keeps_its_personal_file(
         action()  # the lockfile commits: the promoted harness's section goes
     assert not local.exists()
     assert personal.instruction_paths(project) == []
+
+
+def test_a_pre_write_exclude_sync_keeps_a_returning_projects_orphans_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """QL on #6841 (:280, privacy): a run's pre-write exclude sync (no rows given) reads
+    the orphans too, so a returning project's kept files never become committable if the
+    run stops before it publishes its receipt."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    shared, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_shared, p_only = _written(p_dir, shared), _written(p_dir, only_p, "only mine\n")
+    q_shared = _written(q_dir, shared, "theirs\n")
+    overlay.save_receipt(p_dir, {shared: p_shared, only_p: p_only})
+    overlay.save_receipt(q_dir, {shared: q_shared})
+    away = tmp_path / "away"
+    p_dir.rename(away)
+    q_dir.rename(repo / "a")
+    overlay.save_receipt(repo / "a", {shared: q_shared})  # Q orphans P's rows
+    away.rename(repo / "c")
+
+    overlay.sync_exclude(repo / "c", [])  # the pre-write cover of a run that then stops
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "c/.cursor" not in status, status
+    assert (repo / "c" / only_p).read_text(encoding="utf-8") == "only mine\n"
 
 
 def test_a_returning_projects_remove_keeps_its_orphaned_files_and_names_them_once(

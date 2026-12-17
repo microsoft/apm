@@ -180,3 +180,21 @@ def keep_orphaned(project_root: Path, unwanted: set[str]) -> set[str]:
         symbol="info",
     )
     return set(kept)
+
+
+def orphan_paths(project_root: Path, identity: list, offset: str) -> list[str]:
+    """Every orphan's worktree path as recorded, plus this identity's own orphans at its
+    current folder (it is back after a move): the exclude block keeps them all, so no
+    kept file becomes committable before a receipt is published (#6841 :280)."""
+    from apm_cli.install.overlay_state import _entry_name, _read_state
+
+    data = _read_state(project_root).get("receipt")
+    paths: list[str] = []
+    for orphan in (data.get("orphans") or ()) if isinstance(data, dict) else ():
+        if not isinstance(orphan, dict) or not isinstance(orphan.get("path"), str):
+            continue
+        paths.append(orphan["path"])  # over-excluding is the safe side
+        if orphan.get("root") == identity:
+            name = _entry_name(orphan["path"], orphan)
+            paths.append(name if offset == "." else f"{offset}/{name}")
+    return paths

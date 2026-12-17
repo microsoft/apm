@@ -90,12 +90,10 @@ PARTIAL_CONFORMANCE = {
         "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path "
         "anchored on its declaring manifest is admitted even outside the project root, where "
         "the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and "
-        "remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clause "
-        "(e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781), and "
-        "clause (e)(2) except that --frozen does not compare a parent-pinned same-repository "
-        "child's locked commit with its parent's (a strict known cell, #2818); no passing cell "
-        "yet evidences marketplace classification through marketplace resolution (clause "
-        "(e)(3)) or frozen anchor recompute (clause (h))"
+        "remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses "
+        "(e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure "
+        "(#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification "
+        "through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))"
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "

@@ -747,6 +747,7 @@ install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
+install-deployment-pre-install-deferral
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
@@ -779,6 +780,8 @@ install-deployment-skill-discovery
 install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
+install-deployment-trust-policy-skip-callers
+install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
 install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
@@ -860,6 +863,7 @@ mutation_writes.user_hook_home_reference
 mutation_writes.user_root_scope
 onboarding-metadata-only
 contracts-tooling-root-context-write-eligibility
+hooks-integrations-body-description
 hooks-integrations-native-instruction-projection
 registry_delegation.agents_source_attribution
 registry_delegation.apm_home_resolution

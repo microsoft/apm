@@ -289,7 +289,7 @@ def _write(
         from apm_cli.install.overlay_withhold import home_harness_roots
 
         home_roots = home_harness_roots()
-        digest = vr._Digest(key)
+        digest = vr._Digest(key, tagged=True)
         vr._inputs(
             digest,
             root,
@@ -337,10 +337,11 @@ def _write(
         record["mac"] = digest.hexdigest()
         from apm_cli.install import lock_projection
 
-        lock_tag = dict(digest.tags).get("lock", "")
+        tags = digest.tags
+        lock_tag = dict(tags).get("lock", "")
         if (projection := _lock_projection(key, lock_tag, lock_text)) is not None:
             record[lock_projection.FIELD] = projection  # keyed on its own, outside the MAC
-        record["tags"] = digest.tags
+        record["tags"] = tags
         import tempfile
 
         path = vr._record_path(root)

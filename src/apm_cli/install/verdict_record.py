@@ -124,6 +124,8 @@ ENV_ALLOWLIST = (
     "PROXY_REGISTRY_URL",
     "PYTHONIOENCODING",
     "SOURCE_DATE_EPOCH",
+    # Keyed by value, not a miss (#6578): a hit runs no CLI and makes no TLS
+    # connection, and a record expires with the policy cache it was served from.
     "SSL_CERT_DIR",
     "TERM",
     "USER",
@@ -141,6 +143,11 @@ ENV_NOT_VERDICT = (
     "APM_TEST_FAIL_LOCK_REPLACE",
     "APM_TEST_FOREIGN_OWNED",
     "APM_TEST_LOCK_COMMIT",
+    # Perf instrumentation (tests/fixtures/perf/counters.py): it counts a run and
+    # never changes its verdict or output, so a counted run can measure a hit (#6578).
+    "APM_PERF_SPAWN_LOG",
+    "APM_PERF_COUNT_FS",
+    "APM_PERF_COUNT_CALLS",
     # CI detection for the record only: CI never hits or records (QL D2).
     "TF_BUILD",
     "JENKINS_URL",
@@ -176,7 +183,6 @@ _NO_HIT_ENV = (
     "ARTIFACTORY_BASE_URL",
     "ARTIFACTORY_ONLY",
     "APM_NO_CACHE",
-    "SSL_CERT_DIR",  # a CA directory: its files are not keyed
 )
 
 # Project target roots: every file in them (listing and bytes) is a verdict input,
@@ -482,6 +488,7 @@ def _inputs(
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
     _key_policy_files(digest, policy_files)
+    _key_admin_policy(digest)
     from apm_cli.install import verdict_inputs
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
@@ -530,6 +537,26 @@ def _key_modes(digest: _Digest, here: str, files: list[os.DirEntry[str]]) -> Non
             digest.put(f"mode:{here}/{entry.name}", b"%o" % mode)
 
 
+def governs_outside_target_roots(directories) -> bool:
+    """Whether an ``unmanaged_files.directories`` list reaches past the keyed target
+    roots (#6724 T2, N1). The scanner resolves an entry, so ``.github/../custom`` is
+    ``custom/``: any entry that is not already canonical (``..``, ``.``, empty
+    segments) or absolute in any flavour (a leading ``/`` or ``\\``, a drive, UNC,
+    ``~``: M1) counts as outside, never recorded."""
+    for entry in directories:
+        text = str(entry)
+        parts = text.strip("/").split("/")
+        if (
+            "\\" in text
+            or ":" in text
+            or text.startswith(("/", "~"))
+            or any(part in ("", ".", "..") for part in parts)
+            or parts[0] not in _GOVERNED_DIRS
+        ):
+            return True
+    return False
+
+
 def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
     """Every policy file the recorded run's loader opened, by content (#5547, #6475).
 
@@ -543,6 +570,28 @@ def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
     digest.put("policy-files", "\x00".join(policy_files).encode("utf-8", "surrogateescape"))
     for path in policy_files:
         digest.put(f"policy-file:{path}", content_identity(path).encode())
+
+
+def _key_admin_policy(digest: _Digest) -> None:
+    """The admin policy files are live inputs (#3703 slice 2, #6724 review): adding,
+    removing, tightening or replacing one never replays a verdict recorded without it.
+
+    The admin owner computes the identity; one it cannot compute never replays. A
+    writer records only against the bytes its run enforced (T1), and an admin layer
+    that governs unmanaged files outside the keyed target roots never records (T2).
+    """
+    from apm_cli.policy import admin_source
+
+    try:
+        identity, governed = admin_source.admin_record_inputs()  # silent (#6724 U2)
+    except Exception as exc:
+        raise ValueError("admin policy identity") from exc
+    enforced = admin_source.enforced_admin_identity()
+    if enforced is not None and enforced != identity:
+        raise ValueError("admin policy changed after the run enforced it")
+    if governs_outside_target_roots(governed):
+        raise ValueError("admin policy governs unmanaged files outside the target roots")
+    digest.put("admin-policy", repr(identity).encode("utf-8", "surrogateescape"))
 
 
 # deps/lockfile.FRAMED_CONTENT_HASH_VERSION (asserted equal in the cells): importing
@@ -743,33 +792,39 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock = _replay_lock(record, key, lock_tag, lock_text)
     if not isinstance(lock, dict):
         raise _Miss("lock")
-    digest = _Digest(key)
     rels = _deployed_rels(lock)
     keyed = _keyed_argv(record, argv) if attested else argv
-    _inputs(
-        digest,
-        root,
-        keyed,
-        lock_text,
-        run_env,
-        surfaces,
-        git_system,
-        rels,
-        notice,
-        policy_files,
-        home_roots,
-        lock=lock,
-    )
-    if attested:
-        digest.put("disposition", str(record.get("disposition")).encode())
-    _body(digest, record)
+
+    def live(tagged: bool) -> Any:
+        digest = _Digest(key, tagged=tagged)
+        _inputs(
+            digest,
+            root,
+            keyed,
+            lock_text,
+            run_env,
+            surfaces,
+            git_system,
+            rels,
+            notice,
+            policy_files,
+            home_roots,
+            lock=lock,
+        )
+        if attested:
+            digest.put("disposition", str(record.get("disposition")).encode())
+        _body(digest, record)
+        return digest
+
+    digest = live(tagged=False)
     now = time.time()
     issued, expires = float(record.get("issued_at", 0)), float(record.get("expires_at", 0))
     if now > expires or now < issued - _CLOCK_SKEW:
         raise _Miss("expired")
     if not hmac.compare_digest(digest.hexdigest(), str(record.get("mac", ""))):
         old = dict(record.get("tags") or [])
-        changed = sorted(t for t, h in digest.tags if old.get(t) != h)
+        # Only a miss re-reads its inputs to name the ones that changed (#6578).
+        changed = sorted(t for t, h in live(tagged=True).tags if old.get(t) != h)
         raise _Miss(f"inputs changed: {', '.join(changed[:6])}")
     if not _deployed_intact(root, lock):
         raise _Miss("deployed bytes")
@@ -825,6 +880,7 @@ def note_frozen(replay: bool) -> bool:
 def replay(argv: list[str]) -> bool:
     """Print the recorded no-op and return True, or return False to run the CLI."""
     started = time.perf_counter()
+    _forget_enforced_admin()
     if not _served(argv) or not _hits_allowed():
         return False
     try:
@@ -876,6 +932,12 @@ def unknown(reason: str) -> None:
         _UNKNOWN.append(reason)
 
 
+def _forget_enforced_admin() -> None:
+    """A new run enforces its own admin bytes (T1); never imported here if unloaded."""
+    if (admin := sys.modules.get("apm_cli.policy.admin_source")) is not None:
+        admin.forget_enforced_admin_identity()
+
+
 @contextmanager
 def recording(argv: list[str]) -> Iterator[None]:
     """Run the CLI; after a verified engine no-op with exit 0, record its output.
@@ -897,6 +959,7 @@ def recording(argv: list[str]) -> Iterator[None]:
     ):
         state.clear()
     _ENV_READS.clear()
+    _forget_enforced_admin()
     entry = (_env_snapshot(), _presentation())
     _RUN_ENTRY.append(entry)
     _ENTRY_FILES[:] = [_entry_bytes("apm.yml"), _entry_bytes("apm.lock.yaml")]

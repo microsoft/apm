@@ -4,8 +4,9 @@
 # everywhere: the script prints its compiled prompt and never calls a model.
 # Step 1 is the scripts transition (#5756): `apm run --list` prints the 0.39
 # `apm list` table byte-for-byte (O1 golden goldens/J13/01.txt, captured from
-# `apm list` before the switch) and runs nothing. Since #5990 the Command
-# column shows each argument as [REDACTED]; the `publish` script carries a
+# `apm list` before the switch) and runs nothing. Since #6280 the Command
+# column shows a plain relative operand such as a file name as written and
+# every other argument as [REDACTED]; the `publish` script carries a
 # token-shaped argument that must never print.
 schema: 1
 id: J13
@@ -21,7 +22,7 @@ steps:
     exit: 0
     # Runs nothing: no compiled prompt (O9), no runner banner, no prompt body.
     files: []
-    key_lines: [Available Scripts, "| review       | cat [REDACTED] |", "| publish      | cat [REDACTED] |"]
+    key_lines: [Available Scripts, "| review       | cat review.prompt.md |", "| publish      | cat [REDACTED]       |"]
     forbidden_lines: ["[>] Running script", "Review ${input:target} for bugs.", "[x]", ghp_, ghp_J13RunListSentinel000000000000000000]
   - n: 2
     run: [apm preview review --param target=src/auth.py]
@@ -61,18 +62,4 @@ steps:
     diagnose:
       advice: apm run --list
       # "to see each script and its command": the step names only the scripts.
-      promises: ["cat [REDACTED]"]
-known_cells:
-  # #6280: #5990 masks the Original and the Compiled command panels to the
-  # same line, so `apm preview` prints it twice.
-  - id: preview-masked-command-repeats
-    law: O4
-    tracking: "#6280"
-    step: 2
-    match: "stdout repeats '\\| cat \\[REDACTED\\]"
-  # #6280: the Compiled command panel no longer names the compiled prompt file.
-  - id: preview-compiled-path-lost
-    law: KEY
-    tracking: "#6280"
-    step: 2
-    match: "key line not printed: '\\| cat \\.apm/compiled/review\\.txt'"
+      promises: ["cat review.prompt.md"]
