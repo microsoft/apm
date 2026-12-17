@@ -1331,6 +1331,52 @@ def test_a_named_install_commit_never_advances_an_undeployed_packages_note(
     assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
 
 
+def _monorepo(tmp_path: Path) -> tuple[Path, Path]:
+    """Two projects sharing one hand-built checkout (one per-clone overlay state)."""
+    for folder in (".git/objects", ".git/refs/heads"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    return first, second
+
+
+@pytest.mark.parametrize("prior", ["sibling-project", "unscoped-legacy-note", "single-project"])
+def test_a_rendered_revision_is_this_projects_own(tmp_path: Path, prior: str) -> None:
+    """#6616 (Copilot overlay_revisions:84): monorepo projects share the clone's overlay
+    state. Project b noting v2 of the same package never stands as project a's proof
+    (a's personal files are still v1); a note written before notes were scoped by
+    project proves nothing, so the replay declines and the full run decides."""
+    from apm_cli.install.overlay_revisions import (
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+    from apm_cli.install.overlay_state_file import _write_state
+
+    first, second = _monorepo(tmp_path)
+    v1 = _lock(**{"o/p": {}})
+    v2 = _lock(**{"o/p": {}})
+    v2.dependencies["o/p"].resolved_commit = "9" * 40
+    if prior == "sibling-project":
+        note_rendered(first, v1.dependencies)
+        note_rendered(second, v2.dependencies)
+        expected = package_revision(v1.dependencies["o/p"])
+    elif prior == "unscoped-legacy-note":
+        _write_state(first, "rendered", [["o/p", package_revision(v2.dependencies["o/p"])]])
+        expected = None
+    else:  # control: a project at the top of its checkout keeps its own note
+        first = tmp_path
+        note_rendered(first, v1.dependencies)
+        expected = package_revision(v1.dependencies["o/p"])
+
+    assert rendered_revision(first, "o/p") == expected
+    if prior == "sibling-project":
+        assert rendered_revision(second, "o/p") == package_revision(v2.dependencies["o/p"])
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
 def test_the_rendered_revisions_are_read_once_per_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
