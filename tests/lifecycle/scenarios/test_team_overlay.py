@@ -3721,11 +3721,15 @@ def test_an_update_keeps_and_names_an_edited_last_personal_output(
     mine = path.read_bytes() + b"my edit\n"
     path.write_bytes(mine)
 
-    result, _ = _kit_update(world, bob, command)
+    result, v2 = _kit_update(world, bob, command)
 
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert path.read_bytes() == mine, args
+    # The update really applied v2, so the kept copy survived an actual retirement.
+    _, kit = _kit_lock(bob)
+    assert kit.resolved_commit == v2, (kit.resolved_commit, args)
+    assert not [f for f in kit.deployed_files if f.endswith("kit/SKILL.md")], args
     # The receipt never adopts Bob's bytes as APM's: it still holds the pre-edit digest.
     assert _receipt_digests(bob).get(edited) == recorded, args
     named = [

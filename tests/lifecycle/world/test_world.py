@@ -871,17 +871,28 @@ def test_published_revision_changes_content_under_a_ref_until_reset(
         services.publish_revision(f"{ORG}/never-served", {"x": "y"})
 
 
+_POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="Windows forbids this file name")
+
+
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+@pytest.mark.parametrize(
+    "odd",
+    [
+        "with space.md",
+        pytest.param('"quoted.md', marks=_POSIX_ONLY),
+        pytest.param("new\nline.md", marks=_POSIX_ONLY),
+    ],
+    ids=["space", "quote", "newline"],
+)
 def test_a_published_revision_deletes_any_path_in_either_object_format(
-    tmp_path: Path, object_format: str
+    tmp_path: Path, object_format: str, odd: str
 ) -> None:
-    """A deletion keeps quoted and newline paths literal, in SHA-1 and SHA-256 repositories."""
+    """A deletion keeps a path literal (spaces, a leading quote, a newline), SHA-1 or SHA-256."""
     from tests.lifecycle.world import revisions
 
-    odd = ['"quoted.md'] + ([] if os.name == "nt" else ["new\nline.md"])
     tree = tmp_path / "tree"
     tree.mkdir()
-    for name in ["keep.md", *odd]:
+    for name in ("keep.md", odd):
         (tree / name).write_text(name, encoding="utf-8")
     bare = tmp_path / "repo.git"
     subprocess.run(
@@ -891,7 +902,7 @@ def test_a_published_revision_deletes_any_path_in_either_object_format(
     )
     revisions.create_repository(bare, tree, tag=None)
 
-    revisions.publish_revision(bare, dict.fromkeys(odd), message="drop the odd paths")
+    revisions.publish_revision(bare, {odd: None}, message="drop the odd path")
 
     listing = subprocess.run(
         ["git", "--git-dir", str(bare), "ls-tree", "-z", "--name-only", "main"],
