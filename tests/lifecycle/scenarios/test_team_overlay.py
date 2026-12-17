@@ -2972,6 +2972,8 @@ _PERSONAL_TARGET_POLICIES = {
         "receipted",
         "receipted-by-flag",
         "receipted-by-flag-with-allowed-other",
+        "cursor-file",
+        "cursor-link",
     ],
 )
 def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_installs(
@@ -2987,7 +2989,8 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     # Controls: a warn-only rule warns and deploys; a rule admitting cursor deploys it.
     # Copilot review (overlay_policy.py:40): a receipt an earlier --target cursor made,
     # with no saved choice, is withheld too, never retired, even while another personal
-    # harness the policy allows deploys.
+    # harness the policy allows deploys. Copilot review (policy_target_check.py:61): a
+    # project .cursor file or outside link must not fail the withheld harness's root.
     other = case == "receipted-by-flag-with-allowed-other"
     world = TeamWorld(tmp_path)
     _team_project(world)
@@ -2998,6 +3001,14 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         assert first.returncode == 0, _args(bob, first)
         assert _receipted(bob, "cursor"), _args(bob, first)
     receipted = case.startswith("receipted")
+    collision = bob.project / ".cursor"
+    outside = tmp_path / "outside-cursor"
+    if case == "cursor-file":
+        collision.write_bytes(b"not a folder\n")
+    elif case == "cursor-link":
+        outside.mkdir()
+        (outside / "keep.txt").write_bytes(b"outside\n")
+        collision.symlink_to(outside, target_is_directory=True)
     kept = {p: p.read_bytes() for p in _receipted(bob, "cursor")} if receipted else {}
     receipt_before, exclude_before = _receipt_digests(bob), _exclude_block(bob)
     policy = tmp_path / "org-policy.yml"
@@ -3011,9 +3022,20 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
 
     args = _args(bob, result)
     output = result.stdout + result.stderr
+    named = [ln for ln in result.stdout.splitlines() if "[!]" in ln and "cursor" in ln]
+    if case in ("cursor-file", "cursor-link"):
+        assert result.returncode == 0, args
+        assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+        assert len(named) == 1 and "compilation.target" in named[0], args
+        if case == "cursor-file":
+            assert collision.read_bytes() == b"not a folder\n", args
+        else:
+            assert collision.is_symlink() and collision.readlink() == outside, args
+            assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"], args
+            assert (outside / "keep.txt").read_bytes() == b"outside\n", args
+        return
     cursor_files = [p for p in (bob.project / ".cursor").rglob("*") if p.is_file()]
     agents_copy = bob.project / ".agents" / "skills" / "review"
-    named = [ln for ln in result.stdout.splitlines() if "[!]" in ln and "cursor" in ln]
     if case in ("stated", "runtime"):
         assert result.returncode != 0, args
         assert "blocked by org policy" in output, args
