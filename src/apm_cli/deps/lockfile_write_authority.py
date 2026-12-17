@@ -648,7 +648,7 @@ def _commit(scope: _WriteScope) -> None:
             mark()
     rendered = []
     for key, document in scope.pending.items():
-        prior, on_disk = None, True
+        prior, on_disk = None, False  # a removal is what the command left: noted below
         if not isinstance(document, _Removed):
             prior = _disk_bytes(key)  # one read: compared as text, put back as bytes
             text = None if prior is None else decode_lockfile_bytes(prior)
