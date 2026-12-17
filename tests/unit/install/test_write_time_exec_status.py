@@ -8,6 +8,7 @@ owner: install/deployment_plan.py _report_parked_hooks (at the write)
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -108,3 +109,65 @@ def test_a_parked_whole_claude_plugin_is_never_recorded_deployed(
         queue_native_claude(ctx, "acme/p", plugin, None, SimpleNamespace())
 
     assert ctx.package_exec_status["acme/p"] == recorded
+
+
+def test_a_write_that_drops_every_planned_hook_never_records_hooks_deployed(
+    tmp_path: Path,
+) -> None:
+    """#6825 review (FcO7y): the write-time status follows the narrowed plan.
+
+    ``a.json`` was planned; at the write it changed, while ``b.json`` (never planned)
+    now matches its pin. The narrowed rebuild writes no hook, so the hooks verdict
+    is withheld: the lock never credits hooks as deployed, and bin keeps its own
+    verdict. With a hook still written, the same owner records deployed.
+    """
+    from apm_cli.install.deployment_plan import _recheck_hook_pins
+
+    hooks = tmp_path / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    for name in ("a.json", "b.json"):
+        (hooks / name).write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+    claude = SimpleNamespace(name="claude", primitives={"hooks": object()})
+    source = DeployableSourcePlan.create(
+        SimpleNamespace(install_path=tmp_path),
+        [claude],
+        skill_subset=None,
+        hooks_approved=True,
+        canvas_approved=False,
+        skip_bin=True,
+        hook_file_admitted=lambda path: path.name == "a.json",
+    )
+
+    class _Fresh:
+        parked: tuple = ()
+
+        def __call__(self, path: Path) -> bool:
+            return path.name == "b.json"
+
+    ctx = SimpleNamespace(
+        exec_trust_ctx=SimpleNamespace(gate_enabled=True),
+        package_exec_status={"acme/hooks": "deployed"},
+        package_exec_allowed_types={},
+    )
+    report = partial(
+        _report_parked_hooks,
+        package_info=SimpleNamespace(dependency_ref=None, package=None, install_path=tmp_path),
+        package_name="acme/hooks",
+        scope=None,
+        diagnostics=None,
+        logger=None,
+        ctx=ctx,
+    )
+    declared = ("acme/hooks", tmp_path, False, ("bin", "hooks"))
+    allowed = SimpleNamespace(allowed=True, state="deployed")
+    verdicts = {"bin": allowed, "hooks": allowed}  # the trust owner allows both types
+
+    with (
+        patch("apm_cli.install.exec_gate._declared_exec_types", return_value=declared),
+        patch("apm_cli.security.trust.package_type_verdicts", return_value=verdicts),
+    ):
+        rebuilt = _recheck_hook_pins(SimpleNamespace(fresh=_Fresh), report, source)
+
+    assert rebuilt.hook_source_selection.descriptors_for("claude") == []
+    assert ctx.package_exec_status["acme/hooks"] == "gated_pending_approval"
+    assert ctx.package_exec_allowed_types["acme/hooks"] == ("bin",)
