@@ -834,8 +834,7 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     and stays excluded from git. Folders emptied by a removal are pruned up to
     the project root. A lock-recorded path is the team's: it leaves the receipt; a
     git-tracked one (force-added) keeps its claim (#6886). Neither is deleted. A path
-    reached through a linked folder is never read
-    or deleted, so nothing outside the project is touched.
+    reached through a linked folder is never read or deleted: nothing outside is touched.
     """
     # Resolved once, before every check: the pinned open then refuses only a later swap.
     project_root = Path(os.path.realpath(project_root))
