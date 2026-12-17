@@ -730,17 +730,15 @@ def test_a_claim_relinked_into_another_client_root_is_never_managed(
     assert any("crosses a link" in f["reason"] for f in findings), findings
 
 
-def test_a_relative_claim_is_never_reanchored_on_a_client_root(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """Copilot on #6941 (:317): a relative locator names a path under the scan root that
-    wrote it. '../hermes/skills/demo' from HOME is never read as the same suffix under
-    HERMES_HOME (scenario/storage/hermes): the claim is named as escaping, and the
-    unrelated HERMES_HOME skill is never suppressed as managed."""
+def _escaping_relative_world(tmp_path: Path, apm_binary_path: Path):
+    """A global hermes install into HERMES_HOME=scenario/storage/hermes whose lock claims
+    are then rewritten to '../hermes/...' from HOME: a relative claim escaping the scan root
+    whose suffix also names a real HERMES_HOME folder (Copilot on #6941, :317)."""
     env, hermes, cwd, runner, with_root, steps = _global_hermes_install(
         tmp_path, apm_binary_path, ("storage", "hermes")
     )
-    assert [step.returncode for step in steps] == [0, 0], [s.stdout + s.stderr for s in steps]
+    if [step.returncode for step in steps] != [0, 0]:
+        raise AssertionError([s.stdout + s.stderr for s in steps])
     lock_path = env.home / ".apm" / "apm.lock.yaml"
     lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
     spellings = sorted({str(hermes), os.path.realpath(hermes)}, key=len, reverse=True)
@@ -763,8 +761,21 @@ def test_a_relative_claim_is_never_reanchored_on_a_client_root(
         if row.get("target") == "hermes" and row.get("kind") == "target-relative":
             rewritten.append(row["value"])
             row["kind"], row["value"] = "project-relative", "../hermes/" + row["value"]
-    assert rewritten, lock
+    if not rewritten:
+        raise AssertionError(lock)
     lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+    return env, hermes, cwd, runner, with_root
+
+
+def test_a_relative_claim_is_never_reanchored_on_a_client_root(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6941 (:317): a relative locator names a path under the scan root that
+    wrote it. '../hermes/skills/demo' from HOME is never read as the same suffix under
+    HERMES_HOME (scenario/storage/hermes): the claim is named as escaping, and the
+    unrelated HERMES_HOME skill is never suppressed as managed."""
+    _env, _hermes, cwd, runner, with_root = _escaping_relative_world(tmp_path, apm_binary_path)
 
     again = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=with_root)
 
@@ -774,3 +785,27 @@ def test_a_relative_claim_is_never_reanchored_on_a_client_root(
     assert demo and "managed" not in {f["status"] for f in demo}, findings
     named = [f for f in findings if "outside the folder that recorded it" in f["reason"]]
     assert named, findings
+
+
+def test_an_escaping_relative_claim_survives_a_later_prune_and_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL on #6941 (:317, data-loss oracle): the folder an escaping relative claim names
+    ('../hermes/skills/demo' from HOME) is the user's, never APM's. After discovery names
+    the claim, a later prune and an uninstall of the dependency leave its bytes untouched."""
+    env, _hermes, cwd, runner, with_root = _escaping_relative_world(tmp_path, apm_binary_path)
+    users = env.home.parent / "hermes" / "skills" / "demo" / "SKILL.md"
+    users.parent.mkdir(parents=True)
+    users.write_bytes(b"---\nname: demo\ndescription: Mine\n---\nThe user's own skill.\n")
+    before = users.read_bytes()
+    discovered = runner.run((*_DISCOVER, "--global"), cwd=cwd, env=with_root)
+    assert discovered.returncode == 0, discovered.stdout + discovered.stderr
+    manifest = yaml.safe_load((env.home / ".apm" / "apm.yml").read_text(encoding="utf-8"))
+    entry = manifest["dependencies"]["apm"][0]
+    reference = entry["path"] if isinstance(entry, dict) else entry
+
+    pruned = runner.run(("prune", "--global"), cwd=cwd, env=with_root)
+    uninstalled = runner.run(("uninstall", "--global", reference), cwd=cwd, env=with_root)
+
+    args = (pruned.stdout + pruned.stderr, uninstalled.stdout + uninstalled.stderr)
+    assert users.is_file() and users.read_bytes() == before, args
