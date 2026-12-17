@@ -169,13 +169,6 @@ def _swap_after_move(
     return None
 
 
-def _under(path: Path, base: Path) -> str | None:
-    try:
-        return path.relative_to(base).as_posix()
-    except ValueError:
-        return None
-
-
 def _orphaned(previous, roots, displaced, kept, here) -> tuple[dict, dict, list[dict]]:
     """Move *displaced* identities' rows and roots out of the keyed maps into orphans."""
     from apm_cli.core.remediation import kept_note
