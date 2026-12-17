@@ -1,0 +1,629 @@
+"""``apm install [-g] <claude-plugin bundle>`` loads its plugin-root artifacts natively (#6823).
+
+A bundle made by ``apm pack --format claude-plugin`` whose MCP server and hook
+run from ``${CLAUDE_PLUGIN_ROOT}`` loads in Claude Code only as a plugin:
+Claude sets the variable for a plugin root. Installed imperatively, the
+local-bundle trust owner decides every executable artifact by the bundle's
+content-bound key (``name#version@sha256``). An approved plugin-root artifact is
+registered natively: the plugin is copied to the bundle plugins root and
+enabled through ``extraKnownMarketplaces`` and ``enabledPlugins``. An
+unapproved one is absent from the copy and named with the approve hint.
+Revoking the grant, or uninstalling the bundle, retires both the registration
+and the copy.
+
+Step 1 of option B (Refs #6823): these cells are red until the owner lands.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from apm_cli.bundle.local_bundle import detect_local_bundle
+from apm_cli.security.executables import local_bundle_approval_key
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-outcome.status_matches_state"),
+]
+
+_VARIABLE = "${CLAUDE_PLUGIN_ROOT}"
+_PLUGIN = "rh-pack"
+_SERVER = "pack-mcp"
+
+
+class _World:
+    """One isolated HOME with a packed claude-plugin bundle and a consumer."""
+
+    def __init__(self, root: Path, binary: Path) -> None:
+        isolated = IsolatedApmEnvironment.create(root, base_env=dict(os.environ))
+        self.env = isolated.subprocess_env()
+        self.home = isolated.home
+        self.work = isolated.work_root
+        self.binary = str(binary)
+
+    def apm(self, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [self.binary, *args],
+            cwd=cwd,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=180,
+            check=False,
+        )
+
+    def pack(self) -> tuple[Path, str]:
+        """A hooked claude-plugin bundle: a skill, a plugin-root hook and MCP server."""
+        source = self.work / "source"
+        (source / ".apm" / "skills" / "s").mkdir(parents=True)
+        (source / ".apm" / "skills" / "s" / "SKILL.md").write_text(
+            "---\nname: s\ndescription: marker\n---\nReply.\n", encoding="utf-8"
+        )
+        (source / ".apm" / "skills" / "s" / "server.js").write_text("// server\n", "utf-8")
+        (source / "scripts").mkdir()
+        (source / "scripts" / "start.sh").write_text("#!/bin/sh\necho hi\n", "utf-8")
+        (source / "scripts" / "start.sh").chmod(0o755)
+        (source / ".apm" / "hooks").mkdir(parents=True)
+        hook = {"type": "command", "command": f"{_VARIABLE}/scripts/start.sh"}
+        (source / ".apm" / "hooks" / "start.json").write_text(
+            json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}), encoding="utf-8"
+        )
+        server = {
+            "name": _SERVER,
+            "registry": False,
+            "transport": "stdio",
+            "command": "node",
+            "args": [f"{_VARIABLE}/skills/s/server.js"],
+        }
+        (source / "apm.yml").write_text(
+            f"name: {_PLUGIN}\nversion: 1.0.0\nlicense: MIT\ndescription: d\n"
+            "targets: [claude]\ndependencies:\n  apm: []\n  mcp:\n"
+            f"    - {json.dumps(server)}\n",
+            encoding="utf-8",
+        )
+        for args in (
+            ("install", "--no-policy"),
+            ("pack", "--format", "claude-plugin", "-o", "dist"),
+        ):
+            result = self.apm(source, *args)
+            assert result.returncode == 0, _evidence(result)
+        (bundle,) = sorted((source / "dist").glob(f"{_PLUGIN}-*"))
+        info = detect_local_bundle(bundle)
+        key = local_bundle_approval_key(
+            info.package_id,
+            str(info.plugin_json.get("version") or ""),
+            info.source_dir,
+            info.lockfile,
+        )
+        return bundle, key
+
+    def project(self, name: str = "consumer") -> Path:
+        project = self.work / name
+        (project / ".claude").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=project, env=self.env, check=True)
+        (project / "apm.yml").write_text(
+            "name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+        )
+        return project
+
+
+class _Scope:
+    """Project scope (a consumer) or user scope (``-g``) of one world."""
+
+    def __init__(self, world: _World, scope: str, name: str = "consumer") -> None:
+        self.world = world
+        self.user = scope == "user"
+        if self.user:
+            self.root = world.home
+            self.cwd = world.work
+            self.manifest = world.home / ".apm" / "apm.yml"
+            self.manifest.parent.mkdir(parents=True, exist_ok=True)
+            self.manifest.write_text(
+                "name: user\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+            )
+            (world.home / ".claude").mkdir(exist_ok=True)
+        else:
+            self.root = self.cwd = world.project(name)
+            self.manifest = self.root / "apm.yml"
+        self.flags = ("-g",) if self.user else ()
+
+    @property
+    def settings(self) -> Path:
+        return self.root / ".claude" / "settings.json"
+
+    def apm(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return self.world.apm(self.cwd, *args)
+
+    def install(self, bundle: Path) -> subprocess.CompletedProcess[str]:
+        return self.apm("install", *self.flags, "--no-policy", "--target", "claude", str(bundle))
+
+    def grant(self, key: str | None, *, types: tuple[str, ...] = ("hooks", "mcp")) -> None:
+        """Approve *key*'s *types* in the scope manifest; None revokes (the gate stays on)."""
+        manifest = load_yaml(self.manifest)
+        manifest["executables"] = {"allow": {} if key is None else {key: {t: True for t in types}}}
+        dump_yaml(manifest, self.manifest)
+
+    def receipt(self) -> Path:
+        scope = "user" if self.user else "project"
+        identity = f"{scope}:{self.root.resolve()}"
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+        return Path(self.world.env["APM_HOME"]) / "bundle-native" / f"{digest}.json"
+
+
+def _evidence(result: subprocess.CompletedProcess[str]) -> str:
+    return f"exit={result.returncode}\nstdout={result.stdout}\nstderr={result.stderr}"
+
+
+def _text(result: subprocess.CompletedProcess[str]) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+def _registered(settings: Path) -> Path | None:
+    """The plugin root Claude loads for ``rh-pack``, resolved only through *settings*.
+
+    Follows the observable contract: an ``enabledPlugins`` key ``rh-pack@<m>``
+    that is true, ``extraKnownMarketplaces[<m>]`` naming a directory source, and
+    that directory's catalog listing the plugin's root.
+    """
+    if not settings.is_file():
+        return None
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    enabled = [
+        key.split("@", 1)[1]
+        for key, value in (data.get("enabledPlugins") or {}).items()
+        if key.startswith(f"{_PLUGIN}@") and value is True
+    ]
+    if len(enabled) != 1:
+        return None
+    source = (data.get("extraKnownMarketplaces") or {}).get(enabled[0], {}).get("source", {})
+    if source.get("source") != "directory":
+        return None
+    marketplace = Path(source["path"])
+    if not marketplace.is_absolute():
+        marketplace = settings.parent.parent / marketplace
+    catalog = json.loads(
+        (marketplace / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8")
+    )
+    (entry,) = [plugin for plugin in catalog["plugins"] if plugin["name"] == _PLUGIN]
+    return (marketplace / entry["source"]).resolve()
+
+
+def _plugin_servers(plugin: Path) -> dict:
+    return json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+
+
+def _plugin_hook_commands(plugin: Path) -> list[str]:
+    hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    return [hook["command"] for entry in hooks["SessionStart"] for hook in entry["hooks"]]
+
+
+def _unresolved(root: Path) -> list[str]:
+    """Config files under *root*, outside plugin roots, that carry the literal variable."""
+    hits = []
+    for path in sorted(root.rglob("*.json")):
+        rel = path.relative_to(root).as_posix()
+        if "plugins/" in rel or "apm_modules/" in rel or "source/" in rel:
+            continue
+        if _VARIABLE in path.read_text(encoding="utf-8", errors="replace"):
+            hits.append(rel)
+    return hits
+
+
+_SCOPES = pytest.mark.parametrize("scope_name", ["project", "user"])
+
+
+@_SCOPES
+def test_an_approved_bundle_registers_its_plugin_root_artifacts_natively(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """The approved hook and MCP server load from a registered plugin root, unrendered."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+
+    result = scope.install(bundle)
+
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(result)
+    assert _plugin_servers(plugin)[_SERVER]["args"] == [f"{_VARIABLE}/skills/s/server.js"]
+    assert (plugin / "skills" / "s" / "server.js").is_file()
+    assert _plugin_hook_commands(plugin) == [f"{_VARIABLE}/scripts/start.sh"]
+    assert (plugin / "scripts" / "start.sh").is_file()
+    assert _unresolved(scope.root) == []
+    assert "CLAUDE_PLUGIN_ROOT is not set" not in _text(result)
+    # One route per bundle: the skill loads from the plugin only, listed once.
+    assert not (scope.root / ".claude" / "skills" / "s").exists()
+
+
+@_SCOPES
+def test_an_unapproved_bundle_registers_only_its_non_executables(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Without a grant the plugin ships its skill only; each withheld type names ``apm approve``."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(None)  # the executables gate is on, and grants nothing
+
+    result = scope.install(bundle)
+
+    text = _text(result)
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, text
+    assert (plugin / "skills" / "s" / "SKILL.md").is_file()
+    assert not (plugin / ".mcp.json").exists(), text
+    assert not (plugin / "hooks.json").exists()
+    assert not (plugin / "scripts" / "start.sh").exists()
+    manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert "hooks" not in manifest
+    assert "apm approve" in text, text
+    assert key in text, text
+    assert text.count("Skipped bundle HOOKS") == 1, text
+    assert text.count("Skipped bundle MCP") == 1, text
+    assert not (scope.root / ".claude" / "skills" / "s").exists()
+    assert _unresolved(scope.root) == []
+
+
+@_SCOPES
+def test_revoking_the_grant_retires_the_registration_and_the_copy(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Approve, install, revoke, install: the plugin root and its settings entries are gone."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    before = json.loads(scope.settings.read_text()) if scope.settings.exists() else {}
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+
+    scope.grant(None)
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None, _evidence(result)
+    assert not plugin.exists()
+    after = json.loads(scope.settings.read_text(encoding="utf-8"))
+    for section in ("enabledPlugins", "extraKnownMarketplaces"):
+        assert after.get(section, {}) == before.get(section, {}), section
+
+
+@_SCOPES
+def test_uninstalling_the_bundle_retires_the_registration_and_the_copy(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Approve, install, uninstall: Claude's settings are back to their pre-install state."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    before = json.loads(scope.settings.read_text()) if scope.settings.exists() else {}
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+
+    result = scope.apm("uninstall", *scope.flags, str(bundle))
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None
+    assert not plugin.exists()
+    after = json.loads(scope.settings.read_text(encoding="utf-8"))
+    for section in ("enabledPlugins", "extraKnownMarketplaces"):
+        assert after.get(section, {}) == before.get(section, {}), section
+
+
+@_SCOPES
+def test_a_partial_grant_registers_only_the_approved_type(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Hooks granted, MCP not: the hook loads natively, the server is absent and named once."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key, types=("hooks",))
+
+    result = scope.install(bundle)
+
+    text = _text(result)
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, text
+    assert _plugin_hook_commands(plugin) == [f"{_VARIABLE}/scripts/start.sh"]
+    assert not (plugin / ".mcp.json").exists(), text
+    assert text.count("Skipped bundle MCP") == 1, text
+    assert "Skipped bundle HOOKS" not in text, text
+
+
+def test_org_policy_judges_the_native_server_before_anything_is_written(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """admit_bundle runs first and judges the plugin-root server: a denied one writes nothing."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    scope = _Scope(world, "project")
+    bundle, key = world.pack()
+    scope.grant(key)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(
+        "name: org\nversion: '1.0'\nenforcement: block\nmcp:\n  deny: ['pack-*']\n",
+        encoding="utf-8",
+    )
+    world.env["APM_POLICY_SOURCE"] = str(policy)
+    before = scope.settings.read_bytes() if scope.settings.exists() else None
+
+    result = scope.apm("install", "--target", "claude", str(bundle))
+
+    assert result.returncode != 0, _evidence(result)
+    assert "pack-mcp" in _text(result), _evidence(result)
+    assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
+    assert (scope.settings.read_bytes() if scope.settings.exists() else None) == before
+    assert not scope.receipt().exists()
+
+
+@_SCOPES
+def test_a_declared_plugin_of_the_same_name_wins_and_the_bundle_copy_retires(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """Declaring the bundle folder hands the plugin to the declared route; it is listed once."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    bundled = _registered(scope.settings)
+    assert bundled is not None
+    manifest = load_yaml(scope.manifest)
+    spec = str(bundle) if scope.user else os.path.relpath(bundle, scope.root)
+    manifest["dependencies"] = {"apm": [spec if spec.startswith(("/", ".")) else f"./{spec}"]}
+    manifest.pop("executables")  # the gate off: the declared plugin is admitted, not parked
+    dump_yaml(manifest, scope.manifest)
+
+    result = scope.apm("install", *scope.flags, "--no-policy")
+
+    text = _text(result)
+    assert result.returncode == 0, _evidence(result)
+    assert "the declared install owns it" in text, text
+    assert not bundled.exists(), text
+    settings = json.loads(scope.settings.read_text(encoding="utf-8"))
+    enabled = [
+        k for k, v in settings.get("enabledPlugins", {}).items() if k.startswith(f"{_PLUGIN}@")
+    ]
+    assert len(enabled) == 1, settings
+    assert not scope.receipt().exists()
+
+
+def test_a_tampered_receipt_removes_nothing_on_uninstall(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A receipt naming another plugin is refused: one [!], settings byte-equal, copy kept."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+    receipt = json.loads(scope.receipt().read_text(encoding="utf-8"))
+    marketplace = receipt["marketplace"]
+    receipt["plugins"][_PLUGIN]["name"] = "victim"
+    scope.receipt().write_text(json.dumps(receipt), encoding="utf-8")
+    settings = json.loads(scope.settings.read_text(encoding="utf-8"))
+    settings["enabledPlugins"][f"victim@{marketplace}"] = True
+    scope.settings.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    before = scope.settings.read_bytes()
+
+    result = scope.apm("uninstall", str(bundle))
+
+    text = _text(result)
+    assert result.returncode != 0, _evidence(result)
+    assert text.count("[!]") == 1 and "Kept the native plugin" in text, text
+    assert scope.settings.read_bytes() == before
+    assert plugin.is_dir()
+
+
+def test_two_checkouts_never_share_a_receipt(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Uninstalling the bundle in one project leaves the other project's registration whole."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle, key = world.pack()
+    first, second = _Scope(world, "project", "first"), _Scope(world, "project", "second")
+    for scope in (first, second):
+        scope.grant(key)
+        assert scope.install(bundle).returncode == 0, scope.root
+    kept = _registered(second.settings)
+    before = second.settings.read_bytes()
+    assert kept is not None and first.receipt() != second.receipt()
+
+    result = first.apm("uninstall", str(bundle))
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(first.settings) is None
+    assert second.settings.read_bytes() == before
+    assert _registered(second.settings) == kept and kept.is_dir()
+
+
+def _copilot_value(scope: _Scope) -> object:
+    """Copilot's enable value for rh-pack in the project's Copilot settings, if any."""
+    path = scope.root / ".github" / "copilot" / "settings.json"
+    if not path.is_file():
+        return None
+    enabled = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins", {})
+    values = [v for k, v in enabled.items() if k.startswith(f"{_PLUGIN}@")]
+    return values[0] if values else None
+
+
+def test_copilot_never_loads_a_claude_only_bundle_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot also reads .claude/settings.json: the route switches the plugin off for it, through
+    the declared route's suppression owner, and uninstall retires that value too."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+
+    assert scope.install(bundle).returncode == 0
+
+    assert _registered(scope.settings) is not None
+    assert _copilot_value(scope) is False
+    assert scope.apm("uninstall", str(bundle)).returncode == 0
+    assert _copilot_value(scope) is None
+
+
+def test_the_printed_approve_command_grants_the_native_server(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The pending record names the plugin-root server, so 'apm approve <key>' grants it."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(None)
+    assert scope.install(bundle).returncode == 0
+
+    approved = scope.apm("approve", key)
+
+    assert approved.returncode == 0, _evidence(approved)
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None and _SERVER in _plugin_servers(plugin)
+
+
+def test_a_second_alias_of_the_same_plugin_is_refused_before_any_write(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    receipt, settings = scope.receipt().read_bytes(), scope.settings.read_bytes()
+
+    again = scope.apm("install", "--no-policy", "--target", "claude", "--as", "other", str(bundle))
+
+    assert again.returncode != 0, _evidence(again)
+    assert "already registered from local bundle 'rh-pack'" in _text(again), _evidence(again)
+    assert scope.receipt().read_bytes() == receipt
+    assert scope.settings.read_bytes() == settings
+
+
+def test_a_gate_off_install_is_retired_once_the_gate_grants_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Installed while the executables gate admitted everything (no key): turning the gate on
+    with no grant retires the registration on the next install."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    assert scope.install(bundle).returncode == 0
+    plugin = _registered(scope.settings)
+    assert plugin is not None
+
+    scope.grant(None)
+    result = scope.apm("install", "--no-policy")
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is None, _evidence(result)
+    assert not plugin.exists()
+
+
+def test_an_aliased_native_bundle_uninstalls_by_path_and_by_name(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Selection reads native receipts: the --as alias by its bundle path, then by name."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle, key = world.pack()
+    for name, argument in (("by-path", None), ("by-name", "aliased")):
+        scope = _Scope(world, "project", name)
+        scope.grant(key)
+        installed = scope.apm(
+            "install", "--no-policy", "--target", "claude", "--as", "aliased", str(bundle)
+        )
+        assert installed.returncode == 0, _evidence(installed)
+
+        removed = scope.apm("uninstall", argument or str(bundle))
+
+        assert removed.returncode == 0, _evidence(removed)
+        assert _registered(scope.settings) is None
+        pending = scope.apm("approve", "--pending")
+        assert "aliased" not in _text(pending), _evidence(pending)
+
+
+def test_a_native_install_in_a_fresh_directory_bootstraps_apm_yml(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """No apm.yml before: the native-only install writes the bootstrap one, so uninstall works."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle, _key = world.pack()
+    project = world.work / "fresh"
+    (project / ".claude").mkdir(parents=True)
+
+    installed = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
+
+    assert installed.returncode == 0, _evidence(installed)
+    assert (project / "apm.yml").is_file()
+    removed = world.apm(project, "uninstall", str(bundle))
+    assert removed.returncode == 0, _evidence(removed)
+    assert _registered(project / ".claude" / "settings.json") is None
+
+
+def _state(scope: _Scope) -> dict[str, str]:
+    """sha256 of every file the registration owns: scope tree (no apm_modules) and receipt."""
+    files = {}
+    for path in sorted(scope.root.rglob("*")):
+        rel = path.relative_to(scope.root).as_posix()
+        if path.is_file() and not rel.startswith(("apm_modules/", ".apm/cache", "cache/")):
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    receipt = scope.receipt()
+    files["<receipt>"] = (
+        hashlib.sha256(receipt.read_bytes()).hexdigest() if receipt.is_file() else ""
+    )
+    return files
+
+
+@_SCOPES
+def test_reinstalling_the_same_bundle_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """QL D4 (5): a second install of the same approved bundle is a no-op: the copy, the
+    registration, the receipt and the lockfile keep their bytes, and the plugin stays listed."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    before = _state(scope)
+
+    again = scope.install(bundle)
+
+    assert again.returncode == 0, _evidence(again)
+    assert _registered(scope.settings) is not None, _evidence(again)
+    changed = sorted(
+        k for k in set(before) | set(_state(scope)) if before.get(k) != _state(scope).get(k)
+    )
+    assert changed == [], f"a repeated install churned {changed}: {_evidence(again)}"
+
+
+@_SCOPES
+def test_frozen_and_audit_replay_a_native_registration_without_refusing(
+    tmp_path: Path, apm_binary_path: Path, scope_name: str
+) -> None:
+    """QL D4 (5): ``install --frozen`` replays the registered bundle and (project scope)
+    ``audit --ci`` passes;
+    neither refuses the native registration nor changes a byte of it."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), scope_name)
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    assert scope.install(bundle).returncode == 0
+    before = _state(scope)
+
+    frozen = scope.apm("install", *scope.flags, "--frozen", "--no-policy", "--target", "claude")
+    # apm audit has no user scope (no -g): its replay is a project check.
+    audit = None if scope.user else scope.apm("audit", "--ci", "--no-policy")
+
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert _registered(scope.settings) is not None, _evidence(frozen)
+    assert audit is None or audit.returncode == 0, _evidence(audit)
+    after = _state(scope)
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    assert changed == [], f"a replay churned {changed}: {_evidence(frozen)}"

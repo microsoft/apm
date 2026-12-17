@@ -420,7 +420,7 @@ def write_bundle(
             now=now,
         )
         for cell in cells
-        if cell.get("env") == "packed"
+        if str(cell.get("env") or "").startswith("packed")
         or isinstance((cell.get("evidence") or {}).get("artifact"), dict)
     ]
     seen = {record["cell"] for record in records}

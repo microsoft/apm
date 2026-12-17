@@ -301,7 +301,8 @@ def test_grok_instructions_round_trip_under_their_source_name(
 def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """RA-017: the printed share line, run with no apm.yml, converges to a clean audit."""
+    """RA-017: the printed share line, run with no apm.yml, converges to a clean audit. The
+    bundle ships no .claude-plugin/plugin.json, so the line is the imperative install (#6823 FfeAw)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world)
     world.apm(producer, "install", "--no-policy")

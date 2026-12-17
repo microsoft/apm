@@ -953,6 +953,12 @@ def reconcile_scope_bundle_hooks(
         logger=logger,
         dry_run=dry_run,
     )
+    from .local_bundle_native import retire_unadmitted_bundle_natives
+
+    # A native registration is retired with its copy once its key no longer grants it (#6823).
+    retire_unadmitted_bundle_natives(
+        root, allow_provider, user_scope=is_user_scope(scope), logger=logger, dry_run=dry_run
+    )
     return hooks
 
 
