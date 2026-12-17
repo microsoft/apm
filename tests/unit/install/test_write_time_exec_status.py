@@ -7,11 +7,14 @@ owner: install/deployment_plan.py _report_parked_hooks (at the write)
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from apm_cli.install.deployable_source_plan import DeployableSourcePlan
 from apm_cli.install.deployment_plan import _report_parked_hooks
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-executable-item-admission")]
@@ -43,3 +46,34 @@ def test_dropping_the_last_hook_before_the_write_clears_its_deployed_status() ->
 
     assert "acme/hooks" not in ctx.package_exec_status
     assert "acme/hooks" not in ctx.package_exec_allowed_types
+
+
+def test_a_write_time_rebuild_never_plans_a_file_the_preflight_never_saw(tmp_path: Path) -> None:
+    """#6825 review: the write-time rebuild after a dropped hook only ever narrows.
+
+    ``late.json`` was not admitted when the overwrite preflight ran; a hook dropped
+    at the write rebuilds the plan, and that rebuild must not add a file the
+    preflight checks never saw (it could overwrite an unvetted user file).
+    """
+    hooks = tmp_path / ".apm" / "hooks"
+    hooks.mkdir(parents=True)
+    for name in ("kept.json", "dropped.json", "late.json"):
+        (hooks / name).write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+    claude = SimpleNamespace(name="claude", primitives={"hooks": object()})
+    preflight = DeployableSourcePlan.create(
+        SimpleNamespace(install_path=tmp_path),
+        [claude],
+        skill_subset=None,
+        hooks_approved=True,
+        canvas_approved=False,
+        skip_bin=True,
+        hook_file_admitted=lambda path: path.name != "late.json",
+    )
+    assert preflight.paths == {".apm/hooks/kept.json", ".apm/hooks/dropped.json"}
+
+    rebuilt = preflight.with_hook_admission(lambda path: path.name != "dropped.json")
+
+    assert rebuilt.paths == {".apm/hooks/kept.json"}
+    assert [p.name for p in rebuilt.hook_source_selection.descriptors_for("claude")] == [
+        "kept.json"
+    ]
