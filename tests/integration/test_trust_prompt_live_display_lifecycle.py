@@ -1057,13 +1057,11 @@ def test_a_non_interactive_install_restores_no_deployed_bin_without_trust_bin(
         assert "--trust-bin" in output, output
 
 
-def test_a_held_plugin_with_loose_targets_writes_no_target(
+def _claude_opencode_world_after_a_yes(
     tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """#6825 review FgqqS (QL): a held plugin deploys nothing for ANY target. In a
-    Claude plus OpenCode workspace a non-interactive install of a deployed, approved
-    plugin whose bin/ and skill changed rewrites no loose skill (.agents/skills, which
-    OpenCode reads) and keeps its lock row; one line names ``--trust-bin``."""
+) -> tuple[Path, dict[str, str], Path, Path, Path]:
+    """A Claude plugin with bin/ and a skill, approved with a yes in a Claude plus
+    OpenCode workspace: native for Claude, the skill loose under .agents/skills."""
     cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
     dump_yaml(
         {
@@ -1084,8 +1082,23 @@ def test_a_held_plugin_with_loose_targets_writes_no_target(
     tool.chmod(0o755)
     first = _answering(apm_binary_path, ("install",), cwd, env, b"y\n", (_QUESTION,), _HOLD_S)
     assert first.code == 0, first.output.decode("utf-8", "replace")
+    return cwd, env, plugin, skill, tool
+
+
+def _loose_skills(cwd: Path) -> dict[Path, bytes]:
     loose = cwd / ".agents" / "skills"
-    before = {p: p.read_bytes() for p in sorted(loose.rglob("*")) if p.is_file()}
+    return {p: p.read_bytes() for p in sorted(loose.rglob("*")) if p.is_file()}
+
+
+def test_a_held_plugin_with_loose_targets_writes_no_target(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review FgqqS (QL): a held plugin deploys nothing for ANY target. In a
+    Claude plus OpenCode workspace a non-interactive install of a deployed, approved
+    plugin whose bin/ and skill changed rewrites no loose skill (.agents/skills, which
+    OpenCode reads) and keeps its lock row; one line names ``--trust-bin``."""
+    cwd, env, _plugin, skill, tool = _claude_opencode_world_after_a_yes(tmp_path, apm_binary_path)
+    before = _loose_skills(cwd)
     assert before, sorted(cwd.rglob("*"))  # the first install wrote the loose skill
     (row_before,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
     tool.write_text("#!/bin/sh\necho changed\n", encoding="ascii")
@@ -1095,9 +1108,89 @@ def test_a_held_plugin_with_loose_targets_writes_no_target(
 
     output = " ".join((run.stdout + run.stderr).split())
     assert run.returncode == 0, output
-    assert {p: p.read_bytes() for p in sorted(loose.rglob("*")) if p.is_file()} == before, output
+    assert _loose_skills(cwd) == before, output
     (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
     assert row == row_before, row
+    assert "--trust-bin" in output, output
+
+
+def test_a_held_plugin_narrowed_to_claude_keeps_its_loose_files(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review FhrWO (QL): a held plugin keeps every prior file. A run that narrows
+    the dependency to Claude while its bin/ changed (non-interactive, no --trust-bin)
+    removes none of the loose files the previous install deployed for OpenCode."""
+    cwd, env, plugin, _skill, tool = _claude_opencode_world_after_a_yes(tmp_path, apm_binary_path)
+    before = _loose_skills(cwd)
+    assert before, sorted(cwd.rglob("*"))
+    manifest = load_yaml(cwd / "apm.yml")
+    manifest["dependencies"] = {"apm": [{"path": str(plugin), "targets": ["claude"]}]}
+    dump_yaml(manifest, cwd / "apm.yml")
+    tool.write_text("#!/bin/sh\necho changed\n", encoding="ascii")
+
+    run = _apm(apm_binary_path, cwd, env, "install")
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert run.returncode == 0, output
+    assert _loose_skills(cwd) == before, output
+    assert "--trust-bin" in output, output
+
+
+def test_a_held_plugin_names_only_trust_bin_never_a_pending_approval(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review FhrYq (QL): a held plugin's one remedy is ``--trust-bin``; the split
+    gate's pending declaration for it is dropped, so the install never also reports
+    it as parked pending approval."""
+    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    (plugin / "bin" / "clawd-tool").write_bytes(b"#!/bin/sh\necho changed\n")
+
+    run = _apm(apm_binary_path, cwd, env, "install")
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert run.returncode == 0, output
+    assert "Kept the deployed copy" in output, output
+    assert "pending approval" not in output, output
+
+
+def test_a_whole_plugin_with_only_root_commands_records_its_trust_decision(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review FhrVr (QL): a whole Claude plugin whose only executable surface is
+    root ``commands/`` has a native type the split scan does not see; its trust
+    decision still reaches the lock row (``--frozen`` and ``audit --ci`` read it)."""
+    cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+    for path in sorted((plugin / "hooks").iterdir()):
+        path.unlink()
+    (plugin / "hooks").rmdir()
+    (plugin / "commands").mkdir()
+    (plugin / "commands" / "go.md").write_text("Run the build.\n", encoding="ascii")
+
+    run = _apm(apm_binary_path, cwd, env, "install")
+
+    output = " ".join((run.stdout + run.stderr).split())
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") not in (None, "deployed"), (row, output)
+    assert not (cwd / ".agents" / "plugins" / "clawd").exists(), output
+
+
+def test_a_deployed_bin_differing_only_in_exec_bit_is_not_restaged_without_trust_bin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review FhrXl (QL, req-sc-014): a deployed copy that still matches the lock's
+    portable fingerprint but differs from its source on this machine (an exec bit) is
+    not re-staged by a non-interactive install without ``--trust-bin``: no bin/ file
+    is written, and one line names ``--trust-bin``."""
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    (tool,) = [p for p in _native_tree(cwd) if p.endswith("bin/clawd-tool")]
+    (cwd / tool).chmod(0o600)
+
+    run = _apm(apm_binary_path, cwd, env, "install")
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert run.returncode == 0, output
+    deployed = cwd / tool
+    assert not (deployed.exists() and deployed.stat().st_mode & 0o111), output
     assert "--trust-bin" in output, output
 
 

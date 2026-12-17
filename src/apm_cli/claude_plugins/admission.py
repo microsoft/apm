@@ -619,6 +619,7 @@ def plan_native_claude_plugin(
     skip_bin: bool,
     policy: Any = None,
     deployed_fingerprint: str | None = None,
+    deployed_exact: Callable[[], bool] | None = None,
     bin_denied: str | None = None,
     transitive: bool = False,
 ) -> ClaudeNativePlugin | None:
@@ -635,7 +636,9 @@ def plan_native_claude_plugin(
     for this run. Either parks a plugin that ships ``bin/``. *deployed_fingerprint*
     is the copy the previous lock deployed, given only under the run's default
     posture: a non-interactive run writes no ``bin/`` without ``--trust-bin``
-    (OpenAPM req-sc-014), so a changed source keeps that copy as deployed.
+    (OpenAPM req-sc-014), so a changed source keeps that copy as deployed;
+    *deployed_exact* says whether that copy equals the source on this machine, the
+    only case in which keeping an unchanged plugin stages nothing.
 
     A plugin Claude cannot load intact is parked, never projected loose: the
     install continues and the warning names the package and the next step.
@@ -729,7 +732,16 @@ def plan_native_claude_plugin(
         parked = parked_plugin_message(
             package_name, str(verdict.reason), verdict.detail, user_scope=user_scope
         )
-    elif ships_bin and skip_bin and not (deployed_fingerprint and getattr(verdict, "pin", None)):
+    elif (
+        ships_bin
+        and skip_bin
+        and not (
+            deployed_fingerprint
+            and getattr(verdict, "pin", None)
+            and deployed_exact is not None
+            and deployed_exact()  # keeping it re-stages nothing, bin/ included (#6825)
+        )
+    ):
         # Only an approved copy already deployed byte for byte stays: nothing is written.
         return park("its bin/ executables are not trusted in this run", bin_step, name, fingerprint)
     return ClaudeNativePlugin(
@@ -794,6 +806,15 @@ def queue_native_claude(
         carried = getattr(ctx, "native_carried_keys", None)
         if carried is not None:
             carried.add(package_name)
+        blocked = getattr(ctx, "blocked_executables", None)
+        if blocked:  # its one remedy is --trust-bin, never a pending approval (#6825)
+            blocked[:] = [
+                decl
+                for decl in blocked
+                if not (
+                    decl.install_path and Path(decl.install_path).resolve() == plugin.source_root
+                )
+            ]
         if diagnostics is not None:
             diagnostics.warn(plugin.parked, package=package_name)
         return
@@ -837,8 +858,8 @@ def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, plugin:
 
     trust = getattr(ctx, "exec_trust_ctx", None)
     statuses = getattr(ctx, "package_exec_status", None)
-    if trust is None or statuses is None or package_name not in statuses:
-        return
+    if trust is None or statuses is None:
+        return  # a whole decision makes its own row: the split gate may have none (#6825)
     status, allowed = current_exec_decision(lambda: trust, package_info, package_name, whole=True)
     if status is None:
         return

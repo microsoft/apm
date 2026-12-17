@@ -94,3 +94,28 @@ def deployed_native_fingerprint(ctx: Any, dep_key: str) -> str | None:
     except (ClaudeNativePluginError, OSError, ValueError):
         intact = False
     return record.fingerprint if intact else None
+
+
+def deployed_matches_source(ctx: Any, dep_key: str, source: Any) -> bool:
+    """Whether the deployed root of *dep_key* equals *source* on this machine, exec bit
+    included (#6825 review): only then does keeping it stage nothing, since the
+    registrar re-stages a root whose per-machine hash differs (``bin/`` included).
+
+    cost: two per-machine hashes (the deployed root and the source), asked only to
+    keep an approved, unchanged plugin that ships ``bin/`` without ``--trust-bin``.
+    """
+    from pathlib import Path
+
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    existing = getattr(ctx, "existing_lockfile", None)
+    prior = (getattr(existing, "dependencies", None) or {}).get(dep_key)
+    record = getattr(prior, "native_plugin", None)
+    project_root = getattr(ctx, "project_root", None)
+    if record is None or project_root is None:
+        return False
+    deployed = Path(project_root).absolute() / record.root
+    try:
+        return compute_native_plugin_hash(deployed) == compute_native_plugin_hash(Path(source))
+    except (OSError, ValueError):
+        return False
