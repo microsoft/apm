@@ -1228,6 +1228,18 @@ def test_an_unproven_personal_file_declines_the_overlay_replay(
         diff_apply._package_records(lock, targets, deploy, tmp_path)
 
 
+def test_a_switched_personal_choice_never_replays_the_old_record(tmp_path: Path) -> None:
+    """Negative control (QL): the record was keyed under personal cursor; once this clone
+    saves another choice the re-ask key differs, so the old receipt is never proven."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    save_choice(tmp_path, ["codex"])
+
+    with pytest.raises(Decline, match="no matching package record"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+
 def test_a_changed_team_file_still_declines_the_overlay_replay(tmp_path: Path) -> None:
     """Negative control: the overlay key never relaxes the lock: a lock row the full
     run's record does not bind still declines."""
