@@ -36,9 +36,13 @@ def _args(result) -> tuple:
     return (*result.command[-2:], result.returncode, result.stdout[-4000:], result.stderr[-4000:])
 
 
-def test_a_rollback_retires_a_committed_team_skill_the_restored_lock_drops(
-    tmp_path: Path,
-) -> None:
+_TRIAGE = ".claude/skills/triage/SKILL.md"
+
+
+def _rolled_back_team(tmp_path: Path):
+    """Ana's team commits its deployed skills, upgrades (adding triage), commits, then
+    rolls the package source and the lock back: the tracked triage copy stays on disk,
+    recorded by no lock."""
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
@@ -52,19 +56,22 @@ def test_a_rollback_retires_a_committed_team_skill_the_restored_lock_drops(
     base = ana.apm("install")
     assert base.returncode == 0, _args(base)
     ana.commit_push("base")
-    # The upgrade adds a skill; its deployed copy is committed with the lock.
     ana.write("packages/kit/.apm/skills/triage/SKILL.md", _skill("triage"))
     upgrade = ana.apm("install")
-    assert upgrade.returncode == 0, _args(upgrade)
-    triage = ana.project / ".claude" / "skills" / "triage" / "SKILL.md"
-    review = ana.project / ".claude" / "skills" / "review" / "SKILL.md"
-    assert triage.is_file(), _args(upgrade)
+    assert upgrade.returncode == 0 and (ana.project / _TRIAGE).is_file(), _args(upgrade)
     ana.commit_push("upgrade")
-    assert ana.git("ls-files", "--error-unmatch", ".claude/skills/triage/SKILL.md").returncode == 0
-    # Roll back: the package source and the lock return to the base; the tracked
-    # deployed copy stays on disk, recorded by no lock.
+    assert ana.git("ls-files", "--error-unmatch", _TRIAGE).returncode == 0
     shutil.rmtree(ana.project / "packages" / "kit" / ".apm" / "skills" / "triage")
     ana.git("checkout", "HEAD~1", "--", "apm.lock.yaml")
+    return ana
+
+
+def test_a_rollback_retires_a_committed_team_skill_the_restored_lock_drops(
+    tmp_path: Path,
+) -> None:
+    ana = _rolled_back_team(tmp_path)
+    triage = ana.project / _TRIAGE
+    review = ana.project / ".claude" / "skills" / "review" / "SKILL.md"
 
     result = ana.apm("install")
 
@@ -72,6 +79,31 @@ def test_a_rollback_retires_a_committed_team_skill_the_restored_lock_drops(
     assert result.returncode == 0, args
     assert not triage.exists(), args
     assert review.read_text(encoding="utf-8") == _skill("review"), args
+
+
+def test_install_and_both_gates_agree_on_a_tracked_team_orphan(tmp_path: Path) -> None:
+    # QL (I3): the gates and install share one veto. Before the install both gates
+    # report the tracked team orphan as a leftover; after it, it is retired and
+    # neither gate names it.
+    ana = _rolled_back_team(tmp_path)
+    triage = ana.project / _TRIAGE
+    audit_before = ana.apm("audit", "--ci")
+    frozen_before = ana.apm("install", "--frozen")
+    assert triage.is_file(), _args(frozen_before)
+
+    result = ana.apm("install")
+    audit_after = ana.apm("audit", "--ci")
+    frozen_after = ana.apm("install", "--frozen")
+
+    runs = [audit_before, frozen_before, result, audit_after, frozen_after]
+    args = tuple(_args(run) for run in runs)
+    before = [run.stdout + run.stderr for run in (audit_before, frozen_before)]
+    assert audit_before.returncode != 0 and _TRIAGE in before[0], args
+    assert frozen_before.returncode != 0 and f"orphaned: {_TRIAGE}" in before[1], args
+    assert result.returncode == 0 and not triage.exists(), args
+    after = [run.stdout + run.stderr for run in (audit_after, frozen_after)]
+    assert frozen_after.returncode == 0, args
+    assert all(_TRIAGE not in text for text in after), args
 
 
 def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path) -> None:
