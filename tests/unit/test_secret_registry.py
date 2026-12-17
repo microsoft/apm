@@ -596,6 +596,18 @@ def test_a_token_shaped_username_beside_a_real_password_is_masked(monkeypatch):
     assert token not in _redact(f"user {token}")
 
 
+def test_a_mixed_quote_secret_logged_with_repr_is_masked(monkeypatch):
+    """Copilot secret_registry:38: %r escapes one quote of a token holding both, so
+    the repr-escaped body is a form of the secret the registry masks by value."""
+    secret = f"q{secrets.token_hex(4)}'x\"{secrets.token_hex(4)}"
+    _env_precedence(monkeypatch, secret)
+
+    shown = _redact(f"retrying with value={secret!r}")
+
+    assert repr(secret)[1:-1] not in shown, shown
+    assert shown == "retrying with value='[REDACTED]'", shown
+
+
 def test_click_echo_over_an_ascii_stream_never_writes_a_secret(monkeypatch):
     """Copilot credential_rendering:1330: Click rebuilds an ASCII stdout over its buffer."""
     import io
