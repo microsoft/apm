@@ -72,3 +72,35 @@ def test_a_rollback_retires_a_committed_team_skill_the_restored_lock_drops(
     assert result.returncode == 0, args
     assert not triage.exists(), args
     assert review.read_text(encoding="utf-8") == _skill("review"), args
+
+
+def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path) -> None:
+    # Negative control (8eXZ): Bob's cursor-only skill on the shared .agents/skills
+    # root is his personal output; force-added to git it is the team's, never retired.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/kit/apm.yml", "name: kit\nversion: 1.0.0\n")
+    ana.write("packages/kit/.apm/skills/review/SKILL.md", _skill("review"))
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.write("packages/solo/.apm/skills/solo/SKILL.md", _skill("solo"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n    - path: ./packages/solo\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(setup)
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert first.returncode == 0 and solo.is_file(), _args(first)
+    bob.git("add", "-f", ".agents/skills/solo/SKILL.md")
+
+    result = bob.apm("install")
+
+    args = (_args(first), _args(result))
+    assert result.returncode == 0, args
+    assert solo.read_text(encoding="utf-8") == _skill("solo"), args
+    assert bob.git("ls-files", "--error-unmatch", ".agents/skills/solo/SKILL.md").returncode == 0
