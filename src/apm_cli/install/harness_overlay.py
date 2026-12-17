@@ -92,6 +92,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     unteamed_local,
     withheld_kinds,
 )
+from apm_cli.install.personal_target_edit import remove_personal_target  # noqa: F401
 
 if TYPE_CHECKING:
     from apm_cli.core.target_detection import TargetSplit
@@ -483,33 +484,6 @@ def add_personal_target(project_root: Path, names: Iterable[str]) -> tuple[list[
     updated = sorted({*current, *added})
     save_choice(project_root, updated)
     return updated, unchanged
-
-
-def remove_personal_target(
-    project_root: Path, names: Iterable[str]
-) -> tuple[list[str], list[str], RetireResult]:
-    """Drop *names* from this clone's harnesses and retire only their files."""
-    removed = _personal_names(names)
-    current = _current_personal(project_root)
-    unchanged = [name for name in removed if name not in current]
-    updated = sorted(name for name in current if name not in removed)
-    save_choice(project_root, updated)
-    # A harness the developer removed is never suggested again on this clone.
-    _write_hinted(project_root, _read_hinted(project_root) | set(removed))
-    # A shared file (e.g. .agents/skills) stays while another harness still uses it.
-    receipt = {
-        path: _without_consumers(entry, set(removed))
-        for path, entry in load_receipt(project_root).items()
-    }
-    keep = [path for path, entry in receipt.items() if entry is not None]
-    retired = retire_personal(project_root, keep)
-    left = load_receipt(project_root)
-    save_receipt(project_root, {path: receipt[path] or left[path] for path in left})
-    from apm_cli.compilation.personal_instructions import retire_personal_instructions
-
-    section = retire_personal_instructions(project_root, removed)
-    merged = RetireResult(retired.deleted, retired.kept_edited + section.kept_edited)
-    return updated, unchanged, merged
 
 
 def _with_readers(produced: dict, personal: set[str]) -> dict:
