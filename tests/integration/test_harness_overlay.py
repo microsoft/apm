@@ -794,3 +794,62 @@ def test_two_monorepo_projects_that_swap_folders_each_keep_rows_identity_and_exc
     assert {k: v.sha256 for k, v in overlay.load_receipt(q_now).items()} == {name: q_entry.sha256}
     status = stageable()
     assert "b/.cursor/x.mdc" not in status and "a/.cursor/x.mdc" not in status, status
+
+
+def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5955 (QL on #6841): P (a/) moved out of the worktree and Q moved into a/. Q's save
+    never drops P's colliding row: it stays as an orphan with its exclude lines (the safe,
+    over-excluding side), named once by an [i] line, and nothing becomes stageable. When P
+    comes back at c/ and saves, it reclaims its rows by root identity."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    shared, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_shared, p_only = _written(p_dir, shared), _written(p_dir, only_p, "only mine\n")
+    q_shared = _written(q_dir, shared, "theirs\n")
+    overlay.save_receipt(p_dir, {shared: p_shared, only_p: p_only})
+    overlay.save_receipt(q_dir, {shared: q_shared})
+    away = tmp_path / "away"
+    p_dir.rename(away)
+    q_dir.rename(repo / "a")
+    q_now = repo / "a"
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    capsys.readouterr()
+
+    def ignored(path: str) -> bool:
+        return subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", path]).returncode == 0
+
+    overlay.save_receipt(q_now, {shared: q_shared})  # Q installs first, at a/
+
+    out = capsys.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if "[i]" in line and "a/" in line]
+    assert len(said) == 1 and shared in said[0], (out.out, out.err)
+    text = state.read_text(encoding="utf-8")
+    assert p_shared.sha256 in text and p_only.sha256 in text, text
+    assert ignored("a/.cursor/only-p.mdc") and ignored("a/.cursor/x.mdc")
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ".cursor" not in status, status
+    assert overlay.load_receipt(q_now) == {shared: q_shared}
+
+    overlay.save_receipt(q_now, {shared: q_shared})  # named once, not on every save
+    again = capsys.readouterr()
+    assert [line for line in (again.out + again.err).splitlines() if "[i]" in line] == []
+
+    away.rename(repo / "c")
+    overlay.save_receipt(repo / "c", {shared: p_shared, only_p: p_only})  # P comes back
+
+    assert {k: v.sha256 for k, v in overlay.load_receipt(repo / "c").items()} == {
+        shared: p_shared.sha256,
+        only_p: p_only.sha256,
+    }
+    assert overlay.load_receipt(q_now) == {shared: q_shared}
+    rows = json.loads(state.read_text(encoding="utf-8"))["receipt"]
+    assert not rows.get("orphans"), rows
