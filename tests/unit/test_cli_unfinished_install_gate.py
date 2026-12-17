@@ -862,12 +862,24 @@ def test_install_reads_and_writes_nothing_through_a_link_targets_linked_apm_modu
     assert not list(torn.parent.glob(f"{torn.name}.unreadable*")), result.output
 
 
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        lambda d: ["--output", d],
+        lambda d: [f"--output={d}"],
+        lambda d: ["-o", d],
+        lambda d: [f"-o{d}"],
+        None,
+    ],
+    ids=["long-space", "long-equals", "short-space", "short-attached", "default-cwd"],
+)
 def test_unpack_stops_on_an_unfinished_install_in_its_output_destination(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling
 ) -> None:
-    """#6649 review (cli.py:638): ``apm unpack B --output D`` reads D's state and writes
-    D's lockfile, so an install that died in D stops it before any read, whatever folder
-    it runs from, and D's lockfile keeps its bytes."""
+    """#6649 review (cli.py:638, :695): ``apm unpack B --output D`` reads D's state and
+    writes D's lockfile, so an install that died in D stops it before any read, whatever
+    folder it runs from and however Click is given D, and D's lockfile keeps its bytes.
+    With no --output, D is the current folder."""
     from apm_cli.cli import cli
     from apm_cli.install.unfinished_marker import marker_path
 
@@ -882,9 +894,10 @@ def test_unpack_stops_on_an_unfinished_install_in_its_output_destination(
     elsewhere.mkdir()
     bundle = elsewhere / "bundle.tar.gz"
     bundle.write_bytes(b"not read: the gate stops first")
-    monkeypatch.chdir(elsewhere)
+    monkeypatch.chdir(destination if spelling is None else elsewhere)
+    output = [] if spelling is None else spelling(str(destination))
 
-    result = CliRunner().invoke(cli, ["unpack", str(bundle), "--output", str(destination)])
+    result = CliRunner().invoke(cli, ["unpack", str(bundle), *output])
 
     assert result.exit_code == 1, result.output
     assert "An interrupted" in result.output, result.output
