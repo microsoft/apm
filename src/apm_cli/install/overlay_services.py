@@ -40,7 +40,9 @@ def team_service_decision(ctx, decision, package):
         # Config, detection or a service-only re-resolution gives way to the whole
         # inferred team, possibly an explicit empty set (#6616): never unrestricted. A
         # new project (no lock anywhere, no team) keeps today's auto-detected services.
-        return EffectiveTargetDecision(sorted(split.declared or ()), split.source)
+        # The inference's own source: *names* would read as a --target flag (#6616).
+        source = split_against_team(ctx, package, None).source
+        return EffectiveTargetDecision(sorted(split.declared or ()), source)
     outside = {*split.outside, *(getattr(ctx, "personal_targets", ()) or ())}
     # A service-only target (intellij) is judged through its primitive profile (copilot,
     # #6608 8eVL): a personal profile never puts its service records in the team lock.

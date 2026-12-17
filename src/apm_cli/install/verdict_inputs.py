@@ -264,24 +264,32 @@ def _head_commit(git_dir) -> str:
         return "unreadable"
     if not head.startswith("ref: "):
         return head
-    ref = head[5:].strip()
-    if not ref.startswith("refs/") or ".." in ref.split("/") or "\\" in ref:
-        return "unsafe ref"  # no read outside the git dir: a missed replay, never a hit
     common = git_dir
     try:
         pointer = _git_text(git_dir / "commondir").strip()
         common = (git_dir / pointer).resolve()
     except (OSError, UnicodeDecodeError):
         pass
-    try:
-        return _git_text(common / ref, common).strip()
-    except (OSError, UnicodeDecodeError):
-        pass
+    for _ in range(_SYMREF_DEPTH):  # a branch ref may itself be symbolic (#6616)
+        ref = head[5:].strip()
+        if not ref.startswith("refs/") or ".." in ref.split("/") or "\\" in ref:
+            return "unsafe ref"  # no read outside the git dir: a missed replay, never a hit
+        try:
+            head = _git_text(common / ref, common).strip()
+        except (OSError, UnicodeDecodeError):
+            break
+        if not head.startswith("ref: "):
+            return head
+    else:
+        return "unsafe ref"  # a chain past the bound is never followed
     try:
         packed = _git_text(common / "packed-refs")
     except (OSError, UnicodeDecodeError):
         return ""
     return next((ln.split()[0] for ln in packed.splitlines() if ln.endswith(" " + ref)), "")
+
+
+_SYMREF_DEPTH = 5
 
 
 def _git_text(path, root=None) -> str:

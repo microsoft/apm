@@ -1169,6 +1169,9 @@ def _overlay_replay(tmp_path: Path, team_bytes: bytes = b"team\n"):
         return record if names == ["claude", "cursor"] else None
 
     lock = _lock(**{"o/p": {_TEAM_FILE: _digest(team_bytes)}})
+    from apm_cli.install.overlay_revisions import note_rendered
+
+    note_rendered(tmp_path, lock.dependencies)  # the full run's commit rendered them here
     return lock, targets, SimpleNamespace(package_record=package_record)
 
 
@@ -1181,6 +1184,41 @@ def test_a_converged_personal_overlay_replays_from_the_full_run_s_record(tmp_pat
     records = diff_apply._package_records(lock, targets, deploy, tmp_path)
 
     assert list(records) == ["o/p"]
+    assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
+
+
+def _forget_rendered(root: Path) -> None:
+    import json
+
+    state = root / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data.pop("rendered", None)
+    state.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["new-commit", "new-content-hash", "no-rendered-note"],
+)
+def test_personal_files_rendered_for_another_revision_never_replay(
+    tmp_path: Path, change: str
+) -> None:
+    """#6616 (Copilot diff_apply_personal:45, QL B1): a package record binds only the
+    team's files, so after a pull to a new revision a cached record (another project's)
+    still matches the lock while the personal files hold the old revision's bytes. The
+    replay declines unless this clone's committed run rendered them at the locked
+    revision; a clone with no such note declines too (a safe full run)."""
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    dep = lock.dependencies["o/p"]
+    if change == "new-commit":
+        dep.resolved_commit = "c" * 40
+    elif change == "new-content-hash":
+        dep.content_hash = "sha256:" + "d" * 64
+    else:
+        _forget_rendered(tmp_path)
+
+    with pytest.raises(Decline, match="revision"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
     assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
 
 
