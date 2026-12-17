@@ -1146,3 +1146,95 @@ def test_the_replay_edit_check_hashes_only_a_young_token(
     assert refusal is None
     assert len(calls) == (1 if token == "aged" else 3), calls
     assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 does not deny reads on Windows or to root",
+)
+def test_an_unreadable_receipted_file_never_aborts_the_pull_risk_scan(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 Copilot overlay_pull_risk:119 (QL E, C3i): a receipted file the scan cannot
+    read is never classified as edited or replaced and never aborts the team install;
+    its receipt and its recorded edit stay (naming stays with the _bytes_held owner)."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+    warn_personal_at_risk(_warn_ctx(repo, []))
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes()
+    (repo / rel).chmod(0)
+    lines: list[str] = []
+    try:
+        warn_personal_at_risk(_warn_ctx(repo, lines))
+    finally:
+        (repo / rel).chmod(0o644)
+
+    assert [line for line in lines if rel in line] == []
+    assert state.read_bytes() == before
+    assert (repo / rel).read_text(encoding="utf-8") == "mine, edited\n"
+
+
+def test_a_warned_edit_declines_the_replay_until_the_full_run_settles_it(
+    tmp_path: Path,
+) -> None:
+    """#6840 Copilot overlay_withhold:724 (QL F, data): a warned edit a pull replaced with
+    the receipt's own bytes passes the bytes check, so the shared replay check consults
+    the pull-risk record: while a recorded edit sits on a receipt path, the replay never
+    stands in for the run that names it replaced. Control: no record, the replay stands."""
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    rel = _replayable(repo)
+    control = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    state.write_text(json.dumps({**data, "at_risk": {"files": {rel: "0" * 64}}}), "utf-8")
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    assert control is None
+    assert refusal == "personal edit warned"
+    assert (repo / rel).read_text(encoding="utf-8") == "mine\n"
+
+
+def test_the_replay_reads_the_state_file_no_more_for_the_warned_edit_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6840 (QL F cost): the warned-edit check reuses the state the replay check already
+    read; with no record the replay opens harness-overlay.json exactly 4 times (the
+    unreadable probe, the receipt, the saved choice and unserved_personal's receipt)."""
+    import builtins
+
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+
+    repo = _repo(tmp_path / "repo")
+    _replayable(repo)
+    target = os.fspath(repo / ".git" / "apm" / "harness-overlay.json")
+    opens: list[str] = []
+    real_os_open, real_open = os.open, builtins.open
+
+    def counted_os_open(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == target:
+            opens.append(target)
+        return real_os_open(path, *args, **kwargs)
+
+    def counted_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file) == target:
+            opens.append(target)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counted_os_open)
+    monkeypatch.setattr(builtins, "open", counted_open)
+
+    refusal = personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False)
+
+    monkeypatch.undo()
+    assert refusal is None
+    assert len(opens) == 4, opens
+    assert (repo / ".git" / "apm" / "harness-overlay.json").exists()
