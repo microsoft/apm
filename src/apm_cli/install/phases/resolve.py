@@ -12,9 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import REPLACEMENT_RULES_PARTIAL_INSTALL
-from apm_cli.install.helpers.ref_reuse import (
-    annotate_update_plan_refs,
-)
+from apm_cli.install.helpers.ref_reuse import annotate_update_plan_refs, reselected
 from apm_cli.install.helpers.ref_reuse import (
     maybe_resolve_git_semver as _maybe_resolve_git_semver,
 )
@@ -365,8 +363,11 @@ def _attach_resolver_marketplace_provenance(ctx: InstallContext, resolver) -> No
     ctx.marketplace_provenance.update(resolver.marketplace_provenance)
 
 
-def _build_dependency_graph(ctx: InstallContext, resolver):
-    """Resolve the manifest graph and retain its marketplace provenance."""
+def _build_dependency_graph(ctx: InstallContext, resolver, *pass_failures):
+    """Resolve the graph, keep its provenance; a restart retires a pass's failures (#6797)."""
+    from apm_cli.install.phases.local_content import retire_failed_pass
+
+    resolver.retire_pass = partial(retire_failed_pass, ctx, *pass_failures)
     manifest_anchor = ctx.source_root if ctx.source_root != ctx.project_root else ctx.apm_dir
     dependency_graph = resolver.resolve_dependencies(
         manifest_anchor,
@@ -428,8 +429,7 @@ def _resolve_dependencies(
     direct_dep_keys = builtins.set(dep.get_unique_key() for dep in ctx.all_apm_deps)
     callback_downloaded: builtins.dict = {}
     pending_callback_downloads: builtins.dict[Path, tuple[str, str | None]] = {}
-    transitive_failures: builtins.list = []
-    callback_failures: builtins.set = builtins.set()
+    pass_failures = transitive_failures, callback_failures = builtins.list(), builtins.set()
     # F7 (#1116): the resolver may dispatch ``download_callback`` calls
     # across a worker pool. CPython's GIL makes individual dict/set/list
     # mutations atomic, but logging emission and the read+update on
@@ -454,16 +454,17 @@ def _resolve_dependencies(
         ctx.logger.verbose_detail("[*] --refresh: bypassing cached package content")
     logger = ctx.logger
     existing_lockfile = ctx.existing_lockfile
-    downloader = ctx.downloader
 
     from apm_cli.drift import (
         build_download_ref,
         detect_ref_change,
         should_force_ref_recheck,
     )
-    from apm_cli.install.phases.policy_gate import _prefetch_policy_refusal
+    from apm_cli.install.phases.policy_gate import PolicyGuardedResolver, _prefetch_policy_refusal
 
     refuse_before_fetch = _prefetch_policy_refusal(ctx)
+    # A denied identity is never listed or ls-remoted: not by a range pick, nor a fetch.
+    downloader = PolicyGuardedResolver(ctx.downloader, refuse_before_fetch)
 
     def download_callback(dep_ref, modules_dir, parent_chain="", parent_pkg=None):
         """Download a package during dependency resolution.
@@ -501,7 +502,7 @@ def _resolve_dependencies(
                 if not should_force_ref_recheck(
                     dep_ref,
                     _locked_for_recheck,
-                    update_refs=update_refs,
+                    update_refs=update_refs or reselected(ctx, dep_ref),
                     package_path=install_path,
                     update_keys=update_keys,
                 ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
@@ -787,9 +788,8 @@ def _resolve_dependencies(
             fetched_this_run=False,
         ),
     )
-
     # The graph reads source_root; apm_modules_dir remains the deployment root.
-    dependency_graph = _build_dependency_graph(ctx, resolver)
+    dependency_graph = _build_dependency_graph(ctx, resolver, *pass_failures)
     _judge_resolution(ctx, dependency_graph, transitive_failures, depth_policy, resolver)
 
     # Fold remote-parent local_path rejections into ``callback_failures`` so
@@ -835,7 +835,7 @@ def _resolve_dependencies(
         deps_to_install,
         downloader,
         update_refs=update_refs,
-        failed_keys=callback_failures | {d.get_unique_key() for d in ctx.prefetch_policy_denials},
+        failed_keys=callback_failures | refuse_before_fetch.refused_keys(deps_to_install),
         update_keys=update_keys,
         existing_lockfile=existing_lockfile,
         semver_resolutions=ctx.git_semver_resolutions,

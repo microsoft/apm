@@ -1,0 +1,24 @@
+{
+  "issue": 6615,
+  "pr": [
+    6613
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "With apm.yml targets: [] (a declared empty team, amendment 0.1.89), three paths broke the team lock or left team state active: a hand edit of [claude] to [] with claude still detected removed a native Claude plugin root and dropped its native_plugin lock record; apm install --target claude on an empty team activated a plugin natively and locked it; apm targets remove of the last harness left merge hooks enabled in .claude/settings.json; and a user manifest's targets: [] was accepted by apm install -g --target. Each is now fixed: the prior native row is carried until the migration, the manifest (not the flag) decides the empty team, the migration disables merge hooks before deleting any file, and the user-scope refusal precedes flag precedence.",
+  "failure_modes": [
+    "ownership",
+    "cleanup"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only",
+    "hooks.removed_hook_never_fires"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_hand_edit_to_an_empty_team_keeps_the_native_plugin_record",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_target_flag_on_an_empty_team_natively_activates_nothing",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_disables_its_merge_hooks",
+    "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write"
+  ],
+  "why_missed": "The empty-team cells varied the manifest only: none combined targets: [] with a --target flag (so the target decision, not apm.yml, was the only empty-team signal), none hand-edited a team that owned a native plugin while its harness stayed detected as personal, and the remove-last migration cells observed deployed_files and native roots but not merge-hook settings, which deployed_files never tracks. The user-scope refusal was checked without -g --target, so its order against flag precedence was never exercised.",
+  "negative_control": "tests/lifecycle/scenarios/test_team_empty.py::test_removing_one_of_two_team_harnesses_keeps_the_other_merge_hooks"
+}

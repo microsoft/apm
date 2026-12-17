@@ -1,0 +1,62 @@
+# J33 JSON update refuses --check and names its preview, nightly (#6617, #6277 lane 3).
+# Schema: test_journeys.py. Twins as J07: acme/release-kit has v1.0.0 (pinned
+# below by SHA) and v1.1.0, so an update is available.
+schema: 1
+id: J33
+persona: consumer
+title: JSON update preview after a refused --check
+docs: [consumer/update-and-refresh.mdx]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target copilot"
+    - apm install acme/release-kit#6a2b9bdb90792fcee80ecbbb345b368446506e71
+# O4 reads JSON structure lines as repeats.
+allow_repeat: ["{", "}", "]", "],", "},", '"commit": "<SHA40>"']
+steps:
+  # Step 1: --check never applies, so JSON output refuses it and names the preview.
+  - n: 1
+    run: [apm update --check --format json]
+    exit: 1
+    files: []
+    key_lines: ["Use 'apm update --dry-run --format json' to preview dependency changes."]
+  # Step 2 runs step 1's preview as printed: it reports the newer ref and applies nothing.
+  - n: 2
+    hint:
+      from: 1
+      advice: apm update --dry-run --format json
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: [6a2b9bdb90792fcee80ecbbb345b368446506e71]}
+        lacks: {apm.lock.yaml: [c9663563]}
+    run: [apm update --dry-run --format json]
+    exit: 0
+    files: []
+    key_lines: ['"outcome": "preview"', '"ref": "v1.1.0"']
+  # Steps 3-5: outside any project JSON output refuses and names the preview of the
+  # same selection;
+  # run back inside the project as printed, it reports the update and applies nothing.
+  - n: 3
+    run: [mkdir ../outside]
+    exit: 0
+    files: []
+    chdir: ../outside
+  - n: 4
+    run: [apm update acme/release-kit --format json]
+    exit: 1
+    files: []
+    chdir: ../project
+    key_lines: ["Change into a project directory (or pass --global), then run 'apm update acme/release-kit --dry-run --format json' to preview the dependency changes, then remove --dry-run and add --yes to apply."]
+  - n: 5
+    hint:
+      from: 4
+      advice: apm update acme/release-kit --dry-run --format json
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: [6a2b9bdb90792fcee80ecbbb345b368446506e71]}
+        lacks: {apm.lock.yaml: [c9663563]}
+    run: [apm update acme/release-kit --dry-run --format json]
+    exit: 0
+    files: []
+    key_lines: ['"outcome": "preview"', '"ref": "v1.1.0"']

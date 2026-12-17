@@ -22,7 +22,9 @@ def carry_unevaluated_native_plugins(ctx: Any, lockfile: LockFile, existing: Loc
     (req-na-005's "keep the previous entry"). When its source changed, a
     default-visible note says the update waits.
     """
-    run_targets = {target.name for target in ctx.targets or ()}
+    from apm_cli.install.empty_team import native_run_targets
+
+    run_targets = set(native_run_targets(ctx, (target.name for target in ctx.targets or ())))
     carried = {}
     for dep_key, locked in lockfile.dependencies.items():
         if locked.native_plugin is not None:

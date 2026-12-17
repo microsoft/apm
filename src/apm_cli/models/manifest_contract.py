@@ -23,6 +23,8 @@ from .openapm_schema_id import SchemaVersion, is_newer, parse_schema_id, parse_v
 OPENAPM_V01_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.schema.json"
 OPENAPM_V0141_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.41.schema.json"
 OPENAPM_V0148_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.48.schema.json"
+# Proposed amendment 0.1.89: the 0.1.48 contract that also admits `targets: []` (req-mf-030).
+OPENAPM_V0189_SCHEMA_URI = f"{_SCHEMAS}manifest-v0.1.89.schema.json"
 OPENAPM_1_0_0_RC1_SCHEMA_URI = f"{_SCHEMAS}manifest-1.0.0-rc.1.schema.json"
 # Candidate working-draft contract for source replacements (issue #3180).
 # Unpublished until doc/schema/spec/release deliverables; do not claim ratified.
@@ -42,6 +44,7 @@ _EXACT_CONTRACTS = {
     OPENAPM_V01_SCHEMA_URI: ManifestContract.OPENAPM_V01,
     OPENAPM_V0141_SCHEMA_URI: ManifestContract.OPENAPM_V01,
     OPENAPM_V0148_SCHEMA_URI: ManifestContract.OPENAPM_V01,
+    OPENAPM_V0189_SCHEMA_URI: ManifestContract.OPENAPM_V01,
     OPENAPM_1_0_0_RC1_SCHEMA_URI: ManifestContract.OPENAPM_V1,
     SOURCE_REPLACEMENTS_V1_SCHEMA_URI: ManifestContract.SOURCE_REPLACEMENTS_V1,
 }

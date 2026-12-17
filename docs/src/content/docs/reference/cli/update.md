@@ -217,7 +217,7 @@ executable-approval prompts; the run behaves as if `APM_NON_INTERACTIVE=1`:
 | Situation | Result |
 |---|---|
 | Changes planned, no `--yes` | Exit `1`, `consent-required`, nothing written. Add `--yes` to apply. |
-| No project `apm.yml` | Exit `1`, `project-scope-required`. JSON output never forwards to `apm self-update`. |
+| No project `apm.yml` | Exit `1`, `project-scope-required`. Run `apm update --dry-run --format json` inside a project (or pass `--global`); to apply, remove `--dry-run` and add `--yes`. |
 | `--check`, with or without `--global` | Exit `1`, `self-update-forward-refused`. Use `--dry-run` to preview. |
 | `--global` without `$APM_HOME/apm.yml` | Exit `1`, `manifest-not-found`. |
 | Any other failure, including a refused lockfile | The text-mode exit code, `update-failed`, details on stderr. |
