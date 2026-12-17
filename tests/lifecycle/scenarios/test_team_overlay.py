@@ -1055,6 +1055,36 @@ def test_removing_a_personal_harness_cleans_only_its_files(tmp_path: Path) -> No
     oracles.no_cross_dev_deletes(bob, args=args)
 
 
+def test_removing_a_personal_harness_retires_an_untouched_crlf_copy(tmp_path: Path) -> None:
+    # #6913 Copilot thread 2 (#5955): a receipt records the canonical digest (CRLF read as
+    # LF), so retirement compares through the same owner; an untouched personal copy of a
+    # CRLF skill retires instead of reading as a user edit and staying behind.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    crlf = _SKILL.replace("\n", "\r\n").encode("utf-8")
+    (ana.project / "packages" / "review" / "SKILL.md").write_bytes(crlf)
+    relocked = ana.apm("install")
+    assert relocked.returncode == 0, _args(ana, relocked)
+    ana.commit_push("the team skill uses CRLF line endings")
+    bob = world.dev("bob", harness="cursor")
+    install = bob.apm("install")
+    assert install.returncode == 0, _args(bob, install)
+    personal = [
+        path
+        for path in bob.snapshot()
+        if path.startswith((".agents/", ".cursor/")) and path.endswith("SKILL.md")
+    ]
+    # Precondition: the personal copy really holds CRLF bytes.
+    assert personal and b"\r\n" in (bob.project / personal[0]).read_bytes(), _args(bob, install)
+
+    result = bob.apm("targets", "remove", "cursor", "--local")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not [path for path in bob.snapshot() if path.startswith((".agents/", ".cursor/"))], args
+    assert _exclude_block(bob) is None, args
+
+
 def test_a_tracked_shared_config_withholds_only_that_output(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
     ana = _team_project(world)

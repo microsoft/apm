@@ -7,6 +7,7 @@ deleted, on the Windows branch too, as the POSIX stat-token check keeps it.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -135,3 +136,62 @@ def test_an_unchanged_file_is_deleted_when_the_path_stat_lags_the_handle(
 
     assert outcome == "deleted"
     assert not target.exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+def test_a_file_whose_metadata_cannot_be_read_is_kept_and_named_on_windows(
+    tmp_path: Path,
+) -> None:
+    """#6912 review: an access error on the name is not "missing" (that drops the
+    receipt). Only ENOENT is missing; any other error keeps the file and names it."""
+    target = tmp_path / "rules" / "a.mdc"
+    target.parent.mkdir()
+    target.write_bytes(b"receipted bytes\n")
+    target.parent.chmod(0)  # the folder itself still lstats; the name inside does not
+    try:
+        outcome = pinned_delete._retire_windows(
+            target, hashlib.sha256(b"receipted bytes\n").hexdigest()
+        )
+    finally:
+        target.parent.chmod(0o755)
+
+    assert outcome == "edited"
+    assert target.read_bytes() == b"receipted bytes\n"
+
+
+def _retire(branch: str, root: Path, relative: str, expected: str) -> str:
+    if branch == "windows":
+        return pinned_delete._retire_windows(root / relative, expected)
+    if os.name == "nt":
+        pytest.skip("the held-folder branch is POSIX only")
+    return pinned_delete.retire_file(root, relative, expected)
+
+
+@pytest.mark.parametrize("branch", ["held", "windows"])
+def test_a_crlf_split_across_a_read_chunk_still_matches_its_lf_receipt(
+    tmp_path: Path, branch: str
+) -> None:
+    """#6859 review: the digest streams in chunks, so the CR that ends one chunk and the
+    LF that starts the next still collapse to one LF, as the receipt recorded."""
+    head = b"a" * (pinned_delete._CHUNK - 1)
+    target = tmp_path / "SKILL.md"
+    target.write_bytes(head + b"\r\ntail\r\n")
+
+    outcome = _retire(branch, tmp_path, "SKILL.md", hashlib.sha256(head + b"\ntail\n").hexdigest())
+
+    assert outcome == "deleted"
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("branch", ["held", "windows"])
+def test_a_bare_cr_at_a_read_chunk_boundary_stays_hash_visible(tmp_path: Path, branch: str) -> None:
+    """Control: only CRLF collapses; a lone CR ending a chunk is kept in the digest, so a
+    file that differs from its receipt only by that CR is kept as edited."""
+    head = b"a" * (pinned_delete._CHUNK - 1)
+    target = tmp_path / "SKILL.md"
+    target.write_bytes(head + b"\rtail\n")
+
+    outcome = _retire(branch, tmp_path, "SKILL.md", hashlib.sha256(head + b"tail\n").hexdigest())
+
+    assert outcome == "edited"
+    assert target.read_bytes() == head + b"\rtail\n"

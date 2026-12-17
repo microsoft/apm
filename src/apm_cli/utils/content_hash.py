@@ -1,9 +1,10 @@
 """Deterministic SHA-256 content hashing for package integrity verification."""
 
+import codecs
 import hashlib
 import os
 import stat
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath
 
@@ -471,8 +472,8 @@ def _hash_native_files(root: Path, files: list[Path], *, include_mode: bool = Tr
     return f"sha256:{hasher.hexdigest()}"
 
 
-def _canonical_hash_bytes(raw: bytes) -> bytes:
-    """Return the canonical byte image used for per-file content hashing.
+def canonical_digest_of_chunks(chunks: Iterable[bytes]) -> str:
+    """Return the sha256 hex of the canonical byte image of the bytes *chunks* yield.
 
     Text content (UTF-8-decodable and free of NUL bytes) is line-ending
     normalized CRLF -> LF, with bare CR preserved, so the deployed-file
@@ -496,19 +497,55 @@ def _canonical_hash_bytes(raw: bytes) -> bytes:
     (Drift-replay additionally strips BOM and build-id markers; this
     per-file integrity hash deliberately does not -- those remain
     hash-visible here.)
+
+    Streaming, in bounded memory, with one hasher: until the first CRLF the raw and
+    the canonical images are the same bytes. Only there does the raw image fork
+    (a copy of the state), kept in case the content later proves binary. A ``\\r``
+    ending one chunk waits for the next. CR and LF never occur inside a UTF-8
+    sequence, so folding the bytes equals folding the decoded text.
+    cost: one hash pass for LF text and binary content; a CRLF file hashes the
+    bytes after its first CRLF twice (CPU only, no extra read).
     """
-    if b"\x00" in raw:
-        return raw
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw
-    return normalize_crlf_to_lf(text).encode("utf-8")
+    text = hashlib.sha256()  # the canonical image; the raw bytes too until a CRLF folds
+    raw = None  # the raw image, forked from text at the first CRLF
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    is_text, carry = True, b""
+    for chunk in chunks:
+        if raw is not None:
+            raw.update(chunk)
+        if not is_text:
+            if raw is None:
+                text.update(chunk)
+            continue
+        try:
+            decoder.decode(chunk)
+            binary = b"\x00" in chunk
+        except UnicodeDecodeError:
+            binary = True
+        data, carry = carry + chunk, b""
+        if binary:
+            is_text = False
+            if raw is None:
+                text.update(data)
+            continue
+        if raw is None and b"\r\n" in data:
+            raw = text.copy()
+            raw.update(data)
+        if data.endswith(b"\r"):
+            data, carry = data[:-1], b"\r"
+        text.update(data.replace(b"\r\n", b"\n"))
+    if is_text:
+        try:
+            decoder.decode(b"", final=True)
+        except UnicodeDecodeError:
+            is_text = False
+    text.update(carry)
+    return text.hexdigest() if is_text or raw is None else raw.hexdigest()
 
 
 def content_hash_of_bytes(raw: bytes) -> str:
     """Hash *raw* as :func:`compute_file_hash` hashes a file holding it."""
-    return f"sha256:{hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()}"
+    return f"sha256:{canonical_digest(raw)}"
 
 
 def compute_file_hash(file_path: Path) -> str:
@@ -525,7 +562,7 @@ def compute_file_hash(file_path: Path) -> str:
     with ``\\n`` or ``\\r\\n`` (apm#1952). This makes the record side
     (``apm install``) and the verify side (``apm audit``) symmetric by
     construction across operating systems. Binary content (non-UTF-8 or
-    containing a NUL byte) is hashed raw. See :func:`_canonical_hash_bytes`
+    containing a NUL byte) is hashed raw. See :func:`canonical_digest_of_chunks`
     for the security rationale.
 
     Args:
@@ -579,7 +616,7 @@ def text_write_size(data: str, *, lf: bool = False) -> int:
 
 def canonical_digest(raw: bytes) -> str:
     """Return the hex digest :func:`compute_file_hash` records for *raw* bytes."""
-    return hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()
+    return canonical_digest_of_chunks((raw,))
 
 
 def verify_package_hash(
