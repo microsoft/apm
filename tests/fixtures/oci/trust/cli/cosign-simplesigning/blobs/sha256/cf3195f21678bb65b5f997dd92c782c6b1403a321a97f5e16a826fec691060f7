@@ -1,0 +1,1 @@
+{"critical":{"identity":{"docker-reference":"localhost:5000/skills/cosign-simplesigning"},"image":{"docker-manifest-digest":"sha256:fbe717a3b7b6e9198fa4480e91c9c3e0c5bb21927f6bc2aca96a372bfa76e973"},"type":"cosign container image signature"},"optional":null}
