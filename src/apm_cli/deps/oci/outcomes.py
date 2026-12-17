@@ -28,6 +28,9 @@ class OciOutcome(str, Enum):
     TAG_MOVED = "tag-moved"
     INSECURE_TRANSPORT = "insecure-transport"
     INVALID_REFERENCE = "invalid-reference"
+    # The signature verifier cannot run on this platform (no `cryptography`
+    # wheel, e.g. macOS x86_64): a client limitation, not a publisher problem.
+    UNSUPPORTED_PLATFORM = "unsupported-platform"
     NOT_FOUND = "not-found"
     AUTH_REQUIRED = "auth-required"
     NETWORK = "network"
