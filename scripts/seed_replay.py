@@ -37,6 +37,8 @@ by the law's owner, it is skipped unless ``--include-pending``, and it never
 fails the run. A ``dry-run`` row runs an existing hand-written cell
 (``carrier: legacy``): it proves the runner's mechanics, never acceptance.
 ``reference_cells`` name the seed's original cell, for reading only.
+``runxfail: true`` replays a cell that carries a strict known failure (an
+expected failure until its fix lands) with ``--runxfail``, so its law judges.
 ``oracle_ref`` defaults to ``HEAD`` (the engine branch this runs on).
 
     python scripts/seed_replay.py [--seeds FILE] [--only ID ...] [--include-pending]
@@ -103,6 +105,7 @@ class Seed:
     overlay: str = "src"
     plant: str = ""
     oracle_paths: tuple[str, ...] = ("tests",)
+    runxfail: bool = False
     notes: str = ""
 
     @property
@@ -253,6 +256,8 @@ def load_seeds(path: Path) -> list[Seed]:
         }
         if row.get("oracle_paths"):
             optional["oracle_paths"] = tuple(row["oracle_paths"])
+        if row.get("runxfail") is True:
+            optional["runxfail"] = True
         fields = {name: str(row[name]) for name in _FIELDS}
         cells = tuple(row.get("cells") or ())
         reference = tuple(row.get("reference_cells") or ())
@@ -343,7 +348,9 @@ def _as_user(command: list[str], user: str | None) -> list[str]:
     return ["su", "-s", "/bin/sh", user, "-c", shlex.join(command)]
 
 
-def run_variant(tree: Path, cells: tuple[str, ...], env: dict[str, str], user: str | None) -> Run:
+def run_variant(
+    tree: Path, cells: tuple[str, ...], env: dict[str, str], user: str | None, extra: tuple = ()
+) -> Run:
     """Install *tree* non-editable and run *cells* serially under the probe; the log
     and the probe's report land next to the tree, which is then removed."""
     report = tree / ".seed-replay-report.json"
@@ -351,7 +358,18 @@ def run_variant(tree: Path, cells: tuple[str, ...], env: dict[str, str], user: s
         subprocess.run(["chown", "-R", f"{user}:", str(tree), env["HOME"]], check=True)
     sync = ["uv", "sync", "-q", "--frozen", "--extra", "dev", "--no-editable"]
     run = ["uv", "run", "--no-editable", "--extra", "dev", "python", "-m", "pytest"]
-    run += ["-p", "no:cacheprovider", "-p", "no:xdist", "-p", PROBE.stem, "-q", "-rf", *cells]
+    run += [
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:xdist",
+        "-p",
+        PROBE.stem,
+        "-q",
+        "-rf",
+        *extra,
+        *cells,
+    ]
     script = f"cd {shlex.quote(str(tree))} && {shlex.join(sync)} && {shlex.join(run)}"
     done = subprocess.run(
         _as_user(["sh", "-c", script], user),
@@ -395,7 +413,8 @@ def replay(seed: Seed, work: Path, user: str | None) -> Outcome:
     for name, ref, options, judge in _plan(seed):
         tree = work / seed.id / name
         materialize(seed.oracle_ref, ref, tree, **options)
-        legs.append(judge(seed, name, ref, run_variant(tree, seed.cells, env, user)))
+        extra = ("--runxfail",) if seed.runxfail else ()
+        legs.append(judge(seed, name, ref, run_variant(tree, seed.cells, env, user, extra)))
     return Outcome(seed, tuple(legs))
 
 

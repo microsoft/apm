@@ -1,5 +1,5 @@
 {
-  "schema": "see scripts/seed_replay.py: id, summary, seed_class, law, status (blocking | dry-run | pending-law:<law>), pre_fix, fix, oracle_ref, cells (the NEW law/oracle cells), fires (the declared check: text its failure must carry), overlay (src | tests), plant (tests overlay: the planted-defect patch), oracle_paths (tests overlay: the old oracle's paths), reference_cells (the seed's original cell, read-only), carrier, notes",
+  "schema": "see scripts/seed_replay.py: id, summary, seed_class, law, status (blocking | dry-run | pending-law:<law>), pre_fix, fix, oracle_ref, cells (the NEW law/oracle cells), fires (the declared check: text its failure must carry), overlay (src | tests), plant (tests overlay: the planted-defect patch), oracle_paths (tests overlay: the old oracle's paths), runxfail (true: replay with --runxfail), reference_cells (the seed's original cell, read-only), carrier, notes",
   "seeds": [
     {
       "id": "01-mcp-other-key",
@@ -72,7 +72,7 @@
         "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile[lockfile]",
         "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile[migration]"
       ],
-      "notes": "bugs/6613.json; seed replay 2026-12-17 on c1890715 (receipts plugin blocked): ADEQUATE, 105s; repointed to the #6974 head f1d305ec; blocking once Law B (#6974) lands",
+      "notes": "bugs/6613.json; seed replay 2026-12-17 on f1d305ec (#6974 head; receipts plugin blocked): ADEQUATE, 77s; blocking once Law B (#6974) lands",
       "status": "pending-law:B",
       "cells": [
         "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.deps.lockfile_write_authority:_commit:before:targets-remove:faults]"
@@ -143,7 +143,7 @@
       "reference_cells": [
         "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran"
       ],
-      "notes": "#6664 (bugs/6664.json via #6467); pre-fix = red-cells commit 54cb47f1; later fix e9875178; seed replay 2026-12-17 on c1890715 (receipts plugin blocked): ADEQUATE, 45s; repointed to the #6974 head f1d305ec; blocking once Law B (#6974) lands",
+      "notes": "#6664 (bugs/6664.json via #6467); pre-fix = red-cells commit 54cb47f1; later fix e9875178; seed replay 2026-12-17 on f1d305ec (#6974 head; receipts plugin blocked): ADEQUATE, 34s; blocking once Law B (#6974) lands",
       "status": "pending-law:B",
       "cells": [
         "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.install.deploy_snapshot:DeployJournal.record:after:install:faults]"
@@ -315,7 +315,7 @@
       "pre_fix": "db36bd5bca160f7d0388196443e85bbf66dd4548",
       "fix": "799f72592969430521446fc934539b80d1297b94",
       "reference_cells": [],
-      "notes": "#6664; found by the Law B edit seam alone; shipped in v0.42.0 f91af172; fix lands via 799f7259; bugs/6664.json; replay fix = 799f7259 (the commit landing e908749e on db36bd5b's line): e908749e shares no history with db36bd5b, and its src under the c1890715 tests crashes the obligations plugin (rc 3, KeyError HC-DEPLOY-01).; seed replay 2026-12-17 on c1890715 (receipts plugin blocked): ADEQUATE, 36s; repointed to the #6974 head f1d305ec; blocking once Law B (#6974) lands",
+      "notes": "#6664; found by the Law B edit seam alone; shipped in v0.42.0 f91af172; fix lands via 799f7259; bugs/6664.json; replay fix = 799f7259 (the commit landing e908749e on db36bd5b's line): e908749e shares no history with db36bd5b, and its src under the c1890715 tests crashes the obligations plugin (rc 3, KeyError HC-DEPLOY-01).; seed replay 2026-12-17 on f1d305ec (#6974 head; receipts plugin blocked): ADEQUATE, 35s; blocking once Law B (#6974) lands",
       "status": "pending-law:B",
       "cells": [
         "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.install.deploy_snapshot:DeployJournal.record:after:install:faults]"
@@ -337,7 +337,8 @@
         "tests/lifecycle/scenarios/test_law_c_refusals.py::test_a_policy_refused_target_install_writes_nothing"
       ],
       "oracle_ref": "79603062833083fcfde7766c616a00145e56893d",
-      "fires": "refused install --target cursor (exit 1) wrote"
+      "fires": "refused install --target cursor (exit 1) wrote",
+      "runxfail": true
     },
     {
       "id": "dry-17-legacy",
