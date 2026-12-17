@@ -369,10 +369,12 @@ def _preview_hook_claims(
         # The destinations the writers read are seeded (regular files only), so the
         # writers' own adopt, collision and descriptor decisions run here as they will
         # in the install (#6927); a user-scope run seeds only roots inside HOME.
-        spec_files = _seed_preview_destinations(project_root, scratch, hook_targets, materialized)
+        for root in reached or ():  # reached roots (nested or linked) exist before seeding
+            (scratch / root).mkdir(parents=True, exist_ok=True)
+        spec_files = _seed_preview_destinations(
+            project_root, scratch, hook_targets, materialized, through_links=user
+        )
         seeded = _file_hashes(scratch)
-        for root in reached or ():
-            (scratch / root).mkdir(parents=True, exist_ok=True)  # reached, maybe via a link
         try:
             package_info = _bundle_hook_package(
                 bundle_info, verified_files, Path(tmp) / "stage" / slug, slug
@@ -535,13 +537,22 @@ def _planned_user_hook_configs(
 
 
 def _seed_preview_destinations(
-    project_root: Path, scratch: Path, hook_targets: Any, materialized: frozenset[str]
+    project_root: Path,
+    scratch: Path,
+    hook_targets: Any,
+    materialized: frozenset[str],
+    *,
+    through_links: bool = False,
 ) -> set[str]:
     """Copy the destinations a hook install reads into *scratch*; return its config files.
 
     Opt-in targets (Kiro) write only into a directory that already exists, or
-    that the bundle's own files create first (*materialized*, #5488).
+    that the bundle's own files create first (*materialized*, #5488). With
+    *through_links* (user scope), a root or hooks directory that is a link to a
+    directory is read through, as the writers write through it (#6927 FpmUw);
+    a linked file is still never seeded.
     """
+    is_dir = (lambda path: path.is_dir()) if through_links else _is_regular_dir
     from ..core.scope import manifest_file
     from .manifest_reconcile import merge_hook_config_projection_specs
 
@@ -550,13 +561,13 @@ def _seed_preview_destinations(
     created = {root_key(root) for root in materialized}
     for target in hook_targets:
         root = project_root / target.root_dir
-        if not _is_regular_dir(root):
+        if not is_dir(root):
             if root_key(str(target.root_dir)) in created and not os.path.lexists(root):
                 (scratch / target.root_dir).mkdir(parents=True, exist_ok=True)
             continue
-        (scratch / target.root_dir).mkdir(exist_ok=True)
+        (scratch / target.root_dir).mkdir(parents=True, exist_ok=True)
         hooks = root / "hooks"
-        if _is_regular_dir(hooks):
+        if is_dir(hooks):
             shutil.copytree(
                 hooks,
                 scratch / target.root_dir / "hooks",
