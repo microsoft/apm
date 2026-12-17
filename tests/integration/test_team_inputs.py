@@ -557,3 +557,33 @@ def test_the_verdict_git_key_costs_one_index_stat_and_runs_no_git(
     ).stdout.strip()
     assert key.split(b"|")[1] == head.encode()
     assert (project / ".git" / "index").exists()
+
+
+@pytest.mark.parametrize("head", ["packed-ref", "detached"])
+def test_the_verdict_git_key_reads_a_packed_or_detached_head_without_git(
+    tmp_path: Path, head: str
+) -> None:
+    """#6616 (QL I): HEAD resolves from .git alone whether its ref is packed (no loose
+    ref file) or HEAD is detached (a bare commit id), so the key still names the commit."""
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    commit = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    if head == "packed-ref":
+        _git(project, "pack-refs", "--all", "--prune")
+    else:
+        _git(project, "checkout", "--quiet", "--detach")
+
+    key = team_git_inputs(project)
+
+    assert key.split(b"|")[1] == commit.encode()
+    loose = [p for p in (project / ".git" / "refs" / "heads").rglob("*") if p.is_file()]
+    assert (
+        (loose == [])
+        if head == "packed-ref"
+        else (project / ".git" / "HEAD").read_text(encoding="utf-8").strip() == commit
+    )
