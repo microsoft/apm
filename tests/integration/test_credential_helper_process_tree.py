@@ -12,6 +12,7 @@ stops the child's process group, Windows walks the tree with ``taskkill /T``.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import signal
 import subprocess
@@ -144,3 +145,71 @@ def test_an_interrupt_while_the_credential_child_starts_leaves_no_child(
         assert _survivors(recorded) == [], f"processes outlived the interrupt: {recorded}"
     finally:
         _kill(recorded)
+
+
+_PARALLEL_INSTALL = """
+import json, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from apm_cli.cli import _route_sigterm_to_interrupt
+from apm_cli.core.token_manager import GitHubTokenManager
+
+_route_sigterm_to_interrupt()
+env = json.loads(sys.argv[1])
+start = time.monotonic()
+try:
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fills = [
+            pool.submit(GitHubTokenManager.resolve_git_helper_credential, host, env=env)
+            for host in ("one.example.invalid", "two.example.invalid")
+        ]
+        for fill in fills:
+            fill.result()
+except KeyboardInterrupt:
+    print(f"interrupted after {time.monotonic() - start:.1f}s", flush=True)
+    sys.exit(130)
+sys.exit(3)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a terminal Ctrl+C signals a POSIX process group")
+def test_ctrl_c_during_parallel_fills_stops_every_credential_tree_at_once(
+    tmp_path: Path,
+) -> None:
+    """Two install workers each block in a credential helper that started a grandchild.
+    A real SIGINT to APM's process group (a terminal Ctrl+C) never reaches the
+    credential children, which run in their own sessions; APM's SIGINT handler stops
+    every live credential tree, so the command exits 130 well inside the 60s helper
+    timeout and no helper or grandchild survives it."""
+    env, pids = _helper_env(tmp_path)
+    env["APM_GIT_CREDENTIAL_TIMEOUT"] = "60"
+    apm = subprocess.Popen(
+        [sys.executable, "-c", _PARALLEL_INSTALL, json.dumps(env)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while len(_recorded(pids)) < 4 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert len(_recorded(pids)) == 4, "both helpers never started their grandchildren"
+
+        os.killpg(apm.pid, signal.SIGINT)
+        try:
+            stdout, stderr = apm.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", "still waiting on the credential helpers 20s after Ctrl+C"
+
+        recorded = [int(line) for line in pids.read_text(encoding="ascii").split()]
+        assert apm.returncode == 130, (apm.returncode, stdout, stderr)
+        assert "interrupted after" in stdout, stderr
+        assert _survivors(recorded) == [], (
+            f"credential helper processes outlived Ctrl+C: {recorded}"
+        )
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(apm.pid, signal.SIGKILL)
+        apm.wait()
+        _kill(_recorded(pids))

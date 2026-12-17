@@ -38,7 +38,7 @@ _HELPER = """#!/bin/sh
 sleep 300 &
 echo $! >> '{pids}'
 echo $$ >> '{pids}'
-sleep 300
+wait
 """
 
 

@@ -37,7 +37,7 @@ def stub_gh_cli_unavailable():
 
 
 def _make_credential_fill_stub(captured_stdin: list[str]):
-    """Build a run_credential_command stub that records credential-fill stdin and returns a good token."""
+    """Build a credential-child handler that records credential-fill stdin and returns a good token."""
 
     def _stub(*args, **kwargs):
         # Record what APM sent to ``git credential fill``.  This is the
