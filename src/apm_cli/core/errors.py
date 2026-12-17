@@ -134,7 +134,7 @@ def render_unknown_target_error(
         if "copilot" in visible_sorted
         else (visible_sorted[0] if visible_sorted else "claude")
     )
-    from apm_cli.core.target_catalog import target_value_label
+    from apm_cli.core.target_catalog import canonical_target_token, target_value_label
 
     valid_csv = (
         ", ".join(target_value_label(value) for value in visible_sorted)
@@ -148,7 +148,7 @@ def render_unknown_target_error(
     # everything, so the headline remains actionable.
     display_value = value.strip("[]'\" ") or value or "<empty>"
     close = difflib.get_close_matches(display_value, visible_sorted, n=1, cutoff=0.8)
-    did_you_mean = f"Did you mean '{close[0]}'?\n" if close else ""
+    did_you_mean = f"Did you mean '{canonical_target_token(close[0])}'?\n" if close else ""
     if command == "compile":
         return (
             f"Unknown target '{display_value}'\n"
