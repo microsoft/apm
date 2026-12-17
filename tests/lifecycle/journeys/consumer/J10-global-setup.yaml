@@ -253,6 +253,7 @@ steps:
       values: {<package>: ~/cw-pkg}
       outcome: {has: {$HOME/cowork-skills/cw-skill/SKILL.md: [Cowork skill body.]}}
     run: ["apm install ~/cw-pkg --target copilot-cowork --global --only=apm"]
+    scope: user
     exit: 0
     files: []
     forbidden_lines: ["[x]"]
