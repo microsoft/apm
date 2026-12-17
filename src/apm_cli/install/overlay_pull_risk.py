@@ -137,10 +137,12 @@ def warn_personal_at_risk(ctx) -> None:
         ctx.logger.warning(PERSONAL_REPLACED.format(path=name))
     # A harness promoted to the team this run is named by the promotion path (one line).
     promoted = set(getattr(ctx, "promoted_claims", None) or ())
-    at_risk = sorted(_excluded(root, changed - set(replaced) - promoted))
+    at_risk = sorted(_excluded(root, changed - set(replaced) - promoted - _dead(ctx, receipt)))
     for name in at_risk:
         owner = receipt[name].owner or "the package that deployed it"
         ctx.logger.warning(PERSONAL_OVERWRITE_RISK.format(path=name, owner=owner))
+    if at_risk and getattr(ctx, "diagnostics", None) is not None:
+        ctx.diagnostics.retract_skips(at_risk)  # this line is each one's name (#6972)
     others = {
         k: v
         for k, v in every.items()
@@ -170,6 +172,17 @@ def warn_personal_at_risk(ctx) -> None:
                 _write_state(root, _WARNED, {"files": kept})
 
         _after_commit(ctx, _unfailing(ctx, root, forget))
+
+
+def _dead(ctx, receipt) -> set[str]:
+    """Edited files of packages the lock no longer installs: no source package is left
+    to edit, so no pull-risk advice names one; the retirement keeps and names them (G9)."""
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    if lockfile is None:
+        return set()
+    from apm_cli.install.overlay_retire import dead_personal
+
+    return set(dead_personal(ctx.project_root, lockfile, receipt))
 
 
 def _unfailing(ctx, root: Path, write):
@@ -346,3 +359,34 @@ def withheld_personal(
     return frozenset(
         path for path in paths if path in receipt and receipt[path].consumers & harnesses
     )
+
+
+def keep_edited_personal(ctx, conflicts) -> list:
+    """Drop the preflight conflicts on this clone's receipt-owned personal files the
+    developer edited (G4): APM wrote them, so they are never foreign. Each is kept per
+    file (the deploy writes over none, and its pull-risk line names it) while the rest
+    of the harness deploys and retires as usual. Under ``unmanaged_files: deny`` the
+    conflict stands; an unreadable record proves no file APM's (fail closed)."""
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
+    from apm_cli.policy.schema import unmanaged_deny_refuses
+
+    if not conflicts or not personal or unmanaged_deny_refuses(policy):
+        return list(conflicts)
+    from apm_cli.install.overlay_state import file_digest, personal_claims
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        claims = personal_claims(ctx.project_root, personal)
+    except OverlayStateUnreadable:
+        return list(conflicts)
+    kept: set[str] = set()
+    for conflict in conflicts:
+        claim = claims.get(conflict.path)
+        current = file_digest(ctx.project_root / conflict.path) if claim else None
+        if current is not None and claim[1] != f"sha256:{current}":
+            kept.add(conflict.path)
+    ctx.kept_edits = frozenset({*ctx.kept_edits, *kept})  # never retired as an orphan
+    if kept and ctx.diagnostics is not None:
+        ctx.diagnostics.retract_skips(kept)  # its pull-risk line is its one name
+    return [conflict for conflict in conflicts if conflict.path not in kept]

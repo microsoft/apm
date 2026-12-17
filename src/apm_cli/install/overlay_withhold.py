@@ -510,6 +510,11 @@ def publish_established(ctx) -> None:
             note_committed_revisions(ctx.project_root, deployed=deployed, personal=served)
 
         _after_commit(ctx, note_revisions)
+    if ctx.overlay_state_seen and not ctx.personal_routed:  # no records routed (J35 S5)
+        from apm_cli.install.overlay_retire import retire_dead
+
+        ctx.overlay_state_seen = False  # once per run: post_deps_local may publish twice
+        _after_commit(ctx, lambda: retire_dead(ctx))
     publish_personal(ctx)
 
 
@@ -613,30 +618,6 @@ def _name_import_withholds(ctx) -> None:
         )
 
 
-def name_kept_personal(ctx, kept: Iterable[str]) -> None:
-    """Name once each edited personal file an install's retirement left in place (#6608).
-
-    Uninstall and ``apm targets remove --local`` name theirs; an install that
-    stops deploying a file the developer changed says so the same way.
-    """
-    if not getattr(ctx, "logger", None):
-        return
-    if hasattr(kept, "unknown_lines"):  # a RetireResult: name what unknown tracking kept
-        for line in kept.unknown_lines():
-            ctx.logger.warning(line)
-        kept = kept.kept_edited
-    from apm_cli.core.remediation import kept_note
-
-    for path in kept:
-        ctx.logger.warning(
-            kept_note(
-                f"your edited personal file {path}",
-                "APM did not write its bytes",
-                "Delete it yourself if you no longer need it.",
-            )
-        )
-
-
 def unserved_personal(project_root: Path, manifest, state: dict | None = None) -> list[str]:
     """Saved personal harnesses this clone's receipt holds no file for (#6608).
 
@@ -689,6 +670,8 @@ def retire_unstated(ctx, gone: set[str]) -> None:
             f"Removed {len(retired.deleted)} personal file(s) of {', '.join(sorted(gone))}: "
             "no --target names it now and it is not saved for this clone.",
         )
+    from apm_cli.install.overlay_retire import name_kept_personal
+
     name_kept_personal(ctx, retired)
 
 
@@ -806,7 +789,13 @@ def _readable_replay_refusal(
     gone = unstated_receipt(project_root, manifest)
     if gone and saved is None:  # the harnesses the full run would choose are stated (#6616)
         gone -= set(found if probe else personal_choice(project_root).harnesses)
-    if unserved_personal(project_root, manifest, state) or gone:
+    from apm_cli.install.overlay_retire import retirement_owed  # J35 S5
+
+    if (
+        unserved_personal(project_root, manifest, state)
+        or gone
+        or retirement_owed(manifest, receipt)
+    ):
         return "personal harness set changed"
     from apm_cli.install.team_split import manifest_split
 
