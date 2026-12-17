@@ -866,3 +866,31 @@ def test_a_whole_claude_plugin_stays_whole_through_its_lifecycle(
     assert not _RESIDUAL_REPORT.search(output), output
     assert not (load_yaml(lock) or {}).get("dependencies"), output  # the plugin is removed
     assert [p for p in deployed if (cwd / p).exists()] == [], output
+
+
+@pytest.mark.parametrize("case", ["bin-changed", "no-trust-bin", "never-approved"])
+def test_a_whole_claude_plugin_without_matching_consent_still_parks(
+    tmp_path: Path, apm_binary_path: Path, case: str
+) -> None:
+    """#6825 review (QL): only an approved pin that matches the sealed bytes trusts a
+    whole plugin's bin/ in a non-interactive run. A changed bin/ byte, an explicit
+    ``--no-trust-bin`` and a plugin never approved still park it."""
+    if case == "never-approved":
+        cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+        tool = plugin / "bin" / "clawd-tool"
+        tool.parent.mkdir()
+        tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
+        tool.chmod(0o755)
+        args: tuple[str, ...] = ("install",)
+    else:
+        cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+        args = ("install", "--no-trust-bin") if case == "no-trust-bin" else ("install",)
+        if case == "bin-changed":
+            (plugin / "bin" / "clawd-tool").write_text("#!/bin/sh\necho x\n", encoding="ascii")
+
+    run = _apm(apm_binary_path, cwd, env, *args)
+
+    output = " ".join((run.stdout + run.stderr).split())
+    assert "Parked native plugin" in output, output
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") != "deployed", row
