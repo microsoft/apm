@@ -258,7 +258,9 @@ def test_install_judges_auto_detected_targets_against_the_allow_list(
     )
 
     output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "compilation" in output and "claude" in output, output
+    flat = " ".join(output.split())  # whitespace-tolerant: Rich may wrap the line
+    assert result.returncode == 1, output
+    assert "Policy violation: compilation-target" in flat, output
+    assert "Target(s) ['claude'] not in allowed list ['cursor']" in flat, output
     assert sorted(p.name for p in (project / ".claude").iterdir()) == [], output
     assert not (project / "apm.lock.yaml").exists(), output
