@@ -343,15 +343,61 @@ def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
         assert set(overlay.load_receipt(project)) == {target}, result
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
+@pytest.mark.parametrize("entry", ["swapped-root", "linked-root"])
+def test_a_project_root_swapped_for_a_link_mid_retirement_never_deletes_outside(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """#6608 C3i (security, pinned_delete:73): the project root itself renamed and
+    replaced by a link after the receipt and containment checks. The root open never
+    follows it, so a same-named file of the same bytes outside survives; the project's
+    own file is kept and named. Control (QL): a project reached through a linked root
+    path is resolved once first, so its file retires normally. Cost: one realpath."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    if entry == "linked-root":
+        linked = tmp_path / "p-link"
+        linked.symlink_to(project, target_is_directory=True)
+        result = overlay.retire_personal(linked, keep=[])
+        assert result.deleted == (target,) and not (project / target).exists(), result
+        return
+    outside = tmp_path / "outside"
+    _written(outside, target)
+    real_open, swapped = os.open, [False]
+
+    def swapping_open(path, *args, **kwargs):
+        if not swapped[0] and os.fsdecode(path) == str(project):
+            swapped[0] = True
+            project.rename(tmp_path / "p.moved")
+            project.symlink_to(outside, target_is_directory=True)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swapping_open)
+
+    result = overlay.retire_personal(project, keep=[])
+
+    monkeypatch.undo()
+    assert swapped[0], result
+    assert (outside / target).read_text(encoding="utf-8") == "mine\n", result
+    assert target not in result.deleted, result
+    assert [*result.kept_edited, *result.kept_moved] == [target], result
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX unlinkat through a held folder")
-@pytest.mark.parametrize("replaced", [True, False], ids=["replaced-after-hash", "control"])
+@pytest.mark.parametrize(
+    "change",
+    ["replaced", "edited-in-place", None],
+    ids=["replaced-after-hash", "edited-in-place-after-hash", "control"],
+)
 def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, change: str | None
 ) -> None:
     """#6608 C3f (QL tightening): the delete runs inside the held folder, but the name
-    could point at another file by then. Right before unlinkat the name's (st_dev,
-    st_ino) must be the hashed file's; a file swapped in after the hash is kept and
-    named, never deleted. Control: removed. Cost: one fstatat per retired file."""
+    could point at another file by then. Right before unlinkat the name's stat token
+    (dev, ino, size, mtime, ctime) must be the hashed file's: a file swapped in after
+    the hash, or the same inode rewritten in place, is kept and named, never deleted.
+    Control: removed. Cost: one fstatat per retired file."""
     project = _repo(tmp_path / "p")
     target = ".cursor/rules/a.mdc"
     overlay.save_receipt(project, {target: _written(project, target)})
@@ -366,11 +412,18 @@ def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
 
     def close(fd):
         real_close(fd)
-        if replaced and fd in hashed:
+        if change and fd in hashed:
             hashed.clear()
-            swap = project / ".cursor" / "rules" / "other.mdc"
-            swap.write_text("theirs\n", encoding="utf-8")
-            swap.replace(project / target)
+            if change == "replaced":
+                swap = project / ".cursor" / "rules" / "other.mdc"
+                swap.write_text("theirs\n", encoding="utf-8")
+                swap.replace(project / target)
+                return
+            before = (project / target).stat()
+            with open(project / target, "r+b") as handle:  # same inode, new bytes
+                handle.write(b"theirs\n")
+                handle.truncate()
+            os.utime(project / target, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000))
 
     monkeypatch.setattr(os, "open", open_)
     monkeypatch.setattr(os, "close", close)
@@ -378,13 +431,17 @@ def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
     result = overlay.retire_personal(project, keep=[])
 
     monkeypatch.undo()
-    if not replaced:
+    if not change:
         assert result.deleted == (target,) and not (project / target).exists(), result
         return
     assert result.deleted == (), result
     assert (project / target).read_text(encoding="utf-8") == "theirs\n"
-    assert result.kept_moved == (target,), result
-    assert [line for line in result.unknown_lines() if target in line], result
+    if change == "replaced":
+        assert result.kept_moved == (target,), result
+        assert [line for line in result.unknown_lines() if target in line], result
+        return
+    assert result.kept_edited == (target,), result
+    assert set(overlay.load_receipt(project)) == {target}, result
 
 
 def _main_and_linked(tmp_path: Path) -> tuple[Path, Path]:
@@ -451,9 +508,17 @@ def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repa
 ) -> None:
     """#6608 C3h (QL, B2): a plain ``mv`` of a linked worktree leaves a ``.git`` file
     whose Git directory no longer points back. APM must not make git's broken link
-    worse: no personal state, no exclude edit, and one [i] per command naming git's
-    own fix."""
+    worse: no personal state, no exclude edit. C3i S2 (QL): it is still a git checkout
+    whose tracking is unknown, so the team split applies and the personal layer is
+    disabled as an unreadable record, named by the install's one [!] with git's own
+    fix; nothing is printed here."""
     from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state import exclude_target
+    from apm_cli.install.overlay_state_file import (
+        OverlayStateUnreadable,
+        unreadable_line,
+        unreadable_state,
+    )
 
     project, linked = _main_and_linked(tmp_path)
     overlay.save_receipt(linked, {".cursor/mine.mdc": _written(linked, ".cursor/mine.mdc")})
@@ -464,17 +529,19 @@ def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repa
     capsys.readouterr()
 
     with invocation_scope():
-        assert overlay.in_git_checkout(moved) is False
-        assert (
-            overlay.save_receipt(moved, {".cursor/x.mdc": _written(moved, ".cursor/x.mdc")}) is None
-        )
-        assert overlay.load_receipt(moved) == {}
+        assert overlay.in_git_checkout(moved) is True
+        assert exclude_target(moved) is None
+        error = unreadable_state(moved)
+        assert error is not None and error.path == moved / ".git", error
+        line = unreadable_line(error)
+        assert "git worktree repair" in line and "git worktree move" in line, line
+        assert "`mv " not in line, line
+        with pytest.raises(OverlayStateUnreadable):
+            overlay.save_receipt(moved, {".cursor/x.mdc": _written(moved, ".cursor/x.mdc")})
 
     assert exclude.read_bytes() == before
     said = capsys.readouterr().out
-    assert said.count("git worktree repair") == 1, said
-    assert "git worktree move" in said, said
-    assert "[i]" in said, said
+    assert "git worktree repair" not in said, said
 
 
 def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
@@ -863,3 +930,192 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     result = overlay.retire_personal(moved, keep=[])
 
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
+
+
+def test_a_saved_harness_a_committed_run_deployed_with_no_file_counts_as_served(
+    tmp_path: Path,
+) -> None:
+    """#6616 LS1 (QL): with an empty inferred team, a config-chosen harness is saved and
+    deployed as personal; when the package gives it no file, the replay must still read
+    it as served, or a converged install never no-ops. Negative control: a saved harness
+    no committed run deployed stays unserved, so a replay never stands in for its deploy."""
+    from apm_cli.install import overlay_withhold
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    manifest = APMPackage.from_apm_yml(repo / "apm.yml")
+    overlay.save_choice(repo, ["cursor"])
+    unserved = overlay_withhold.unserved_personal(repo, manifest)
+
+    overlay_withhold.note_served(repo, ["cursor"])
+
+    assert unserved == ["cursor"]
+    assert overlay_withhold.unserved_personal(repo, manifest) == []
+    state = (repo / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert json.loads(state)["served"] == ["cursor"]
+
+
+@pytest.mark.parametrize("team", [("claude",), ()], ids=["claude-team", "empty-team"])
+def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferred_team(
+    tmp_path: Path, team: tuple[str, ...]
+) -> None:
+    """#6616 Copilot overlay_services:49 and LS3b (QL): when every harness the run names
+    is personal, the MCP/LSP decision falls back to the team's whole inferred set
+    (Copilot overlay_services:51: --target narrows only the run), possibly empty, never to
+    config or detection again: an untracked .cursor/ is this developer's and must never
+    reach a shared MCP file or the team lock, nor make detection ambiguous."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".cursor").mkdir()
+    (repo / ".codex").mkdir()
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(team, (), ("cursor",), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(team), INFERRED_FROM_LOCK),
+        personal_targets=("cursor",),
+    )
+
+    result = team_service_decision(
+        ctx, EffectiveTargetDecision("cursor", FLAG_TARGET_SOURCE), package
+    )
+
+    assert result is not None and result.value == list(team)
+    assert result.canonical_targets == team
+    assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("team", "decided"),
+    [((), None), (("claude", "gemini"), "claude")],
+    ids=["empty-team-unrestricted", "config-names-part-of-the-team"],
+)
+def test_a_non_flag_service_decision_is_the_whole_inferred_team(
+    tmp_path: Path, team: tuple[str, ...], decided: str | None
+) -> None:
+    """#6616 Copilot overlay_services:44 and service_integration:100 (QL): an inferred run
+    whose services were decided by config, detection or a service-only re-resolution
+    serves the whole inferred team: an empty team is an explicit empty set (never an
+    unrestricted decision that rediscovers an untracked .cursor/ into the shared lock),
+    and a config naming one team harness never drops the other's MCP/LSP."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import EffectiveTargetDecision, TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".cursor").mkdir()
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(team, team, (), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(team), INFERRED_FROM_LOCK),
+        personal_targets=(),
+    )
+
+    result = team_service_decision(ctx, EffectiveTargetDecision(decided, "apm config"), package)
+
+    assert result is not None and result.value == list(team)
+    assert result.canonical_targets == team
+    assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("signal", "locked"),
+    [(True, True), (False, True), (True, False)],
+    ids=["untracked-cursor", "no-signal", "new-project"],
+)
+def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_set(
+    tmp_path: Path, signal: bool, locked: bool
+) -> None:
+    """#6616 Copilot team_split:213 (QL, team-lock integrity): an inferred run with an
+    empty team and no personal harness (CI, or a saved empty choice) resolves to an
+    authoritative empty set when the checkout holds harness folders, so an untracked
+    .cursor/ never deploys as the team's or enters the shared lock. With no folder at
+    all there is nothing to resolve and "No harness detected" stands (None); a new
+    project (no lock anywhere, no team on record) keeps today's auto-detection (None)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import TargetSplit
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.team_split import untracked_only_resolution
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    if signal:
+        (repo / ".cursor").mkdir()
+    if locked:
+        (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    ctx = SimpleNamespace(
+        apm_package=APMPackage.from_apm_yml(repo / "apm.yml"),
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit((), (), (), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(), INFERRED_FROM_LOCK),
+        personal_targets=(),
+    )
+
+    resolved = untracked_only_resolution(ctx)
+
+    if signal and locked:
+        assert resolved is not None and resolved.targets == []
+    else:
+        assert resolved is None
+    assert (repo / ".cursor").is_dir() is signal
+
+
+def test_a_new_projects_explicit_target_keeps_its_service_decision(tmp_path: Path) -> None:
+    """#6616 (QL: a new project keeps today's behaviour): with no lock anywhere an explicit
+    --target selects the team (P01), so the MCP/LSP decision keeps the flag's harness
+    instead of an empty team set (test_install_commit_order_lifecycle red at 3eca3e41)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".github").mkdir()
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit((), (), ("copilot",), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(), INFERRED_FROM_LOCK),
+        personal_targets=("copilot",),
+    )
+    decision = EffectiveTargetDecision("copilot", FLAG_TARGET_SOURCE)
+
+    result = team_service_decision(ctx, decision, package)
+
+    assert result == decision
+    assert not (repo / "apm.lock.yaml").exists()

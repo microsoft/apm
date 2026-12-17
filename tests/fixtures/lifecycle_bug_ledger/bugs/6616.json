@@ -1,0 +1,34 @@
+{
+  "issue": 6616,
+  "pr": 6616,
+  "fixed_in": "Unreleased",
+  "summary": "Under the team model a shared project without apm.yml targets: had no team set, so an upgrade would have treated a teammate's lock-recorded or git-tracked harness as one developer's personal overlay and dropped it from the lock. The team set is now inferred from the committed lock plus git-tracked harness markers; untracked and home folders stay personal.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.upgrade_is_silent",
+    "team.harness_receives"
+  ],
+  "regression_tests": [
+    "tests/unit/core/test_team_inference.py::test_a_lock_recorded_harness_is_team_even_when_its_folder_is_untracked",
+    "tests/unit/core/test_team_inference.py::test_a_harness_with_a_tracked_root_marker_is_team",
+    "tests/unit/core/test_team_inference.py::test_team_is_the_union_of_lock_records_and_tracked_markers",
+    "tests/unit/core/test_team_inference.py::test_empty_lock_and_no_tracked_markers_is_an_empty_team_not_none",
+    "tests/unit/core/test_team_inference.py::test_no_lock_keeps_todays_behaviour",
+    "tests/unit/core/test_team_inference.py::test_outside_git_keeps_todays_behaviour",
+    "tests/lifecycle/scenarios/test_team_onboarding.py::test_a_teammate_on_another_harness_onboards",
+    "tests/unit/install/test_read_set_gates.py::test_only_the_exact_empty_policy_banner_is_a_live_notice",
+    "tests/integration/test_team_inputs.py::test_a_personal_aware_target_line_settles_the_verdict_record",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_an_empty_policy_that_starts_enforcing_is_judged_live_on_the_next_install",
+    "tests/unit/install/test_diff_apply.py::test_a_converged_personal_overlay_replays_from_the_full_run_s_record",
+    "tests/unit/install/test_diff_apply.py::test_an_unproven_personal_file_declines_the_overlay_replay",
+    "tests/unit/install/test_diff_apply.py::test_a_switched_personal_choice_never_replays_the_old_record",
+    "tests/lifecycle/scenarios/test_engine_parity_subdirectory.py::test_a_switched_saved_target_is_never_replayed",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_apm_config_target_switch_retargets_the_next_install",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_explicitly_saved_choice_still_outranks_a_later_config_switch",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_detected_choice_is_still_saved_for_the_clone"
+  ],
+  "why_missed": "every target test resolved from apm.yml, --target or the working-tree folders of one developer, and none asked what the team already shares in git, so committed lock rows and tracked markers were never an input to the team set; and the no-op replay of a personal-only deploy was never proven: the verdict record compared the fresh team-only target line, not the line the replay announces, and refused attestation on the deterministic empty org-policy banner, so an overlay install never recorded a no-op; and the replay proof only knew lock-recorded files, asking for the package record under the lock's targets while a personal-overlay run keys it under the team's plus this clone's personal harnesses, so personal deploys could never be proven live; and the parity oracle ran only on first installs, so no cell changed apm config after a saved choice existed, and a config-default choice saved for the clone silently outranked every later 'apm config set target'.",
+  "negative_control": "tests/unit/core/test_team_inference.py::test_untracked_cursor_on_disk_and_in_home_is_never_team"
+}

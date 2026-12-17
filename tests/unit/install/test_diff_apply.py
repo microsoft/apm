@@ -1152,3 +1152,99 @@ def test_a_replay_never_skips_a_newly_saved_personal_harness(
     else:
         _manifest, resolved = diff_apply._refuse_target_switch(tmp_path, targets, None)
         assert resolved.targets == ["claude"]
+
+
+_TEAM_FILE = ".claude/rules/t.md"
+
+
+def _overlay_replay(tmp_path: Path, team_bytes: bytes = b"team\n"):
+    """A converged overlay clone (team claude, saved personal cursor with its receipt) and
+    the record the full run keyed under team plus personal (``ctx.targets``)."""
+    targets = _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
+    raw = hashlib.sha256(b"team\n").hexdigest()
+    record = {"v": 1, "files": {_TEAM_FILE: [raw, raw]}, "ascii_only": True, "body": []}
+
+    def package_record(_url, _commit, _hash, keyed, *_rest):
+        names = sorted(str(getattr(t, "name", t)) for t in keyed)
+        return record if names == ["claude", "cursor"] else None
+
+    lock = _lock(**{"o/p": {_TEAM_FILE: _digest(team_bytes)}})
+    return lock, targets, SimpleNamespace(package_record=package_record)
+
+
+def test_a_converged_personal_overlay_replays_from_the_full_run_s_record(tmp_path: Path) -> None:
+    """#6616 (B, QL): the full run keys its package record under the team's targets plus
+    this clone's personal harnesses; the replay asks under the same key and proves the
+    receipted personal files live, so a personal overlay converges to a verified no-op."""
+    lock, targets, deploy = _overlay_replay(tmp_path)
+
+    records = diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+    assert list(records) == ["o/p"]
+    assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
+
+
+def _edit_personal(root: Path) -> None:
+    (root / ".cursor" / "rules" / "r.md").write_text("edited\n", encoding="utf-8")
+
+
+def _delete_personal(root: Path) -> None:
+    (root / ".cursor" / "rules" / "r.md").unlink()
+
+
+def _receipt_outside_its_root(root: Path) -> None:
+    from apm_cli.install.overlay_state import ReceiptEntry, file_digest, save_receipt
+
+    stray = root / ".claude" / "rules" / "stray.md"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_text("rule\n", encoding="utf-8")
+    save_receipt(root, {".claude/rules/stray.md": ReceiptEntry("cursor", file_digest(stray))})
+
+
+def _linked_state(root: Path) -> None:
+    moved = root / "moved-apm"
+    (root / ".git" / "apm").rename(moved)
+    (root / ".git" / "apm").symlink_to(moved, target_is_directory=True)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (_edit_personal, "personal"),
+        (_delete_personal, "personal"),
+        (_receipt_outside_its_root, "personal"),
+        (_linked_state, "personal"),
+    ],
+    ids=["edited-personal", "deleted-personal", "receipt-outside-root", "linked-state"],
+)
+def test_an_unproven_personal_file_declines_the_overlay_replay(
+    tmp_path: Path, change, reason: str
+) -> None:
+    """Negative controls: an edited or deleted personal file, a receipt row outside its
+    harness root and a linked .git/apm each decline, so the full run re-judges."""
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    change(tmp_path)
+
+    with pytest.raises(Decline, match=reason):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+
+def test_a_switched_personal_choice_never_replays_the_old_record(tmp_path: Path) -> None:
+    """Negative control (QL): the record was keyed under personal cursor; once this clone
+    saves another choice the re-ask key differs, so the old receipt is never proven."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    lock, targets, deploy = _overlay_replay(tmp_path)
+    save_choice(tmp_path, ["codex"])
+
+    with pytest.raises(Decline, match="no matching package record"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)
+
+
+def test_a_changed_team_file_still_declines_the_overlay_replay(tmp_path: Path) -> None:
+    """Negative control: the overlay key never relaxes the lock: a lock row the full
+    run's record does not bind still declines."""
+    lock, targets, deploy = _overlay_replay(tmp_path, team_bytes=b"edited-team\n")
+
+    with pytest.raises(Decline, match="no matching package record"):
+        diff_apply._package_records(lock, targets, deploy, tmp_path)

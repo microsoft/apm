@@ -29,8 +29,7 @@
     }
   ],
   "unrendered_catalog": [
-    "frozen-rendering-changed",
-    "team-targets-declare"
+    "frozen-rendering-changed"
   ],
   "rows": [
     {
@@ -3231,9 +3230,42 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/target_detection.py::resolve_effective_target_decision | apm config target",
+      "id": "src/apm_cli/core/target_detection.py::<module> | apm config target",
       "command": "apm config target",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::inferred_team_notice | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:12",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:12",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add {names[0]}",
+      "command": "apm targets add {names[0]}",
+      "placeholders": [
+        "{names[0]}"
+      ],
+      "step": "J15:12",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/deps/egress_route.py::EgressSurface | apm self-update",

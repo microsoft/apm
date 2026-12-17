@@ -20,10 +20,11 @@ _NAMED = "overlay-state-unreadable"
 class OverlayStateUnreadable(Exception):
     """This clone's overlay state file exists but cannot be read or parsed."""
 
-    def __init__(self, path: Path, reason: str) -> None:
+    def __init__(self, path: Path, reason: str, *, remedy: str = "") -> None:
         super().__init__(f"{path}: {reason}")
         self.path = path
         self.reason = reason
+        self.remedy = remedy
 
 
 def _aside_name(path: Path) -> str:
@@ -50,7 +51,10 @@ def _taken(name: str) -> bool:
 
 
 def unreadable_remedy(error: OverlayStateUnreadable) -> str:
-    """The fix for *error*: move the record aside, so the next run starts a new one."""
+    """The fix for *error*: its own (a moved worktree's git repair), else move the
+    record aside, so the next run starts a new one."""
+    if error.remedy:
+        return error.remedy
     shown = shlex.quote(os.fspath(error.path))
     return f"move it aside with `mv {shown} {shlex.quote(_aside_name(error.path))}`, then rerun"
 
@@ -124,12 +128,12 @@ def load_state(path: Path) -> tuple[dict, bytes | None]:
 
 
 def unreadable_state(project_root: Path) -> OverlayStateUnreadable | None:
-    """Why this clone's state file cannot be read, else ``None`` (also outside git)."""
+    """Why this clone's state file cannot be read or reached (a link on its path), else
+    ``None`` (also outside git)."""
     from apm_cli.install.overlay_state import state_path
 
-    path = state_path(project_root)
     try:
-        if path is not None:
+        if (path := state_path(project_root)) is not None:
             load_state(path)
     except OverlayStateUnreadable as error:
         return error
@@ -144,11 +148,9 @@ def _read_state(project_root: Path) -> dict:
     """
     from apm_cli.install.overlay_state import state_path
 
-    path = state_path(project_root)
-    if path is None:
-        return {}
     try:
-        return load_state(path)[0]
+        path = state_path(project_root)
+        return {} if path is None else load_state(path)[0]
     except OverlayStateUnreadable as error:
         if _named(error.path):
             return {}

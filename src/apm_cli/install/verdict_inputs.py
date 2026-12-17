@@ -228,3 +228,64 @@ def policy_cache_shape() -> str | None:
         return "\n".join(rows)
     except (OSError, ValueError):
         return None
+
+
+def team_git_inputs(root) -> bytes:
+    """The git state team inference reads (#6616), without running git: the index's stat
+    token (what ``ls-files`` lists) and the commit HEAD names (the lock at HEAD). Staging
+    a marker or committing a lock changes the key, so a replay never serves a stale team.
+
+    cost: one stat of the index; HEAD plus at most one ref (or packed-refs) read.
+    """
+    from apm_cli.core.git_checkout import CheckoutError, find_git_checkout
+
+    try:
+        checkout = find_git_checkout(Path(root))
+    except CheckoutError:
+        return b"unknown"
+    if checkout is None:
+        return b"outside git"
+    git_dir = Path(checkout.git_dir)
+    try:
+        index = os.stat(git_dir / "index")
+        stamp = (
+            f"{index.st_dev}:{index.st_ino}:{index.st_size}:{index.st_mtime_ns}:{index.st_ctime_ns}"
+        )
+    except OSError:
+        stamp = "no index"
+    return f"{stamp}|{_head_commit(git_dir)}".encode("utf-8", "surrogateescape")
+
+
+def _head_commit(git_dir) -> str:
+    """The commit HEAD names: detached, a loose ref, or a packed ref; ``""`` when unborn."""
+    try:
+        head = _git_text(git_dir / "HEAD").strip()
+    except (OSError, UnicodeDecodeError):
+        return "unreadable"
+    if not head.startswith("ref: "):
+        return head
+    ref = head[5:].strip()
+    if not ref.startswith("refs/") or ".." in ref.split("/") or "\\" in ref:
+        return "unsafe ref"  # no read outside the git dir: a missed replay, never a hit
+    common = git_dir
+    try:
+        pointer = _git_text(git_dir / "commondir").strip()
+        common = (git_dir / pointer).resolve()
+    except (OSError, UnicodeDecodeError):
+        pass
+    try:
+        return _git_text(common / ref, common).strip()
+    except (OSError, UnicodeDecodeError):
+        pass
+    try:
+        packed = _git_text(common / "packed-refs")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return next((ln.split()[0] for ln in packed.splitlines() if ln.endswith(" " + ref)), "")
+
+
+def _git_text(path, root=None) -> str:
+    """A git metadata file under *root* (its git dir); a path leaving it is never read."""
+    if root is not None and not path.resolve().is_relative_to(root.resolve()):
+        raise OSError(f"outside the git dir: {path}")
+    return path.read_text(encoding="utf-8")  # sealed-source-exempt: git metadata, not a package

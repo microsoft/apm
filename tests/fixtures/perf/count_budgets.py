@@ -64,6 +64,10 @@ LOOSE_PLUGIN_JOURNEYS = ("install-noop-loose-plugin",)
 # The same plugin on claude + copilot: the lock records it as a native plugin, and
 # the no-op replay serves it once the native phases are settled (#6361).
 NATIVE_JOURNEYS = ("install-noop-native-plugin",)
+# The tree-10 project whose team declares copilot while this clone's saved personal
+# choice adds cursor: the repeat install replays the overlay, proving each receipted
+# personal file live (#6616).
+OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
@@ -72,6 +76,7 @@ JOURNEYS = (
     + CLAUDE_JOURNEYS
     + LOOSE_PLUGIN_JOURNEYS
     + NATIVE_JOURNEYS
+    + OVERLAY_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",
