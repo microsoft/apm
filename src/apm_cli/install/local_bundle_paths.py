@@ -219,6 +219,31 @@ def bundle_deploy_skip_warning(
     )
 
 
+def warn_bundle_skips(
+    skips: list[tuple[str, str]],
+    hook_scripts: list[str],
+    slug: str,
+    diagnostics: Any,
+    logger: Any,
+) -> int:
+    """Report each skipped bundle path the hook stage did not deploy; return the count.
+
+    A script a bundle hook runs is skipped as a primitive but deployed beside the
+    hook (``<hooks dir>/<slug>/<path>``); reporting it skipped would contradict
+    the file on disk (#6823).
+    """
+    reported = 0
+    for rel, warning in skips:
+        if any(record.endswith(f"/{slug}/{rel}") for record in hook_scripts):
+            continue
+        if diagnostics is not None:
+            diagnostics.warn(message=warning, package=slug)
+        elif logger is not None:
+            logger.warning(warning)
+        reported += 1
+    return reported
+
+
 def bundle_render_format_id(
     rel_path: str,
     allowed_prefixes: frozenset[str],

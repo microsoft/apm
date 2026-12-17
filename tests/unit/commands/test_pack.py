@@ -503,8 +503,14 @@ class TestRenderBundleResult:
         logger = _RecordingLogger()
         result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
-        # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994).
-        assert "Share with: apm install ./build/my-bundle" in logger.infos
+        # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994); the
+        # declared route is the one that loads a Claude plugin natively (#6823).
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        assert share.endswith(
+            "apm.yml:\n  dependencies:\n    apm:\n      - ./build/my-bundle\n"
+            "then run 'apm install' to install the bundle."
+        )
+        assert "Share with: apm install" not in share
 
     def test_live_count_names_the_embedded_lockfile(self) -> None:
         """Counts say the bundle also embeds apm.lock.yaml (#3994)."""

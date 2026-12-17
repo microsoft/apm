@@ -117,3 +117,58 @@ def test_a_dropped_bundle_config_names_the_reinstall_before_the_copy_back(
         f"If you still need it, reinstall a version of local bundle 'b' that ships its hooks "
         f"('{command}'), then copy {shown} back to {_VALUE}."
     ) in notice, notice
+
+
+def test_a_skipped_hook_masks_a_credential_env_value_the_shaping_keeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6872 review (#6868 FYebK): the command's leading word survives shaping, so the
+    credential env value written there is masked by value (mask_known_values) on the
+    skip line itself, never relying on the CLI's process-wide output masker."""
+    import json
+
+    from apm_cli.install.local_bundle_hook_roots import skip_unrewritable_hooks
+
+    monkeypatch.setenv("GITHUB_APM_PAT", "customrunner")
+    command = "customrunner ${CLAUDE_PLUGIN_ROOT}/bin/absent.sh"
+    hooks = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
+    (tmp_path / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+    warned: list[str] = []
+
+    class _Logger:
+        def warning(self, message: str) -> None:
+            warned.append(message)
+
+    skip_unrewritable_hooks(tmp_path, "bundle.zip", "fix", _Logger())
+
+    assert len(warned) == 1 and "(SessionStart in hooks.json)" in warned[0], warned
+    assert "customrunner" not in warned[0], warned
+
+
+def test_the_skip_line_masks_a_credential_env_value_by_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6872 FY_Bp: by-value masking proven on its own. An ordinary word is a credential
+    only because the run's PAT holds it; shaping keeps 'ordinaryword.sh' as written,
+    so only the by-value step (mask_known_values) can hide it."""
+    from apm_cli.hook_contract import display_hook_command
+    from apm_cli.install.local_bundle_hook_roots import _shown
+
+    monkeypatch.setenv("GITHUB_APM_PAT", "ordinaryword")
+    assert "ordinaryword" in display_hook_command("ordinaryword.sh")  # shaping keeps it
+
+    assert "ordinaryword" not in _shown("ordinaryword.sh")
+
+
+def test_the_skip_line_masks_a_short_credential_value_as_a_whole_word(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6872 :68 (QL FOLD, SEC): a credential env value under 8 characters is still
+    masked when it stands as a whole word, and an unrelated word that merely contains
+    it is left alone (control)."""
+    from apm_cli.install.local_bundle_hook_roots import _shown
+
+    monkeypatch.setenv("API_PASSWORD", "letmein")
+
+    assert "letmein" not in _shown("letmein ${CLAUDE_PLUGIN_ROOT}/hooks/run.sh")
+    assert "letmeinside" in _shown("letmeinside.sh")

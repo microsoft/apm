@@ -528,6 +528,33 @@ def test_the_credential_collector_reads_apm_credential_vars_only() -> None:
         "APM_REGISTRY_TOKEN_CORP",
     )
     environ = {name: f"{name}-{_SECRET}" for name in names}
-    environ.update(HOME="/home/someone-long", PATH="/usr/bin:/bin", SHORT_TOKEN="abc1234")
+    environ.update(HOME="/home/someone-long", PATH="/usr/bin:/bin", TINY_TOKEN="abc")
+    # #6872: a short credential value is still collected (masked as a whole word).
+    environ["SHORT_TOKEN"] = "abc1234"
 
-    assert sorted(credential_env_values(environ)) == sorted(environ[name] for name in names)
+    assert sorted(credential_env_values(environ)) == sorted(
+        [*(environ[name] for name in names), "abc1234"]
+    )
+
+
+def test_the_process_masker_never_rewrites_a_short_credential_inside_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#6872 :1038: a short credential value (``true``) is masked only on the hook
+    skip line; the process-wide masker keeps the 8-character floor, so structured
+    output such as ``apm list -f json`` stays valid JSON."""
+    import io
+    import json
+    import sys
+
+    from apm_cli.utils.credential_rendering import mask_process_output
+
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    monkeypatch.setenv("API_PASSWORD", "true")
+    mask_process_output()
+
+    sys.stdout.write('{"ok": true}\n')
+
+    assert json.loads(out.getvalue()) == {"ok": True}
