@@ -6194,6 +6194,46 @@
       ]
     },
     {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror"
+      ],
+      "step": "J12:10",
+      "outcome": "the printed install rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install --global",
+      "command": "apm install --global",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror-global"
+      ],
+      "step": "J10:13",
+      "outcome": "the printed install --global, run from APM_HOME, rewrites the user lock mirror from the deployments ledger: $APM_HOME/apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install --global --no-frozen",
+      "command": "apm install --global --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror-frozen-global"
+      ],
+      "step": "J10:15",
+      "outcome": "under CI the printed install --global --no-frozen, run from APM_HOME, rewrites the user lock mirror: $APM_HOME/apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
+      "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "lock-mirror-frozen"
+      ],
+      "step": "J12:12",
+      "outcome": "under CI the printed install --no-frozen rewrites the lock mirror from the deployments ledger: apm.lock.yaml no longer holds the edited hash and apm audit --ci passes"
+    },
+    {
       "id": "src/apm_cli/policy/outcome_routing.py::_classify_one | apm policy status",
       "command": "apm policy status",
       "placeholders": [],
