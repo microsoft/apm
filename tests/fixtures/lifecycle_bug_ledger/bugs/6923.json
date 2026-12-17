@@ -1,0 +1,22 @@
+{
+  "issue": 6923,
+  "pr": 6923,
+  "fixed_in": "Unreleased",
+  "summary": "After a team dropped its last dependency but committed an edited copy of a deployed file, install took the no-work path: it kept the file silently ('No changes') and never named it, unlike when a dependency survives.",
+  "why_missed": "The J29 oracle asserted only that an edited tracked leftover is kept, never that the user is told; and the no-work check (receipt_cleanup_pending) counted only unedited leftovers, so with no dependency left install skipped receipt cleanup, whose kept line names the edit. The no-work check also counted a force-added personal output as cleanup work, though cleanup vetoes it (J29), and the dry run counted a kept edit as a change, so a preview advertised cleanup that would change nothing.",
+  "failure_modes": [
+    "outcome",
+    "cleanup"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_edited_tracked_leftover_is_kept_and_named_once_per_install",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_an_edited_leftover_after_the_last_dependency_is_named_on_each_install",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_an_unreadable_leftover_is_kept_and_summarised_as_unverified",
+    "tests/lifecycle/scenarios/test_tracked_team_orphan_rollback.py::test_a_force_added_personal_output_is_no_cleanup_work_once_the_team_drops_it"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says At b7b41bba the unreadable-leftover cell is red: once the unreadable file is the only leftover, install warns it could not verify it and then prints 'No changes -- install state already up to date'. At 142253da the force-added cell is red (install --dry-run --target cursor prints 'Run without --dry-run to apply' for a file cleanup keeps) and the edited-leftover cell is red at its preview assertion once only the kept edit is left."
+}

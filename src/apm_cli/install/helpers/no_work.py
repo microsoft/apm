@@ -57,6 +57,7 @@ def local_rows_need_reconciling(
     target: str | list[str] | None,
     scope: object,
     target_decision: EffectiveTargetDecision | None = None,
+    changes_only: bool = False,
 ) -> bool:
     """Return whether *lockfile*'s retained project rows give an install work.
 
@@ -79,7 +80,9 @@ def local_rows_need_reconciling(
         not is_user_scope(scope)
         and _lists_no_dependency(lockfile)
         and (
-            receipt_cleanup_pending(project_root, lockfile, target=target)
+            receipt_cleanup_pending(
+                project_root, lockfile, target=target, changes_only=changes_only
+            )
             or personal_retirement_pending(project_root)
         )
     ):

@@ -2772,16 +2772,33 @@ def test_an_unedited_tracked_leftover_is_retired_and_neither_gate_names_it_after
     assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
 
 
-def test_an_edited_tracked_leftover_is_kept(tmp_path: Path) -> None:
-    # J29 negative control (QL rule e): a committed leftover the team EDITED is no
-    # longer the bytes APM wrote (the receipt hash guards it): install never deletes it.
+@pytest.mark.lifecycle_smoke  # the PR lane runs it (Copilot on #6923)
+def test_an_edited_tracked_leftover_is_kept_and_named_once_per_install(
+    tmp_path: Path,
+) -> None:
+    # J29 negative control, named (req-lk-024): a committed leftover the team EDITED
+    # is no longer the bytes APM wrote (the receipt hash guards it). With no dependency
+    # left, install still runs cleanup: it keeps the file and names it once, with its
+    # receipt, exactly as when a dependency survives; the next install names it again.
     bob, skill, committed = _committed_leftover(TeamWorld(tmp_path), "\nTeam note.\n")
+    assert skill in _materialized(bob)
 
+    audited = bob.apm("audit", "--ci")
     installed = bob.apm("install")
+    again = bob.apm("install")
 
-    args = _args(bob, installed)
-    assert installed.returncode == 0, args
+    args = (_args(bob, audited), _args(bob, installed), _args(bob, again))
+    # An edited file is never a gate failure.
+    assert audited.returncode == 0, args  # req-lk-024: audit may name it; it never fails
+    assert installed.returncode == 0 and again.returncode == 0, args
     assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
+    for result in (installed, again):
+        named = [ln for ln in (result.stdout + result.stderr).splitlines() if skill in ln]
+        assert len(named) == 1 and "Move it aside or restore it" in named[0], args
+        # The summary owns up to the kept file, never "No changes" beside it.
+        assert "1 edited file left in place" in result.stdout, args
+        assert "No changes" not in result.stdout, args
+    assert skill in _materialized(bob), args
 
 
 def _materialized(dev) -> set[str]:
@@ -2815,6 +2832,7 @@ def test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_s
     assert installed.returncode == 0, args
     assert not (bob.project / skill).exists(), args
     assert skill not in _materialized(bob), args
+    assert "Move it aside or restore it" not in installed.stdout + installed.stderr, args
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
