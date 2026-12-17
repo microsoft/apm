@@ -181,3 +181,26 @@ def test_removing_a_harness_keeps_and_names_a_team_output_the_user_edited(
     assert installed.returncode == 0, args
     assert edited.read_bytes() == edited_bytes, args
     assert ".agents/skills/review" in installed.stdout + installed.stderr, args
+
+
+def test_a_teammates_prune_keeps_the_tracked_empty_lockfile(tmp_path: Path) -> None:
+    """#6976 G1 S11: `apm uninstall` of the last package keeps an empty apm.lock.yaml
+    (#3188) and the team commits it. A teammate who pulls that commit and runs
+    `apm prune` keeps it too: the checkout stays clean."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[claude]")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+
+    removed = ana.apm("uninstall", "./packages/review")
+    assert removed.returncode == 0, _args(ana, removed)
+    lock = (ana.project / "apm.lock.yaml").read_bytes()
+    ana.commit_push("drop review")
+
+    bob.pull()
+    pruned = bob.apm("prune")
+
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert (bob.project / "apm.lock.yaml").read_bytes() == lock, args
+    assert bob.status() == [], (bob.status(), args)
