@@ -354,12 +354,21 @@ def establish_exclude(ctx) -> str | None:
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
     line before its bytes are written. A missing file is created; an existing one is
     never replaced (FSN0B). Why it cannot be established, else ``None``."""
-    from apm_cli.install.overlay_state import exclude_target
+    from apm_cli.install.overlay_state import (
+        EXCLUDE_DISPLAY,
+        exclude_target,
+        recognized_checkout,
+    )
     from apm_cli.utils.atomic_io import atomic_write_text
 
     located = exclude_target(ctx.project_root)
     if located is None:
-        return None
+        if recognized_checkout(ctx.project_root):  # git could not locate it: withheld
+            return (
+                f"git could not locate {EXCLUDE_DISPLAY} in this checkout, so git could "
+                "stage them; run 'git status' to repair the checkout, then retry"
+            )
+        return None  # outside git there is nothing to exclude
     exclude = located[0]
     try:  # an unsearchable info folder is a refusal too, never an aborted run (C3i)
         if (linked := linked_exclude(exclude)) is not None:

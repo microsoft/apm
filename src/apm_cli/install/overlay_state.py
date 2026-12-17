@@ -227,6 +227,12 @@ def _moved_worktree(project_root: Path) -> bool:
     return False
 
 
+def recognized_checkout(project_root: Path) -> bool:
+    """Whether *project_root* is in a checkout with its own identity (not one moved
+    without git): where git must be able to locate the exclude file."""
+    return _checkout(project_root) is not None
+
+
 def in_git_checkout(project_root: Path) -> bool:
     """Whether *project_root* is in a git checkout (read from ``.git``, no spawn); a
     worktree moved without git is one, its personal layer disabled by :func:`state_path`."""

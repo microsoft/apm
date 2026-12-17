@@ -585,3 +585,30 @@ def test_a_folder_is_tracked_only_when_git_lists_a_file_under_it() -> None:
         ".agents/skills/",
         ".cursor/rules/a.mdc",
     }
+
+
+def test_a_checkout_whose_git_probe_fails_withholds_every_personal_write(tmp_path: Path) -> None:
+    """#6613 review FWBFr, #6608 security (QL): in a recognized checkout where git cannot
+    locate the exclude file (rev-parse fails), the exclude block is never 'established':
+    establish_exclude refuses, so the personal-write gate withholds every personal file."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_withhold import establish_exclude
+
+    _hand_checkout(tmp_path)
+    (tmp_path / ".git" / "HEAD").write_text("not a ref\n", encoding="utf-8")
+
+    refused = establish_exclude(SimpleNamespace(project_root=tmp_path))
+
+    assert refused is not None and ".git/info/exclude" in refused, refused
+    assert not (tmp_path / ".git" / "info").exists()
+
+
+def test_outside_git_there_is_no_exclude_to_establish(tmp_path: Path) -> None:
+    """Control: no checkout at all is no refusal (nothing to exclude, legacy behaviour)."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.overlay_withhold import establish_exclude
+
+    assert establish_exclude(SimpleNamespace(project_root=tmp_path)) is None
+    assert not (tmp_path / ".git").exists()
