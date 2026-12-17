@@ -10,9 +10,10 @@ pytestmark = pytest.mark.component
 ROOT = Path(__file__).parents[2]
 RULE = "install-deployment-skill-preflight"
 PATH = "src/apm_cli/install/phases/integrate.py"
+OWNER = "src/apm_cli/integration/skill_preflight.py"
 
 
-@pytest.mark.parametrize("mutation", ["none", "bypass", "late", "parallel-selector"])
+@pytest.mark.parametrize("mutation", ["none", "bypass", "late", "parallel-selector", "own-render"])
 def test_skill_preflight_boundary(mutation: str) -> None:
     source = (ROOT / PATH).read_text()
     gate = "deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)"
@@ -27,6 +28,11 @@ def test_skill_preflight_boundary(mutation: str) -> None:
         )
     elif mutation == "parallel-selector":
         overrides[PATH] = source + "\n\ndef selected_skill_sources(package_info):\n    return {}\n"
+    elif mutation == "own-render":  # #6914: the planner keeps no render of its own
+        overrides[OWNER] = (ROOT / OWNER).read_text().replace(
+            "return _expected_bytes(integrator.resolve_links, source, target, source_root)",
+            "return read_package_bytes(source)",
+        )
     result = run_selected_rules(ROOT, (RULE,), source_overrides=overrides)
     assert result.failures == ()
     assert bool(result.violations) is (mutation != "none")

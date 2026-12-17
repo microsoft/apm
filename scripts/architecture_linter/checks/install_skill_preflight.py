@@ -31,6 +31,8 @@ def check_skill_preflight(provider: FactsProvider) -> tuple[Violation, ...]:
             "BaseIntegrator.check_collision(",
             "def preflight_skill_selection(",
             "SkillIntegrator._skill_filter_misses_available(",
+            # The planner renders through the deployer's renderer, never its own (#6914).
+            "_expected_bytes(integrator.resolve_links, source, target, source_root)",
         ),
         "src/apm_cli/integration/skill_integrator.py": (
             "selected_skill_sources = staticmethod(selected_skill_sources)",

@@ -1,0 +1,19 @@
+{
+  "issue": 6914,
+  "pr": 6914,
+  "fixed_in": "Unreleased",
+  "summary": "A promoted personal harness that kept an edited LICENSE.md locked the preflight's planned bytes, which rewrote the licence's Markdown links, while a clean install deploys licence files byte-identical (#3556); a teammate's --frozen install then failed. The preflight now plans through the deployer's own renderer.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "replay.equals_full_run"
+  ],
+  "regression_tests": [
+    "tests/unit/integration/test_skill_adoption.py::test_the_preflight_plans_the_bytes_the_deployer_writes"
+  ],
+  "component_only": "pure-function: _planned_bytes and the deployer's _expected_bytes are pure renders of (source bytes, link resolver); the defect was the two disagreeing, and the cell compares them directly for the licence, rendered and byte-copy cases",
+  "why_missed": "the preflight kept its own copy of the deploy render (#6608 kept_render), and every cell that locked a kept render used a SKILL.md, so no cell rendered a file the deployer special-cases (a licence) through both paths (red-first at ac6442f9)",
+  "negative_control": "tests/unit/integration/test_skill_adoption.py::test_the_preflight_plans_the_bytes_the_deployer_writes[skill-rendered] (a rendered SKILL.md is rewritten identically by both paths)",
+  "notes": "Copilot thread 6 on #6607 (skill_preflight:390), QL ruled legit and tag-gating. cost: none added; the planner calls the same renderer with the same single read."
+}

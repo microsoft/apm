@@ -375,19 +375,13 @@ def _matches_deployed_file(
 def _planned_bytes(
     integrator: SkillIntegrator, resolver: tuple, source: Path, target: Path, source_root: Path
 ) -> bytes:
-    """The bytes deployment writes at *target* for *source*: the copy plus optional
-    Markdown link rewriting, as :func:`_matches_deployed_file` compares them."""
-    from apm_cli.utils.sealed_probe import read_package_bytes, read_package_text
+    """The bytes deployment writes at *target* for *source*, from the deployer's own
+    renderer: licence files stay byte copies (#3556) and rendered Markdown is LF, so a
+    kept edit's lock row records what a clean install deploys (#6607)."""
+    from apm_cli.integration.skill_adoption import _expected_bytes
 
-    if source.suffix == ".md":
-        content = read_package_text(source)  # a sealed member's verified bytes, else the file
-        integrator.link_resolver, integrator._link_scope = resolver
-        resolved, count = integrator.resolve_links(
-            content, source, target, preserved_source_root=source_root
-        )
-        if count:
-            return resolved.encode("utf-8")
-    return read_package_bytes(source)
+    integrator.link_resolver, integrator._link_scope = resolver
+    return _expected_bytes(integrator.resolve_links, source, target, source_root)
 
 
 def find_unmanaged_conflicts(
