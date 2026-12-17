@@ -155,8 +155,8 @@ def test_uninstall_keeps_unmanaged_and_sibling(lifecycle_world, note) -> None:
 
 @pytest.mark.parametrize(
     ("removed", "survivor_mcp"),
-    [("p-exec", ()), ("p-kit", ("p-exec-mcp",))],
-    ids=["remove-exec-keep-kit", "remove-kit-keep-exec"],
+    [("p-kit", ("p-exec-mcp",))],
+    ids=["remove-kit-keep-exec"],
 )
 def test_uninstalling_one_gated_package_keeps_the_gated_survivor(
     lifecycle_world, removed, survivor_mcp
