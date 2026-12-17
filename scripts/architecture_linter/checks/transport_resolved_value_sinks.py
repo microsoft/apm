@@ -74,6 +74,8 @@ _SINKS = (
     (_CONSOLE, "_rich_echo", "_mask_resolved"),
     (_CONSOLE, "_rich_panel", "_mask_resolved"),
     ("src/apm_cli/core/json_envelope.py", "emit", "mask_resolved_values"),
+    # Captured script output persisted to ~/.apm/logs/scripts.log.
+    ("src/apm_cli/core/script_executors.py", "_redact_secrets", "redact_secrets"),
     ("src/apm_cli/utils/git_env.py", "redact_git_diagnostic", "mask_diagnostic_userinfo"),
     (_OWNER, "mask_diagnostic_userinfo", "mask_resolved_values"),
     (_OWNER, "redact_secrets", "mask_resolved_values"),
@@ -103,7 +105,7 @@ _REGISTRATIONS = (
     ("src/apm_cli/deps/registry_proxy.py", "RegistryConfig.from_env"),
     ("src/apm_cli/deps/registry/auth.py", "resolve_registry_token"),
     ("src/apm_cli/deps/registry/auth.py", "resolve_registry_basic"),
-    ("src/apm_cli/utils/http_credentials.py", "split_url_credentials"),
+    ("src/apm_cli/utils/http_credentials.py", "split_url_credentials", "register_userinfo"),
 )
 
 
@@ -279,10 +281,27 @@ def _check_registration(provider: FactsProvider) -> tuple[Violation, ...]:
         _require_calls(
             provider,
             REGISTRATION_RULE_ID,
-            ((path, qualname, "register_secret") for path, qualname in _REGISTRATIONS),
+            (
+                (path, qualname, callee)
+                for path, qualname, *rest in _REGISTRATIONS
+                for callee in (rest or ["register_secret"])
+            ),
             "a credential resolution point registers the value it resolved "
             "(utils/secret_registry.register_secret)",
         )
+    )
+
+
+def _inherits(destination: ast.AST) -> bool:
+    """``None`` or the parent's own ``sys.stdout``/``sys.stderr`` (or ``__std*__``):
+    the child writes straight to the terminal, past the output sink."""
+    if isinstance(destination, ast.Constant) and destination.value is None:
+        return True
+    return (
+        isinstance(destination, ast.Attribute)
+        and isinstance(destination.value, ast.Name)
+        and destination.value.id == "sys"
+        and destination.attr in ("stdout", "stderr", "__stdout__", "__stderr__")
     )
 
 
@@ -291,7 +310,7 @@ def _captures(call: ast.Call) -> bool:
     capture = words.get("capture_output")
     if isinstance(capture, ast.Constant) and capture.value is True:
         return True
-    return "stdout" in words and "stderr" in words
+    return all(name in words and not _inherits(words[name]) for name in ("stdout", "stderr"))
 
 
 def _inherited_stdio_calls(tree: ast.AST) -> list[tuple[str, int]]:

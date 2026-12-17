@@ -232,7 +232,7 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/core/script_executors.py",
         (
-            "return mask_known_values(text, credential_env_values(os.environ))",
+            "return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))",
             "_redact_url_credentials = redact_url_userinfo",
         ),
     ),

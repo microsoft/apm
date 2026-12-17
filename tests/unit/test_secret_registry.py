@@ -123,6 +123,12 @@ def _url_userinfo(monkeypatch, secret: str) -> None:
     split_url_credentials(f"https://alice:{quote(secret, safe='')}@registry.example.com/simple")
 
 
+def _url_username_only(monkeypatch, secret: str) -> None:
+    from apm_cli.utils.http_credentials import split_url_credentials
+
+    split_url_credentials(f"https://{quote(secret, safe='')}@registry.example.com/simple")
+
+
 _RESOLUTION_POINTS = {
     "token_manager env precedence": _env_precedence,
     "git credential fill": _git_credential_fill,
@@ -134,6 +140,7 @@ _RESOLUTION_POINTS = {
     "registry proxy token": _registry_proxy,
     "package registry token": _package_registry_token,
     "URL userinfo": _url_userinfo,
+    "URL username-only token": _url_username_only,
 }
 
 
@@ -161,6 +168,18 @@ def test_every_form_apm_builds_from_a_secret_is_masked(monkeypatch):
     _git_credential_fill(monkeypatch, secret)
     for form in forms:
         assert _redact(f"sent {form} to the remote") == "sent [REDACTED] to the remote", form
+
+
+def test_a_username_only_url_credential_masks_its_transmitted_basic_form(monkeypatch):
+    """Copilot secret_registry:45: https://<token>@host sends Basic base64("<token>:")."""
+    secret = _random_secret()
+    sent = base64.b64encode(f"{secret}:".encode()).decode()
+    assert _redact(f"sent {sent} to the remote") == f"sent {sent} to the remote"
+
+    _url_username_only(monkeypatch, secret)
+
+    assert _redact(f"sent {sent} to the remote") == "sent [REDACTED] to the remote"
+    assert _redact(_sentence(secret)) == _sentence("[REDACTED]")
 
 
 def test_a_value_shorter_than_eight_characters_is_never_masked(monkeypatch):
@@ -235,7 +254,20 @@ def _process_stream_sink(monkeypatch, text: str) -> str:
     return out.getvalue()
 
 
+def _script_log_sink(monkeypatch, text: str) -> str:
+    import tempfile
+    from pathlib import Path
+
+    from apm_cli.core.script_executors import _append_to_script_log
+
+    home = Path(tempfile.mkdtemp(prefix="apm-scripts-log-"))
+    monkeypatch.setenv("APM_HOME", str(home))
+    _append_to_script_log("post-install", "command", "echo", stdout=text, exit_code=0)
+    return "".join(p.read_text(encoding="utf-8") for p in home.rglob("scripts.log"))
+
+
 _SINKS = {
+    "scripts.log": _script_log_sink,
     "console helper": _console_sink,
     "logging filter": _logging_sink,
     "JSON document": _json_sink,

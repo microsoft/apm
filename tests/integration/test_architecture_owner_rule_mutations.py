@@ -5686,6 +5686,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="gh auth token's child inherits stdout, so the token it prints reaches the terminal.",
     ),
     MutationCase(
+        guard_id="transport-platform-inherited-stdio-children",
+        rule_id="transport-platform-inherited-stdio-children",
+        path="src/apm_cli/core/token_manager.py",
+        old='                [get_gh_executable(), "auth", "token", "--hostname", host],\n                capture_output=True,\n',
+        new='                [get_gh_executable(), "auth", "token", "--hostname", host],\n                stdout=None,\n                stderr=None,\n',
+        intent="Explicit stdout=None and stderr=None still inherit both streams (Copilot :294).",
+    ),
+    MutationCase(
+        guard_id="transport-platform-inherited-stdio-children",
+        rule_id="transport-platform-inherited-stdio-children",
+        path="src/apm_cli/core/token_manager.py",
+        old='                [get_gh_executable(), "auth", "token", "--hostname", host],\n                capture_output=True,\n',
+        new='                [get_gh_executable(), "auth", "token", "--hostname", host],\n                stdout=sys.stdout,\n                stderr=sys.stderr,\n',
+        intent="Passing sys.stdout/sys.stderr hands the child the terminal's descriptors.",
+    ),
+    MutationCase(
         guard_id="transport-platform-link-copy-release",
         rule_id="transport-platform-link-copy-release",
         path="src/apm_cli/utils/file_ops.py",
@@ -5788,6 +5804,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="    click.echo(mask_resolved_values(json.dumps(doc, indent=2, ensure_ascii=True)))\n",
         new="    click.echo(json.dumps(doc, indent=2, ensure_ascii=True))\n",
         intent="The JSON document is written around the sink owner, unmasked.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-resolved-value-sinks",
+        rule_id="transport-platform-resolved-value-sinks",
+        path="src/apm_cli/core/script_executors.py",
+        old="    return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))\n",
+        new="    return mask_known_values(text, credential_env_values(os.environ))\n",
+        intent="scripts.log masks only raw env values; a resolved helper credential is logged.",
     ),
     MutationCase(
         guard_id="transport-platform-revision-pin-lock-consistency",

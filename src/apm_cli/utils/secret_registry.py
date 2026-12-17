@@ -39,10 +39,28 @@ def secret_forms(value: str, username: str | None = None) -> frozenset[str]:
 
 def register_secret(value: object, *, username: str | None = None) -> None:
     """Remember a resolved credential *value* so no output ever shows it."""
-    global _forms, _longest_first
     if not isinstance(value, str) or len(value) < MIN_SECRET_LENGTH:
         return
-    forms = secret_forms(value, username)
+    _register_forms(secret_forms(value, username))
+
+
+def register_userinfo(user: str, password: str) -> None:
+    """Register URL userinfo. A username-only credential (``https://<token>@host``)
+    is the secret itself, sent as Basic ``base64("<token>:")``."""
+    if password:
+        register_secret(password, username=user)
+        return
+    if len(user) < MIN_SECRET_LENGTH:
+        return
+    import base64
+
+    sent = base64.b64encode(f"{user}:".encode()).decode("ascii")
+    _register_forms(secret_forms(user) | {sent})
+
+
+def _register_forms(forms: frozenset[str]) -> None:
+    global _forms, _longest_first
+    forms = frozenset(form for form in forms if len(form) >= MIN_SECRET_LENGTH)
     with _lock:
         if forms <= _forms:
             return
