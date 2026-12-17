@@ -3204,7 +3204,7 @@
       "conformance_class": "consumer",
       "id": "req-tg-001",
       "keyword": "MUST",
-      "partial": "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; team targets still activate only by registered predicates",
+      "partial": "amendment-ahead 0.1.94: beside a team target set declared in apm.yml `targets:` in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; without a declaration the install keeps legacy inference and no overlay; team targets still activate only by registered predicates",
       "section": "8.4",
       "status": "partial",
       "test_count": 12,

@@ -8,7 +8,8 @@
   or another worktree's lines;
 * (d) no code but the per-clone state folder's path owner
   (``core/git_checkout.py``) and the store's accessor (``personal/store.py``)
-  names the overlay's state file, so no other path can treat personal files as team
+  names the overlay's state file (its key, ``harness-overlay.json``, or a path
+  ending in either), so no other path can treat personal files as team
   files or delete them.
 
 The owner must still name both, so gutting it is caught too.
@@ -27,8 +28,16 @@ GUARD_HARNESS_OVERLAY = "install-deployment-harness-overlay-owner"
 # The overlay decides in install/harness_overlay.py; its files live here.
 _OWNER = "src/apm_cli/install/overlay_state.py"
 _STATE_FILES = frozenset({"'harness-overlay'"})
+_STATE_NAME = "harness-overlay"
 # The folder's one path builder and the store accessor list the file names.
 _STATE_LISTERS = frozenset({"src/apm_cli/personal/store.py", "src/apm_cli/core/git_checkout.py"})
+
+
+def _names_state(value_repr: str) -> bool:
+    """A literal naming the state file: its key, its file name, or a path ending in either."""
+    text = value_repr.strip("'\"").replace("\\", "/")
+    leaf = text.rsplit("/", 1)[-1]
+    return leaf in (_STATE_NAME, f"{_STATE_NAME}.json")
 
 
 def _exclude_scopes(facts) -> dict[str, int]:
@@ -56,11 +65,11 @@ def check_harness_overlay_owner(provider: FactsProvider) -> tuple[Violation, ...
         state = [
             literal
             for literal in getattr(facts, "literals", ())
-            if literal.value_repr in _STATE_FILES and path not in _STATE_LISTERS
+            if _names_state(literal.value_repr) and path not in _STATE_LISTERS
         ]
         if path == _OWNER:
             owner_names_exclude = bool(exclude)
-            owner_names_state = {lit.value_repr for lit in state} == _STATE_FILES
+            owner_names_state = {lit.value_repr for lit in state} >= _STATE_FILES
             continue
         for scope, line in sorted(exclude.items()):
             findings.append(
