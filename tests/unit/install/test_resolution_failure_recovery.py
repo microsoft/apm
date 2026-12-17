@@ -473,3 +473,54 @@ def test_partial_directory_removal_finishes_independent_children(
     denied.chmod(0o600)
     assert denied.read_bytes() == b"preserve"
     assert list(root.iterdir()) == [denied]
+
+
+def _dead_run_backing_up(modules: Path) -> tuple[ResolutionStagingSession, Path]:
+    """A run killed after it moved ``owner/package`` aside: its backup and its activity
+    lock file stay, and no process holds the lock any more."""
+    live = modules / "owner" / "package"
+    live.mkdir(parents=True)
+    (live / "marker").write_bytes(b"rev 1")
+    dead = ResolutionStagingSession(modules)
+    dead.prepare_path(live)
+    assert dead._staging_lock is not None
+    dead._staging_lock.release()
+    dead._staging_lock = None
+    return dead, live
+
+
+def test_a_dead_runs_backups_keep_their_activity_lock_until_redeployed(tmp_path: Path) -> None:
+    """#6403 (G8 H1): a sweep that keeps a dead run's backups keeps its lock, so the next
+    install never meets a lockless 'legacy backup' it must warn about forever."""
+    modules = tmp_path / "apm_modules"
+    dead, _live = _dead_run_backing_up(modules)
+
+    first = ResolutionStagingSession(modules).remove_abandoned_roots()
+    second = ResolutionStagingSession(modules).remove_abandoned_roots()
+
+    reasons = [reason for _, reason in (*first, *second)]
+    assert reasons == ["prior package backups remain; inspect and recover before deleting"] * 2
+    assert dead._staging_lock_path.is_file()
+    assert (dead._backups[_live] / "marker").read_bytes() == b"rev 1"
+
+
+def test_a_committed_rerun_reclaims_a_dead_runs_redeployed_backups(tmp_path: Path) -> None:
+    """#6403 (G8 H1): once the rerun committed and the package is live again, the dead
+    run's backup is obsolete: the sweep reclaims its root and lock, and a later sweep is
+    silent. Before the commit (the fast path's sweep) the backup stays, lock and all."""
+    modules = tmp_path / "apm_modules"
+    dead, live = _dead_run_backing_up(modules)
+    live.mkdir()
+    (live / "marker").write_bytes(b"rev 2")
+
+    before_commit = ResolutionStagingSession(modules).remove_abandoned_roots()
+    assert [reason for _, reason in before_commit] == [
+        "prior package backups remain; inspect and recover before deleting"
+    ]
+    assert dead._staging_lock_path.is_file()
+
+    assert ResolutionStagingSession(modules).remove_abandoned_roots(reclaim_redeployed=True) == []
+    assert not dead._staging_root.exists()
+    assert not dead._staging_lock_path.exists()
+    assert ResolutionStagingSession(modules).remove_abandoned_roots() == []
+    assert (live / "marker").read_bytes() == b"rev 2"
