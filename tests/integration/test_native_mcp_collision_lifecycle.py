@@ -1707,6 +1707,45 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     assert scenario.path("claude").read_bytes() == claude_before
 
 
+def test_a_pending_retirement_survives_removing_the_last_mcp_declaration(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 Copilot _deployment_legacy:160: after a refused claude deselection the
+    user removes the last MCP declaration. That install leaves no claim, so the lock
+    has an empty mcp_target_servers map, while claude's pending row stays: the edited
+    entry is kept. Once APM's render is restored, a complete install on a machine
+    without the write receipt still retires it, and a repeat install converges."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    scenario.declare([])
+
+    removed = scenario.install()
+
+    _success(removed)
+    assert scenario.lock().mcp_target_servers == {}
+    # The fingerprinted claude row stays in the committed lock.
+    rows = load_yaml(scenario.root / "apm.lock.yaml").get("deployments", [])
+    assert [
+        row.get("content_hash") is not None for row in rows if row.get("runtime") == "claude"
+    ] == [True], rows
+    assert scenario.servers("claude")["notes"] != original
+    scenario.edit("claude", "notes", original)
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+
+    retired = scenario.install()
+
+    output = " ".join((retired.stdout + retired.stderr).split())
+    _success(retired)
+    assert "notes" not in scenario.servers("claude"), output
+    assert scenario.lock()._pending_mcp_retirements.get("claude", set()) == set()
+    claude_after = scenario.path("claude").read_bytes()
+    _success(scenario.install())
+    assert scenario.path("claude").read_bytes() == claude_after
+    _success(scenario.audit())
+
+
 def test_the_printed_stray_row_remedy_converges_when_run_verbatim(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
