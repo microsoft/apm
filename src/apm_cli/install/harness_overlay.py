@@ -665,7 +665,16 @@ def _preview_personal(ctx, split: TargetSplit) -> tuple[str, ...]:
     return personal.harnesses
 
 
-def promote_personal(project_root: Path, names: Iterable[str], *, stash: bool = False) -> list[str]:
+def retire_promoted_instructions(project_root: Path, names: Iterable[str]) -> None:
+    """Take out the personal instruction section of harnesses apm.yml now names (#6761)."""
+    from apm_cli.compilation.personal_instructions import promote_personal_instructions
+
+    promote_personal_instructions(project_root, set(names))
+
+
+def promote_personal(
+    project_root: Path, names: Iterable[str], *, stash: bool = False, instructions: bool = True
+) -> list[str]:
     """Hand personal harnesses *names* to the team (R6): retire only their personal state.
 
     Their files stay where they are for the team's install to adopt: the saved
@@ -673,12 +682,15 @@ def promote_personal(project_root: Path, names: Iterable[str], *, stash: bool = 
     lines, so the team can stage the promoted files. Returns the harnesses
     promoted (those that were personal). With *stash* (``apm targets add``, which
     promotes before any install runs) their claims are kept for the next install,
-    so it still tells an edited file from APM's copy (#6608 F4).
+    so it still tells an edited file from APM's copy (#6608 F4). Without *instructions*
+    the personal instruction section stays: the caller retires it once apm.yml names
+    the harness (#6761 review).
     """
     promoted = set(names)
-    from apm_cli.compilation.personal_instructions import promote_personal_instructions
+    if instructions:
+        from apm_cli.compilation.personal_instructions import promote_personal_instructions
 
-    promote_personal_instructions(project_root, promoted)
+        promote_personal_instructions(project_root, promoted)
     saved = read_saved_choice(project_root)
     receipt = load_receipt(project_root)
     held = {name for entry in receipt.values() for name in entry.consumers}
