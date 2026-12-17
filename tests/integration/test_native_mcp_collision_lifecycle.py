@@ -1486,28 +1486,47 @@ def test_audit_s_verdict_on_a_pending_row_is_what_install_then_does(
 
 _REMOVES = "the next install removes it"
 # What selects the runtimes when the command names none (#6655, QL r5): apm.yml
-# targets, ``apm config set target``, or the harness markers on disk (auto-detect;
-# at user scope the every-runtime default too).
-_TARGET_SOURCES = ("apm-yml", "config-target", "auto-detect")
+# targets (listed, empty, or a profile that is not a runtime: intellij), ``apm
+# config set target`` (claude,codex or intellij), the harness markers on disk
+# (auto-detect), or nothing at all (the ledger and files on disk; at user scope the
+# every-runtime default).
+_TARGET_SOURCES = (
+    "apm-yml",
+    "apm-yml-empty",
+    "apm-yml-intellij",
+    "config-target",
+    "config-intellij",
+    "auto-detect",
+    "none",
+)
+# Sources under which claude is certainly a selected runtime: its held entry stays.
+_SELECTS_CLAUDE = frozenset({"apm-yml", "config-target", "auto-detect"})
 
 
 def _select_runtimes_by(scenario: _Scenario, source: str) -> None:
-    """Leave *source* as the only thing that selects claude and codex for the run."""
+    """Leave *source* as the only thing that selects the runtimes for the run."""
     manifest = load_yaml(scenario.root / "apm.yml")
-    if source != "apm-yml":
-        manifest.pop("targets", None)
+    manifest.pop("targets", None)
+    if source == "apm-yml":
+        manifest["targets"] = ["claude", "codex"]
+    elif source == "apm-yml-empty":
+        manifest["targets"] = []
+    elif source == "apm-yml-intellij":
+        manifest["targets"] = ["intellij"]
     dump_yaml(manifest, scenario.root / "apm.yml")
-    if source == "config-target":
+    if source.startswith("config-"):
+        value = "intellij" if source == "config-intellij" else "claude,codex"
         configured = scenario.runner.run(
-            ("config", "set", "target", "claude,codex"),
+            ("config", "set", "target", value),
             cwd=scenario.project,
             env=scenario.isolated.subprocess_env(overrides={"CLAUDE_CONFIG_DIR": ""}),
             scenario_id="native-mcp-collision-lifecycle",
         )
         assert configured.returncode == 0, configured.stdout + configured.stderr
-    base = scenario.isolated.home if scenario.user_scope else scenario.project
-    for marker in (".claude", ".codex"):  # what auto-detect finds; harmless otherwise
-        (base / marker).mkdir(exist_ok=True)
+    if source in _SELECTS_CLAUDE:
+        base = scenario.isolated.home if scenario.user_scope else scenario.project
+        for marker in (".claude", ".codex"):  # what auto-detect finds
+            (base / marker).mkdir(exist_ok=True)
 
 
 @pytest.mark.parametrize("shape", ["proven", "edited"])
@@ -1520,10 +1539,11 @@ def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
 ) -> None:
     """#6655 class cell, target-source axis (QL r5): claude's pending ``notes`` row is
     held again by a target-less declaration that renders APM's original entry. Whatever
-    selects the runtimes (apm.yml targets, ``apm config target``, auto-detect; project
+    selects the runtimes (apm.yml targets listed, empty or intellij, ``apm config
+    target``, auto-detect, or nothing: the user-scope every-runtime default; project
     and user scope), with no ``--target`` on the command line: audit --ci says "the
     next install removes it" exactly when the next install removes it, and a declared
-    entry identical to its render (proven) is never retired."""
+    entry identical to its render (proven) is never retired where claude is selected."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     original = _refuse_deselection(scenario, {"url": _PERSONAL})
     if shape == "proven":
@@ -1540,7 +1560,9 @@ def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
     claude = scenario.servers("claude")
     removed = "notes" not in claude
     assert (_REMOVES in reported) is removed, (reported, output)
-    if shape == "proven":
+    if shape == "proven" and (
+        source in _SELECTS_CLAUDE or (source == "none" and scenario.user_scope)
+    ):
         assert install.returncode == 0, output
         assert not removed, output
         assert claude["notes"] == held, output
