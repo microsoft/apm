@@ -553,6 +553,22 @@ def _inactive_skill_roots(
                 yield candidate, root, legacy
 
 
+def _manifest_target_names(manifest_root: Path) -> frozenset[str] | None:
+    """The harnesses ``targets:`` names in *manifest_root*'s apm.yml; None when it
+    declares none (auto-detect), so every inactive root is a narrowed run's."""
+    from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.core.target_catalog import normalize_target_name
+    from apm_cli.models import manifest_targets as mt
+
+    declaration = mt.read_manifest_target_declaration(manifest_file(manifest_root), lenient=True)
+    try:
+        names = declaration.restriction() if declaration is not None else None
+    except TargetResolutionError:
+        return None
+    return frozenset(map(normalize_target_name, names)) if names else None
+
+
 def report_stale_kept_copies(
     integrator: Any,
     source: Path,
@@ -579,9 +595,14 @@ def report_stale_kept_copies(
     user_scope = integrator.install_user_scope()
     lockfile_root = get_apm_dir(InstallScope.USER) if user_scope else project_root
     _, recorded_owners = integrator._ownership_maps(lockfile_root)
+    declared = _manifest_target_names(lockfile_root)
     for profile, root, legacy in _inactive_skill_roots(
         integrator, project_root, lambda root: (root / destination.name).is_dir()
     ):
+        if declared is not None and profile.name not in declared:
+            # Dropped from targets:, not narrowed by --target: the cleanup names an
+            # edited copy once, and re-adding the harness is never the remedy (J37).
+            continue
         kept = root / destination.name
         if not kept.is_dir() or kept in integrator._stale_kept_reported:
             continue
