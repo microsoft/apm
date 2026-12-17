@@ -1231,6 +1231,15 @@ def _validate_canonical_v2(tokens: list[str]) -> None:
             )
 
 
+def validate_manifest_targets(tokens: list[str]) -> None:
+    """Refuse each token apm.yml could not declare now (#6607): the stable targets pass, an
+    experimental one only while its flag is on (apm_yml.is_manifest_target, as --target and
+    the team editor gate it); any other name keeps the unknown-target refusal."""
+    from apm_cli.core.apm_yml import is_manifest_target
+
+    _validate_canonical_v2([token for token in tokens if not is_manifest_target(token)])
+
+
 #: Provenance label when install falls back to the lockfile's recorded targets.
 RECORDED_TARGETS_SOURCE = "apm.lock.yaml recorded targets"
 

@@ -457,11 +457,10 @@ def reconcile_writes(
 
 
 def _personal_names(names: Iterable[str]) -> list[str]:
-    from apm_cli.core.apm_yml import is_manifest_target
-    from apm_cli.core.target_detection import _validate_canonical_v2, canonical_target_token
+    from apm_cli.core.target_detection import canonical_target_token, validate_manifest_targets
 
     tokens = list(dict.fromkeys(canonical_target_token(str(n).strip().lower()) for n in names))
-    _validate_canonical_v2([token for token in tokens if not is_manifest_target(token)])
+    validate_manifest_targets(tokens)
     return tokens
 
 
