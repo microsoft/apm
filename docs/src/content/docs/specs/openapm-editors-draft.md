@@ -1598,16 +1598,6 @@ adopted in 1.0.0".
     (e)(3));
   - frozen anchor recompute (clause (h)).
 
-req-mf-030 (0.1.89) is partial for a different reason: APM falls short of
-the amendment's own text rather than shipping ahead of it. If 0.1.89 is
-adopted before #6885 lands, the conformance statement carries this
-deviation text: "APM does not meet req-mf-030 clause (e) for compile
-output: under an empty team (`targets: []`), `apm compile --local-only`
-for a harness the developer selects writes `CLAUDE.md` or `AGENTS.md` to a
-path version control can stage." The strict known failure
-`tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable`
-pins the gap until the fix (#6885) lands.
-
 OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published), so the req-mf-005 and
 req-tg-008 texts keep their clauses about singular `target:` at the 1.0.0
 cut. At the release that removes it, the editor recomputes both texts
@@ -2155,12 +2145,10 @@ awaiting merge, or open. The last column says whether the row holds the
 | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005) | 0.1.87: deviation text #6806 | Open | n |
 | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | 0.1.92 and 0.1.100: deviation text #6806; conformance note #6808 | Both open | n |
 | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | 0.1.94 amendment-ahead in #6613; final-cut fallback deviation text in its 0.1.94 entry (218bc4cb) | Open | y until #6613 lands with the fallback text (text needed) |
-| req-mf-030 (new, 0.1.89) | Fix #6885: clause (e) is unmet for compile output, since under `targets: []` `apm compile --local-only --target claude` writes a stageable `CLAUDE.md`, and `AGENTS.md` has the same gap; pinned by the strict known failure `tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable` (PR #6613) | Open; milestone pending the maintainer's call (1.0.x recommended) | n once its deviation text (under "Final-cut deviation texts") is carried; y only if the maintainer puts #6885 in 1.0.0 |
+| req-mf-030 (new, 0.1.89) | Fix #6885 (PR #6761): under `targets: []`, `apm compile --local-only` for a harness the developer selects no longer writes `CLAUDE.md` or `AGENTS.md` to a path version control can stage, so clause (e) is met for compile output; the former strict known failure `tests/lifecycle/scenarios/test_team_empty.py::test_a_personal_compile_under_an_empty_team_is_never_stageable` is a passing cell | Lands in 1.0.0 | n |
 | [req-lk-018](/apm/specs/openapm-v01/#req-lk-018) (SHOULD) | None; the partial note stands (frozen by default in CI only when a lockfile exists) | - | n (a SHOULD, outside the no-unexplained-partial rule) |
 
-Every MUST row now has a fix or a deviation-text PR. req-mf-030's fix
-#6885 has no milestone yet, and its deviation text is stated under
-"Final-cut deviation texts" above. "Approved,
+Every MUST row now has a fix or a deviation-text PR. "Approved,
 awaiting merge" means review is complete; "landed" means the change is
 on main.
 
