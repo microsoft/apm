@@ -65,8 +65,20 @@ def test_a_malformed_receipt_row_keeps_every_force_added_claim(tmp_path: Path) -
         ("shared", None),
         ("verified_at", "invalid"),
         ("project", None),
+        ("root", None),
+        ("root", "invalid"),
+        ("roots", None),
     ],
-    ids=["no-hash", "null-stamp", "null-shared", "text-verified-at", "null-project"],
+    ids=[
+        "no-hash",
+        "null-stamp",
+        "null-shared",
+        "text-verified-at",
+        "null-project",
+        "null-root",
+        "text-root",
+        "no-roots",
+    ],
 )
 def test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row(
     tmp_path: Path, field: str, value: object
@@ -96,6 +108,8 @@ def test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row(
     row = next(iter(data["receipt"]["files"].values()))
     if value is None and field == "sha256":
         row.pop(field)
+    elif field == "roots":
+        data["receipt"].pop("roots")  # rows with no identity map: read as none (Copilot)
     else:
         row[field] = value  # a field the receipt decoder reads, with the wrong type
     state.write_text(json.dumps(data), encoding="utf-8")
@@ -131,3 +145,41 @@ def test_an_orphan_row_missing_its_hash_makes_the_record_unreadable(tmp_path: Pa
     orphan["sha256"] = "b" * 64
     state.write_text(json.dumps(record), encoding="utf-8")
     assert load_state(state)[0]["receipt"]["orphans"][0]["path"] == _SOLO  # control
+
+
+@pytest.mark.parametrize(
+    ("root", "roots", "readable"),
+    [
+        (None, {}, False),
+        ("invalid", {}, False),
+        ([1, 2], None, False),
+        ([9, 9, [9, 8], [9, 7]], {}, True),
+        ("legacy", {}, True),
+    ],
+    ids=["null-root", "text-root", "no-roots", "foreign-identity", "legacy-row"],
+)
+def test_a_present_root_identity_and_the_roots_map_are_checked_on_read(
+    tmp_path: Path, root: object, roots: object, readable: bool
+) -> None:
+    # Copilot on #6934 (overlay_state_file:175, :198): a row whose present root identity
+    # is not a list of ints, or rows with no roots map, were read as none (even strictly),
+    # dropping the force-added claim. They now make the record unreadable. Controls: a
+    # valid foreign identity and a legacy row (no root, matched by offset) still load.
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, load_state
+
+    state = tmp_path / "harness-overlay.json"
+    row: dict = {"harness": "cursor", "sha256": "a" * 64, "project": "."}
+    if root != "legacy":
+        row["root"] = root
+    receipt: dict = {"files": {_SOLO: row}}
+    if roots is not None:
+        receipt["roots"] = roots
+    state.write_text(json.dumps({"receipt": receipt}), encoding="utf-8")
+    before = state.read_bytes()
+
+    if readable:
+        assert load_state(state)[0]["receipt"]["files"][_SOLO]["sha256"] == "a" * 64
+    else:
+        with pytest.raises(OverlayStateUnreadable, match="malformed"):
+            load_state(state)
+    assert state.read_bytes() == before

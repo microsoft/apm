@@ -177,6 +177,8 @@ def _receipt_rows_well_formed(receipt: object) -> bool:
         isinstance(row, dict) and _row_well_formed(row) for row in files.values()
     ):
         return False
+    if files and not isinstance(receipt.get("roots"), dict):
+        return False  # rows with no identity map read as none (Copilot on #6934)
     orphans = receipt.get("orphans")
     usable = [
         orphan
@@ -195,7 +197,10 @@ def _row_well_formed(row: dict) -> bool:
         )
 
     return (
-        isinstance(row.get("harness"), str)
+        # A present root identity is (dev, ino) plus each git dir's (dev, ino); a legacy
+        # row has none and is matched by offset.
+        ("root" not in row or _identity_well_formed(row["root"]))
+        and isinstance(row.get("harness"), str)
         and isinstance(row.get("sha256"), str)
         and isinstance(row.get("owner", ""), str)
         and isinstance(row.get("project", "."), str)
@@ -204,6 +209,22 @@ def _row_well_formed(row: dict) -> bool:
         and ints(row.get("stamp", []))
         and isinstance(row.get("verified_at", 0), int)
         and not isinstance(row.get("verified_at", 0), bool)
+    )
+
+
+def _identity_well_formed(value: object) -> bool:
+    """A root identity as _root_identity writes it: a non-empty list of ints or int lists."""
+
+    def number(part: object) -> bool:
+        return isinstance(part, int) and not isinstance(part, bool)
+
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(
+            number(part) or (isinstance(part, list) and all(number(sub) for sub in part))
+            for part in value
+        )
     )
 
 
