@@ -589,6 +589,37 @@ def test_the_verdict_git_key_reads_a_packed_or_detached_head_without_git(
     )
 
 
+def test_the_verdict_git_key_follows_a_symbolic_branch_ref(tmp_path: Path) -> None:
+    """#6616 (Copilot verdict_inputs:277): HEAD -> an alias branch -> the real branch.
+    Moving the real branch without touching the index changes the key, so a replay
+    never stands in for a run against another committed team lock."""
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+
+    def out(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    branch = out("symbolic-ref", "HEAD")
+    _git(project, "symbolic-ref", "refs/heads/alias", branch)
+    _git(project, "symbolic-ref", "HEAD", "refs/heads/alias")
+    before = team_git_inputs(project)
+    moved = out("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved")
+    _git(project, "update-ref", "--no-deref", branch, moved)
+
+    after = team_git_inputs(project)
+
+    assert (project / ".git" / "HEAD").read_text(
+        encoding="utf-8"
+    ).strip() == "ref: refs/heads/alias"
+    assert after != before
+    assert after.split(b"|")[1] == moved.encode()
+
+
 @pytest.mark.parametrize("head", ["dotdot", "absolute", "linked-ref"])
 def test_the_verdict_git_key_never_reads_outside_the_git_dir(tmp_path: Path, head: str) -> None:
     """#6616 (QL I hardening): HEAD naming a ref that leaves the git dir (``..``, an

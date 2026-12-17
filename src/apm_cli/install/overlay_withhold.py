@@ -469,6 +469,9 @@ def publish_established(ctx) -> None:
 
     if served := tuple(getattr(ctx, "personal_targets", None) or ()):
         _after_commit(ctx, lambda: note_served(ctx.project_root, served))
+        from apm_cli.install.overlay_revisions import note_committed_revisions
+
+        _after_commit(ctx, lambda: note_committed_revisions(ctx.project_root))
     publish_personal(ctx)
 
 

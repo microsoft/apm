@@ -1113,6 +1113,9 @@ def test_a_non_flag_service_decision_is_the_whole_inferred_team(
 
     assert result is not None and result.value == list(team)
     assert result.canonical_targets == team
+    # #6616 (Copilot overlay_services:43): a config decision never reads as a --target
+    # flag, so MCP reconciliation still retires servers on unselected runtimes.
+    assert not result.from_flag, result.source
     assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
 
 
