@@ -426,8 +426,7 @@ def _resolve_dependencies(
     direct_dep_keys = builtins.set(dep.get_unique_key() for dep in ctx.all_apm_deps)
     callback_downloaded: builtins.dict = {}
     pending_callback_downloads: builtins.dict[Path, tuple[str, str | None]] = {}
-    transitive_failures: builtins.list = []
-    callback_failures: builtins.set = builtins.set()
+    transitive_failures, callback_failures = builtins.list(), builtins.set()  # per pass
     # F7 (#1116): the resolver may dispatch ``download_callback`` calls
     # across a worker pool. CPython's GIL makes individual dict/set/list
     # mutations atomic, but logging emission and the read+update on
@@ -786,7 +785,7 @@ def _resolve_dependencies(
             fetched_this_run=False,
         ),
     )
-
+    resolver.pass_failures = (transitive_failures, callback_failures)  # a restart clears them
     # The graph reads source_root; apm_modules_dir remains the deployment root.
     dependency_graph = _build_dependency_graph(ctx, resolver)
     _judge_resolution(ctx, dependency_graph, transitive_failures, depth_policy, resolver)

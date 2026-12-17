@@ -18,6 +18,7 @@ Refused on main, so excluded from the golden set (each is listed with main's exi
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -342,37 +343,41 @@ def test_a_restart_never_reuses_a_staged_copy_for_another_selector(lifecycle_wor
 
 
 def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
-    """Negative control for the commit oracle: after a correct install, plant another
-    release's bytes in a deployed skill file AND record them in the lock's
-    ``deployed_file_hashes``, as a stale deploy by APM would. The oracle names the
-    dependency, the file and both hashes; before the plant it reports nothing. The same
-    bytes without the lock record are a user edit, which the oracle leaves alone."""
+    """Negative control for the commit oracle (QL): after a correct install, plant
+    another release's bytes in a deployed skill file with no user step, so the bytes
+    differ from both the locked commit and the lock's hash. The oracle names the
+    dependency, the file and both hashes; it still does when the lock records the
+    planted bytes' hash (a stale deploy APM recorded). Only the same bytes declared as a
+    user step's write (``Scenario.user_bytes``) are exempt."""
     labels: dict[str, str] = {}
     use_policy(lifecycle_world, "allow")
     (install,) = _remote_diamond(lifecycle_world, labels)
     assert driver.run(lifecycle_world, install).returncode == 0
     assert commit_mismatches(lifecycle_world) == []
-    deployed = lifecycle_world.project / ".agents" / "skills" / "g-tags" / "SKILL.md"
+    key = ".agents/skills/g-tags/SKILL.md"
+    deployed = lifecycle_world.project / key
     deployed.write_text(deployed.read_text(encoding="ascii").replace("v1.9.0", "v1.4.2"), "ascii")
-    assert commit_mismatches(lifecycle_world) == []
+
+    problems = commit_mismatches(lifecycle_world)
+
+    assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
+    assert key in problems[0], problems
+    user_step = {deployed: hashlib.sha256(deployed.read_bytes()).hexdigest()}
+    assert commit_mismatches(lifecycle_world, user_step) == []
+
     lock_path = lifecycle_world.project / "apm.lock.yaml"
     (row,) = (
         r
         for r in LockFile.read(lock_path).get_package_dependencies()
         if r.repo_url == "lifecycle/g-tags"
     )
-    key = ".agents/skills/g-tags/SKILL.md"
     text = lock_path.read_text(encoding="utf-8")
     recorded = f"{key}: {row.deployed_file_hashes[key]}"
     assert text.count(recorded) == 1, text
     lock_path.write_text(
         text.replace(recorded, f"{key}: {compute_file_hash(deployed)}"), encoding="utf-8"
     )
-
-    problems = commit_mismatches(lifecycle_world)
-
-    assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
-    assert ".agents/skills/g-tags/SKILL.md" in problems[0], problems
+    assert commit_mismatches(lifecycle_world) == problems
 
 
 def test_a_restart_drops_a_pick_made_under_a_discarded_range(lifecycle_world) -> None:
@@ -404,6 +409,36 @@ def test_a_restart_drops_a_pick_made_under_a_discarded_range(lifecycle_world) ->
     assert result.returncode == 0, output
     deployed = lifecycle_world.project / ".agents" / "skills" / "g-b" / "SKILL.md"
     assert deployed.read_text(encoding="ascii").endswith("Use g-b v2.0.0.\n"), output
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_failed_fetch_discarded_by_a_restart_fails_nothing(lifecycle_world) -> None:
+    """#6797 class B (Copilot range_selection:121): roots g-p then g-x; g-p requires g-x
+    ``<1.5``; g-x@1.9 requires an unserved package, g-x@1.4 nothing. The restart to
+    g-x@1.4 discards that edge, so its failed fetch belongs to an abandoned pass: the
+    install succeeds, names no failure and deploys g-x v1.4.2."""
+    labels: dict[str, str] = {}
+    _repo(
+        lifecycle_world,
+        "g-x",
+        {"v1.4.2": (), "v1.9.0": ("lifecycle/g-unserved#v1.0.0",)},
+        labels,
+    )
+    _repo(lifecycle_world, "g-p", {"v1.0.0": ("lifecycle/g-x#<1.5.0",)}, labels)
+    use_policy(lifecycle_world, "allow")
+
+    result = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-p#v1.0.0", "lifecycle/g-x#>=1.0.0")
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    # The abandoned pass's progress line may name it; no warning or error does.
+    named = [line.strip() for line in output.splitlines() if "g-unserved" in line]
+    assert all(line.startswith("[>] Resolving") for line in named), output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-x" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-x v1.4.2.\n"), output
+    assert "g-unserved" not in (lifecycle_world.project / "apm.lock.yaml").read_text()
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
 
 

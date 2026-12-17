@@ -88,6 +88,10 @@ def ranges_hold(
         resolver._repick_keys = set(forced)
         with resolver._download_lock:
             resolver._downloaded_packages.clear()
+            # A failed fetch belongs to its pass: the next pass re-fetches every edge it
+            # still reaches, so a discarded edge's failure fails nothing (Copilot :121).
+            for failures in getattr(resolver, "pass_failures", ()):
+                failures.clear()
         restart = _Restart((forced, requirements.seen_ranges()))
         if getattr(resolver, "_restarting", False):
             return restart  # an inner pass: the outer loop runs the next one

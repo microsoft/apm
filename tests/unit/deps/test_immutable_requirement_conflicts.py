@@ -850,7 +850,9 @@ def _sha(key: str, tag: str) -> str:
     return hashlib.sha256(f"{key}@{tag}".encode()).hexdigest()[:40]
 
 
-def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
+def _release_graph(
+    tmp_path: Path, roots: list[str], deps: dict, lock=None, moved: dict | None = None
+) -> tuple:
     """Resolve *roots* over releases ``deps[(key, tag)] -> edges``; return the graph, the
     number of resolver passes (restarts + 1) and the final tag per identity. Passes are
     counted at the download boundary: every pass fetches the sentinel root once."""
@@ -860,7 +862,11 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
     def listing(dep):
         key = dep.get_unique_key()
         return [
-            RemoteRef(name=tag, ref_type=GitReferenceType.TAG, commit_sha=_sha(k, tag))
+            RemoteRef(
+                name=tag,
+                ref_type=GitReferenceType.TAG,
+                commit_sha=(moved or {}).get((k, tag), _sha(k, tag)),
+            )
             for k, tag in deps
             if k == key and tag and not tag.isalnum()
         ]
@@ -868,10 +874,13 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
     refs = Mock()
     refs.list_remote_refs = listing
     # A tag resolves to its harness commit; a full commit resolves to itself.
+    # *moved* re-points a tag on the remote after this install fetched it.
     refs.resolve_git_reference = lambda dep: Mock(
         resolved_commit=dep.reference
         if len(dep.reference or "") == 40
-        else _sha(dep.get_unique_key(), dep.reference)
+        else (moved or {}).get(
+            (dep.get_unique_key(), dep.reference), _sha(dep.get_unique_key(), dep.reference)
+        )
     )
 
     passes = []
@@ -890,6 +899,13 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
             dep_ref.reference = f"v{pick}" if pick else max(t for k, t in deps if k == key)
         path = dep_ref.get_install_path(modules_dir)
         fetched[key] = dep_ref.reference
+        # As a real download does: the node records the commit it materialized.
+        dep_ref.resolved_reference = ResolvedReference(
+            original_ref=dep_ref.reference,
+            ref_type=GitReferenceType.TAG,
+            resolved_commit=_sha(key, dep_ref.reference),
+            ref_name=dep_ref.reference,
+        )
         _manifest(path, key.split("/")[1], deps[(key, dep_ref.reference)])
         invalidate_apm_yml_cache_entry(path / "apm.yml")
         return path
@@ -900,6 +916,7 @@ def _release_graph(tmp_path: Path, roots: list[str], deps: dict) -> tuple:
         apm_modules_dir=tmp_path / "apm_modules",
         download_callback=download,
         reference_resolver=refs,
+        existing_lockfile=lock,
     ).resolve_dependencies(tmp_path)
     final = dict(fetched) if graph.is_valid() else {}
     assert len(passes) <= len(tags) * len({k for k, _ in deps}), passes
@@ -1388,3 +1405,57 @@ def test_a_cycle_in_a_losing_duplicates_subtree_refuses_the_install(tmp_path) ->
     assert not graph.is_valid()
     assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/a"]]
     assert not (tmp_path / "apm.lock.yaml").exists()
+
+
+@pytest.mark.parametrize("constraint", [">=1.0.0", ""], ids=["range-row", "literal-row"])
+def test_a_literal_first_reselection_with_a_lock_row_installs_the_literal(
+    tmp_path, constraint: str
+) -> None:
+    """#6797 (Copilot immutable_requirements:489): a@3 pins org/c#v1.0.0 and b@3 ranges it;
+    the literal excludes the first pick before any range edge is seen, so the
+    re-selection decides org/c from the literal alone. A lock row for org/c at the
+    literal's release must not be attributed to a range that does not exist (it raised
+    IndexError): the install settles on v1.0.0."""
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/c",
+            resolved_ref="v1.0.0",
+            resolved_commit=_sha("org/c", "v1.0.0"),
+            resolved_tag="v1.0.0",
+            constraint=constraint,
+            version="1.0.0",
+        )
+    )
+    deps: dict = {}
+    for tag in ("v1.0.0", "v2.0.0", "v3.0.0"):
+        deps[("org/a", tag)] = ["org/c#v1.0.0"]
+        deps[("org/b", tag)] = ["org/c#>=1.0.0"]
+        deps[("org/c", tag)] = []
+
+    graph, _passes, final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/b#>=1.0.0"], deps, lock)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert final["org/c"] == "v1.0.0"
+
+
+def test_a_moved_tag_never_admits_a_pin_the_fetched_release_does_not_hold(tmp_path) -> None:
+    """#6797 class A (Copilot immutable_requirements:347): a single range fetches
+    org/x v1.4.0 at C; the tag then moves to D on the remote, and a deeper edge pins D.
+    The pin is checked against the commit this install materialized (C), never the tag's
+    current remote commit: C is not D, so the pin excludes the selection and the install
+    refuses rather than locking C under a pin that names D."""
+    moved_to = "d" * 40
+    deps = {
+        ("org/x", "v1.4.0"): [],
+        ("org/p", "v1.0.0"): [f"org/x#{moved_to}"],
+    }
+
+    graph, _passes, _final = _release_graph(
+        tmp_path,
+        ["org/x#>=1.0.0", "org/p#v1.0.0"],
+        deps,
+        moved={("org/x", "v1.4.0"): moved_to},
+    )
+
+    assert not graph.is_valid()

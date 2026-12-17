@@ -263,7 +263,7 @@ class ImmutableRequirements:
             if at in conflicts:
                 raise conflicts[at]
             node, selected = selections.get(key, (None, None))
-            if selected is None or self._edge_admits(key, requirement, selected):
+            if selected is None or self._edge_admits(key, requirement, selected, node):
                 continue
             if self._frozen or id(node) not in self._range_nodes:
                 if requirement.dependency.ref_kind != "semver":
@@ -327,19 +327,27 @@ class ImmutableRequirements:
                 if commit is not None and other is not None:
                     self._require_equal(literal.chain, other, current.chain, commit, key)
 
-    def _edge_admits(self, key: str, requirement: _Requirement, selected: tuple) -> bool:
+    def _edge_admits(self, key: str, requirement: _Requirement, selected: tuple, node) -> bool:
         if requirement.dependency.ref_kind == "semver":
             return _admits(requirement, selected[0])
-        sha = self._release_sha(key, selected[1], requirement.dependency)
+        held = node.dependency_ref if node is not None else requirement.dependency
+        sha = self._release_sha(key, selected[1], held)
         # An unestablished commit never counts as compatible (fail closed, clause 2).
         return sha is not None and self._literal_admits(requirement, sha)
 
     def _release_sha(self, key: str, tag: str, dep: DependencyReference) -> str | None:
         """The commit a selected release tag names: the pick's own (a replayed pick's is
-        the lock's resolved_commit), this install's one listing, else the tag resolved."""
+        the lock's resolved_commit), the commit this install materialized for *dep*, this
+        install's one listing, else the tag resolved. A remote lookup never replaces the
+        fetched commit: a tag moved since cannot vouch for it (Copilot :347)."""
         for pick in (self._forced.get(key), self._picks.get(key)):
             if isinstance(pick, RangePick) and pick.tag == tag and pick.sha:
                 return pick.sha
+        fetched = getattr(dep, "resolved_reference", None)
+        held = getattr(fetched, "resolved_commit", None)
+        if tag in (getattr(fetched, "ref_name", None), getattr(fetched, "original_ref", None)):
+            if isinstance(held, str) and is_full_revision_pin(held):
+                return held.lower()
         listed = next((sha for _v, t, sha, _p in self._releases.get(key, []) if t == tag), None)
         if listed is not None or self._resolver is None:
             return listed
@@ -487,6 +495,8 @@ class ImmutableRequirements:
         locked = self._lockfile.get_dependency(key) if self._lockfile else None
         if locked is None or (self._update_refs and not self._frozen) or not locked.version:
             return None
+        if not ranges:
+            return None  # a literal-only re-selection has no range to attribute (Copilot :489)
         if not locked.resolved_commit:
             return None  # a row without its commit is never a replay: it re-resolves
         if not all(locked.matches_replacement(r.dependency) for r in ranges):

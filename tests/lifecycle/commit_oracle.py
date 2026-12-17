@@ -4,10 +4,10 @@ For every git dependency row of ``apm.lock.yaml`` served by the world, each depl
 skill file must equal the same path at the row's ``resolved_commit`` in the served
 repository. A mismatch names the dependency, the file and both hashes. Rows the world
 does not serve, files without a package path, and local packages are skipped (they
-carry no commit). A file whose bytes no longer match the lock's own
-``deployed_file_hashes`` record is a user edit APM preserves by design, not APM's
-deploy, so it is skipped too; a stale release APM itself deployed still matches its own
-record and is caught. This ties the deployed tree to the commit the lock records, which no
+carry no commit). A path a scenario's user step edited (``Scenario.user_bytes``, the
+engine's own record of user input) is skipped only while it holds exactly the user's
+bytes, which APM preserves by design; no other evidence narrows the check, so an APM
+mis-deploy is caught whether or not the lock records its hash. This ties the deployed tree to the commit the lock records, which no
 other oracle does: the resolver can pick D while a stale copy of C is deployed.
 """
 
@@ -15,18 +15,21 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 from apm_cli.deps.lockfile import LockFile
-from apm_cli.utils.content_hash import compute_file_hash
 
 _SKILLS = ".agents/skills/"
 # Files the oracle compared in this process: a cell asserts it ran (never skipped).
 CHECKED = [0]
 
 
-def commit_mismatches(world) -> list[str]:
-    """Every deployed skill file whose bytes differ from its locked commit's."""
+def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> list[str]:
+    """Every deployed skill file whose bytes differ from its locked commit's. A path in
+    *user_edited* (absolute path -> sha256 of the bytes a user step wrote) is skipped
+    only while it still holds those bytes."""
+    user_edited = user_edited or {}
     lock = LockFile.read(world.project / "apm.lock.yaml")
     if lock is None:
         return []
@@ -42,8 +45,8 @@ def commit_mismatches(world) -> list[str]:
         for deployed in row.deployed_files or ():
             if not deployed.startswith(_SKILLS) or not (world.project / deployed).is_file():
                 continue
-            recorded = (row.deployed_file_hashes or {}).get(deployed)
-            if recorded and recorded != compute_file_hash(world.project / deployed):
+            path = world.project / deployed
+            if user_edited.get(path) == hashlib.sha256(path.read_bytes()).hexdigest():
                 continue
             source = "skills/" + deployed[len(_SKILLS) :]
             expected = _blob(origin, commit, source)
@@ -59,8 +62,10 @@ def commit_mismatches(world) -> list[str]:
     return problems
 
 
-def assert_deployed_bytes_are_the_locked_commits(world) -> None:
-    problems = commit_mismatches(world)
+def assert_deployed_bytes_are_the_locked_commits(
+    world, user_edited: Mapping[Path, str] | None = None
+) -> None:
+    problems = commit_mismatches(world, user_edited)
     assert not problems, "deployed bytes differ from apm.lock.yaml's commits:\n" + "\n".join(
         problems
     )
