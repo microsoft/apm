@@ -57,7 +57,19 @@ def test_a_malformed_receipt_row_keeps_every_force_added_claim(tmp_path: Path) -
     assert kept == {_SOLO}, kept
 
 
-def test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("sha256", None),
+        ("stamp", None),
+        ("shared", None),
+        ("verified_at", "invalid"),
+    ],
+    ids=["no-hash", "null-stamp", "null-shared", "text-verified-at"],
+)
+def test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row(
+    tmp_path: Path, field: str, value: object
+) -> None:
     # Copilot on #6934: with a personal harness active, publication retired the
     # personal layer through a non-strict read (a malformed row read as none) and saved
     # a receipt without the force-added claim, so a later cleanup could delete the file.
@@ -80,7 +92,11 @@ def test_a_reinstall_never_publishes_a_receipt_over_a_malformed_row(tmp_path: Pa
     bob.git("add", "-f", _SOLO)
     state = bob.project / ".git" / "apm" / "harness-overlay.json"
     data = json.loads(state.read_text(encoding="utf-8"))
-    next(iter(data["receipt"]["files"].values())).pop("sha256")
+    row = next(iter(data["receipt"]["files"].values()))
+    if value is None and field == "sha256":
+        row.pop(field)
+    else:
+        row[field] = value  # a field the receipt decoder reads, with the wrong type
     state.write_text(json.dumps(data), encoding="utf-8")
     corrupted = state.read_bytes()
 

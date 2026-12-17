@@ -168,11 +168,26 @@ def _receipt_rows_well_formed(receipt: object) -> bool:
     files = receipt.get("files") if isinstance(receipt, dict) else None
     if not isinstance(files, dict):
         return True  # no rows: the receipt readers treat it as none
-    return all(
-        isinstance(row, dict)
-        and isinstance(row.get("harness"), str)
+    return all(isinstance(row, dict) and _row_well_formed(row) for row in files.values())
+
+
+def _row_well_formed(row: dict) -> bool:
+    """Every field the receipt decoder reads has its type: absent optional fields aside."""
+
+    def ints(value: object) -> bool:
+        return isinstance(value, list) and all(
+            isinstance(part, int) and not isinstance(part, bool) for part in value
+        )
+
+    return (
+        isinstance(row.get("harness"), str)
         and isinstance(row.get("sha256"), str)
-        for row in files.values()
+        and isinstance(row.get("owner", ""), str)
+        and isinstance(row.get("shared", []), list)
+        and all(isinstance(name, str) for name in row.get("shared", []))
+        and ints(row.get("stamp", []))
+        and isinstance(row.get("verified_at", 0), int)
+        and not isinstance(row.get("verified_at", 0), bool)
     )
 
 
