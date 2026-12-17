@@ -3614,9 +3614,12 @@ def _kit_team(world: TeamWorld, tmp_path: Path, dep: str) -> tuple[Dev, Dev]:
     return ana, bob
 
 
-def _kit_v2_drops_its_skill(world: TeamWorld) -> None:
-    """org/kit v2.0.0 keeps its manifest and drops its one skill (its last personal output)."""
-    world.base.services.publish_revision(
+def _kit_v2_drops_its_skill(world: TeamWorld) -> str:
+    """org/kit v2.0.0 keeps its manifest and drops its one skill (its last personal output).
+
+    Returns the v2 commit.
+    """
+    return world.base.services.publish_revision(
         "org/kit",
         {
             "apm.yml": "name: kit\nversion: 2.0.0\n",
@@ -3633,12 +3636,24 @@ def _receipt_files(dev: Dev) -> list[str]:
     return sorted(state["receipt"]["files"])
 
 
+def _kit_lock(bob: Dev):
+    """Bob's parsed apm.lock.yaml and its org/kit row."""
+    from apm_cli.deps.lockfile import LockFile
+
+    lock = LockFile.read(bob.project / "apm.lock.yaml")
+    assert lock is not None
+    rows = [dep for dep in lock.dependencies.values() if dep.repo_url == "org/kit"]
+    assert len(rows) == 1, sorted(lock.dependencies)
+    return lock, rows[0]
+
+
 def _kit_update(world: TeamWorld, bob: Dev, command: str):
-    _kit_v2_drops_its_skill(world)
+    """Publish org/kit v2 and run *command* as Bob; returns (result, the v2 commit)."""
+    v2 = _kit_v2_drops_its_skill(world)
     if command == "update":
-        return bob.apm("update", "--yes")
+        return bob.apm("update", "--yes"), v2
     if command == "named-update":
-        return bob.apm("update", "org/kit", "--yes")
+        return bob.apm("update", "org/kit", "--yes"), v2
     if command == "teammate-pull":
         ana = world.devs["ana"]
         ana.pull()
@@ -3646,10 +3661,10 @@ def _kit_update(world: TeamWorld, bob: Dev, command: str):
         assert updated.returncode == 0, _args(ana, updated)
         ana.commit_push("kit v2")
         bob.pull()
-        return bob.apm("install")
+        return bob.apm("install"), v2
     manifest = (bob.project / "apm.yml").read_text(encoding="utf-8")
     bob.write("apm.yml", manifest.replace("org/kit#v1.0.0", "org/kit#v2.0.0"))
-    return bob.apm("install")
+    return bob.apm("install"), v2
 
 
 @pytest.mark.parametrize(
@@ -3670,7 +3685,7 @@ def test_an_update_that_drops_a_packages_last_personal_output_retires_it(
     team_skill = [p for p in bob.git("ls-files").stdout.split() if p.endswith("kit/SKILL.md")]
     assert team_skill, bob.git("ls-files").stdout
 
-    result = _kit_update(world, bob, command)
+    result, v2 = _kit_update(world, bob, command)
 
     args = _args(bob, result)
     assert result.returncode == 0, args
@@ -3678,11 +3693,15 @@ def test_an_update_that_drops_a_packages_last_personal_output_retires_it(
     assert not (bob.project / ".claude" / "skills" / "kit").exists(), args
     assert not [p for p in _receipt_files(bob) if p in mine], (_receipt_files(bob), args)
     assert not {f"/{p}" for p in mine} & set(_exclude_block(bob) or ()), (_exclude_block(bob), args)
-    lock = (world.lock_bytes(bob) or b"").decode("utf-8")
-    assert ".claude/" not in lock and "claude" not in (bob.project / "apm.yml").read_text(), args
-    # The team side updates as usual: the team copy goes and the lock moves to v2.
+    lock_text = (world.lock_bytes(bob) or b"").decode("utf-8")
+    assert ".claude/" not in lock_text, args
+    assert "claude" not in (bob.project / "apm.yml").read_text(encoding="utf-8"), args
+    # The team side updates as usual: the team copy goes and the lock pins v2.
     assert not any((bob.project / p).exists() for p in team_skill), args
-    assert "kit/SKILL.md" not in lock, args
+    lock, kit = _kit_lock(bob)
+    assert kit.resolved_commit == v2, (kit.resolved_commit, args)
+    assert not [f for f in kit.deployed_files if f.endswith("kit/SKILL.md")], args
+    assert list(lock.manifest_targets or ()) == ["copilot"], (lock.manifest_targets, args)
 
 
 @pytest.mark.parametrize(
@@ -3697,14 +3716,18 @@ def test_an_update_keeps_and_names_an_edited_last_personal_output(
     dep = "org/kit#v1.0.0" if command == "install-bumped-pin" else "org/kit"
     _, bob = _kit_team(world, tmp_path, dep)
     edited = next(p for p in _receipt_files(bob) if p == ".claude/skills/kit/SKILL.md")
+    recorded = _receipt_digests(bob)[edited]
     path = bob.project / edited
-    path.write_text(path.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    mine = path.read_bytes() + b"my edit\n"
+    path.write_bytes(mine)
 
-    result = _kit_update(world, bob, command)
+    result, _ = _kit_update(world, bob, command)
 
     args = _args(bob, result)
     assert result.returncode == 0, args
-    assert "my edit" in path.read_text(encoding="utf-8"), args
+    assert path.read_bytes() == mine, args
+    # The receipt never adopts Bob's bytes as APM's: it still holds the pre-edit digest.
+    assert _receipt_digests(bob).get(edited) == recorded, args
     named = [
         line for line in result.stdout.splitlines() if "Kept your edited personal file" in line
     ]

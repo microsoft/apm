@@ -871,6 +871,36 @@ def test_published_revision_changes_content_under_a_ref_until_reset(
         services.publish_revision(f"{ORG}/never-served", {"x": "y"})
 
 
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_a_published_revision_deletes_any_path_in_either_object_format(
+    tmp_path: Path, object_format: str
+) -> None:
+    """A deletion keeps quoted and newline paths literal, in SHA-1 and SHA-256 repositories."""
+    from tests.lifecycle.world import revisions
+
+    odd = ['"quoted.md'] + ([] if os.name == "nt" else ["new\nline.md"])
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    for name in ["keep.md", *odd]:
+        (tree / name).write_text(name, encoding="utf-8")
+    bare = tmp_path / "repo.git"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", f"--object-format={object_format}", str(bare)],
+        check=True,
+        capture_output=True,
+    )
+    revisions.create_repository(bare, tree, tag=None)
+
+    revisions.publish_revision(bare, dict.fromkeys(odd), message="drop the odd paths")
+
+    listing = subprocess.run(
+        ["git", "--git-dir", str(bare), "ls-tree", "-z", "--name-only", "main"],
+        check=True,
+        capture_output=True,
+    ).stdout.decode("utf-8")
+    assert [name for name in listing.split("\0") if name] == ["keep.md"]
+
+
 # -- publish / override_repository -------------------------------------------------
 
 
