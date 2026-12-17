@@ -17,7 +17,7 @@ import json
 import logging
 import os
 import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -301,7 +301,12 @@ def _map_plugin_skills(
 
     # A declaration may change from a container to a file-only entry. Remove
     # the parser-owned former entries before handling either source shape.
-    _remove_stale_normalized_skills(plugin_path, target_skills, normalized_skill_sources)
+    _remove_stale_normalized_skills(
+        plugin_path,
+        target_skills,
+        normalized_skill_sources,
+        declared_paths=(*skill_dirs, *skill_files, *normalized_skill_sources.values()),
+    )
 
     one_copy = _ONE_COPY_SKILLS.get()
     if (skill_dirs and not one_copy) or skill_files:
@@ -675,6 +680,8 @@ def _remove_stale_normalized_skills(
     plugin_path: Path,
     target_skills: Path,
     current_sources: dict[str, Path],
+    *,
+    declared_paths: Iterable[Path] = (),
 ) -> None:
     """Remove only prior parser-generated skill entries.
 
@@ -684,7 +691,9 @@ def _remove_stale_normalized_skills(
     """
     previous_sources, _ = _read_plugin_skill_sources(plugin_path)
     if _ONE_COPY_SKILLS.get():
-        declared = {Path(os.path.realpath(source)) for source in current_sources.values()}
+        # Every declared source path, a skill directory or a single file: a legacy
+        # copy holding any of them is never retired (Copilot :654, :690).
+        declared = {Path(os.path.realpath(path)) for path in declared_paths}
         for name in sorted(previous_sources.keys() & current_sources.keys()):
             _retire_legacy_skill_copy(
                 plugin_path, target_skills / name, current_sources[name], declared

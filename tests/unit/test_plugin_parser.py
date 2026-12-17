@@ -2308,23 +2308,38 @@ def test_an_exact_legacy_skill_copy_is_removed_and_the_skill_maps_to_its_source(
     assert "Kept " not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("held", "declared"),
+    [
+        ("nested/b/SKILL.md", "./.apm/skills/a/nested/b"),
+        ("note.md", "./.apm/skills/a/note.md"),
+    ],
+    ids=["skill-dir", "skill-file"],
+)
 @pytest.mark.usefixtures("one_copy")
-def test_a_legacy_copy_holding_another_declared_skill_source_is_kept(tmp_path, capsys):
-    """Copilot :654 (DATA LOSS): retiring the exact mirror of `a` must not delete the
-    declared source of `b` beneath it; `a`'s copy is kept and named, `b` stays deployable."""
+def test_a_legacy_copy_holding_another_declared_skill_source_is_kept(
+    tmp_path, capsys, held, declared
+):
+    """Copilot :654 and :690 (DATA LOSS): retiring the exact mirror of `a` must not
+    delete any declared source beneath it, a skill directory or a single skill file;
+    `a`'s copy is kept and named once, and the held source stays byte-equal."""
     plugin_dir = tmp_path / "plugin"
     for root in (plugin_dir / "skills" / "a", plugin_dir / ".apm" / "skills" / "a"):
-        (root / "nested" / "b").mkdir(parents=True)
+        (root / held).parent.mkdir(parents=True, exist_ok=True)
         (root / "SKILL.md").write_bytes(b"# a\n")
-        (root / "nested" / "b" / "SKILL.md").write_bytes(b"# b\n")
-    manifest = {"skills": ["./skills/a", "./.apm/skills/a/nested/b"]}
+        (root / held).write_bytes(b"# held\n")
+    manifest = {"skills": ["./skills/a", declared]}
     _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm", manifest)
     capsys.readouterr()
 
     _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm", manifest)
 
-    b = plugin_dir / ".apm" / "skills" / "a" / "nested" / "b"
-    assert (b / "SKILL.md").read_bytes() == b"# b\n"
-    assert normalized_plugin_skill_sources(plugin_dir)[0]["b"] == b.resolve()
+    source = plugin_dir / ".apm" / "skills" / "a" / held
+    assert source.read_bytes() == b"# held\n"
     out = " ".join(capsys.readouterr().out.split())
     assert out.count("Kept .apm/skills/a:") == 1, out
+    if held == "note.md":  # the declared file is copied flat beside the skills
+        assert (plugin_dir / ".apm" / "skills" / "note.md").read_bytes() == b"# held\n"
+    else:
+        sources = normalized_plugin_skill_sources(plugin_dir)[0]
+        assert sources["b"] == source.parent.resolve()
