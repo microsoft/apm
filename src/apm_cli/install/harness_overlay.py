@@ -461,8 +461,6 @@ def _personal_names(names: Iterable[str]) -> list[str]:
     from apm_cli.core.target_detection import _validate_canonical_v2, canonical_target_token
 
     tokens = list(dict.fromkeys(canonical_target_token(str(n).strip().lower()) for n in names))
-    # The manifest's own gate (a stable target, or an experimental one while its flag is
-    # on), as the team editor and --target use; any other name keeps the same refusal.
     _validate_canonical_v2([token for token in tokens if not is_manifest_target(token)])
     return tokens
 
