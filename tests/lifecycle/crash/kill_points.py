@@ -160,17 +160,32 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
 # C targets remove and D uninstall publish apm.yml before their lockfile commit, and
 # D's rerun refuses (#6966). Strict, never credited; the ceiling only shrinks.
 _NEITHER = r"neither the pre-state nor the converged state"
-_B_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
+_B_SIGNATURE = (
+    rf"{_NEITHER}|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
+    r"|the next install's stdout differs from the control's: .*1 personal file -> "
+    r"\.cursor/rules/rules\.mdc"
+)
 _C_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['extra: project/\.claude/rules@dir'"
 _D_SIGNATURE = (
     rf"{_NEITHER}|the rerun exits 1: \[x\] fixture-org/pkg was not found in apm\.yml"
     r"|Uninstall aborted: 1 requested package could not be selected"
     r"|one rerun does not converge"
+    r"|the next install's stdout differs from the control's: .*Removed \.gitattributes"
+    r"|the next install leaves other bytes than the control's: "
+    r"\['differs: project/\.git/apm/harness-overlay\.json'"
+)
+# A on the next-install oracle (#6988): the kill also leaves a resolution staging
+# folder the rerun never reclaims, so the next install warns (SUSPECT E, in triage).
+_A_SIGNATURE = (
+    _EMPTY_DIRS + r"|the next install's stdout differs from the control's: "
+    r".*Install recovery or staging cleanup is incomplete"
 )
 _UPDATE = f"update-with-overlay/{_DEPLOY}:DeployJournal"
 _REMOVE = f"targets-remove-last/{_DEPLOY}:DeployJournal"
 _UNINSTALL = f"uninstall-with-overlay/{_LOCK_AUTHORITY}:_commit"
-_EMPTY_A = KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS)
+_EMPTY_A = KnownFailure(
+    "#6403", "empty target directories and a staging folder left after the kill", _A_SIGNATURE
+)
 _RECEIPT_B = KnownFailure(
     "#6982", "a rerun never records the personal overlay receipt", _B_SIGNATURE
 )

@@ -307,9 +307,10 @@ def snapshot(roots: Mapping[str, Path]) -> dict[str, bytes]:
 
 
 def _overlay_record(raw: bytes) -> object:
-    """The durable content of the personal overlay record: the harness choice and
-    the file -> owner and sha256 of its receipt; inode stamps, root identities and
-    verification times are this machine's, never compared."""
+    """The durable content of the personal overlay record: the harness choice, the
+    file -> owner and sha256 of its receipt and the owner and key of each rendered
+    entry; inode stamps, root identities and verification times are this machine's,
+    never compared."""
     import json
 
     try:
@@ -320,7 +321,12 @@ def _overlay_record(raw: bytes) -> object:
         return raw
     receipt = data.get("receipt") if isinstance(data.get("receipt"), dict) else {}
     files = receipt.get("files") if isinstance(receipt.get("files"), dict) else {}
-    kept = {key: value for key, value in data.items() if key != "receipt"}
+    kept = {key: value for key, value in data.items() if key not in ("receipt", "rendered")}
+    rendered = data.get("rendered") if isinstance(data.get("rendered"), list) else []
+    # Each rendered entry is [root identity, owner, render key]: the identity is inodes.
+    kept["rendered"] = [
+        entry[1:] if isinstance(entry, list) and len(entry) == 3 else entry for entry in rendered
+    ]
     kept["receipt"] = {
         path: (entry.get("owner"), entry.get("sha256"))
         for path, entry in files.items()
