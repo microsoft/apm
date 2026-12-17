@@ -272,9 +272,9 @@ def unreferenced_candidate(
 
     Exit parity and per-command state compare with the producer's own run, so a
     refused run leaves the candidate's step unjudged. Instead: the candidate never
-    refuses a recreated root, its ``install --frozen`` succeeds (its ``install`` on
-    the same state already passed U1), and only ``update`` may rewrite apm.yml
-    (revision pins).
+    refuses a recreated root, its ``install --frozen`` succeeds and leaves the
+    producer's state (deployed files and lock) as U1 does for ``install``, and only
+    ``update`` may rewrite apm.yml (revision pins).
     """
     findings = []
     for args, step in candidate.steps.items():
@@ -291,6 +291,11 @@ def unreferenced_candidate(
                 f"U3 '{label}' exit {step.returncode} under {candidate.engine.label} after "
                 f"its install changed nothing: {step.output[-800:]}"
             )
+        if args == ("install", "--frozen"):
+            # It runs before update, on the state U1 holds install to: no write.
+            findings += [
+                f"U1 '{label}' {item}" for item in compare_states(producer_state, step.after)
+            ]
         if args[0] != "update":
             findings += [
                 f"U1 '{label}' manifest bytes changed: {key}"
