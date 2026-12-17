@@ -127,16 +127,19 @@ def bin_deploy_denial(package_info: Any, policy: Any) -> str | None:
 
 
 def _declared_exec_types(
-    package_info: Any, package_name: str
+    package_info: Any, package_name: str, *, whole: bool = False
 ) -> tuple[str, Path, bool, tuple[str, ...]]:
-    """Scan one materialized package as the install gate does (native union included)."""
+    """Scan one materialized package as the install gate does (native union included).
+
+    *whole* is the routing owner's answer (``loads_whole``); never re-derived here.
+    """
     from apm_cli.install.exec_gate import native_install, resolve_package_key
     from apm_cli.security.executables import scan_package_executables
     from apm_cli.security.trust import native_plugin_exec_types
 
     pkg_key = resolve_package_key(package_info, package_name)
     install = Path(package_info.install_path)
-    native = native_install(package_info)
+    native = whole or native_install(package_info)
     if native:
         exec_types = native_plugin_exec_types(install)
     else:

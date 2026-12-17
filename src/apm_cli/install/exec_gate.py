@@ -233,7 +233,11 @@ class ExecPolicyUnavailable(Exception):
 
 
 def current_exec_decision(
-    trust_ctx_provider: Callable[[], Any], package_info: Any, package_name: str
+    trust_ctx_provider: Callable[[], Any],
+    package_info: Any,
+    package_name: str,
+    *,
+    whole: bool = False,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return ``(exec_status, allowed_types)`` the install gate would decide now.
 
@@ -245,10 +249,13 @@ def current_exec_decision(
     disabled. ``allowed_types`` names the types still allowed when others
     are not, as the lock records them (``exec_allowed_types``, #3991).
     *trust_ctx_provider* is called only for a package that declares some.
+    *whole* is the routing owner's answer (``loads_whole``) for this package.
     """
     from apm_cli.security.trust import package_exec_decision
 
-    pkg_key, install, native, exec_types = _declared_exec_types(package_info, package_name)
+    pkg_key, install, native, exec_types = _declared_exec_types(
+        package_info, package_name, whole=whole
+    )
     if not exec_types:
         return None, ()
     return package_exec_decision(
@@ -628,8 +635,10 @@ def stale_exec_decisions(
     capability. Trust (and *policy_provider*) resolve only when a package
     declares executables.
     """
+    from apm_cli.claude_plugins.admission import loads_whole
     from apm_cli.copilot_plugins.capability import native_registration_scope
     from apm_cli.install.drift import _build_package_info
+    from apm_cli.native_plugins.scopes import record_harnesses
     from apm_cli.security.executables import TRUST_ABSENT, exec_trust_context_for_project
 
     trust: list[Any] = []
@@ -652,6 +661,7 @@ def stale_exec_decisions(
         if key != "." and dep.exec_status != TRUST_ABSENT
     ]
     stale: list[StaleExecDecision] = []
+    names = [getattr(target, "name", target) for target in targets or ()]
     with native_registration_scope(targets):
         for dep in rows:
             install_path = dep.to_dependency_ref().get_install_path(modules_dir)
@@ -660,7 +670,13 @@ def stale_exec_decisions(
             key = dep.get_unique_key()
             try:
                 package_info = _build_package_info(dep, install_path)
-                status, allowed_types = current_exec_decision(_trust_ctx, package_info, key)
+                record = getattr(dep, "native_plugin", None)
+                whole = record is not None and loads_whole(
+                    names, record_harnesses(dep.package_type, record.marketplace_path)
+                )
+                status, allowed_types = current_exec_decision(
+                    _trust_ctx, package_info, key, whole=whole
+                )
             except ExecPolicyUnavailable:
                 return stale, True
             except (OSError, ValueError):

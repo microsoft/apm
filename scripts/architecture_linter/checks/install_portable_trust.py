@@ -46,6 +46,11 @@ _ITEM_TOKENS = ("project_items", "user_items", "split_item_grants(", "item_pin("
 _ITEM_PRODUCERS = (_TRUST, _EXECUTABLES)
 
 _ITEM_ROUTES: dict[str, tuple[str, ...]] = {
+    # ONE native-vs-loose routing decision for install and the replay (#6825 review).
+    "src/apm_cli/claude_plugins/admission.py": ("def loads_whole(",),
+    "src/apm_cli/install/services.py": ("if loads_whole(",),
+    "src/apm_cli/install/exec_gate.py": ("whole = record is not None and loads_whole(",),
+    "src/apm_cli/install/plan_admission.py": ("native = whole or native_install(package_info)",),
     _TRUST: (
         "def admit(",
         "def item_pin(",

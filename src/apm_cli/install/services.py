@@ -424,10 +424,10 @@ def integrate_package_primitives(  # noqa: PLR0913
             package_name,
             " --global" if scope is InstallScope.USER else "",
         )
-        if not projection_targets:
-            from apm_cli.claude_plugins.admission import queue_native_claude
+        from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
 
-            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, whole=True)
+        if loads_whole([t.name for t in target_selection.targets], native_target_names):
+            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
             return result
 
     if codex_native is not None:

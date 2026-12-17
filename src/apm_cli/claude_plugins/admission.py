@@ -592,6 +592,16 @@ def native_claude_harnesses(
     return harnesses
 
 
+def loads_whole(target_names: Collection[str], harnesses: Collection[str]) -> bool:
+    """THE native-vs-loose routing decision (#6825 review): a package loads whole when
+    every target it deploys to loads it as a native plugin, so no loose target
+    deploys separate files. Install routes by it; the exec-status replay re-derives
+    the lock's verdict with it, from the lock's native record and the run's targets.
+    """
+    names = set(target_names)
+    return bool(names) and names <= set(harnesses)
+
+
 def plan_native_claude_plugin(
     package_info: PackageInfo,
     *,
@@ -722,7 +732,7 @@ def native_service_runtimes(
 
 
 def queue_native_claude(
-    ctx: Any, package_name: str, plugin: Any, diagnostics: Any, *, whole: bool = False
+    ctx: Any, package_name: str, plugin: Any, diagnostics: Any, whole_package: Any = None
 ) -> None:
     """Hand an admitted plugin to native declaration; report a parked one.
 
@@ -756,26 +766,35 @@ def queue_native_claude(
             diagnostics.warn(plugin.parked, package=package_name)
         return
     ctx.claude_native_plugins[package_name] = plugin
-    if whole:
-        _settle_whole_plugin(ctx, package_name, plugin.source_root)
+    if whole_package is not None:
+        _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
 
 
-def _settle_whole_plugin(ctx: Any, package_name: str, source_root: Path) -> None:
-    """An admitted plugin with no loose target deploys whole on its final native
-    verdict (#6825 review): the lock records it deployed and it leaves the pending
-    list, where the split gate parked a type the whole-plugin pin admits. A target
-    deploying separate files keeps the split verdict (its caller never passes whole).
+def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, root: Path) -> None:
+    """A package that loads whole (:func:`loads_whole`) records the gate's native
+    verdict, the one ``--frozen`` and ``audit --ci`` replay (#6825 review): the split
+    gate parked a type the whole-plugin pin admits. Deployed, it leaves the pending list.
     """
+    from apm_cli.install.exec_gate import current_exec_decision
     from apm_cli.security.executables import TRUST_DEPLOYED
 
+    trust = getattr(ctx, "exec_trust_ctx", None)
     statuses = getattr(ctx, "package_exec_status", None)
-    if statuses is not None and package_name in statuses:
-        statuses[package_name] = TRUST_DEPLOYED
-        getattr(ctx, "package_exec_allowed_types", {}).pop(package_name, None)
+    if trust is None or statuses is None or package_name not in statuses:
+        return
+    status, allowed = current_exec_decision(lambda: trust, package_info, package_name, whole=True)
+    if status is None:
+        return
+    statuses[package_name] = status
+    allowed_types = getattr(ctx, "package_exec_allowed_types", {})
+    if allowed:
+        allowed_types[package_name] = allowed
+    else:
+        allowed_types.pop(package_name, None)
     blocked = getattr(ctx, "blocked_executables", None)
-    if blocked:
+    if blocked and status == TRUST_DEPLOYED:
         blocked[:] = [
             decl
             for decl in blocked
-            if not (decl.install_path and Path(decl.install_path).resolve() == source_root)
+            if not (decl.install_path and Path(decl.install_path).resolve() == root)
         ]
