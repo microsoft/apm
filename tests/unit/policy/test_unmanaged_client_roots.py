@@ -119,3 +119,31 @@ def test_an_absent_client_root_config_a_user_install_would_create_is_unmanaged(r
     assert not result.passed
     assert any(config.as_posix() in line for line in result.details), result.details
     assert not config.exists()
+
+
+def test_an_absent_external_claude_lsp_config_a_user_install_would_create_is_unmanaged(
+    roots, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6734 (Copilot config_writes:70): with an external ``CLAUDE_CONFIG_DIR`` a user-scope
+    LSP install writes ``skills/apm-lsp/.claude-plugin/plugin.json`` there. The projection
+    keeps its absolute path, so a deny of that root refuses it before the write."""
+    from apm_cli.install.config_writes import lsp_config_files
+    from apm_cli.models.dependency.lsp import LSPDependency
+
+    scope_root, _codex = roots
+    claude = tmp_path / "elsewhere" / "claude"
+    claude.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    server = LSPDependency.from_dict(
+        {"name": "srv", "command": "srv-ls", "extensionToLanguage": {".x": "x"}}
+    )
+    projected = lsp_config_files(["claude"], [server], project_root=scope_root, user_scope=True)
+    config = claude / "skills" / "apm-lsp" / ".claude-plugin" / "plugin.json"
+    policy = UnmanagedFilesPolicy(action="deny", directories=[claude.as_posix()])
+
+    result = _check_unmanaged_files(scope_root, None, policy, projected_writes=projected)
+
+    assert config.as_posix() in projected, projected
+    assert not result.passed
+    assert any(config.as_posix() in line for line in result.details), result.details
+    assert not config.exists()

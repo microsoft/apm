@@ -262,6 +262,31 @@ def test_a_lower_layer_never_widens_the_admin_unmanaged_files_deny(
     assert not _deployed(world, ALLOWED_PACKAGE), _output(result)
 
 
+@pytest.mark.parametrize("admin_action", ["deny", "warn", "omitted"])
+def test_a_discovered_deny_overrides_the_admin_layers_own_exclude(
+    lifecycle_world: World, admin_action: str
+) -> None:
+    """#6734 SECURITY (Copilot admin_source:986): restrictions hold in both directions.
+    An admin ``exclude: [.claude/**]`` must not relax a discovered ``unmanaged_files``
+    deny that excludes nothing, so a hand-written ``.claude`` file still blocks."""
+    world = lifecycle_world
+    hand = world.project / ".claude" / "agents" / "hand.md"
+    hand.parent.mkdir(parents=True)
+    hand.write_text("# mine\n", encoding="utf-8")
+    rule: dict = {"exclude": [".claude/**"]}
+    if admin_action != "omitted":
+        rule["action"] = admin_action
+    _admin(world, {**policy_documents()["allow"], "name": "admin-ex", "unmanaged_files": rule})
+    use_policy(world, "unmanaged-deny")
+
+    result = _install(world, ALLOWED_PACKAGE)
+
+    assert result.returncode == 1, _output(result)
+    assert ".claude/agents/hand.md" in _output(result), _output(result)
+    assert not _deployed(world, ALLOWED_PACKAGE), _output(result)
+    assert hand.read_text(encoding="utf-8") == "# mine\n"
+
+
 @pytest.mark.parametrize("admin_dirs", ["omitted", "empty"])
 def test_a_lower_layer_directories_never_narrow_the_admin_default_roots(
     lifecycle_world: World, admin_dirs: str

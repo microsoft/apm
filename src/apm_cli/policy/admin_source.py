@@ -965,26 +965,33 @@ def _identity_of(reads, chain_of) -> tuple[str, ...]:
 
 
 def _admin_unmanaged_floor(admin, lower, merged):
-    """A lower layer never widens the admin layer's ``unmanaged_files`` rule (#6734).
+    """Composing with the admin layer never relaxes an ``unmanaged_files`` rule (#6734).
 
-    The generic merge unions a child's ``exclude`` and lets a child's
-    ``directories`` replace "every default root", which both relax a rule. When
-    the admin layer governs unmanaged files (``warn`` or ``deny``), most restrictive
-    wins: the merged exclusions are those both layers exclude, never more than the
-    admin's own, and an admin rule with no directories keeps every default root,
-    with the lower layer's directories added on top.
+    The generic merge unions ``exclude`` and lets one layer's ``directories``
+    replace another's "every default root", which both relax a rule. Most
+    restrictive wins in both directions: every layer that governs unmanaged files
+    (``warn`` or ``deny``) keeps its coverage. A merged exclusion survives only
+    when each governing layer excludes it (an omitted ``exclude`` excludes
+    nothing), and a governing layer with no directories keeps every default root,
+    with the other layer's directories added on top.
     """
     from dataclasses import replace
 
-    rule = getattr(admin, "unmanaged_files", None)
-    if merged is None or rule is None or rule.action in (None, "ignore"):
+    governing = [
+        rule
+        for rule in (
+            getattr(admin, "unmanaged_files", None),
+            getattr(lower, "unmanaged_files", None),
+        )
+        if rule is not None and rule.action in ("warn", "deny")
+    ]
+    if merged is None or not governing:
         return merged
     floor = merged.unmanaged_files
-    lower_rule = getattr(lower, "unmanaged_files", None)
-    if lower_rule is not None and lower_rule.exclude is not None:
-        allowed = set(lower_rule.exclude)
-        floor = replace(floor, exclude=tuple(g for g in (rule.exclude or ()) if g in allowed))
-    if not rule.directories and floor.directories:
+    if floor.exclude:
+        kept = [g for g in floor.exclude if all(g in (rule.exclude or ()) for rule in governing)]
+        floor = replace(floor, exclude=tuple(kept))
+    if floor.directories and any(not rule.directories for rule in governing):
         from apm_cli.integration.targets import default_governance_dirs
 
         roots = dict.fromkeys([*default_governance_dirs(), *floor.directories])

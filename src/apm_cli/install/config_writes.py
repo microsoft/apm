@@ -185,6 +185,8 @@ def lsp_config_files(
             continue
         path = LSPIntegrator.config_path(runtime, project_root, user_scope=user_scope)
         rel = _project_relative(path, project_root)
+        if rel is None and user_scope:
+            rel = _client_root_label(path)
         if rel is not None:
             found[rel] = None
     return tuple(found)
