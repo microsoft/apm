@@ -301,6 +301,7 @@ def _write(
             notice,
             policy_files,
             home_roots,
+            lock=vr.load_lock(lock_text),
         )
         if kind == ATTESTED:
             if not vr._RUN_FROZEN:
