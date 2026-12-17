@@ -29,6 +29,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
+| 0.1.97 | #3703 ([scope record](https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195)) | Normative addition, non-breaking (Section 9.2: a new optional policy layer and an optional `required` field) | One new governance MUST (ID allocated at adoption); [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) applies to the admin leaf, text unchanged | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 
@@ -425,6 +426,27 @@ table already requires and changes no requirement ID, keyword, statement
 count, schema or conformance fixture. The `comma-and` case of
 `tests/fixtures/spec-conformance/resolution/semver-dialect.json` stays as
 it is.
+
+### 0.1.97: machine (admin) policy file
+
+Add to Section 6.1, after the explicit-source requirements:
+
+> A conforming **governance** implementation that supports a machine
+> policy file MUST read it from one fixed, administrator-owned path per
+> operating system and apply it to user-scope and project operations as
+> the base of the policy chain: every other source composes on top of it
+> under the tighten-only merge of [req-pl-006](/apm/specs/openapm-v01/#req-pl-006).
+> It MUST refuse the file, and stop the operation, when the file is a
+> link, is writable by a non-administrator, or cannot be read or parsed,
+> and MUST open it without following links. The file is a local leaf:
+> per [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) its `extends:` MUST
+> name only a local file, and any other reference MUST be rejected at
+> parse time, before any fetch. When the file sets `required: true`, a
+> policy that cannot be resolved MUST fail closed with one error naming
+> the file, and every bypass of policy enforcement MUST be refused.
+
+The file is optional: with no file at the path, behaviour is unchanged.
+No existing requirement text, schema or conformance fixture changes.
 
 ### 0.1.99 (deprecation): singular `target:` is removed at OpenAPM 1.0.0
 

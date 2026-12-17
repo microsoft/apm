@@ -278,15 +278,24 @@ def _with_prefetch_denials(ctx: InstallContext) -> list:
 
 
 def _is_policy_disabled(ctx: InstallContext) -> bool:
-    """Check escape hatches: ctx.no_policy flag and APM_POLICY_DISABLE env."""
-    logger = ctx.logger
+    """Check escape hatches: ctx.no_policy flag and APM_POLICY_DISABLE env.
 
-    if getattr(ctx, "no_policy", False):
+    A required admin policy file refuses both, on every route into this gate
+    (``deps update`` included), with the one line that names the file.
+    """
+    from apm_cli.policy.admin_source import refuse_disabled_under_required_admin
+    from apm_cli.policy.discovery import policy_disabled_by_env
+
+    logger = ctx.logger
+    no_policy = bool(getattr(ctx, "no_policy", False))
+    refusal = refuse_disabled_under_required_admin(no_policy=no_policy)
+    if refusal is not None:
+        raise PolicyViolationError(refusal)
+
+    if no_policy:
         if logger:
             logger.policy_disabled("--no-policy")
         return True
-
-    from apm_cli.policy.discovery import policy_disabled_by_env
 
     if policy_disabled_by_env():
         if logger:

@@ -10,7 +10,6 @@ Content transforms are selected by the ``format_id`` field in
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -20,6 +19,7 @@ import yaml
 from apm_cli.core.remediation import INSTRUCTION_FRONTMATTER_REJECTED
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
+from apm_cli.integration.body_description import body_description
 from apm_cli.integration.targets import RULE_FORMATS
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -943,15 +943,9 @@ class InstructionIntegrator(BaseIntegrator):
         raw_description = metadata.get("description")
         description = "" if raw_description is None else str(raw_description).strip()
 
-        # Generate description from first content sentence if missing
+        # Derive a missing description from the body through its one owner.
         if not description:
-            for line in body.splitlines():
-                stripped = line.strip().lstrip("#").strip()
-                if stripped:
-                    # End the sentence at a period followed by a space or the
-                    # line end, so "package.json" and "3.12" stay whole.
-                    description = re.split(r"\.(?:\s|$)", stripped, maxsplit=1)[0].strip()
-                    break
+            description = body_description(body)
 
         # Build Cursor Rules frontmatter
         parts = ["---"]

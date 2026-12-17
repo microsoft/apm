@@ -469,6 +469,7 @@ def _inputs(
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
     _key_policy_files(digest, policy_files)
+    _key_admin_policy(digest)
     from apm_cli.install import verdict_inputs
 
     verdict_inputs.key_startup(digest, root, notice, surfaces)
@@ -491,6 +492,26 @@ def _inputs(
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
 
 
+def governs_outside_target_roots(directories) -> bool:
+    """Whether an ``unmanaged_files.directories`` list reaches past the keyed target
+    roots (#6724 T2, N1). The scanner resolves an entry, so ``.github/../custom`` is
+    ``custom/``: any entry that is not already canonical (``..``, ``.``, empty
+    segments) or absolute in any flavour (a leading ``/`` or ``\\``, a drive, UNC,
+    ``~``: M1) counts as outside, never recorded."""
+    for entry in directories:
+        text = str(entry)
+        parts = text.strip("/").split("/")
+        if (
+            "\\" in text
+            or ":" in text
+            or text.startswith(("/", "~"))
+            or any(part in ("", ".", "..") for part in parts)
+            or parts[0] not in _GOVERNED_DIRS
+        ):
+            return True
+    return False
+
+
 def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
     """Every policy file the recorded run's loader opened, by content (#5547, #6475).
 
@@ -504,6 +525,28 @@ def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
     digest.put("policy-files", "\x00".join(policy_files).encode("utf-8", "surrogateescape"))
     for path in policy_files:
         digest.put(f"policy-file:{path}", content_identity(path).encode())
+
+
+def _key_admin_policy(digest: _Digest) -> None:
+    """The admin policy files are live inputs (#3703 slice 2, #6724 review): adding,
+    removing, tightening or replacing one never replays a verdict recorded without it.
+
+    The admin owner computes the identity; one it cannot compute never replays. A
+    writer records only against the bytes its run enforced (T1), and an admin layer
+    that governs unmanaged files outside the keyed target roots never records (T2).
+    """
+    from apm_cli.policy import admin_source
+
+    try:
+        identity, governed = admin_source.admin_record_inputs()  # silent (#6724 U2)
+    except Exception as exc:
+        raise ValueError("admin policy identity") from exc
+    enforced = admin_source.enforced_admin_identity()
+    if enforced is not None and enforced != identity:
+        raise ValueError("admin policy changed after the run enforced it")
+    if governs_outside_target_roots(governed):
+        raise ValueError("admin policy governs unmanaged files outside the target roots")
+    digest.put("admin-policy", repr(identity).encode("utf-8", "surrogateescape"))
 
 
 # deps/lockfile.FRAMED_CONTENT_HASH_VERSION (asserted equal in the cells): importing
@@ -767,6 +810,7 @@ def note_frozen(replay: bool) -> bool:
 def replay(argv: list[str]) -> bool:
     """Print the recorded no-op and return True, or return False to run the CLI."""
     started = time.perf_counter()
+    _forget_enforced_admin()
     if not _served(argv) or not _hits_allowed():
         return False
     try:
@@ -818,6 +862,12 @@ def unknown(reason: str) -> None:
         _UNKNOWN.append(reason)
 
 
+def _forget_enforced_admin() -> None:
+    """A new run enforces its own admin bytes (T1); never imported here if unloaded."""
+    if (admin := sys.modules.get("apm_cli.policy.admin_source")) is not None:
+        admin.forget_enforced_admin_identity()
+
+
 @contextmanager
 def recording(argv: list[str]) -> Iterator[None]:
     """Run the CLI; after a verified engine no-op with exit 0, record its output.
@@ -839,6 +889,7 @@ def recording(argv: list[str]) -> Iterator[None]:
     ):
         state.clear()
     _ENV_READS.clear()
+    _forget_enforced_admin()
     entry = (_env_snapshot(), _presentation())
     _RUN_ENTRY.append(entry)
     _ENTRY_FILES[:] = [_entry_bytes("apm.yml"), _entry_bytes("apm.lock.yaml")]
