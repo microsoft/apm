@@ -2,7 +2,7 @@
   "issue": 6938,
   "pr": 6938,
   "fixed_in": "Unreleased",
-  "summary": "With an edited, excluded personal file and a .git/apm APM cannot write, the pull-risk warned-edit record raised PermissionError from its atomic write and failed the team install (rc 1). Both deferred pull-risk state writes now name .git/apm once with the repair and never fail the team install; the record is not saved and the edited file is kept. Cost: none (a try/except around two deferred writes). A record that became unreadable between the scan and the deferred write (after the lockfile commits) is named once with its remedy and kept, never raised into the team install (#6938 Copilot :172).",
+  "summary": "With an edited, excluded personal file and a .git/apm APM cannot write, the pull-risk warned-edit record raised PermissionError from its atomic write and failed the team install (rc 1). Both deferred pull-risk state writes now name .git/apm once with the repair and never fail the team install; the record is not saved and the edited file is kept. Cost: none (a try/except around two deferred writes). A record that became unreadable between the scan and the deferred write (after the lockfile commits) is named once with its remedy and kept, never raised into the team install (#6938 Copilot :172). A personal-record release failure is reported once and never fails the team install, with the personal claim, the file and APM's deployment record kept.",
   "failure_modes": [
     "outcome"
   ],

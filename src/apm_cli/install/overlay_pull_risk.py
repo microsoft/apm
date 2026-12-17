@@ -206,9 +206,12 @@ def _state_folder(root: Path, exc: OSError):
         located = state_path(root)
     except (OSError, OverlayStateUnreadable):
         located = None
-    if located is not None:
+    failed = Path(exc.filename) if exc.filename else None
+    if located is not None and (failed is None or located.parent in (failed, *failed.parents)):
         return located.parent
-    return Path(exc.filename).parent if exc.filename else "this clone's overlay state folder"
+    if failed is not None:  # another folder's write failed (APM's deployment records): name it
+        return failed if failed.is_dir() else failed.parent
+    return "this clone's overlay state folder"
 
 
 def warned_pending(project_root: Path, receipt, state: dict) -> bool:

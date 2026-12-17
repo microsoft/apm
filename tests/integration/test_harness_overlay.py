@@ -2198,7 +2198,14 @@ def _records_name(repo: Path, rel: str) -> bool:
     return records.is_file() and rel in records.read_text(encoding="utf-8")
 
 
-def _fault_records_writes(monkeypatch, repo: Path, call: str) -> None:
+def _records_folder(repo: Path) -> Path:
+    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    from apm_cli.core.scope import InstallScope
+
+    return materialization_evidence_paths(repo, InstallScope.PROJECT)[0].parent
+
+
+def _fault_records_writes(monkeypatch, repo: Path, call: str) -> list[str]:
     """Fail the I/O boundary *call* (``os.replace``/``os.link`` or ``tempfile.mkstemp``)
     only for this clone's deployment-records folder; every other write goes through."""
     import tempfile
@@ -2209,14 +2216,17 @@ def _fault_records_writes(monkeypatch, repo: Path, call: str) -> None:
     folder = str(materialization_evidence_paths(repo, InstallScope.PROJECT)[0].parent)
     module, name = (tempfile, "mkstemp") if call == "mkstemp" else (os, call)
     real = getattr(module, name)
+    hits: list[str] = []  # the fault fired: a cell can never pass without it
 
     def faulted(*args, **kwargs):
         named = [str(a) for a in args] + [str(v) for v in kwargs.values()]
         if any(text.startswith(folder) for text in named):
+            hits.append(name)
             raise PermissionError(13, "Permission denied", folder)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, faulted)
+    return hits
 
 
 @pytest.mark.parametrize("lock", ["team-lock-claims-it", "no-lock-claim"])
@@ -2322,10 +2332,15 @@ def test_a_failed_record_release_keeps_the_personal_claim(tmp_path: Path, monkey
     lines: list[str] = []
     ctx = _warn_ctx(repo, lines)
     warn_personal_at_risk(ctx)
-    with monkeypatch.context() as patched, pytest.raises(OSError):
-        _fault_records_writes(patched, repo, "mkstemp")  # the retire's records write fails
-        for action in ctx.personal_publish:
+    with monkeypatch.context() as patched:
+        hits = _fault_records_writes(patched, repo, "mkstemp")  # the records write fails
+        for action in ctx.personal_publish:  # never raises: the team install goes on
             action()
+
+    assert hits, "the records fault never fired"
+    folder = str(_records_folder(repo))
+    named = [line for line in lines if "Could not save" in line]
+    assert len(named) == 1 and folder in named[0], lines
 
     assert rel in overlay.load_receipt(repo), lines
     assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
@@ -2387,11 +2402,16 @@ def test_a_records_write_that_fails_keeps_the_claim_and_the_record(
     lines: list[str] = []
     ctx = _warn_ctx(repo, lines)
     warn_personal_at_risk(ctx)
-    with monkeypatch.context() as patched, pytest.raises(OSError):
-        _fault_records_writes(patched, repo, "replace")  # the records file is never published
-        _fault_records_writes(patched, repo, "link")
-        for action in ctx.personal_publish:
+    with monkeypatch.context() as patched:
+        hits = _fault_records_writes(patched, repo, "replace")  # never published
+        hits += _fault_records_writes(patched, repo, "link")
+        for action in ctx.personal_publish:  # never raises: the team install goes on
             action()
+
+    assert hits, "the records fault never fired"
+    folder = str(_records_folder(repo))
+    named = [line for line in lines if "Could not save" in line]
+    assert len(named) == 1 and folder in named[0], lines
 
     assert rel in overlay.load_receipt(repo), lines
     assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
