@@ -342,12 +342,6 @@ known_cells:
     step: 21
     match: 'unintegrated'
   # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
-  - id: one-edited-personal-file-blocks-the-whole-personal-update
-    law: FORBID
-    tracking: "#6609"
-    step: 23
-    match: 'Not deploying'
-  # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: personal-rule-stays-at-v1
     law: O9
     tracking: "#6609"
@@ -371,24 +365,12 @@ known_cells:
     tracking: "#6976"
     step: 28
     match: 'without an \[x\] or error line'
-  # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
-  - id: uninstall-removes-a-personal-rule-unannounced
-    law: O6
-    tracking: "#6609"
-    step: 30
-    match: 'style\.md'
   # S4
   - id: uninstall-hint-names-a-refused-compile
     law: FORBID
     tracking: "#6976"
     step: 30
     match: 'Run ''apm compile'''
-  # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
-  - id: teammate-install-never-retires-personal-copies-after-uninstall
-    law: O9
-    tracking: "#6609"
-    step: 32
-    match: 'expected change \.claude/\* did not happen'
   # S11: prune deletes the tracked empty team lockfile that uninstall kept
   - id: teammate-prune-deletes-the-team-lockfile
     law: O9
