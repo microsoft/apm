@@ -216,6 +216,71 @@ def test_llm_setup_fails_when_the_installed_llm_cannot_run(tmp_path: Path, code:
     _assert_setup_outcome(result, "LLM runtime", code)
 
 
+# One next action when the installed Copilot CLI cannot run (an upstream build that
+# crashes at load): set up a release that runs, through APM, never a raw npm command.
+_COPILOT_REMEDY = (
+    "Set up a Copilot CLI release that runs on this machine: "
+    "apm runtime setup copilot --version <version>"
+)
+
+
+def _fake_copilot_toolchain(bin_dir: Path) -> None:
+    """node 22 and npm 10; ``npm install -g`` installs a copilot that crashes at load."""
+    copilot = bin_dir / "copilot-template"
+    copilot.write_text(
+        "#!/bin/sh\necho 'Error: Cannot find module (crash at load)' >&2\nexit 1\n",
+        encoding="ascii",
+    )
+    scripts = {
+        "node": "#!/bin/sh\necho v22.0.0\n",
+        "npm": (
+            "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then echo 10.0.0; exit 0; fi\n'
+            f'cp "{copilot}" "{bin_dir}/copilot"\n'
+            f'chmod +x "{bin_dir}/copilot"\n'
+            "exit 0\n"
+        ),
+    }
+    for name, body in scripts.items():
+        (bin_dir / name).write_text(body, encoding="ascii")
+        (bin_dir / name).chmod(0o755)
+
+
+def test_copilot_setup_names_one_apm_action_when_copilot_cannot_run(tmp_path: Path) -> None:
+    """A Copilot CLI that crashes at load fails setup with ONE next action, through APM."""
+    if sys.platform == "win32":
+        pytest.skip("setup-copilot.sh runs on Linux and macOS")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _fake_copilot_toolchain(bin_dir)
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin",
+    }
+
+    result = subprocess.run(
+        ["bash", str(_SCRIPTS / "setup-copilot.sh"), "--vanilla"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Copilot CLI was installed but its version check failed" in result.stdout
+    assert f"[i] {_COPILOT_REMEDY}" in result.stdout, result.stdout
+    assert "npm install" not in result.stdout, result.stdout
+
+
+def test_the_windows_copilot_setup_names_the_same_one_action() -> None:
+    """setup-copilot.ps1 passes Assert-Runnable the remedy the bash script prints."""
+    text = (_SCRIPTS / "setup-copilot.ps1").read_text(encoding="utf-8")
+    remedies = re.findall(r"Assert-Runnable [^\n]*-Remedy \"([^\"]*)\"", text)
+
+    assert remedies == [_COPILOT_REMEDY], remedies
+
+
 @pytest.mark.parametrize("extension", (".sh", ".ps1"))
 @pytest.mark.parametrize("runtime", _RUNTIMES)
 def test_every_setup_script_checks_its_runtime_through_the_shared_check(

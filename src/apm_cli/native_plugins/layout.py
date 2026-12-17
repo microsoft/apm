@@ -337,10 +337,18 @@ def deploy_plugin(
     staging = _checked(root, root / f"{_STAGING}{name}-{uuid.uuid4().hex}")
     replaced: Path | None = None
     try:
+        from apm_cli.utils.sealed_probe import verified_bytes
+
         for relative in native_plugin_files(source_root):
             target = staging / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_root / relative, target)
+            # A sealed plugin is staged from the bytes its approval was judged on (#6802).
+            sealed = verified_bytes(source_root / relative)
+            if sealed is None:
+                shutil.copy2(source_root / relative, target)
+            else:
+                target.write_bytes(sealed)
+                shutil.copymode(source_root / relative, target)
         _owner_only(staging)
         if fingerprint_of(staging) != fingerprint:
             raise NativeLayoutError(

@@ -3,6 +3,9 @@
 Pure rendering: which lines a worktree's block holds, keyed by its path. Sibling
 worktrees' blocks and lines APM did not write keep every byte. A moved checkout's
 previous block is re-keyed only by the caller's verified receipt identity (FQ6YE).
+:func:`_rendered_exclude` is the one reader: it gathers the block's lines from the
+receipt (moved verbatim from ``overlay_state``, its 1000-line cap); that module stays
+the exclude file's only writer.
 """
 
 from __future__ import annotations
@@ -53,9 +56,16 @@ def _span(stripped: list[str], key: str) -> tuple[int, int] | None:
 
 
 def render_exclude(
-    existing: str, worktree: Path, files: Iterable[str], previous: Iterable[Path] = ()
+    existing: str,
+    worktree: Path,
+    files: Iterable[str],
+    previous: Iterable[Path] = (),
+    keep: Iterable[str] = (),
 ) -> str:
     """*existing* with this worktree's block set to *files*; every other byte kept.
+
+    *keep* are block patterns that stay as they are (a pre-write cover keeps every line
+    the block held until the receipt is published, #6841 review).
 
     An empty *files* removes the block. *previous* are the worktree paths this same
     checkout's verified receipt was saved under before a move (FQ6YE): their blocks
@@ -65,7 +75,7 @@ def render_exclude(
     key = block_key(worktree)
     lines = existing.splitlines(keepends=True)
     stripped = [line.rstrip("\r\n") for line in lines]
-    patterns = sorted({exclude_pattern(path) for path in files})
+    patterns = sorted({exclude_pattern(path) for path in files} | set(keep))
     block = (
         [f"{BLOCK_START}{key}\n", *(f"{p}\n" for p in patterns), f"{BLOCK_END}{key}\n"]
         if patterns
@@ -131,7 +141,12 @@ def name_unmatched_blocks(
 
 
 def _rendered_exclude(
-    project_root: Path, files: Iterable[str], located, rows: Mapping | None = None
+    project_root: Path,
+    files: Iterable[str],
+    located,
+    rows: Mapping | None = None,
+    keep: Iterable[str] = (),
+    state: dict | None = None,
 ) -> tuple[str, str, list]:
     """The exclude file's text now, its text with this worktree's block set to *files*,
     and the worktree roots this checkout was saved under before a move."""
@@ -151,19 +166,19 @@ def _rendered_exclude(
     identity = _root_identity(project_root)
     others = [
         path
-        for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
+        for path, entry in (_receipt_files(project_root, state) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
     # The personal instruction files compile writes (#6672), kept by worktree path.
     from apm_cli.compilation.personal_instructions import PERSONAL_INSTRUCTIONS_KEY
 
-    section = _read_state(project_root).get(PERSONAL_INSTRUCTIONS_KEY)
+    section = (_read_state(project_root) if state is None else state).get(PERSONAL_INSTRUCTIONS_KEY)
     recorded = section.get("files") if isinstance(section, dict) else None
     instructions = set(recorded) if isinstance(recorded, dict) else set()
     if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
         from apm_cli.install.overlay_rehome import orphan_paths
 
-        others += orphan_paths(project_root, identity, offset)
+        others += orphan_paths(project_root, identity, offset, state)
     rooted = sorted(
         {*others, *instructions, *(path if offset == "." else f"{offset}/{path}" for path in files)}
     )
@@ -172,5 +187,5 @@ def _rendered_exclude(
         existing = data.decode("utf-8", errors="surrogateescape")
     except FileNotFoundError:
         existing = ""
-    previous = _moved_worktrees(project_root, identity, worktree)
-    return existing, render_exclude(existing, worktree, rooted, previous), previous
+    previous = _moved_worktrees(project_root, identity, worktree, state)
+    return existing, render_exclude(existing, worktree, rooted, previous, keep), previous
