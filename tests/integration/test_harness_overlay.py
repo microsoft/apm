@@ -219,6 +219,52 @@ def _written(root: Path, relative: str, text: str = "mine\n") -> overlay.Receipt
     return overlay.ReceiptEntry("cursor", overlay.file_digest(path))
 
 
+def test_an_install_without_overlay_state_reads_nothing_for_the_pull_risk_warning(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL on #6840 (cost): with no personal harness and no overlay state file, deciding
+    whether to run the pull-risk warning costs two stats (the per-clone folder and the
+    state file) and opens nothing under .git/apm."""
+    import builtins
+    import os
+
+    from apm_cli.install.overlay_withhold import personal_state_present
+
+    repo = _repo(tmp_path / "repo")
+    apm_dir = os.fspath(repo / ".git" / "apm")
+    stats: list[str] = []
+    opens: list[str] = []
+    real_stat, real_os_open, real_open = os.stat, os.open, builtins.open
+
+    def counted_stat(path, *args, **kwargs):
+        if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path).startswith(apm_dir):
+            stats.append(os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    def counted_os_open(path, *args, **kwargs):
+        if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path).startswith(apm_dir):
+            opens.append(os.fspath(path))
+        return real_os_open(path, *args, **kwargs)
+
+    def counted_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file).startswith(apm_dir):
+            opens.append(os.fspath(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counted_stat)
+    monkeypatch.setattr(os, "open", counted_os_open)
+    monkeypatch.setattr(builtins, "open", counted_open)
+
+    present = personal_state_present(repo)
+
+    monkeypatch.undo()
+    assert present is False
+    # One stat of the per-clone folder (state_path), one of the state file (is_file).
+    assert [Path(p).name for p in stats] == ["apm", "harness-overlay.json"], stats
+    assert opens == [], opens
+    assert not (repo / ".git" / "apm").exists()
+
+
 def test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones(
     tmp_path: Path, home: Path
 ) -> None:
