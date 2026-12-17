@@ -337,3 +337,10 @@ def test_manifest_accepts_an_experimental_target_only_while_enabled(target: str)
     with pytest.raises(UnknownTargetError) as again:
         parse_targets_field({"targets": [target]})
     assert str(again.value) == str(disabled.value)
+
+
+def test_unknown_target_alias_close_match_suggests_canonical_name():
+    with pytest.raises(UnknownTargetError, match=r"Did you mean 'antigravity'\?"):
+        parse_targets_field({"targets": ["agyy"]})
+    with pytest.raises(UnknownTargetError, match=r"Did you mean 'copilot'\?"):
+        parse_targets_field({"targets": ["vscod"]})
