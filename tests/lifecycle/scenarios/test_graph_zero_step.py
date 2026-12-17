@@ -708,6 +708,8 @@ def test_a_remote_path_refusal_discarded_by_a_restart_refuses_nothing(lifecycle_
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
+    # The abandoned pass's refusal is never printed (Copilot range_selection:99).
+    assert "Refusing to install local_path dependency" not in output, output
     deployed = lifecycle_world.project / ".agents" / "skills" / "g-x" / "SKILL.md"
     assert deployed.read_text(encoding="ascii").endswith("Use g-x v1.4.2.\n"), output
     assert "outside" not in (lifecycle_world.project / "apm.lock.yaml").read_text()
