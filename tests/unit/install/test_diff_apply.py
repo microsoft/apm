@@ -1171,7 +1171,8 @@ def _overlay_replay(tmp_path: Path, team_bytes: bytes = b"team\n"):
     lock = _lock(**{"o/p": {_TEAM_FILE: _digest(team_bytes)}})
     from apm_cli.install.overlay_revisions import note_rendered
 
-    note_rendered(tmp_path, lock.dependencies)  # the full run's commit rendered them here
+    # the full run's commit rendered them here, for this clone's personal cursor
+    note_rendered(tmp_path, lock.dependencies, ["cursor"])
     return lock, targets, SimpleNamespace(package_record=package_record)
 
 
@@ -1335,7 +1336,7 @@ def test_a_named_install_commit_never_advances_an_undeployed_packages_note(
 
     _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
     old = _write_real_lock(tmp_path, {"o/a": "1" * 40, "o/b": "2" * 40})
-    note_rendered(tmp_path, old.dependencies)
+    note_rendered(tmp_path, old.dependencies, ["cursor"])
     new = _write_real_lock(tmp_path, {"o/a": "4" * 40, "o/b": "5" * 40})
     key_a, key_b = sorted(new.dependencies)
     ctx = SimpleNamespace(
@@ -1348,8 +1349,12 @@ def test_a_named_install_commit_never_advances_an_undeployed_packages_note(
 
     publish_established(ctx)
 
-    assert rendered_revision(tmp_path, key_a) == package_revision(new.dependencies[key_a])
-    assert rendered_revision(tmp_path, key_b) == package_revision(old.dependencies[key_b])
+    assert rendered_revision(tmp_path, key_a) == package_revision(
+        new.dependencies[key_a], ["cursor"]
+    )
+    assert rendered_revision(tmp_path, key_b) == package_revision(
+        old.dependencies[key_b], ["cursor"]
+    )
     assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
 
 

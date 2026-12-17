@@ -494,7 +494,7 @@ def publish_established(ctx) -> None:
 
         def note_revisions() -> None:  # only the packages this run deployed (#6616)
             deployed = frozenset(getattr(ctx, "package_deployed_files", None) or {})
-            note_committed_revisions(ctx.project_root, deployed=deployed)
+            note_committed_revisions(ctx.project_root, deployed=deployed, personal=served)
 
         _after_commit(ctx, note_revisions)
     publish_personal(ctx)

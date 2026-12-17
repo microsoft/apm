@@ -57,8 +57,9 @@ def personal_record(
 
 def _prove_revision(project_root: Path | None, dep: Any) -> None:
     """The record binds only the team's files: the personal files are proven for this
-    revision only when this clone's committed run rendered them at it (#6616). A clone
-    with no such note declines, so the full run renders them. cost: one state read."""
+    revision only when this clone's committed run rendered them at it, for the personal
+    harnesses selected now (#6616). A clone with no such note declines, so the full run
+    renders them. cost: one state read."""
     from apm_cli.install.diff_apply import Decline
     from apm_cli.install.overlay_revisions import package_revision, rendered_revision
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable
@@ -69,8 +70,8 @@ def _prove_revision(project_root: Path | None, dep: Any) -> None:
         noted = rendered_revision(project_root, key) if project_root is not None else None
     except OverlayStateUnreadable:
         raise Decline("personal harness record unreadable") from None
-    if noted != package_revision(dep):
-        raise Decline("personal files not rendered at this package revision")
+    if noted != package_revision(dep, _personal_names(project_root)):
+        raise Decline("personal files not rendered at this package revision and selection")
 
 
 def _personal_names(project_root: Path | None) -> tuple[str, ...]:
