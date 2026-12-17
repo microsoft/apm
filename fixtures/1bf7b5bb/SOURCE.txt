@@ -1,0 +1,5 @@
+base 7fca62698da3313f62209ad4c614f99b6222c096
+ours 1946e5c18f0f7dfd161e69f4923b985a971b39ee
+theirs 131368c80d8b6f53454dec662e38e007ce75e94a
+resolution 1bf7b5bb59018d33b13afbbe280cde0cef39a7d7
+file tests/fixtures/lifecycle_bug_ledger/bugs/5955.json
