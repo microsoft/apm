@@ -35,6 +35,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from apm_cli.install.manifest_restore import drop_staged_manifest
 from apm_cli.utils.path_security import (
     NotRegularFileError,
     folder_without_links,
@@ -555,21 +556,6 @@ def publish_now(journal: ManifestJournal) -> Callable[[], None]:
         journal.discard()
 
     return publish
-
-
-def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
-    """Roll back an apm.yml this attempt only staged (#6383): it never reached disk.
-
-    ``False`` when nothing was staged; the outcome names what is on disk (#6664)."""
-    if journal is None or journal.staged is None:
-        return False
-    if journal._publishing:  # interrupted mid-publish: the caller restores apm.yml
-        journal._forget_staged()
-        return False
-    from apm_cli.install.manifest_restore import report_dropped
-
-    report_dropped(journal, logger)  # discards the record, then names the outcome
-    return True
 
 
 def _write_manifest(

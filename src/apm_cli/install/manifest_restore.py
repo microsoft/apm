@@ -13,9 +13,12 @@ import os
 import stat
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.utils.path_security import rename_in, unlink_in
+
+if TYPE_CHECKING:
+    from apm_cli.install.manifest_journal import ManifestJournal
 
 
 def restore_manifest_from_snapshot(
@@ -234,4 +237,17 @@ def kept_unjournaled_save(manifest_path: Path, snapshot: bytes, logger: Any) -> 
     except OSError:
         return False
     keep_user_save(manifest_path, logger)
+    return True
+
+
+def drop_staged_manifest(journal: ManifestJournal | None, logger: Any) -> bool:
+    """Roll back an apm.yml this attempt only staged (#6383): it never reached disk.
+
+    ``False`` when nothing was staged; the outcome names what is on disk (#6664)."""
+    if journal is None or journal.staged is None:
+        return False
+    if journal._publishing:  # interrupted mid-publish: the caller restores apm.yml
+        journal._forget_staged()
+        return False
+    report_dropped(journal, logger)  # discards the record, then names the outcome
     return True
