@@ -404,7 +404,7 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
 
 
 def _claude_bin_world_after_a_yes(
-    tmp_path: Path, apm_binary_path: Path, *, narrowed: bool = False
+    tmp_path: Path, apm_binary_path: Path | tuple[str, ...], *, narrowed: bool = False
 ) -> tuple[Path, dict[str, str], Path, str]:
     """A Claude-only plugin with bin/, installed with a yes to its whole-plugin pin.
 
@@ -1055,6 +1055,63 @@ def test_a_deny_on_the_deployed_copy_parks_a_changed_plugin_instead_of_holding_i
         assert run.returncode == 0, output
         assert _native_tree(cwd) == deployed, output
         assert row.get("exec_status") == "deployed", row
+
+
+@pytest.mark.parametrize(
+    "swapped", [True, False], ids=["changed-after-planning", "unchanged-control"]
+)
+def test_a_kept_plugin_whose_deployed_copy_changes_after_planning_is_refused_whole(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], swapped: bool
+) -> None:
+    """#6802 (#6825 review, admission:742; QL: refuse at write time). A non-interactive
+    install keeps an approved, deployed plugin with bin/ only while keeping it stages
+    nothing. If the deployed bin/ changes after planning, the write refuses: rc != 0,
+    the message names the plugin and ``apm install --trust-bin``, and apm.yml, the
+    lock and every deployed file stay byte for byte as before (nothing restaged, the
+    rollback complete). Control: unchanged, the keep writes nothing and succeeds."""
+    cwd, env, _plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_engine_command)
+    (tool,) = [p for p in _native_tree(cwd) if p.endswith("bin/clawd-tool")]
+    swapped_bytes = "#!/bin/sh\necho swapped\n"
+    if swapped:
+        env = _with_write_phase_swap(
+            env,
+            tmp_path,
+            APM_TEST_SWAP_TARGET=str(cwd / tool),
+            APM_TEST_SWAP_BYTES=swapped_bytes,
+            APM_TEST_SWAP_PHASE="reconcile_native_plugins",
+        )
+    before = _project_files(cwd)
+
+    run = subprocess.run(
+        (*apm_engine_command, "install"),
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+
+    output = " ".join((run.stdout + run.stderr).split())
+    after = _project_files(cwd)
+    if not swapped:
+        assert run.returncode == 0, output
+        assert after == before, output
+        return
+    assert run.returncode != 0, output
+    assert "clawd" in output, output
+    assert "apm install --trust-bin" in output, output
+    assert after == {**before, tool: swapped_bytes.encode("ascii")}, output
+
+
+def _project_files(cwd: Path) -> dict[str, bytes]:
+    """Every project file but the module cache: manifest, lock and deployed roots."""
+    return {
+        path.relative_to(cwd).as_posix(): path.read_bytes()
+        for path in sorted(cwd.rglob("*"))
+        if path.is_file() and "apm_modules" not in path.relative_to(cwd).parts
+    }
 
 
 @pytest.mark.parametrize("trust_bin", [False, True], ids=["no-restore", "trust-bin-control"])
