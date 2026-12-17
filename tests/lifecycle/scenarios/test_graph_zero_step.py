@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -727,6 +728,44 @@ def test_a_remote_path_refusal_on_the_final_selection_still_refuses(lifecycle_wo
     assert result.returncode == 1, output
     assert "Refusing to install local_path dependency '../outside'" in output, output
     assert not (lifecycle_world.project / "apm.lock.yaml").exists(), output
+
+
+def test_a_literal_row_replays_under_admitting_ranges_without_the_network(
+    lifecycle_world,
+) -> None:
+    """F-6803-literal-row-replay-gate (Copilot ref_reuse:582): a literal ``v1.9.0`` lock
+    row records no ``resolved_tag``, no ``constraint`` and its manifest's ``version``
+    (1.0.0). When the manifest then reaches g-tags only through ``^1.2.0`` and
+    ``>=1.2.0 <2.0.0``, both admit the locked v1.9.0 at its commit, so the installed copy
+    replays: with g-tags unreachable and no git cache, the install still succeeds."""
+    labels: dict[str, str] = {}
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    use_policy(lifecycle_world, "allow")
+    first = driver.run(lifecycle_world, ("install", "lifecycle/g-tags#v1.9.0"))
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    v19 = next(sha for sha, label in labels.items() if label == "g-tags:v1.9.0")
+    row = _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-tags")
+    assert "resolved_ref: v1.9.0" in row and "version: 1.0.0" in row, row
+    assert "resolved_tag" not in row and "constraint" not in row, row
+    # The manifest now reaches g-tags only through the diamond; its literal row stays.
+    manifest = lifecycle_world.project / "apm.yml"
+    text = manifest.read_text(encoding="utf-8")
+    (line,) = [entry for entry in text.splitlines() if "lifecycle/g-tags#v1.9.0" in entry]
+    indent = line[: line.index("-")]
+    diamond = "\n".join(f"{indent}- {ref}" for ref in install[1:])
+    manifest.write_text(text.replace(line, diamond), encoding="utf-8")
+    lifecycle_world.services.unserve("lifecycle/g-tags")
+    shutil.rmtree(lifecycle_world.env["APM_CACHE_DIR"], ignore_errors=True)
+
+    result = driver.run(lifecycle_world, ("install",))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    row = _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-tags")
+    assert f"resolved_commit: {v19}" in row, row
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-tags" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-tags v1.9.0.\n"), output
 
 
 def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:

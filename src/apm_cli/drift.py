@@ -477,9 +477,12 @@ def _moved_pick(dep_ref, locked_dep) -> bool:
 def _replays_lock(dep_ref, locked_dep) -> bool:
     """A diamond pick of the locked release AT the locked commit: a row with no commit,
     or a pick with no established commit, is never a replay (it re-resolves)."""
+    from apm_cli.deps.immutable_requirements import locked_release_version
+
     pick, sha = getattr(dep_ref, "range_pick", None), getattr(dep_ref, "range_sha", None)
     commit = locked_dep.resolved_commit
-    return isinstance(pick, str) and pick == locked_dep.version and bool(commit) and sha == commit
+    version = locked_release_version(locked_dep)  # the tag's, not a literal row's manifest
+    return isinstance(pick, str) and pick == version and bool(commit) and sha == commit
 
 
 def detect_ref_change(
@@ -584,12 +587,14 @@ def detect_ref_change(
     # until the user runs ``--update``).
     # A row locked without a constraint recorded the selector literally (an
     # exact pin under PROXY_REGISTRY_ONLY), so the literal comparison applies.
-    if getattr(dep_ref, "ref_kind", None) == "semver" and locked_dep.constraint is not None:
+    if getattr(dep_ref, "ref_kind", None) == "semver":
         # A diamond pick that replays the locked release and commit is no drift: only
-        # its constraint/resolved_by pair is repaired (#6809 0.1.101 Replay, #6797).
+        # its constraint/resolved_by pair is repaired (#6809 0.1.101 Replay, #6797),
+        # a literal row with no constraint included (F-6803 literal-row-replay-gate).
         if _replays_lock(dep_ref, locked_dep):
             return False
-        return dep_ref.reference != locked_dep.constraint
+        if locked_dep.constraint is not None:
+            return dep_ref.reference != locked_dep.constraint
 
     # Git/local deps: direct ref comparison. Handles None→value, value→None,
     # and value→value. No truthiness guard on locked_dep.resolved_ref —
