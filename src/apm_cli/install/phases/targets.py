@@ -422,18 +422,23 @@ def _resolve_targets_by_scope(
     if _skip_v2:
         return targets
 
+    from apm_cli.install.team_split import inferred_resolution
+
+    # An inferred team with nothing chosen resolves from the team set, never detection:
+    # an untracked folder is this developer's, not the team's (#6616 targets:437).
+    _inferred = _v2_flag is None and _v2_yaml is None and ctx.target_override is None
+    _resolved = inferred_resolution(ctx) if _inferred else None
     try:
-        _resolved = _resolve_targets_v2(
-            ctx.project_root,
-            flag=_v2_flag,
-            yaml_targets=_v2_yaml,
-            flag_source=getattr(ctx, "target_override_source", None) or "--target flag",
-        )
+        if _resolved is None:
+            _resolved = _resolve_targets_v2(
+                ctx.project_root,
+                flag=_v2_flag,
+                yaml_targets=_v2_yaml,
+                flag_source=getattr(ctx, "target_override_source", None) or "--target flag",
+            )
     except _click.UsageError as exc:
         # An inferred team needs no marker in the checkout (#6616): it deploys its
         # team, and this developer's harnesses, instead of "No harness detected".
-        from apm_cli.install.team_split import inferred_resolution
-
         _resolved = inferred_resolution(ctx) if isinstance(exc, NoHarnessError) else None
         if _resolved is None:
             if ctx.logger:
