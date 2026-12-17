@@ -5385,3 +5385,282 @@ def test_an_unreadable_record_is_named_once_when_a_quiet_preview_read_it_first(
     assert result.returncode == 0, args
     assert len(unreadable) == 1, (unreadable, args)
     assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+
+
+def _solo_world(world: TeamWorld) -> tuple[Dev, Dev]:
+    """Bob's personal codex holds a skill from a dependency restricted to codex, in
+    .agents/skills; then the team adds copilot, which reads that folder (#6607 FdAbT)."""
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [codex]\n")
+    ana.write(
+        "packages/solo/.apm/skills/solo/SKILL.md",
+        "---\nname: solo\ndescription: Solo\n---\nSolo.\n",
+    )
+    manifest = "name: team\nversion: 1.0.0\ntargets: [{}]\ndependencies:\n  apm:\n    - path: ./packages/solo\n"
+    ana.write("apm.yml", manifest.format("claude"))
+    setup = ana.apm("install")
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team claude with a codex-only dependency")
+    bob = world.dev("bob", harness="codex")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    ana.write("apm.yml", manifest.format("claude, copilot"))
+    added = ana.apm("install")
+    assert added.returncode == 0, _args(ana, added)
+    ana.commit_push("team adds copilot")
+    bob.pull()
+    return ana, bob
+
+
+def test_prune_keeps_a_live_personal_file_in_a_shared_folder(tmp_path: Path) -> None:
+    # #6607 Copilot FdAbT (data loss): a personal file the overlay receipt proves
+    # (receipted, kept out of git by the managed exclude, its bytes held) is this
+    # clone's own, even in a folder a team harness reads. apm prune must keep it,
+    # as audit --ci and install --frozen already do (held_orphan_paths).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    assert solo.is_file(), "precondition: the personal codex copy exists"
+    before = solo.read_bytes()
+
+    preview = bob.apm("prune", "--dry-run")
+    assert ".agents/skills/solo" not in preview.stdout, _args(bob, preview)
+    pruned = bob.apm("prune")
+
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert solo.is_file() and solo.read_bytes() == before, args
+
+
+def test_prune_still_removes_a_personal_output_no_longer_proven(tmp_path: Path) -> None:
+    # Negative control: only a proven personal file is kept. Once its managed exclude
+    # line is gone, git would stage it, so it is no longer this clone's own and prune
+    # cleans it as an unclaimed receipted file (preview and removal agree).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    exclude = bob.project / ".git" / "info" / "exclude"
+    lines = exclude.read_text(encoding="utf-8").splitlines(keepends=True)
+    exclude.write_text(
+        "".join(line for line in lines if line.strip() != "/.agents/skills/solo/SKILL.md"),
+        encoding="utf-8",
+    )
+    assert "?? .agents/skills/solo/SKILL.md" in bob.status(), "precondition: committable"
+
+    preview = bob.apm("prune", "--dry-run")
+    assert "remove .agents/skills/solo/SKILL.md" in preview.stdout, _args(bob, preview)
+    pruned = bob.apm("prune")
+
+    args = _args(bob, pruned)
+    assert pruned.returncode == 0, args
+    assert not solo.exists(), args
+
+
+def test_the_next_install_retires_a_withheld_unedited_personal_render(tmp_path: Path) -> None:
+    # #6916 negative control (QL): prune keeps Bob's proven personal file, and the next
+    # install, which withholds codex from the team-read folder and names why, retires
+    # APM's unedited render (only a deploying command retires personal outputs).
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    pruned = bob.apm("prune")
+    assert pruned.returncode == 0 and solo.is_file(), _args(bob, pruned)
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert "Not deploying ./packages/solo to your codex" in installed.stdout, args
+    assert ".agents/skills/solo/SKILL.md" in installed.stdout, args
+    assert not solo.exists(), args
+
+
+def test_the_next_install_keeps_and_names_an_edited_withheld_personal_file(
+    tmp_path: Path,
+) -> None:
+    # #6916 (QL): an EDITED personal file in a team-read folder is never retired: the
+    # install keeps its bytes and names it; only APM's unedited render may go.
+    _, bob = _solo_world(TeamWorld(tmp_path))
+    solo = bob.project / ".agents" / "skills" / "solo" / "SKILL.md"
+    edited = solo.read_text(encoding="utf-8") + "Bob's own note.\n"
+    solo.write_text(edited, encoding="utf-8")
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert solo.read_text(encoding="utf-8") == edited, args
+    assert ".agents/skills/solo/SKILL.md" in installed.stdout + installed.stderr, args
+
+
+# -- t5a ownership class oracle (QL): WHOSE deployment record claims a path decides ---------
+# what a deleter may do with it, never git tracking alone. A personal record (an overlay
+# receipt) whose path git now tracks is never retired, edited or not: the record is dropped
+# and the team's file stays. A team record whose package is gone retires an unedited
+# tracked leftover (J29 rule e) and keeps an edited one. A personal record on an untracked
+# path retires. Every deleter applies the same rule.
+
+_CLEANED = "Cleaned"
+_DELETERS = ("install", "prune", "uninstall")
+
+
+def _personal_record_now_tracked(world: TeamWorld, edited: bool):
+    """Bob's personal cursor copy of review/SKILL.md; the team then commits APM's own
+    render at that path (same bytes) and Bob pulls. Returns bob, the path and its bytes."""
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    render = personal.read_text(encoding="utf-8")
+    if edited:
+        personal.write_text(render + "my edit\n", encoding="utf-8")
+        assert bob.apm("install").returncode == 0  # the run that warns before the pull
+    ana.write(rel, render)
+    ana.commit_push("team commits the same path")
+    bob.pull()
+    return bob, rel, render
+
+
+def _delete_with(dev, deleter: str):
+    if deleter == "uninstall":
+        return dev.apm("uninstall", "./packages/review")
+    return dev.apm(deleter)
+
+
+def _tracked(dev, rel: str) -> bool:
+    return dev.git("ls-files", "--error-unmatch", rel, check=False).returncode == 0
+
+
+@pytest.mark.parametrize("deleter", _DELETERS)
+@pytest.mark.parametrize("edited", [True, False], ids=["edited-same-bytes", "unedited-same-bytes"])
+def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
+    tmp_path: Path, deleter: str, edited: bool
+) -> None:
+    """t5a (data loss): only Bob's personal receipt claims the path the team now tracks
+    with the same bytes. Every deleter keeps the team's file byte for byte and leaves
+    git's view clean; the personal record is dropped (ownership passes to git) and no
+    "Cleaned" line names the path."""
+    bob, rel, render = _personal_record_now_tracked(TeamWorld(tmp_path), edited)
+
+    result = _delete_with(bob, deleter)
+
+    args = _args(bob, result)
+    assert (bob.project / rel).is_file(), args
+    assert (bob.project / rel).read_text(encoding="utf-8") == render, args
+    assert _tracked(bob, rel), args
+    assert rel not in bob.git("status", "--porcelain").stdout, args
+    assert [ln for ln in _said(result, _CLEANED) if rel in ln] == [], args
+    assert rel not in _receipt_digests(bob), args
+
+
+@pytest.mark.parametrize("deleter", _DELETERS)
+def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -> None:
+    """J29 negative control per deleter: a team record's committed leftover the team
+    EDITED is no longer APM's bytes; no deleter removes it."""
+    bob, skill, committed = _committed_leftover(TeamWorld(tmp_path), "\nTeam note.\n")
+
+    result = _delete_with(bob, deleter)
+
+    args = _args(bob, result)
+    assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
+    assert _tracked(bob, skill), args
+
+
+def test_install_retires_an_unedited_team_leftover_and_an_untracked_personal_copy(
+    tmp_path: Path,
+) -> None:
+    """Negative controls on the retire side: the team-orphan rule (J29 rule e) still
+    retires an unedited team leftover, and a personal record on an untracked path whose
+    package is gone still retires: the fix never turns the rule into "keep everything"."""
+    bob, skill, _committed = _committed_leftover(TeamWorld(tmp_path / "team-orphan"))
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _args(bob, installed)
+    assert not (bob.project / skill).exists(), _args(bob, installed)
+
+    world = TeamWorld(tmp_path / "personal")
+    ana, carol, rel = _bob_with_a_personal_skill(world)
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the team drops review")
+    carol.pull()
+    assert not _tracked(carol, rel)
+    retired = carol.apm("install")
+    args = _args(carol, retired)
+    assert retired.returncode == 0, args
+    assert not (carol.project / rel).exists(), args
+
+
+def _dual_claimed_render(world: TeamWorld):
+    """Bob's personal cursor copy of review/SKILL.md; the team then adds copilot, whose
+    render lands on that same shared-root path, and commits it with the lock. Bob pulls:
+    the team lock AND his personal receipt both claim the tracked, unedited path."""
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the team adds copilot")
+    bob.pull()
+    assert _tracked(bob, rel), rel
+    assert rel in _receipt_digests(bob), rel
+    assert rel in (bob.project / "apm.lock.yaml").read_text(encoding="utf-8"), rel
+    return bob, rel
+
+
+_TEAM_RETIREMENTS = {
+    # empty_team.retire_team_outputs: the empty team's migration retires every lock row.
+    "empty-team": ((("targets", "remove", "claude", "copilot"),), "Removed"),
+    # manifest_reconcile.reconcile_deployed_block: a narrowed team set prunes its rows.
+    "target-contraction": ((("targets", "remove", "copilot"), ("install",)), "Cleaned"),
+}
+
+
+@pytest.mark.parametrize("retirement", sorted(_TEAM_RETIREMENTS))
+def test_the_lock_wins_a_dual_claimed_tracked_render_a_team_retirement_drops(
+    tmp_path: Path, retirement: str
+) -> None:
+    """t5a negative control (QL: the lock wins). A path the team lock AND Bob's personal
+    receipt both claim is a TEAM record, so the team rule (J29 e) decides it: retiring the
+    team's unedited render deletes it, and Bob's personal record of it is dropped. A
+    personal-record keep that ignores the lock claim would keep it."""
+    bob, rel = _dual_claimed_render(TeamWorld(tmp_path))
+    steps, verb = _TEAM_RETIREMENTS[retirement]
+
+    results = [bob.apm(*argv) for argv in steps]
+
+    args = tuple(_args(bob, result) for result in results)
+    assert [result.returncode for result in results] == [0] * len(steps), args
+    assert not (bob.project / rel).exists(), args
+    assert f" D {rel}" in bob.git("status", "--porcelain").stdout.splitlines(), args
+    assert any(_said(result, verb) for result in results), args
+    assert sum(len(_said(result, rel.rsplit("/", 1)[0] + "/")) for result in results) == 1, args
+    assert rel not in _receipt_digests(bob), args
+
+
+def test_a_refused_frozen_run_keeps_a_tracked_file_only_a_personal_record_claims(
+    tmp_path: Path,
+) -> None:
+    """t5a frozen_withdrawal row: the team widens apm.yml to copilot without relocking and
+    commits its own notes (OTHER bytes) at Bob's personal path. Bob's refused
+    ``install --frozen --force`` writes there, then withdraws what the lock does not
+    record; only his personal record claims the path and git tracks it, so the team's
+    file is kept byte for byte and git's view stays clean."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    notes = "# The team's own review notes.\n"
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.write(rel, notes)
+    ana.commit_push("the team widens apm.yml and commits its own notes")
+    bob.pull()
+
+    refused = bob.apm("install", "--frozen", "--force")
+
+    args = _args(bob, refused)
+    assert refused.returncode == 1, args
+    assert _said(refused, "does not record everything this install deploys"), args
+    assert (bob.project / rel).read_text(encoding="utf-8") == notes, args
+    assert _tracked(bob, rel), args
+    assert bob.git("status", "--porcelain").stdout == "", args
+    assert [ln for ln in _said(refused, _CLEANED) if rel in ln] == [], args

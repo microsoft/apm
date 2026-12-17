@@ -36,6 +36,7 @@ from apm_cli.core.remediation import ORPHANED_PACKAGES_PRUNE, kept_note
 from apm_cli.core.scope import is_user_scope
 from apm_cli.drift import detect_stale_files
 from apm_cli.install.deployed_paths import user_link_relpath
+from apm_cli.install.overlay_pull_risk import cleanup_keeps
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
 from apm_cli.utils.paths import portable_relpath
@@ -291,8 +292,9 @@ def _run_cleanup(
             )
             if not orphan_only_files:
                 continue
+            keep = cleanup_keeps(project_root, list(orphan_only_files))  # t5a owner
             _orphan_result = remove_stale_deployed_files(
-                orphan_only_files,
+                [rel for rel in orphan_only_files if rel not in keep],
                 project_root,
                 dep_key=_orphan_key,
                 # targets=None -> validate against all KNOWN_TARGETS, not
@@ -415,6 +417,10 @@ def _run_cleanup(
                 if not stale:
                     continue
 
+            if not user_scope:  # a personal output git tracks is never stale (t5a owner)
+                stale -= cleanup_keeps(project_root, sorted(stale))
+                if not stale:
+                    continue
             cleanup_result = remove_stale_deployed_files(
                 stale,
                 project_root,
