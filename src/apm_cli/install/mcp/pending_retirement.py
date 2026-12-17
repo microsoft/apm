@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.install.mcp.mcp_destinations import UNKNOWN_RUNTIMES
+from apm_cli.install.mcp.mcp_destinations import UNKNOWN_RUNTIMES, UNRESOLVED_RUNTIMES
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -143,6 +143,8 @@ def pending_mcp_verdicts(
     from apm_cli.install.mcp.removal_proof import mcp_removal_conflicts
 
     hashes = DeploymentLedgerCodec.mcp_native_hashes(lock)
+    # Undecided targets: that install refuses before any cleanup, so nothing is promised.
+    undecided = selected_runtimes is UNRESOLVED_RUNTIMES
     claimed = active_mcp_destinations(
         lock.mcp_target_servers,
         lock.mcp_configs,
@@ -168,7 +170,7 @@ def pending_mcp_verdicts(
         for name in sorted(names):
             content_hash = hashes.get(runtime, {}).get(name)
             row = _judged_row(reading, name, lock.mcp_configs.get(name), content_hash)
-            if row is None or row.destination in claimed:
+            if row is None or undecided or row.destination in claimed:
                 continue
             with judging_pending_rows({runtime: {name}}):
                 conflicts = mcp_removal_conflicts(

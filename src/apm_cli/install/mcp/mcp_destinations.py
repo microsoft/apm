@@ -17,6 +17,8 @@ from typing import Any
 
 # A caller with no run decision at all (not "every runtime", which is None).
 UNKNOWN_RUNTIMES: Any = object()
+# The run's target decision cannot be made: that install refuses before any cleanup.
+UNRESOLVED_RUNTIMES: Any = object()
 
 
 def mcp_destination_file(path: str) -> str:
@@ -53,7 +55,7 @@ def active_mcp_destinations(
     # The declarations this run deploys (audit: apm.yml's, before install records them).
     current = configs if declared_configs is None else declared_configs
     declared: dict[str, set[str]] = {}
-    for runtime in declared_on:
+    for runtime in _with_peer_runtimes(declared_on):
         declared.setdefault(runtime, set()).update(
             name
             for name, declaration in current.items()
@@ -87,6 +89,18 @@ def held_destinations(
         manifest_targets=manifest_targets,
         declared_configs=declared_configs,
     )
+
+
+class _Everywhere(frozenset):
+    """Every destination: no entry is promised away where install cannot decide."""
+
+    def __contains__(self, _destination: object) -> bool:
+        return True
+
+
+def held_everywhere(_runtimes: Iterable[str]) -> frozenset:
+    """What an undecided run (:data:`UNRESOLVED_RUNTIMES`) holds: every destination."""
+    return _Everywhere()
 
 
 _WRITE_SET = "mcp-write-set"
@@ -191,16 +205,16 @@ def mcp_runtime_selection(
     manifest: Any = None,
     exclude: str | None = None,
     recorded: bool = False,
-) -> tuple[str, ...] | None:
+) -> Any:
     """The runtimes a run writes MCP config to: the one source install and audit read (#6655).
 
     A target-less declaration holds its entry only where the run writes it. Install
     (*recorded*) reads the write set its MCP install resolved once this command,
     else resolves from the inputs its MCP stage recorded (a run that wrote nothing).
     Audit resolves from :func:`audit_mcp_write_inputs` of *manifest* at the
-    deployment root. Resolution here is read only and quiet. None (the chain cannot
-    decide, so that install stops before any cleanup) reads as every runtime: no
-    entry is ever promised away.
+    deployment root. Resolution here is read only and quiet. When the chain cannot
+    decide, that install stops before any cleanup: :data:`UNRESOLVED_RUNTIMES`,
+    which holds on every runtime and earns no removal promise.
     """
     inputs = None
     if recorded:
@@ -212,9 +226,8 @@ def mcp_runtime_selection(
         inputs = memo.get("inputs")
     if inputs is None:
         inputs = audit_mcp_write_inputs(manifest, project_root, user_scope)
-    if inputs is None:
-        return None
-    return _resolve_quietly(inputs, exclude)
+    runtimes = None if inputs is None else _resolve_quietly(inputs, exclude)
+    return UNRESOLVED_RUNTIMES if runtimes is None else runtimes
 
 
 class _Silent:
@@ -257,10 +270,27 @@ def target_less_selection(selected_runtimes: Any, manifest_targets: Any) -> set[
     no targets). Only a caller with no run decision (:data:`UNKNOWN_RUNTIMES`) falls
     back to apm.yml's recorded targets, else every runtime.
     """
+    if selected_runtimes is UNRESOLVED_RUNTIMES or selected_runtimes is None:
+        return None
     if selected_runtimes is not UNKNOWN_RUNTIMES:
-        return None if selected_runtimes is None else set(selected_runtimes)
+        return set(selected_runtimes)
     listed = set(manifest_targets or ())
     return listed or None
+
+
+def _with_peer_runtimes(runtimes: Iterable[str]) -> set[str]:
+    """*runtimes* plus every runtime APM supports, when any is asked for (#6655).
+
+    A peer can share a runtime's config file (project claude and copilot both write
+    ``.mcp.json``): a declaration selecting the peer holds the same entry, so it is
+    judged there too. Destinations, not runtime names, decide what is held.
+    """
+    asked = set(runtimes)
+    if not asked:
+        return asked
+    from apm_cli.factory import ClientFactory
+
+    return asked | ClientFactory.supported_clients()
 
 
 def _selects(declaration: Any, runtime: str, selected: set[str] | None) -> bool:

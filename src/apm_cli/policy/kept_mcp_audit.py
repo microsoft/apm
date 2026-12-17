@@ -66,6 +66,10 @@ def audit_claims(
         manifest_targets=lock.manifest_targets,
         declared_configs=view.configs,
     )
+    from ..install.mcp.mcp_destinations import UNRESOLVED_RUNTIMES, held_everywhere
+
+    if selected_runtimes is UNRESOLVED_RUNTIMES:
+        held = held_everywhere  # that install refuses before any cleanup (#6655)
     if not lock.mcp_target_servers:
         return ClaimVerdict(
             user_scope=user_scope, pending=pending, unreadable=unreadable, held=held
