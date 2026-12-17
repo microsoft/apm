@@ -21,7 +21,7 @@ import re
 import signal
 import stat
 import sysconfig
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -256,9 +256,13 @@ def build(root: Path, scenario: str) -> World:
     sel = SkillSelectionWorld.create(root, ("apm",))
     published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"])
     second = sel.publish("pkg2", skills=["gamma"])
-    if scenario == "replayable-install":  # skills only: no rule keeps the fast path off
+    if scenario in ("replayable-install", "install-skills"):
+        # Skills only: no deployed rule keeps the fast path off, so a record replays.
         skills = sel.project("skills", dependencies=[second.slug], targets=("claude", "copilot"))
-        return World(sel, skills, ("install",), setup=(("install",),))
+        if scenario == "install-skills":
+            return World(sel, skills, ("install",))
+        # The second install is the converged no-op that writes the verified-state record.
+        return World(sel, skills, ("install",), setup=(("install",), ("install",)))
     dependency: object = published.slug
     if scenario == "update-revision-pin":
         old = published.commit
@@ -299,9 +303,17 @@ class Cell:
 
 
 def _env(world: World, env: Mapping[str, str]) -> dict[str, str]:
+    """The world's child env, as on a user's machine: a CI runner's variables that the
+    owner reads to turn the verified-state record off (``verdict_record._NO_HIT_ENV``:
+    CI, GITHUB_ACTIONS, ...) never reach a command, so setup, the killed run, the rerun
+    and the control record and replay on a runner as they do on a laptop."""
+    from apm_cli.install.verdict_record import _NO_HIT_ENV
+
     root = Path(world.root).resolve()
     kept = {}
     for name, value in env.items():
+        if name in _NO_HIT_ENV:
+            continue
         upper = name.upper()
         if upper.endswith(_PROFILE_SUFFIXES) and upper != "HOME":
             if not value or not Path(value).resolve().is_relative_to(root):
@@ -320,21 +332,24 @@ def _run(command: tuple[str, ...], world: World, args, env, *, why: str | None =
 
 # The fast-path trace contract's decision line for a verified-state record hit.
 HIT = "install fast path: no-op (verified-state record)"
+# Both lines replay the HMAC-checked record in <HOME>/.apm/verdicts: a verified no-op's
+# record, or the record a full install attested (verdict_attest), as the rerun after
+# a kill writes.
+REPLAYS = (HIT, "install fast path: no-op (attested record)")
+
+
+def replayed(result: CommandResult) -> bool:
+    """Whether *result* (run under the trace contract) replayed a verdict record."""
+    return any(line in result.stderr for line in REPLAYS)
 
 
 def run_next_install(command: tuple[str, ...], world: World, env, extra: Mapping[str, str] | None):
-    """The cache oracle's install, after one warm-up so each world holds a record.
-
-    Recording and replay stay on even on a CI runner: the variables the owner reads
-    to turn them off (``verdict_record._NO_HIT_ENV``: CI, GITHUB_ACTIONS, ...) reach
-    this world's children unless cleared here. Under the trace contract a hit prints
-    :data:`HIT` (:func:`replay_witness` proves it)."""
-    from apm_cli.install.verdict_record import _NO_HIT_ENV
-
-    replaying = {k: v for k, v in env.items() if k not in _NO_HIT_ENV}
-    replaying.update({"APM_INSTALL_FAST_PATH": "trace", **(extra or {})})
-    _run(command, world, ("install",), replaying)
-    return _run(command, world, ("install",), replaying)
+    """The cache oracle's install: the first plain install after the world converged,
+    under the fast-path trace contract, so a verified-state hit prints :data:`HIT`
+    (:func:`replay_witness` proves the seam's env lets it happen)."""
+    return _run(
+        command, world, ("install",), {**env, "APM_INSTALL_FAST_PATH": "trace", **(extra or {})}
+    )
 
 
 def replay_witness(tmp: Path, extra: Mapping[str, str] | None = None) -> CommandResult:
@@ -365,6 +380,7 @@ def run_kill_cell(
     *,
     extra_faults: Mapping[str, str] | None = None,
     next_env: Mapping[str, str] | None = None,
+    before_next: Callable[[Path], None] | None = None,
 ) -> Cell:
     """Kill *point* on *side*, snapshot, rerun once; and the uninterrupted control."""
     command = candidate_command()
@@ -391,6 +407,8 @@ def run_kill_cell(
         after = snapshot(world.roots)
         rerun = _run(command, world, world.command, env)
         converged_after_rerun = snapshot(world.roots)
+        if before_next is not None:  # e.g. damage the record the rerun wrote (HOME)
+            before_next(world.sel.isolated.home)
         next_install = run_next_install(command, world, env, next_env)
         next_state = snapshot(world.roots)
     reached = log.is_file() and f"{point.phase}:{side}" in log.read_text(encoding="ascii")
@@ -468,6 +486,18 @@ def _shown(stream: str, root: str) -> bytes:
     return _SECONDS.sub(b"<T>s", text)
 
 
+def _untraced(stream: str) -> str:
+    """*stream* without the fast-path trace contract's decision line, which the oracle
+    itself turns on (APM_INSTALL_FAST_PATH=trace) and which names the path taken (a
+    replayed record, a computed no-op, a full run), not the outcome."""
+    return "".join(
+        line for line in stream.splitlines(keepends=True) if not line.startswith(_TRACE_LINE)
+    )
+
+
+_TRACE_LINE = "[i] install fast path: "
+
+
 def _next_install_problems(cell: Cell) -> list[str]:
     """The cache oracle: one more install in the killed world and in the control gives
     the same exit code, the same output and the same deployed bytes."""
@@ -482,7 +512,7 @@ def _next_install_problems(cell: Cell) -> list[str]:
         )
     for name in ("stdout", "stderr"):  # a warning goes to stderr (console._get_stderr_console)
         mine, theirs = getattr(cell.next_install, name), getattr(cell.control_next, name)
-        if _shown(mine, own) != _shown(theirs, control):
+        if _shown(_untraced(mine), own) != _shown(_untraced(theirs), control):
             problems.append(
                 f"the next install's {name} differs from the control's: "
                 f"{mine[-600:]!r} vs {theirs[-600:]!r}"
