@@ -31,7 +31,10 @@ The law, judged after every lifecycle command (``tests/lifecycle/driver.py``):
   at a lock-claimed server's keys (its name or the name's last segment). Every
   other entry is the user's: no command removes or rewrites it. Two entries at
   one server's keys with no write record are ambiguous, so both are the user's
-  (#6655: a separately added entry at the server's other key).
+  (#6655: a separately added entry at the server's other key);
+- A7: a personal receipt record with a malformed row is evidence no command can
+  read, so no command rewrites it: it may claim every candidate, never none
+  (#6934). The row format is the law's own copy of the record's schema.
 
 Other shared merged configs (hooks, settings) are not judged by file here.
 """
@@ -105,6 +108,7 @@ class Ownership:
     mcp: Mapping[tuple[str, str], str] = field(default_factory=dict)  # (config, key) -> entry
     mcp_writes: frozenset[tuple[str, str]] = frozenset()
     mcp_names: frozenset[str] = frozenset()
+    record: bytes | None = None
     extra: Mapping[str, object] = field(default_factory=dict)
 
 
@@ -209,6 +213,57 @@ def _applied(project: Path, apm_home: Path | None) -> dict[str, str]:
     return found
 
 
+def _number(part: object) -> bool:
+    return isinstance(part, int) and not isinstance(part, bool)
+
+
+def _row_ok(row: object) -> bool:
+    if not isinstance(row, dict):
+        return False
+    root = row.get("root", [0])
+    shared = row.get("shared", [])
+    stamp = row.get("stamp", [])
+    return (
+        isinstance(root, list)
+        and bool(root)
+        and all(_number(p) or (isinstance(p, list) and all(map(_number, p))) for p in root)
+        and isinstance(row.get("harness"), str)
+        and isinstance(row.get("sha256"), str)
+        and isinstance(row.get("owner", ""), str)
+        and isinstance(row.get("project", "."), str)
+        and isinstance(shared, list)
+        and all(isinstance(name, str) for name in shared)
+        and isinstance(stamp, list)
+        and all(map(_number, stamp))
+        and _number(row.get("verified_at", 0))
+    )
+
+
+def malformed(record: bytes | None) -> bool:
+    """Whether a personal receipt record holds a row no reader can decode (A7)."""
+    if record is None:
+        return False
+    try:
+        data = json.loads(record)
+    except ValueError:
+        return True
+    receipt = data.get("receipt") if isinstance(data, dict) else None
+    if not isinstance(receipt, dict):
+        return not isinstance(data, dict)
+    files = receipt.get("files")
+    if isinstance(files, dict) and not all(map(_row_ok, files.values())):
+        return True
+    if files and not isinstance(receipt.get("roots"), dict):
+        return True
+    orphans = receipt.get("orphans")
+    usable = [
+        o
+        for o in (orphans if isinstance(orphans, list) else ())
+        if isinstance(o, dict) and isinstance(o.get("path"), str)
+    ]
+    return not all(map(_row_ok, usable))
+
+
 def _personal(project: Path) -> dict[str, str]:
     state = project / ".git" / "apm" / "harness-overlay.json"
     try:
@@ -219,6 +274,13 @@ def _personal(project: Path) -> dict[str, str]:
     if not isinstance(files, dict):
         return {}
     return {p: str(r.get("sha256")) for p, r in files.items() if isinstance(r, dict)}
+
+
+def _read(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
 
 
 def _real(path: Path) -> str:
@@ -311,10 +373,7 @@ def observe(world) -> Ownership | None:
     files = _walk(project)
     team, dirs = _lock_claims(project)
     manifest = files.get("apm.yml")
-    try:
-        exclude = (project / _EXCLUDE).read_bytes()
-    except OSError:
-        exclude = None
+    exclude = _read(project / _EXCLUDE)
     home = getattr(world, "home", None) or env.get("HOME")
     mcp, mcp_writes = _mcp(
         project, Path(home) if home else None, Path(apm_home) if apm_home else None
@@ -331,6 +390,7 @@ def observe(world) -> Ownership | None:
         mcp=mcp,
         mcp_writes=mcp_writes,
         mcp_names=_mcp_names(project),
+        record=_read(project / ".git" / "apm" / "harness-overlay.json"),
     )
 
 
@@ -451,6 +511,8 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
             continue
         verb = "removed" if (config, key) not in after.mcp else "rewrote"
         found.append(f"A6 {verb} the user's MCP entry {key!r} in {config}")
+    if malformed(before.record) and after.record != before.record:
+        found.append("A7 rewrote a personal receipt record holding a malformed row")
     if before.manifest is not None and after.manifest is not None:
         lost = [c for c in _comments(before.manifest) if c not in after.manifest]
         if lost:
