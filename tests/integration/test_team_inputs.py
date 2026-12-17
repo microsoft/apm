@@ -282,19 +282,24 @@ _SITES = (
 
 
 @pytest.mark.parametrize("site", _SITES)
-def test_every_manifest_only_split_sees_installs_inferred_team(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: str
-) -> None:
+def test_every_manifest_only_split_sees_installs_inferred_team(tmp_path: Path, site: str) -> None:
     """QL condition (3) on #6616: with apm.yml targets: absent, each of the five call
-    sites #6608 added splits against the same inferred team as install's team_split
-    (the one _split core), never the legacy no-team mode."""
+    sites #6608 added decides against install's inferred team (claude), never the
+    legacy no-team mode: the saved cursor is personal, the receipted codex is a
+    harness a full run retires, a promoted claude file is the team's. The probes
+    write nothing (the per-clone state is byte-identical)."""
     from types import SimpleNamespace
 
-    import apm_cli.core.target_detection as detection
     from apm_cli.core.scope import InstallScope
     from apm_cli.install import overlay_withhold, team_lock
     from apm_cli.install.harness_overlay import save_choice
     from apm_cli.install.mcp.command import refuse_out_of_team_target
+    from apm_cli.install.overlay_state import (
+        ReceiptEntry,
+        file_digest,
+        save_receipt,
+        state_path,
+    )
     from apm_cli.install.team_split import team_split
     from apm_cli.models.apm_package import APMPackage
 
@@ -304,44 +309,48 @@ def test_every_manifest_only_split_sees_installs_inferred_team(
     _write(project, ".claude/settings.json")
     _commit(project, "apm.yml", "apm.lock.yaml", ".claude/settings.json")
     save_choice(project, ["cursor"])
+    _write(project, ".codex/AGENTS.md", "mine\n")
+    _write(project, ".claude/rules/a.md", "edited\n")
+    save_receipt(
+        project,
+        {
+            path: ReceiptEntry(harness, file_digest(project / path))
+            for path, harness in ((".codex/AGENTS.md", "codex"), (".claude/rules/a.md", "claude"))
+        },
+    )
     manifest = APMPackage.from_apm_yml(project / "apm.yml")
-
-    def ctx() -> SimpleNamespace:
-        return SimpleNamespace(
-            project_root=project,
-            apm_package=manifest,
-            target_override=None,
-            target_decision=None,
-            scope=InstallScope.PROJECT,
-            promoted_kept=(".claude/rules/a.md",),
-            promoted_claims={".claude/rules/a.md": ("pkg", "sha256:" + "0" * 64)},
-        )
-
-    install = ctx()
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=manifest,
+        target_override=None,
+        target_decision=None,
+        scope=InstallScope.PROJECT,
+        promoted_kept=(".claude/rules/a.md",),
+        promoted_claims={".claude/rules/a.md": ("pkg", "sha256:" + "0" * 64)},
+    )
+    install = SimpleNamespace(**vars(ctx))
     assert team_split(install).mode == "inferred"
-    expected = install.inferred_team
-    assert expected is not None and expected.team == frozenset({"claude"})
+    assert install.inferred_team.team == frozenset({"claude"})
+    state = state_path(project)
+    assert state is not None
+    state_before = state.read_bytes()
 
-    seen: list[object] = []
-    real = detection.split_declared_targets
-
-    def spy(*args, **kwargs):
-        seen.append(kwargs.get("inferred"))
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(detection, "split_declared_targets", spy)
     if site == "unserved_personal":
-        overlay_withhold.unserved_personal(project, manifest)
+        assert overlay_withhold.unserved_personal(project, manifest) == ["cursor"]
     elif site == "personal_replay_refusal":
-        overlay_withhold.personal_replay_refusal(
+        refusal = overlay_withhold.personal_replay_refusal(
             project, manifest, policy_constrains=False, probe_home=False
         )
+        assert refusal == "personal harness set changed"
     elif site == "unstated_receipt":
-        overlay_withhold.unstated_receipt(project, manifest)
+        assert overlay_withhold.unstated_receipt(project, manifest) == {"codex"}
     elif site == "refuse_out_of_team_target":
-        refuse_out_of_team_target(project / "apm.yml", ["cursor"], InstallScope.PROJECT)
+        # Inferred mode refuses no --target (only a declared team does), as install.
+        assert (
+            refuse_out_of_team_target(project / "apm.yml", ["cursor"], InstallScope.PROJECT) is None
+        )
     else:
-        team_lock._kept_promoted_records(ctx(), {})
+        added = team_lock._kept_promoted_records(ctx, {})
+        assert [record.locator.target for record in added.values()] == ["claude"], added
 
-    assert seen, f"{site} never split against the team"
-    assert all(inferred == expected for inferred in seen), (site, seen, expected)
+    assert state.read_bytes() == state_before
