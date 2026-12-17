@@ -69,7 +69,7 @@ steps:
     key_lines:
       - "plus apm.lock.yaml -> build/share-pkg-1.0.0"
       - "Share with: declare the bundle in the consumer's apm.yml:"
-      - "      - ./build/share-pkg-1.0.0"
+      - "    - <PROJECT>/build/share-pkg-1.0.0"
       - "then run 'apm install' to install the bundle."
   - n: 8
     edit:

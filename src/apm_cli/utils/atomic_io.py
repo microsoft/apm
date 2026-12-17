@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -314,17 +315,32 @@ def write_text_lf(path: Path, data: str) -> None:
     forget_manifest_parse(path)
 
 
-def forget_manifest_parse(path: Path) -> None:
+def forget_manifest_parse(
+    path: Path, identity: os.stat_result | None = None, *, probe: bool = True
+) -> None:
     """Drop the parse cache's entry for an apm.yml this process just rewrote.
 
     The cache (``APMPackage.from_apm_yml``) holds a manifest for the process
     lifetime and requires every rewrite to invalidate it; the writers do it here,
-    so a read after any write sees the new file (#6823).
+    so a read after any write sees the new file (#6823). Matched by its
+    normcased name, or by the written file's *identity*: a write through a
+    differently named symlink, or another spelling of the name on Windows, is
+    the same file (#6826). A writer that already holds the file's stat passes it
+    (``probe=False`` when it has none); otherwise one stat is taken, and only
+    while a cached parse could be this file under another name. Nothing is
+    cached before the parser loads.
     """
-    if Path(path).name == "apm.yml":
-        from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
-
-        invalidate_apm_yml_cache_entry(Path(path))
+    parser = sys.modules.get("apm_cli.models.apm_package")
+    if parser is None:
+        return
+    name = Path(path).name
+    if identity is None and probe and parser.needs_manifest_identity(name):
+        with contextlib.suppress(OSError):
+            identity = os.stat(path)
+    # Only a file a cached parse was read from pays the resolve and the
+    # invalidation; an install writes many unrelated files.
+    if parser.caches_manifest_named(name, identity):
+        parser.invalidate_apm_yml_cache_entry(Path(path), identity)
 
 
 def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
@@ -382,7 +398,10 @@ def atomic_write_text(
     """
     path = publish_target(path)
     existed = path.exists()
-    existing_mode = stat.S_IMODE(path.stat().st_mode) if existed else None
+    # The file being replaced: its mode is kept, and its identity is what a cached
+    # parse of it recorded.
+    before = path.stat() if existed else None
+    existing_mode = stat.S_IMODE(before.st_mode) if before is not None else None
     _validate_temp_name_fragment(temp_prefix, "temp_prefix")
     _validate_temp_name_fragment(temp_suffix, "temp_suffix")
     fd, tmp_name = tempfile.mkstemp(
@@ -418,5 +437,6 @@ def atomic_write_text(
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
-    forget_manifest_parse(path)
+    # The replaced file's stat is in hand; a new file was never parsed.
+    forget_manifest_parse(path, before, probe=False)
     return True

@@ -328,12 +328,29 @@ def test_the_declared_route_writes_or_names_a_root_mcp_json_server(
         assert "has no .claude-plugin/plugin.json" in said, _evidence(result)
 
 
+_SKIPPED_SECRET = "s3cr3t-VALUE-0123456789"
+
+
+@pytest.mark.parametrize(
+    ("skipped", "token_env"),
+    [
+        (f"{_VARIABLE}/bin/absent.sh", False),
+        (f"{_VARIABLE}/bin/absent.sh --token {_SKIPPED_SECRET}", False),
+        # The token from an env var: as a reference the run expands, and as the
+        # expanded value written into the command (#6868 FYebK, QL).
+        (f"{_VARIABLE}/bin/absent.sh --token ${{GITHUB_APM_PAT}}", True),
+        (f"{_VARIABLE}/bin/absent.sh {_SKIPPED_SECRET}", True),
+    ],
+    ids=["identity", "literal-credential", "env-reference", "env-value"],
+)
 def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, skipped: str, token_env: bool
 ) -> None:
     """A hook command whose plugin-root script the bundle does not ship cannot be rewritten
     loose; under option B the plugin loads natively, as the author wrote it, and nothing
-    loose carries ${CLAUDE_PLUGIN_ROOT}. apm pack refuses such a hook, so the archive is edited."""
+    loose carries ${CLAUDE_PLUGIN_ROOT}. apm pack refuses such a hook, so the archive is edited.
+    Whatever names the hook, its command never prints a credential, so none reaches the
+    terminal or a CI log (#6868 FYebK): asserted by value."""
     import hashlib
 
     world = _World(tmp_path / "world", apm_binary_path)
@@ -344,7 +361,7 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     (hooks_file,) = staged.rglob("hooks.json")
     hooks = json.loads(hooks_file.read_text(encoding="utf-8"))
     entry = next(iter(hooks["hooks"].values()))[0]
-    entry["hooks"].append({"type": "command", "command": f"{_VARIABLE}/bin/absent.sh"})
+    entry["hooks"].append({"type": "command", "command": skipped})
     hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
     bundle = hooks_file.parent
     lock = yaml.safe_load((bundle / "apm.lock.yaml").read_text(encoding="utf-8"))
@@ -357,12 +374,15 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
             if path.is_file():
                 out.write(path, path.relative_to(staged).as_posix())
     project = world.project("consumer")
+    if token_env:
+        world.env["GITHUB_APM_PAT"] = _SKIPPED_SECRET
 
     result = world.apm(project, "install", "--no-policy", "--target", "claude", str(archive))
 
     assert result.returncode == 0, _evidence(result)
     said = result.stdout + result.stderr
     assert f"Registered native plugin '{_PLUGIN}' from local bundle" in said, _evidence(result)
+    assert _SKIPPED_SECRET not in said, _evidence(result)
     settings = (project / ".claude" / "settings.json").read_text(encoding="utf-8")
     assert _VARIABLE not in settings, settings
     plugin_hooks = (project / ".agents" / "bundle-plugins" / _PLUGIN / "hooks.json").read_text()
@@ -371,31 +391,39 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
 
 
 _SHARE = re.compile(
-    r"apm\.yml:\n(?P<block>  dependencies:\n    apm:\n      - (?P<entry>\S+))\n"
+    r"apm\.yml:\n(?P<block>dependencies:\n  apm:\n    - [^\n]+)\n"
     r"then run '(?P<command>apm install)' to install the bundle\.$",
     re.MULTILINE,
 )
+_ARCHIVE_SHARE = re.compile(
+    r"Share with: extract (?P<archive>\S+) with an archive tool, then declare the extracted "
+    r"folder that holds plugin\.json under dependencies\.apm in the consumer's apm\.yml; "
+    r"then run '(?P<command>apm install)' to install the bundle\."
+)
 
 
+@pytest.mark.parametrize("out_dir", [None, "shared", "release #1"], ids=["default", "o", "hash"])
 def test_the_pack_share_line_runs_verbatim_to_a_native_plugin(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, out_dir: str | None
 ) -> None:
     """#6823: `apm pack --format claude-plugin` prints the declared route. Its apm.yml lines,
-    pasted as printed, and its command, run as printed, load a native, listed plugin."""
+    pasted as printed into a consumer in another folder, and its command, run as printed,
+    load a native, listed plugin; a path YAML would cut at `#` is printed quoted (#6873);
+    the default ./build output resolves from the consumer too (#6826)."""
     world = _World(tmp_path / "world", apm_binary_path)
     source = world.work / "source"
     world.pack(hooked=True)  # writes the source project
-    shared = world.work / "shared"
-    packed = world.apm(source, "pack", "--format", "claude-plugin", "-o", str(shared))
+    output = () if out_dir is None else ("-o", str(world.work / out_dir))
+    packed = world.apm(source, "pack", "--format", "claude-plugin", *output)
     assert packed.returncode == 0, _evidence(packed)
     share = _SHARE.search(packed.stdout + packed.stderr)
     assert share, _evidence(packed)
-    assert Path(share["entry"]).is_dir(), share["entry"]
+    (entry,) = yaml.safe_load(share["block"])["dependencies"]["apm"]
+    assert Path(entry).is_dir(), entry
     consumer = world.project("consumer")
     manifest = consumer / "apm.yml"
-    manifest.write_text(
-        manifest.read_text(encoding="utf-8") + share["block"].replace("\n  ", "\n")[2:] + "\n",
-        encoding="utf-8",
+    manifest.write_text(  # pasted exactly as printed (#6826: no re-indent)
+        manifest.read_text(encoding="utf-8") + share["block"] + "\n", encoding="utf-8"
     )
 
     installed = world.apm(consumer, *share["command"].split()[1:])
@@ -407,6 +435,42 @@ def test_the_pack_share_line_runs_verbatim_to_a_native_plugin(
     assert (
         "pack-mcp" in json.loads((plugin / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
     )
+    assert _enabled(consumer / ".claude" / "settings.json"), _evidence(installed)
+    listed = world.apm(consumer, "list")
+    assert _PLUGIN in listed.stdout, _evidence(listed)
+
+
+def test_the_archive_share_line_runs_as_printed_to_a_native_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6873: `--archive` prints the extract-then-declare route, never the archive as a
+    dependency. Followed as printed, it loads a native, listed plugin."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    source = world.work / "source"
+    world.pack(hooked=True)
+    packed = world.apm(
+        source, "pack", "--format", "claude-plugin", "--archive", "-o", str(world.work / "shared")
+    )
+    assert packed.returncode == 0, _evidence(packed)
+    share = _ARCHIVE_SHARE.search(" ".join(f"{packed.stdout}\n{packed.stderr}".split()))
+    assert share, _evidence(packed)
+    assert "dependencies:" not in packed.stdout + packed.stderr, _evidence(packed)
+    consumer = world.project("consumer")
+    extracted = world.work / "extracted"
+    with zipfile.ZipFile(share["archive"]) as archive:  # "extract with an archive tool"
+        archive.extractall(extracted)
+    (marker,) = extracted.rglob(".claude-plugin/plugin.json")
+    folder = marker.parent.parent  # "the extracted folder that holds plugin.json"
+    manifest = consumer / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["apm"] = [str(folder)]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    installed = world.apm(consumer, *share["command"].split()[1:])
+
+    assert installed.returncode == 0, _evidence(installed)
+    plugin = consumer / ".agents" / "plugins" / _PLUGIN
+    assert (plugin / "skills" / "s" / "SKILL.md").is_file(), _evidence(installed)
     assert _enabled(consumer / ".claude" / "settings.json"), _evidence(installed)
     listed = world.apm(consumer, "list")
     assert _PLUGIN in listed.stdout, _evidence(listed)

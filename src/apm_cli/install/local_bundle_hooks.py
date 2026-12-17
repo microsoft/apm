@@ -584,12 +584,13 @@ def _bundle_hook_package(
     # A command left with ${CLAUDE_PLUGIN_ROOT} would be written broken (#6823);
     # logger=False filters silently (the claims preview), None prints.
     fix = folder_route_fix(archive=bundle_info.is_archive)
-    skip_unrewritable_hooks(stage, slug, fix, logger)
     validation = validate_legacy_marketplace_plugin(stage, find_plugin_json(stage))
     if validation.errors or validation.package is None:
         raise ValueError(
             f"Bundle hooks from {slug!r} could not be read: {'; '.join(validation.errors)}"
         )
+    # After normalization: a descriptor it materialized is filtered too.
+    skip_unrewritable_hooks(stage, slug, fix, logger)
     return PackageInfo(
         package=validation.package,
         install_path=stage,

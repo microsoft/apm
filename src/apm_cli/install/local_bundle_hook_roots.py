@@ -11,6 +11,7 @@ the hooks whose rewrite succeeds are kept.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -46,9 +47,51 @@ def hook_command_rewritable(command: str, stage: Path) -> bool:
     return _rewritable(command, stage)
 
 
+def _missing_asset(command: str, stage: Path) -> str | None:
+    """The first plugin-root script *command* runs that the bundle does not ship.
+
+    A native plugin would not have it either, so declaring the bundle cannot help;
+    ``None`` when every referenced script is shipped (the root is what is missing).
+    """
+    command = normalize_quoted_plugin_root(command)
+    for match in iter_plugin_root_paths(command):
+        relative = plugin_root_relative_path(match[1])
+        try:
+            source = resolve_plugin_root_hook_script(stage, relative)
+        except PathTraversalError:
+            return str(relative)
+        if not source.is_file() or source.is_symlink():
+            return str(relative)
+    return None
+
+
 def _hook_configs(stage: Path) -> list[Path]:
-    configs = [stage / "hooks.json", *sorted((stage / "hooks").glob("*.json"))]
-    return [path for path in configs if path.is_file() and not path.is_symlink()]
+    """Every hook file the integrator selects from *stage*, after normalization (#6823).
+
+    The integrator's own selector (``.apm/hooks/`` and ``hooks/``) plus a root
+    ``hooks.json``, so a descriptor normalization materialized is filtered too.
+    """
+    from ..integration.hook_integrator import HookIntegrator
+
+    found: list[Path] = []
+    for path in [stage / "hooks.json", *HookIntegrator().find_hook_files(stage)]:
+        if path.is_file() and not path.is_symlink() and path not in found:
+            found.append(path)
+    return found
+
+
+def _unescape(segment: str) -> str:
+    return segment.replace("~1", "/").replace("~0", "~")
+
+
+def _drop_handlers(document: Any, pointers: list[str]) -> None:
+    """Remove each handler at a JSON pointer, deepest and highest index first."""
+    parsed = [[_unescape(part) for part in pointer.split("/")[1:]] for pointer in pointers]
+    for parts in sorted(parsed, key=lambda parts: (-len(parts), -int(parts[-1]))):
+        container = document
+        for part in parts[:-1]:
+            container = container[int(part)] if isinstance(container, list) else container[part]
+        del container[int(parts[-1])]
 
 
 def _warn(logger: Any, message: str) -> None:
@@ -62,38 +105,82 @@ def _warn(logger: Any, message: str) -> None:
     logger.warning(message)
 
 
-def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any) -> None:
-    """Drop each staged hook command the integrator could not rewrite, naming it.
+def _shown(command: str) -> str:
+    """The skipped command, or a path read from it, as APM prints any hook command:
+    values masked (#6868 FYebK, #6826 FcJHX)."""
+    from ..hook_contract import display_hook_command
+    from ..utils.credential_rendering import credential_env_values, mask_known_values
 
-    *logger* ``False`` filters without naming (a preview the real install repeats).
+    # The display owner masks every value; this run's credential env values are
+    # masked by value too, so a secret that survives shaping never prints.
+    return mask_known_values(display_hook_command(command), credential_env_values(os.environ))
+
+
+def _shown_name(name: object) -> str:
+    """An event or file name as printed: printable ASCII only."""
+    from ..utils.diagnostics import printable_ascii_text
+
+    return printable_ascii_text(str(name))
+
+
+def _unrewritable_handlers(document: Any, stage: Path) -> dict[str, tuple[str, str]]:
+    """Each handler pointer whose command cannot be rewritten, with its event and command.
+
+    Reads commands through the canonical walker and prints nothing; the caller names
+    each skip through the hook display owner.
     """
+    from ..hook_contract import walk_hook_commands
+
+    doomed: dict[str, tuple[str, str]] = {}
+    for declaration in walk_hook_commands(document):
+        if not _rewritable(declaration.command, stage):
+            handler = declaration.json_pointer.rsplit("/", 1)[0]
+            doomed.setdefault(handler, (declaration.event, declaration.command))
+    return doomed
+
+
+def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any) -> None:
+    """Drop each staged hook handler with a command the integrator could not rewrite.
+
+    Every command field of every handler shape (wrapped or naked event maps, flat
+    or nested handlers, shell-specific keys) is read through the canonical
+    walker, ``hook_contract.walk_hook_commands``, in each file the integrator
+    selects. *logger* ``False`` filters without naming (a preview the real
+    install repeats).
+    """
+    # Normalization copies a source hook file under .apm/hooks/: the same handler is
+    # dropped from both, but named once.
+    named: set[tuple[str, str]] = set()
     for config in _hook_configs(stage):
         try:
             data = json.loads(read_package_text(config))
         except (OSError, ValueError):
             continue  # the hook contract reports a malformed file itself
-        events = data.get("hooks") if isinstance(data, dict) else None
-        if not isinstance(events, dict):
-            continue
-        changed = False
-        for entries in events.values():
-            for entry in entries if isinstance(entries, list) else ():
-                hooks = entry.get("hooks") if isinstance(entry, dict) else None
-                if not isinstance(hooks, list):
-                    continue
-                kept = []
-                for hook in hooks:
-                    command = hook.get("command") if isinstance(hook, dict) else None
-                    if isinstance(command, str) and not _rewritable(command, stage):
-                        _warn(
-                            logger,
-                            f"Skipped hook command '{command}' from {bundle_arg}: it runs from "
-                            "${CLAUDE_PLUGIN_ROOT}, which this install can neither set nor "
-                            f"rewrite to a script it deploys. {fix}",
-                        )
-                        changed = True
-                        continue
-                    kept.append(hook)
-                entry["hooks"] = kept
-        if changed:
+        doomed = _unrewritable_handlers(data, stage)
+        for event, command in doomed.values():
+            if (event, command) in named:
+                continue
+            named.add((event, command))
+            hook = (
+                f"Skipped hook command '{_shown(command)}' "
+                f"({_shown_name(event)} in {_shown_name(config.name)}) from {bundle_arg}: "
+            )
+            missing = _missing_asset(command, stage)
+            if missing is not None:
+                # Declaring the bundle natively would not ship the script either.
+                _warn(
+                    logger,
+                    f"{hook}it runs {_shown(missing)} from ${{CLAUDE_PLUGIN_ROOT}}, "
+                    "which the bundle does not ship. Get a bundle that includes it, or "
+                    "ask its publisher to repack it.",
+                )
+                continue
+            _warn(
+                logger,
+                f"{hook}it runs from "
+                "${CLAUDE_PLUGIN_ROOT}, which this install can neither set nor "
+                f"rewrite to a script it deploys. {fix}",
+            )
+        if doomed:
+            _drop_handlers(data, list(doomed))
             config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

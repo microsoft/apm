@@ -2,7 +2,7 @@
 
 The local-bundle route (``apm install <bundle>``) deploys a bundle's files and
 registers no plugin, so nothing sets ``${CLAUDE_PLUGIN_ROOT}`` for it. A bundle
-MCP server run from that root is skipped and named here, never written broken;
+MCP or LSP server run from that root is skipped and named here, never written broken;
 hook commands get the same rule in ``local_bundle_hook_roots``. Declaring the
 bundle folder in apm.yml is the route that loads it as a native Claude plugin.
 """
@@ -32,9 +32,10 @@ def folder_route_fix(*, archive: bool) -> str:
 
 
 def refuse_plugin_root_servers(
-    dependencies: list[Any], *, bundle_arg: str, archive: bool, logger: Any
+    dependencies: list[Any], *, bundle_arg: str, archive: bool, logger: Any, kind: str = "MCP"
 ) -> list:
-    """Drop bundle MCP servers run from the plugin root; the local-bundle route has none.
+    """Drop bundle *kind* (MCP or LSP) servers run from the plugin root; the local-bundle
+    route has none.
 
     Only a registered Claude plugin gets ``${CLAUDE_PLUGIN_ROOT}`` set, and this
     route registers no plugin, so such a server would be written broken (#6823).
@@ -48,7 +49,7 @@ def refuse_plugin_root_servers(
             kept.append(dependency)
             continue
         logger.warning(
-            f"Skipped MCP server '{dependency.name}' from {bundle_arg}: it runs from "
+            f"Skipped {kind} server '{dependency.name}' from {bundle_arg}: it runs from "
             f"{PLUGIN_ROOT_PLACEHOLDER}, which only a registered Claude plugin sets, and "
             f"this install registers no plugin. {fix}"
         )
