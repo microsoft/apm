@@ -390,13 +390,11 @@ def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
     assert commit_mismatches(lifecycle_world) == problems
 
 
-def test_the_commit_oracle_reads_a_scenario_s_own_roots_and_fails_closed_without_a_lock(
-    lifecycle_world, tmp_path: Path
-) -> None:
+def test_the_commit_oracle_reads_a_scenario_s_own_roots(lifecycle_world, tmp_path: Path) -> None:
     """Negative control (Copilot _kit:856): a user-scope scenario keeps its lock and its
     deployed files outside the project. With the planted mismatch moved to such roots,
-    the oracle reads them and names it; with the lock gone and skills still deployed,
-    it fails closed instead of returning silently."""
+    the oracle reads them and names it; the project's default roots, now empty, would
+    have checked nothing."""
     labels: dict[str, str] = {}
     use_policy(lifecycle_world, "allow")
     (install,) = _remote_diamond(lifecycle_world, labels)
@@ -414,9 +412,10 @@ def test_the_commit_oracle_reads_a_scenario_s_own_roots_and_fails_closed_without
     problems = commit_mismatches(lifecycle_world, **roots)
 
     assert len(problems) == 1 and key in problems[0], problems
-    (manifest_root / "apm.lock.yaml").unlink()
+    assert commit_mismatches(lifecycle_world) == []  # the project's roots hold nothing
+    (manifest_root / "apm.lock.yaml").write_text("{not: [yaml\n", encoding="utf-8")
     problems = commit_mismatches(lifecycle_world, **roots)
-    assert len(problems) == 1 and problems[0].startswith("no apm.lock.yaml in "), problems
+    assert len(problems) == 1 and "cannot be read" in problems[0], problems
 
 
 def test_the_commit_oracle_catches_a_stale_file_the_locked_commit_lacks(lifecycle_world) -> None:

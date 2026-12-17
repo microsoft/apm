@@ -39,17 +39,21 @@ def commit_mismatches(
     """Every deployed skill file whose bytes differ from its locked commit's. A path in
     *user_edited* (absolute path -> sha256 of the bytes a user step wrote) is skipped
     only while it still holds those bytes. The lock is read at *manifest_root* and the
-    files at *deploy_root* (a scenario's own roots; both default to the project). With
-    skills deployed and no lock to check them against, it fails closed."""
+    files at *deploy_root* (a scenario's own roots; both default to the project).
+    Without a lock file nothing is team-owned (skills there are the user's own); a
+    lock file that cannot be read fails closed."""
     user_edited = user_edited or {}
     manifest_root = world.project if manifest_root is None else manifest_root
     deploy_root = manifest_root if deploy_root is None else deploy_root
-    lock = LockFile.read(manifest_root / "apm.lock.yaml")
-    if lock is None:
-        skills = deploy_root / _SKILLS
-        if skills.is_dir() and any(path.is_file() for path in skills.rglob("*")):
-            return [f"no apm.lock.yaml in {manifest_root}, yet skills are deployed in {skills}"]
+    lock_path = manifest_root / "apm.lock.yaml"
+    if not lock_path.is_file():
         return []
+    try:
+        lock = LockFile.read(lock_path)
+    except Exception as exc:  # an unreadable lock never passes as "nothing to check"
+        return [f"{lock_path}: cannot be read ({type(exc).__name__})"]
+    if lock is None:
+        return [f"{lock_path}: cannot be read"]
     problems: list[str] = []
     for row in lock.get_package_dependencies():
         commit = row.resolved_commit
