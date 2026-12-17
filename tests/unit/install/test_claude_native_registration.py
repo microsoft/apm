@@ -388,6 +388,49 @@ def test_staging_publishes_only_the_sealed_members(tmp_path: Path, change: str) 
     assert not (root / "tool/bin/extra").exists()
 
 
+@pytest.mark.parametrize("keep_only", [True, False])
+def test_a_kept_copy_changed_after_planning_is_never_restaged(
+    tmp_path: Path, keep_only: bool
+) -> None:
+    """#6802 (#6825 review, admission:742): a plugin kept without --trust-bin writes nothing.
+
+    Planning admitted it because the deployed copy equalled the source. If that copy
+    changes before registration, restaging would write bin/ without --trust-bin
+    (req-sc-014): the keep refuses and the changed copy stays as it is. Control: a
+    plugin admitted to stage (keep_only False) still restores its copy.
+    """
+    from apm_cli.native_plugins.layout import NativeLayoutError, deploy_plugin
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    source = tmp_path / "source"
+    (source / ".claude-plugin").mkdir(parents=True)
+    (source / ".claude-plugin/plugin.json").write_text('{"name": "tool"}', encoding="utf-8")
+    (source / "bin").mkdir()
+    (source / "bin/tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    fingerprint = compute_native_plugin_hash(source)
+    root = tmp_path / "plugins"
+    deploy_plugin(root, "tool", source, fingerprint, compute_native_plugin_hash)
+    assert (
+        deploy_plugin(
+            root, "tool", source, fingerprint, compute_native_plugin_hash, keep_only=keep_only
+        ).changed
+        is False
+    )
+    deployed = root / "tool/bin/tool"
+    deployed.write_text("#!/bin/sh\necho changed\n", encoding="utf-8")
+
+    if keep_only:
+        with pytest.raises(NativeLayoutError, match="nothing was restaged"):
+            deploy_plugin(
+                root, "tool", source, fingerprint, compute_native_plugin_hash, keep_only=True
+            )
+        assert deployed.read_text(encoding="utf-8") == "#!/bin/sh\necho changed\n"
+    else:
+        outcome = deploy_plugin(root, "tool", source, fingerprint, compute_native_plugin_hash)
+        assert outcome.changed is True
+        assert deployed.read_text(encoding="utf-8") == "#!/bin/sh\necho hi\n"
+
+
 def test_retiring_apm_entries_keeps_a_binding_a_user_enable_still_needs(tmp_path: Path) -> None:
     """#4874: APM retires its own enable entry in a dropped harness; a user's own enable
     under the same marketplace keeps loading, so the binding stays."""

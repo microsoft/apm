@@ -15,6 +15,7 @@ import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -985,6 +986,44 @@ def test_a_denied_or_revoked_plugin_with_a_changed_bin_parks_and_is_not_kept(
     assert "Parked native plugin" in output, output
     (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
     assert row.get("exec_status") != "deployed", row
+
+
+@pytest.mark.parametrize("denied", [True, False], ids=["deployed-hook-denied", "clean-control"])
+def test_a_deny_on_the_deployed_copy_parks_a_changed_plugin_instead_of_holding_it(
+    tmp_path: Path, apm_binary_path: Path, denied: bool
+) -> None:
+    """#6802 (#6825 review, admission:713): a hold keeps the DEPLOYED copy enabled, so
+    that copy must pass deny too. The new source drops its hooks and changes bin/;
+    a hooks-only deny matches nothing in the new source but does match the deployed
+    copy, so a non-interactive install parks it. Control: with no deny the deployed
+    copy is held, exactly as deployed."""
+    cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
+    deployed = _native_tree(cwd)
+    assert any(p.endswith("hooks/hooks.json") for p in deployed), deployed
+    shutil.rmtree(plugin / "hooks")
+    (plugin / "bin" / "clawd-tool").write_bytes(b"#!/bin/sh\necho changed\n")
+    if denied:
+        deny = _apm(apm_binary_path, cwd, env, "deny", str(plugin))
+        assert deny.returncode == 0, deny.stdout + deny.stderr
+        manifest = load_yaml(cwd / "apm.yml")
+        entries = manifest["executables"]["deny"]
+        assert entries, manifest
+        manifest["executables"]["deny"] = {key: {"hooks": True} for key in entries}
+        dump_yaml(manifest, cwd / "apm.yml")
+
+    run = _apm(apm_binary_path, cwd, env, "install")
+
+    output = " ".join((run.stdout + run.stderr).split())
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    if denied:
+        assert "Kept the deployed copy" not in output, output
+        assert "Parked native plugin" in output, output
+        assert row.get("exec_status") != "deployed", row
+        assert not any(p.endswith("hooks/hooks.json") for p in _native_tree(cwd)), output
+    else:
+        assert run.returncode == 0, output
+        assert _native_tree(cwd) == deployed, output
+        assert row.get("exec_status") == "deployed", row
 
 
 @pytest.mark.parametrize("trust_bin", [False, True], ids=["no-restore", "trust-bin-control"])

@@ -41,6 +41,7 @@ from apm_cli.security.trust_fingerprint import (
     UnfingerprintableError,
     hook_file_fingerprint,
     mcp_definition_fingerprint,
+    seal_native_plugin,
 )
 
 pytestmark = pytest.mark.component
@@ -1056,6 +1057,62 @@ def test_native_plugin_transitive_mcp_is_refused_with_the_gate_off(tmp_path: Pat
     assert admit_native_plugin(None, (PKG,), plugin, transitive=True).allowed is False
     assert admit_native_plugin(gate_off, (PKG,), plugin).allowed
     assert admit_native_plugin(gate_off, (PKG,), plugin, transitive=True, one_off=True).allowed
+
+
+@pytest.mark.parametrize("transitive", [True, False], ids=["transitive", "direct-control"])
+def test_an_unverifiable_sealed_plugin_still_needs_transitive_mcp_trust_with_the_gate_off(
+    tmp_path: Path, monkeypatch, transitive: bool
+) -> None:
+    """#6802 (#6825 review, trust.py:895): a sealed plugin whose view cannot be built
+    counts as declaring MCP servers, so the gate-off branch still refuses a transitive
+    one without trust. Control: a direct plugin with the gate off is admitted."""
+    import tempfile
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+
+    plugin = _transitive_mcp_plugin(tmp_path / "plug")
+    gate_off = _ctx(block=False)
+
+    def no_view(*_args, **_kwargs):
+        raise OSError("no space left for the sealed view")
+
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        monkeypatch.setattr(tempfile, "TemporaryDirectory", no_view)
+        verdict = admit_native_plugin(gate_off, (PKG,), plugin, transitive=transitive)
+
+    assert verdict.allowed is not transitive
+    if transitive:
+        assert verdict.reason == "untrusted-transitive"
+
+
+@_POSIX_MODES
+def test_a_member_unreadable_while_sealing_parks_the_plugin_without_a_crash(
+    tmp_path: Path,
+) -> None:
+    """#6802 (#6825 review, trust_fingerprint:277): an OSError reading one member while
+    sealing leaves the plugin unverifiable: its admission refuses it, nothing raises.
+    Control: the same pinned plugin, every member readable, is admitted."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    effective = materialize_exec_map(_ctx(_plugin_grant(native_plugin_fingerprint(plugin))))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        assert admit_native_plugin(effective, (PKG,), plugin).allowed
+    member = plugin / "hooks" / "session-start"
+    member.chmod(0)
+    try:
+        with invocation_scope():
+            seal_native_plugin(plugin)
+            verdict = admit_native_plugin(effective, (PKG,), plugin)
+    finally:
+        member.chmod(0o644)
+
+    assert verdict.allowed is False
 
 
 def _scripted_hook_package(root: Path, command: str = "./scripts/lint.sh") -> Path:
