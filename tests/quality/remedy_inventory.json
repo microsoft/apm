@@ -2929,7 +2929,7 @@
       "catalog": [
         "team-targets-declare"
       ],
-      "step": "J15:12",
+      "step": "J15:15",
       "outcome": "apm.yml targets: gains the harness: targets: [claude, cursor]"
     },
     {
@@ -2938,7 +2938,7 @@
       "placeholders": [
         "<harness>"
       ],
-      "step": "J15:11",
+      "step": "J15:14",
       "outcome": "the clone's saved choice gains the harness: .git/apm/harness-overlay.json names codex"
     },
     {
