@@ -363,6 +363,51 @@ def test_cli_surface_matches_reference_docs_and_guide(docs: Docs) -> None:
     assert not failures, "\n".join(failures)
 
 
+_FIRST_CELL = re.compile(r"^\|((?:`[^`]*`|[^|`])*)\|")
+_TABLE_SEPARATOR = re.compile(r"^\|(?:\s*:?-+:?\s*\|)+\s*$")
+
+
+def _duplicate_table_rows(text: str) -> dict[str, list[int]]:
+    """First-cell text -> line numbers, for body rows whose first cell repeats."""
+    lines = text.splitlines()
+    rows: dict[str, list[int]] = {}
+    in_fence = False
+    for number, line in enumerate(lines, 1):
+        if _FENCE.match(line):
+            in_fence = not in_fence
+        if in_fence or _TABLE_SEPARATOR.match(line):
+            continue
+        if number < len(lines) and _TABLE_SEPARATOR.match(lines[number]):
+            continue  # header row
+        cell = _FIRST_CELL.match(line)
+        if cell:
+            rows.setdefault(cell.group(1).strip(), []).append(number)
+    return {key: found for key, found in rows.items() if len(found) > 1}
+
+
+def test_guide_lists_each_command_once() -> None:
+    sample = (
+        "| Command | Purpose | Key flags |\n"
+        "|---------|---------|-----------|\n"
+        "| `apm prune` | Old wording | `--dry-run` |\n"
+        "| `apm a|b` | Pipe inside a code span | - |\n"
+        "| `apm prune` | New wording | `--dry-run` |\n"
+        "\n"
+        "| Command | Purpose |\n"
+        "|---------|---------|\n"
+        "| `apm list` | List |\n"
+    )
+    assert _duplicate_table_rows(sample) == {"`apm prune`": [3, 5]}  # the detector bites
+
+    duplicates = _duplicate_table_rows(GUIDE.read_text(encoding="utf-8"))
+
+    assert not duplicates, "\n".join(
+        f"[x] {GUIDE_NAME}: {key} has {len(found)} table rows (lines {found}). "
+        "Fix: merge them into one row."
+        for key, found in sorted(duplicates.items())
+    )
+
+
 def test_expected_failures_are_well_formed() -> None:
     entries = json.loads(EXPECTED.read_text(encoding="utf-8"))["expected_failures"]
     keys = [(e["path"], e["kind"], e["detail"]) for e in entries]
