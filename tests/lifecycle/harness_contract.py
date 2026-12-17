@@ -213,6 +213,15 @@ def compiles(profile: Any, scope: str) -> Result:
     return _OK
 
 
+@predicate("personal_instruction_file")
+def personal_instructions(profile: Any, scope: str) -> Result:
+    if scope != PROJECT:
+        return _na("personal instructions are project-scope")
+    if not profile.personal_instruction_file:
+        return _na("no personal_instruction_file")
+    return _OK
+
+
 @predicate(REGISTRY_MCP_ADAPTER, "mcp_json")
 def mcp_adapter(profile: Any, scope: str) -> Result:
     adapter = _mcp_adapter(profile)
@@ -562,6 +571,17 @@ PROMISES: tuple[Promise, ...] = (
         compiles,
         f"{_CLI}/compile.md; P01, J09",
         "context file with compiled sections",
+    ),
+    Promise(
+        "HC-COMPILE-02",
+        "compile",
+        "For a developer whose team does not declare the target, compile writes the team's instructions into an APM-marked section of the target's personal instruction file, kept out of git, and never into a team file.",
+        personal_instructions,
+        "docs/src/content/docs/consumer/choose-harnesses.mdx; #6672",
+        "the section in the personal file; its exclude line; team files byte-identical",
+        status=PENDING_WITNESS,
+        scopes=(PROJECT,),
+        scope_source="#6672: personal instructions belong to one checkout",
     ),
     Promise(
         "HC-USER-01",
