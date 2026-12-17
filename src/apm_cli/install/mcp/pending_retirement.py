@@ -83,20 +83,28 @@ def retire_pending_mcp_rows(
     if not any(pending.values()):
         return {}
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.install.mcp.mcp_destinations import active_mcp_destinations
     from apm_cli.integration.mcp_user_scope_runtimes import filter_excluded_mcp_runtimes
 
     hashes = DeploymentLedgerCodec.mcp_native_hashes(written)
+    claimed = active_mcp_destinations(
+        written.mcp_target_servers, written.mcp_configs, project_root, user_scope=user_scope
+    )
     settled: dict[str, builtins.set] = {}
     for runtime in filter_excluded_mcp_runtimes(sorted(pending), exclude):
-        shared = _owned_by_active_peers(written, runtime, pending[runtime], user_scope)
+        reading = _read_runtime(runtime, project_root, user_scope)
         for name in sorted(pending[runtime]):
             content_hash = hashes.get(runtime, {}).get(name)
             if content_hash is None:
                 continue
-            if name in shared:
-                # A peer writing the same file claims the entry now: only the row is obsolete.
+            row = _judged_row(reading, name, written.mcp_configs.get(name), content_hash)
+            if row is not None and row.destination in claimed:
+                # An active claim (any runtime writing that file, this one included) now
+                # owns the entry at that key: only the row is obsolete (#6655).
                 settled.setdefault(runtime, set()).add(name)
-            elif _retire(name, runtime, content_hash, written, project_root, user_scope, logger):
+            elif _retire(
+                name, runtime, content_hash, written, project_root, user_scope, logger, row
+            ):
                 settled.setdefault(runtime, set()).add(name)
     if settled:
         _drop_rows(written, lock_path, hashes, settled)
@@ -104,54 +112,104 @@ def retire_pending_mcp_rows(
 
 
 def pending_mcp_verdicts(
-    lock: LockFile, project_root: Path, *, user_scope: bool
+    lock: LockFile,
+    project_root: Path,
+    *,
+    user_scope: bool,
+    unreadable: list[tuple[str, str, str, str]] | None = None,
 ) -> list[tuple[str, str, str, bool]]:
     """Read-only: ``(runtime, name, config, proven)`` of each pending row whose entry is present.
 
     *proven* is whether the recorded fingerprint proves the entry, so the next
-    complete install removes it; otherwise that install keeps and reports it.
-    An entry no longer in its config has nothing left to judge.
+    complete install removes it; otherwise that install keeps and reports it. A
+    present value that is not an object is never proven. An entry no longer in
+    its config has nothing left to judge; a config that cannot be read is never
+    absence: its rows go to *unreadable* as ``(runtime, name, config, reason)``.
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-    from apm_cli.factory import ClientFactory
-    from apm_cli.install.mcp.removal_proof import _existing_servers, mcp_removal_conflicts
+    from apm_cli.install.mcp.kept_verdict import UNREADABLE
+    from apm_cli.install.mcp.mcp_destinations import active_mcp_destinations
+    from apm_cli.install.mcp.removal_proof import mcp_removal_conflicts
 
     hashes = DeploymentLedgerCodec.mcp_native_hashes(lock)
+    claimed = active_mcp_destinations(
+        lock.mcp_target_servers, lock.mcp_configs, project_root, user_scope=user_scope
+    )
     verdicts: list[tuple[str, str, str, bool]] = []
     for runtime, names in sorted(lock._pending_mcp_retirements.items()):
-        try:
-            client = ClientFactory.create_client(
-                runtime, project_root=project_root, user_scope=user_scope
-            )
-            existing = _existing_servers(client, None) if names else {}
-        except (ValueError, OSError):
+        if not names:
             continue
-        shared = _owned_by_active_peers(lock, runtime, names, user_scope)
-        for name in sorted(names - shared):
+        reading = _read_runtime(runtime, project_root, user_scope)
+        if reading is None:
+            continue
+        display = _display(runtime, project_root, user_scope)
+        if reading.state == UNREADABLE:
+            if unreadable is not None:
+                unreadable.extend((runtime, name, display, reading.value) for name in sorted(names))
+            continue
+        for name in sorted(names):
             content_hash = hashes.get(runtime, {}).get(name)
-            written = _pending_declaration(
-                client, name, lock.mcp_configs.get(name), content_hash, existing
-            )
-            if written is None:
+            row = _judged_row(reading, name, lock.mcp_configs.get(name), content_hash)
+            if row is None or row.destination in claimed:
                 continue
             with judging_pending_rows({runtime: {name}}):
                 conflicts = mcp_removal_conflicts(
-                    client, {name}, {**lock.mcp_configs, name: written}, {name: content_hash}
+                    reading.client,
+                    {name},
+                    {**lock.mcp_configs, name: row.declaration},
+                    {name: content_hash},
                 )
-            display = _display(runtime, project_root, user_scope)
             verdicts.append((runtime, name, display, not conflicts))
     return verdicts
 
 
-def _owned_by_active_peers(
-    lock: LockFile, runtime: str, names: Iterable[str], user_scope: bool
-) -> builtins.set:
-    """Pending *names* a runtime sharing *runtime*'s config file claims, so they stay."""
-    from apm_cli.install.mcp.ownership import names_owned_by_active_peers
+class _Reading:
+    """One runtime's MCP config as :func:`kept_verdict.read_mcp_config` read it."""
 
-    return names_owned_by_active_peers(
-        runtime, set(names), lock.mcp_target_servers, user_scope=user_scope
-    )
+    def __init__(self, client: Any, config: str, state: str, value: Any) -> None:
+        self.client, self.config, self.state, self.value = client, config, state, value
+
+
+class _Row:
+    """A pending row's declaration form, and the (config file, native key) it sits at."""
+
+    def __init__(self, declaration: dict, destination: tuple[str, str]) -> None:
+        self.declaration, self.destination = declaration, destination
+
+
+def _read_runtime(runtime: str, project_root: Path, user_scope: bool) -> _Reading | None:
+    """*runtime*'s config read once, or None when this APM has no client for it."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.kept_verdict import read_mcp_config
+    from apm_cli.install.mcp.mcp_destinations import mcp_destination_file
+
+    try:
+        client = ClientFactory.create_client(
+            runtime, project_root=project_root, user_scope=user_scope
+        )
+        path = client.peek_config_path()
+    except (ValueError, OSError):
+        return None
+    if not path:
+        return None
+    state, value = read_mcp_config(client, Path(path).absolute())
+    return _Reading(client, mcp_destination_file(path), state, value)
+
+
+def _judged_row(
+    reading: _Reading | None, name: str, stored: Any, content_hash: str | None
+) -> _Row | None:
+    """The pending write's form and destination, or None when nothing is there to judge."""
+    from apm_cli.install.mcp.kept_verdict import TABLE
+    from apm_cli.install.mcp.ownership import _native_config_key
+
+    if reading is None or reading.state != TABLE:
+        return None
+    declaration = _pending_declaration(reading.client, name, stored, content_hash, reading.value)
+    if declaration is None:
+        return None
+    key = _native_config_key(reading.client, name, stored_config=declaration)
+    return _Row(declaration, (reading.config, key))
 
 
 def _pending_declaration(
@@ -163,8 +221,9 @@ def _pending_declaration(
     records (a registry server turned self-defined: ``registered`` becomes
     ``io.example/registered``), and no lock field keeps the old key. *name* has
     a registry and a self-defined key on *client*: the pending write is the
-    present entry its fingerprint proves, else the first present one, which the
-    removal then keeps and reports. None when no form's entry is present.
+    present entry its fingerprint proves, else the first present one (any value,
+    an object or not), which the removal then keeps and reports. None when no
+    form's key is present.
     """
     from apm_cli.install.mcp.fingerprint import (
         is_masked_fingerprint,
@@ -174,42 +233,23 @@ def _pending_declaration(
 
     forms = [stored if isinstance(stored, dict) else {"name": name}]
     forms += [{"name": name}, {"name": name, "registry": False}]
-    present: list[tuple[dict, dict]] = []
+    present: list[tuple[dict, Any]] = []
     keys: builtins.set = set()
     for form in forms:
         key = _native_config_key(client, name, stored_config=form)
-        native = existing.get(key)
-        if key not in keys and isinstance(native, dict):
+        if key not in keys and key in existing:
             keys.add(key)
-            present.append((form, native))
+            present.append((form, existing[key]))
     for form, native in present:
-        if not is_masked_fingerprint(content_hash) and proves_managed_fingerprint(
-            client, client.managed_server_config(native), content_hash
+        if (
+            isinstance(native, dict)
+            and not is_masked_fingerprint(content_hash)
+            and proves_managed_fingerprint(
+                client, client.managed_server_config(native), content_hash
+            )
         ):
             return form
     return present[0][0] if present else None
-
-
-def _written_declaration(
-    name: str,
-    runtime: str,
-    content_hash: str,
-    written: LockFile,
-    project_root: Path,
-    user_scope: bool,
-) -> dict | None:
-    """:func:`_pending_declaration` on *runtime*'s config as it is now; None when unreadable."""
-    from apm_cli.factory import ClientFactory
-    from apm_cli.install.mcp.removal_proof import _existing_servers
-
-    try:
-        client = ClientFactory.create_client(
-            runtime, project_root=project_root, user_scope=user_scope
-        )
-        existing = _existing_servers(client, None)
-    except (ValueError, OSError):
-        return None
-    return _pending_declaration(client, name, written.mcp_configs.get(name), content_hash, existing)
 
 
 def _retire(
@@ -220,19 +260,17 @@ def _retire(
     project_root: Path,
     user_scope: bool,
     logger: Any,
+    row: _Row | None,
 ) -> bool:
     """Remove *name*'s entry on *runtime* when its fingerprint proves it; False when kept."""
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.install.errors import McpOwnershipRefusal
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
     kept: builtins.set = set()
     stored_configs = written.mcp_configs
-    declaration = _written_declaration(
-        name, runtime, content_hash, written, project_root, user_scope
-    )
-    if declaration is not None:
-        stored_configs = {**stored_configs, name: declaration}
+    if row is not None:
+        stored_configs = {**stored_configs, name: row.declaration}
     try:
         with judging_pending_rows({runtime: {name}}):
             MCPIntegrator.remove_stale(
@@ -247,7 +285,8 @@ def _retire(
                 native_hashes={runtime: {name: content_hash}},
                 kept=kept,
             )
-    except RequiredIntegrationError:
+    except McpOwnershipRefusal:
+        # Only the ownership refusal means "edited"; any other failure keeps its diagnosis.
         _warn_kept(name, runtime, content_hash, project_root, user_scope, logger)
         return False
     if name in kept:

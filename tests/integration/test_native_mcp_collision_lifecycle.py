@@ -961,6 +961,77 @@ def test_a_pending_row_keeps_its_original_native_key_across_a_declaration_change
     }
 
 
+def test_a_pending_row_never_removes_an_entry_a_new_claim_owns_at_its_native_key(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 (data loss): claude's pending ``io.example/registered`` write sits at the
+    registry key ``registered``. A newly declared self-defined ``registered`` server for
+    claude, rendering the same entry, claims that native key: the install settles the
+    obsolete pending row and keeps the entry the new claim owns."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    with _registry(scenario) as registry:
+        scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
+        _success(scenario.install())
+    original = scenario.servers("claude")["registered"]
+    scenario.edit("claude", "registered", {**original, "url": "http://127.0.0.1:9/personal"})
+    document = tomlkit.parse(scenario.path("codex").read_text(encoding="utf-8"))
+    document["mcp_servers"].pop("registered")
+    scenario.path("codex").write_text(tomlkit.dumps(document), encoding="utf-8")
+    moved = {
+        **_http("http://127.0.0.1:8000/registered"),
+        "name": "io.example/registered",
+        "targets": ["codex"],
+    }
+    scenario.declare([moved])
+    assert scenario.install().returncode == 1
+    assert scenario.lock()._pending_mcp_retirements.get("claude") == {"io.example/registered"}
+    scenario.edit("claude", "registered", original)
+    scenario.declare(
+        [moved, {**_http(original["url"]), "name": "registered", "targets": ["claude"]}]
+    )
+
+    result = scenario.install()
+
+    output = " ".join((result.stdout + result.stderr).split())
+    _success(result)
+    assert scenario.servers("claude").get("registered", {}).get("url") == original["url"], output
+    assert scenario.lock().mcp_target_servers.get("claude") == ["registered"]
+    assert not scenario.lock()._pending_mcp_retirements.get("claude"), output
+    _success(scenario.install())
+    assert "registered" in scenario.servers("claude")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX permissions, non-root")
+def test_a_pending_removal_that_cannot_write_fails_with_its_own_diagnosis(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655: a pending entry its fingerprint proves, whose config cannot be rewritten
+    (HOME is read-only, so ~/.claude.json cannot be replaced), fails the install with
+    the write diagnosis; it is never reported as an entry the user edited."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if not scenario.user_scope:
+        pytest.skip("the read-only folder must not hold the project lockfile")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    scenario.edit("claude", "notes", original)
+    config = scenario.path("claude")
+    before = config.read_bytes()
+    home = config.parent
+    mode = home.stat().st_mode
+    home.chmod(0o555)
+    try:
+        result = scenario.install()
+    finally:
+        home.chmod(mode)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert "Kept MCP server" not in output, output
+    assert "cannot confirm" not in output, output
+    assert config.read_bytes() == before
+
+
 def test_a_skipped_runtime_baseline_never_masks_a_native_key_change(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
@@ -1305,6 +1376,86 @@ def _refuse_deselection(
     assert scenario.lock().mcp_target_servers == {second: ["notes"]}
     assert scenario.servers(second)["notes"]["url"] == _UPDATED
     return original
+
+
+def _shape_pending_entry(scenario: _Scenario, shape: str, original: dict) -> None:
+    """Put claude's pending entry (or its config) in *shape* after the refusal."""
+    config = scenario.path("claude")
+    if shape == "unreadable-config":
+        config.write_text('{"mcpServers": {"notes": ', encoding="utf-8")
+        return
+    data = json.loads(config.read_text(encoding="utf-8"))
+    servers = data.setdefault("mcpServers", {})
+    if shape == "absent":
+        del servers["notes"]
+    elif shape == "proven":
+        servers["notes"] = original
+    elif shape == "non-object":
+        servers["notes"] = None
+    text = json.dumps(data, indent=2) + "\n"
+    if shape == "linked-config":
+        servers["notes"] = original
+        real = config.parent / "real-mcp.json"
+        real.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        config.unlink()
+        config.symlink_to(real)
+        return
+    config.write_text(text, encoding="utf-8")
+
+
+# What audit --ci says about the pending row, and what the next install then does.
+_PENDING_SHAPES = {
+    "absent": "gone",
+    "proven": "retire",
+    "edited": "keep",
+    "non-object": "keep",
+    "unreadable-config": "unreadable",
+    "linked-config": "unreadable",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_PENDING_SHAPES))
+def test_audit_s_verdict_on_a_pending_row_is_what_install_then_does(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    shape: str,
+) -> None:
+    """#6655 class cell: for each shape of a refused deselection's pending claude entry,
+    audit --ci's verdict and the next install's outcome agree. A proven entry passes
+    audit and is retired; an edited or non-object one fails audit and is kept with a
+    warning; an unreadable or linked config fails audit naming it and install stops
+    with its own diagnosis, never reading it as absence; an absent one is nothing."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if shape == "linked-config" and scenario.user_scope:
+        pytest.skip("APM refuses a linked project .mcp.json; ~/.claude.json is the user's")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    _shape_pending_entry(scenario, shape, original)
+    config = scenario.path("claude")
+    before = config.read_bytes()
+    expected = _PENDING_SHAPES[shape]
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.install()
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    if expected in ("gone", "retire"):
+        assert audit.returncode == 0, reported
+        assert (_PENDING_NOTE in reported) is (expected == "retire"), reported
+        assert install.returncode == 0, output
+        assert "notes" not in scenario.servers("claude"), output
+    elif expected == "keep":
+        assert audit.returncode == 1, reported
+        assert "cannot confirm it is the entry APM wrote" in reported, reported
+        assert install.returncode == 0, output
+        assert "Kept MCP server 'notes'" in output, output
+        assert config.read_bytes() == before
+    else:
+        assert audit.returncode == 1, reported
+        assert "cannot read" in reported, reported
+        assert install.returncode != 0, output
+        assert "Kept MCP server" not in output, output
+        assert config.read_bytes() == before
 
 
 def test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored(

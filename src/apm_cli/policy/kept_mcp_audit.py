@@ -38,9 +38,11 @@ def audit_claims(
     from ..install.mcp.pending_retirement import pending_mcp_verdicts
     from .ci_checks import audit_mcp_view
 
-    pending = pending_mcp_verdicts(lock, project_root, user_scope=user_scope)
+    # A pending row's config that cannot be read is reported, never read as absence.
+    unreadable: list[tuple[str, str, str, str]] = []
+    pending = pending_mcp_verdicts(lock, project_root, user_scope=user_scope, unreadable=unreadable)
     if not lock.mcp_target_servers:
-        return ClaimVerdict(user_scope=user_scope, pending=pending)
+        return ClaimVerdict(user_scope=user_scope, pending=pending, unreadable=unreadable)
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
     verdict = claim_verdict(
@@ -51,6 +53,7 @@ def audit_claims(
         undecided=undecided_servers(view, lock),
     )
     verdict.pending = pending
+    verdict.unreadable.extend(unreadable)
     return verdict
 
 
@@ -160,15 +163,18 @@ def pending_mcp_retirements(check: Callable[..., CheckResult]) -> Callable[..., 
             for name in sorted(names)
         ]
         if strays:
+            # Install reconciles the user lockfile only at user scope (-g).
+            fix = remediation.MCP_ROW_UNCLAIMED
+            if claims is not None and claims.user_scope:
+                fix = fix.with_command("apm install -g")
             result = replace(
                 result,
                 passed=False,
                 message=result.message
                 if not result.passed
-                else f"{len(strays)} MCP config inconsistenc(ies) -- "
-                f"{remediation.MCP_ROW_UNCLAIMED.clause()}",
+                else f"{len(strays)} MCP config inconsistenc(ies) -- {fix.clause()}",
                 details=[*result.details, *strays],
-                remediations=(*result.remediations, remediation.MCP_ROW_UNCLAIMED),
+                remediations=(*result.remediations, fix),
             )
         return replace(result, notes=(*result.notes, *notes)) if notes else result
 
