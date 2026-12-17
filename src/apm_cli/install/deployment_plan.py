@@ -155,14 +155,23 @@ def parked_kept_values_after_writes(ctx: InstallContext) -> frozenset[str]:
     return frozenset(value for value in remaining if spellings.alias(value, root) is None)
 
 
-def _deployed_copy(ctx: Any, package_name: str, package_info: Any, allow_executables: Any) -> Any:
+def _deployed_copy(
+    ctx: Any,
+    package_name: str,
+    package_info: Any,
+    allow_executables: Any,
+    policy: Any,
+    transitive: bool,
+) -> Any:
     """The intact copy the previous lock deployed for *package_name*, else ``None``.
 
     Its deny check judges the deployed root itself (#6825 review): a hold keeps that
-    copy enabled, so a deny that only its content triggers (hooks the new source
-    dropped) must park it. cost: one whole-plugin verdict on the deployed root, asked
-    only when a changed source would otherwise be held.
+    copy enabled, so a deny or an org MCP policy block that only its content
+    triggers (hooks or servers the new source dropped) must park it. cost: one
+    whole-plugin verdict and one MCP policy scan of the deployed root, asked only
+    when a changed source would otherwise be held.
     """
+    from apm_cli.claude_plugins.admission import native_policy_violation
     from apm_cli.native_plugins.carry import (
         DeployedCopy,
         deployed_matches_source,
@@ -177,7 +186,10 @@ def _deployed_copy(ctx: Any, package_name: str, package_info: Any, allow_executa
     return DeployedCopy(
         fingerprint,
         exact=lambda: deployed_matches_source(ctx, package_name, package_info.install_path),
-        denied=lambda: _deployed_denied(ctx, package_name, package_info, root, allow_executables),
+        denied=lambda: (
+            _deployed_denied(ctx, package_name, package_info, root, allow_executables)
+            or native_policy_violation(root, policy, transitive=transitive) is not None
+        ),
     )
 
 
@@ -474,7 +486,9 @@ def prepare_package_deployment(  # noqa: PLR0913
             skip_bin=native_skip_bin,
             policy=org_policy,
             # Only a copy still deployed intact is kept without --trust-bin (req-sc-014).
-            deployed=_deployed_copy(ctx, package_name, package_info, allow_executables)
+            deployed=_deployed_copy(
+                ctx, package_name, package_info, allow_executables, org_policy, transitive
+            )
             if native_skip_bin
             and trust_bin is None
             and (Path(package_info.install_path) / "bin").exists()

@@ -389,8 +389,11 @@ def _member_bytes(root: str, relative: str, folders: dict[tuple[str, ...], int])
     Every folder and the file are opened no-follow and non-blocking from their
     parent's descriptor (``openat``) and the file must be regular, so nothing
     swapped in after a check can redirect or block the read. *folders* caches
-    the opened folders; the caller closes them. Without ``openat`` (Windows)
-    the no-follow regular-file read refuses a link or special file instead.
+    the opened folders as a stack: members come in sorted order, so a folder
+    that is not an ancestor of *relative* is closed before more are opened and
+    at most one path's depth of descriptors stays open (#6940 review). The
+    caller closes the rest. Without ``openat`` (Windows) the no-follow
+    regular-file read refuses a link or special file instead.
     """
     from apm_cli.utils.path_security import (
         descriptor_walk_supported,
@@ -403,6 +406,9 @@ def _member_bytes(root: str, relative: str, folders: dict[tuple[str, ...], int])
     try:
         if not descriptor_walk_supported():
             return read_regular_file(Path(root, relative))
+        ancestors = {parts[:depth] for depth in range(len(parts))}
+        for stale in [cached for cached in folders if cached not in ancestors]:
+            os.close(folders.pop(stale))
         if () not in folders:
             folders[()] = open_directory_at(root)
         for depth in range(1, len(parts)):
