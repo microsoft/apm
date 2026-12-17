@@ -152,3 +152,46 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
     (9, "#6398 closes the four mark_commit windows of #6383"),
     (6, "#6467 publishes apm.yml with the lockfile: the publish and seal cells of #6383"),
 )
+
+
+# G8 cells that break the law on a triaged bug (QL triage deputy, 2026-12-17):
+# A update+overlay leaves only empty directories (#6403); B the rerun of an update
+# killed at its deploy commit never records the personal overlay receipt (#6982);
+# C targets remove and D uninstall publish apm.yml before their lockfile commit, and
+# D's rerun refuses (#6966). Strict, never credited; the ceiling only shrinks.
+_NEITHER = r"neither the pre-state nor the converged state"
+_B_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['differs: project/\.git/apm/harness-overlay\.json'\]"
+_C_SIGNATURE = rf"{_NEITHER}|one rerun does not converge: \['extra: project/\.claude/rules@dir'"
+_D_SIGNATURE = (
+    rf"{_NEITHER}|the rerun exits 1: \[x\] fixture-org/pkg was not found in apm\.yml"
+    r"|Uninstall aborted: 1 requested package could not be selected"
+    r"|one rerun does not converge"
+)
+_UPDATE = f"update-with-overlay/{_DEPLOY}:DeployJournal"
+_REMOVE = f"targets-remove-last/{_DEPLOY}:DeployJournal"
+_UNINSTALL = f"uninstall-with-overlay/{_LOCK_AUTHORITY}:_commit"
+_EMPTY_A = KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS)
+_RECEIPT_B = KnownFailure(
+    "#6982", "a rerun never records the personal overlay receipt", _B_SIGNATURE
+)
+_REMOVE_C = KnownFailure(
+    "#6966", "targets remove publishes apm.yml before its lockfile commit", _C_SIGNATURE
+)
+_UNINSTALL_D = KnownFailure(
+    "#6966", "uninstall publishes apm.yml before its lockfile commit", _D_SIGNATURE
+)
+COMMAND_KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
+    **{
+        (f"{_UPDATE}.{phase}", side): (_EMPTY_A, _REVIEW_BY)
+        for phase in ("after_write", "record")
+        for side in SIDES
+    },
+    **{(f"{_UPDATE}.mark_commit", side): (_RECEIPT_B, _REVIEW_BY) for side in SIDES},
+    **{
+        (f"{_REMOVE}.{phase}", side): (_REMOVE_C, _REVIEW_BY)
+        for phase in ("after_write", "record")
+        for side in SIDES
+    },
+    **{(_UNINSTALL, side): (_UNINSTALL_D, _REVIEW_BY) for side in SIDES},
+}
+COMMAND_KNOWN_RED_CEILING = 12

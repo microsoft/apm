@@ -226,6 +226,15 @@ _KILL_AFTER_SEAL = (
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
 # the step lists in ``user_writes`` are the user's, not the command's (I1-X2, I7-X3).
 _SEAMS: Mapping[str, str] = {
+    # G8 (R9): a team-target change killed (exit 137) right before the deploy journal
+    # records its first write, as a SIGKILL there would leave it.
+    "killed-before-deploy-record": (
+        "import os\n"
+        "import apm_cli.install.deploy_snapshot as m\n"
+        "def record(self, *args, **kwargs):\n"
+        "    os._exit(137)\n"
+        "m.DeployJournal.record = record\n"
+    ),
     # The first planned destination gets the profile's bytes after planning
     # judged it absent, so apply_plan's own identity check refuses (#6617).
     "profile-destination-changed": (

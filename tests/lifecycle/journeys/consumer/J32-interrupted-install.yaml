@@ -80,3 +80,15 @@ steps:
     exit: 0
     files: [apm_modules/]
     key_lines: ["Its change is not recovered: this install applies only what apm.yml declares now"]
+  # Step 9 (G8, R9): removing the last team harness is killed before its deploy journal
+  # records a write: nothing durable may change until it commits.
+  - n: 9
+    seam: killed-before-deploy-record
+    run: [apm targets remove claude]
+    exit: 137
+    files: []
+  # Step 10 runs it again uninterrupted: the removal converges.
+  - n: 10
+    run: [apm targets remove claude]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .claude/skills/s1/SKILL.md, .claude/skills/s2/SKILL.md, .gitattributes]
