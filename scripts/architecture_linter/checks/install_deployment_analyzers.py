@@ -66,6 +66,10 @@ from scripts.architecture_linter.checks.install_deploy_write_seam import (
     check_deploy_write_seam,
 )
 from scripts.architecture_linter.checks.install_deployment_shared import _rule
+from scripts.architecture_linter.checks.install_diff_apply_personal import (
+    GUARD_DIFF_APPLY_PERSONAL,
+    check_diff_apply_personal,
+)
 from scripts.architecture_linter.checks.install_dry_run_plan import (
     _GUARD_DRY_RUN_PLAN,
     check_prospective_dry_run_plan,
@@ -732,6 +736,12 @@ RULES: tuple[Rule, ...] = (
         GUARD_HARNESS_OVERLAY,
         "One owner keeps personal harness files out of git and holds their receipts.",
         check_harness_overlay_owner,
+    ),
+    _rule(
+        GUARD_DIFF_APPLY_PERSONAL,
+        "Only diff_apply reaches the personal-overlay replay proof, which keeps the lock's "
+        "one matcher and the receipt's one reader.",
+        check_diff_apply_personal,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,

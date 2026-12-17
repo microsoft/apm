@@ -761,6 +761,7 @@ install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
 install-deployment-harness-overlay-owner
+install-deployment-diff-apply-personal-proof
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements

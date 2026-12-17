@@ -3455,6 +3455,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An integrator writes deploy files without the seam the transaction journals.",
     ),
     MutationCase(
+        guard_id="install-deployment-diff-apply-personal-proof",
+        rule_id="install-deployment-diff-apply-personal-proof",
+        path="src/apm_cli/install/diff_apply_personal.py",
+        old="    from apm_cli.cache.deploy_store import record_matches\n",
+        new=("    def record_matches(record, lock_hashes):\n        return bool(record)\n"),
+        intent="The personal proof builds its own matcher, so the lock no longer binds "
+        "the team's files on an overlay replay (#6616 (B)).",
+    ),
+    MutationCase(
         guard_id="install-deployment-drift-claim-classification",
         rule_id="install-deployment-drift-claim-classification",
         path="src/apm_cli/install/drift.py",
