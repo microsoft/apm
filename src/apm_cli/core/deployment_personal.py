@@ -46,6 +46,7 @@ def adopt_personal_receipts(
         return frozenset()
     adopted: set[str] = set()
     folders: dict[str, bool] = {}
+    recorded: set[str] = set()
     for key, record in session._records.items():
         physical = session._destinations.get(key)
         if physical is None:
@@ -54,6 +55,7 @@ def adopt_personal_receipts(
             value = deployed_path_entry(Path(physical), session.root, targets)
         except (RuntimeError, ValueError):
             continue
+        recorded.add(value)
         claim = claims.get(value)
         locked = session._claims.get(value)
         # A path the lock already claims is adopted only while this installation holds
@@ -93,7 +95,47 @@ def adopt_personal_receipts(
         # (a gone member is redeployed); one edited member keeps the folder the user's.
         for folder in skill_dir_entry(path, session.root, record.locator.target, targets):
             folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
+    _adopt_unrecorded(session, claims, targets, recorded, adopted, folders)
     return frozenset(adopted | {folder for folder, apm in folders.items() if apm})
+
+
+def _adopt_unrecorded(session, claims, targets, recorded, adopted, folders) -> None:
+    """A receipted personal file this installation holds no ledger record for (the
+    empty-team migration handed it over from the lock): bytes equal to its receipt
+    prove it APM's own write, so the deploy may update it after a version bump; an
+    edited one stays the developer's and keeps its folder theirs (#6972, J34 step 23).
+    A path the lock claims is never adopted here."""
+    from apm_cli.install.deployed_paths import skill_dir_entry
+    from apm_cli.utils.content_hash import canonical_digest
+
+    for value, (owner, content_hash, stamp, verified_at) in claims.items():
+        if value in recorded or session._claims.get(value):
+            continue
+        path = session.root / value
+        try:
+            held = _token_holds(path, stamp, verified_at) or (
+                path.is_file()
+                and not path.is_symlink()
+                and f"sha256:{canonical_digest(path.read_bytes())}" == content_hash
+            )
+        except OSError:
+            held = False
+        if held:
+            try:  # the receipt is the evidence of that earlier write: bind it
+                session.record({path: content_hash}, targets, owner, evidence_only=True)
+            except ValueError:  # no selected target writes there: nothing to adopt
+                held = False
+            else:
+                from apm_cli.utils.realpath import resolve_path
+
+                key = session._physical_keys[resolve_path(path).as_posix()]
+                session._claims[value] = [session._records[key]]  # as the bound loop above
+                session._bindings[key] = [owner, session._claim_signature(value)]
+                session._migrated[key] = value
+                adopted.add(value)
+        for target in targets:
+            for folder in skill_dir_entry(path, session.root, target.name, targets):
+                folders[folder] = folders.get(folder, True) and (held or not _not_absent(path))
 
 
 def _not_absent(path: Path) -> bool:
