@@ -29,8 +29,23 @@ from tests.lifecycle.crash.seam import (
 )
 from tests.utils.apm_lifecycle_runner import CommandResult
 
-# The user-owned file the actor saves, relative to the project (step 1: apm.yml).
-ACTOR_PATHS = ("apm.yml",)
+# The user's own MCP server: an entry APM never wrote, in a config APM may rewrite.
+USER_MCP = ".vscode/mcp.json", {"servers": {"users-own-server": {"command": "true"}}}
+
+
+def actor_writes(pre: dict[str, bytes], text: str) -> list[tuple[str, object]]:
+    """What the actor saves: apm.yml, the first file APM deployed (a kept file), and
+    an MCP server entry of its own. Paths are project-relative."""
+    writes: list[tuple[str, object]] = [("apm.yml", text)]
+    deployed = sorted(
+        key.removeprefix("project/")
+        for key in pre
+        if key.startswith("project/.github/instructions/") and key.endswith(".md")
+    )
+    if deployed:
+        writes.append((deployed[0], text))
+    writes.append(USER_MCP)
+    return writes
 
 
 @dataclass
@@ -44,6 +59,7 @@ class EditCell:
     reached: bool
     text: str
     root: str
+    writes: list[tuple[str, object]]
 
 
 def run_edit_cell(tmp: Path, point: EditPoint, side: str, outcome: str) -> EditCell:
@@ -59,19 +75,23 @@ def run_edit_cell(tmp: Path, point: EditPoint, side: str, outcome: str) -> EditC
         env = _env(world, served)
         require_setup(world.setup, [_run(command, world, args, env) for args in world.setup])
         pre = snapshot(world.roots)
+        writes = actor_writes(pre, text)
         armed = {
             **env,
             **world.faults,
             **({"APM_TEST_FAIL_PHASE": _FAILURE} if outcome == "faults" else {}),
             "PYTHONPATH": os.pathsep.join([str(hook), env.get("PYTHONPATH", "")]),
             "APM_TEST_EDIT_PHASE": f"{point.phase}:{side}",
-            "APM_TEST_EDIT_WRITES": json.dumps([[path, text] for path in ACTOR_PATHS]),
+            "APM_TEST_EDIT_WRITES": json.dumps([list(write) for write in writes]),
             "APM_TEST_KILL_LOG": str(log),
         }
         result = _run(command, world, world.command, armed)
         after = snapshot(world.roots)
-    reached = log.is_file() and f"edit {point.phase}:{side}" in log.read_text(encoding="ascii")
-    return EditCell(point, side, outcome, pre, result, after, reached, text, world.root)
+    hits = log.read_text(encoding="ascii").splitlines() if log.is_file() else []
+    reached = f"edit {point.phase}:{side}" in hits
+    wrote = {line.removeprefix("wrote ") for line in hits if line.startswith("wrote ")}
+    done = [(path, change) for path, change in writes if path in wrote]
+    return EditCell(point, side, outcome, pre, result, after, reached, text, world.root, done)
 
 
 def edit_law_problems(cell: EditCell) -> list[str]:
@@ -81,15 +101,31 @@ def edit_law_problems(cell: EditCell) -> list[str]:
         return [
             f"edit point not reached (exit {cell.result.returncode}): {cell.result.stderr[-600:]}"
         ]
-    actor = {f"project/{path}" for path in ACTOR_PATHS}
-    for key in sorted(actor):
-        saved = cell.after.get(key, b"").decode("utf-8", "replace").count(cell.text)
-        if saved != 1:
-            problems.append(f"the user's save to {key} was overwritten or lost (found {saved}x)")
+    actor = {f"project/{path}" for path, _change in cell.writes}
+    for path, change in cell.writes:
+        key = f"project/{path}"
+        body = cell.after.get(key, b"").decode("utf-8", "replace")
+        if isinstance(change, str):
+            if body.count(change) != 1:
+                problems.append(f"the user's save to {key} was overwritten or lost")
+            continue
+        try:
+            document = json.loads(body) if body else {}
+        except ValueError:
+            document = {}
+        for section, entries in change.items():
+            if any(document.get(section, {}).get(name) != value for name, value in entries.items()):
+                problems.append(
+                    f"the user's own entry in {key} ({section}) was overwritten or lost"
+                )
     if cell.result.returncode != 0:
         # The I7 reference: the state before the command plus the actor's writes.
+        # The actor's paths and the folders its saves created are the actor's, not APM's.
+        owned = actor | {
+            str(parent) for key in actor for parent in Path(key).parents if str(parent) != "."
+        }
         rest = [d for d in differences(cell.pre, cell.root, cell.after, cell.root)]
-        rest = [d for d in rest if d.split(": ", 1)[1].split("@", 1)[0] not in actor]
+        rest = [d for d in rest if d.split(": ", 1)[1].split("@", 1)[0] not in owned]
         if rest:
             problems.append(f"a failed command left paths changed: {rest[:6]}")
     return problems
