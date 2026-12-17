@@ -789,3 +789,29 @@ def test_targets_json_lists_no_team_harness_for_an_empty_team(tmp_path: Path) ->
     rows = rows.get("targets", rows) if isinstance(rows, dict) else rows
     active = [row["target"] for row in rows if row.get("status") == "active"]
     assert active == [], f"an empty team reported an active harness: {args}"
+
+
+def test_a_hand_edit_never_recreates_a_deleted_native_plugin(tmp_path: Path) -> None:
+    """req-mf-030 (c)(f): after a hand edit of [claude] to [] and deleting the native root
+    and its activation, `install --target claude` (ana's own claude) writes no plugin root
+    and no enabledPlugins entry: the empty team activates nothing natively."""
+    world = TeamWorld(tmp_path)
+    ana = _native_plugin_team(world, "[claude]")
+    assert ana.apm("install").returncode == 0
+    root = ana.project / ".agents" / "plugins" / "p-native"
+    assert root.is_dir()
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]", "targets: []"))
+    shutil.rmtree(root)
+    settings = ana.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data.pop("enabledPlugins", None)
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    result = ana.apm("install", "--target", "claude")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not root.exists(), f"an empty team recreated the native plugin root: {args}"
+    enabled = json.loads(settings.read_text(encoding="utf-8")).get("enabledPlugins", {})
+    assert not any(key.startswith("p-native@") for key in enabled), f"re-activated: {args}"
