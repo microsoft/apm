@@ -96,6 +96,22 @@ _CLAUDE_NATIVE_COMMAND_KEYS = frozenset(
 _CLAUDE_WITHHELD_COMMAND_KEYS = frozenset({"hooks"})
 
 
+# How each command target expands a prompt's ``${input:name}`` (#6935): Claude Code
+# reads named ``$name`` with an ``arguments:`` list; OpenCode reads only positional
+# ``$1..$n`` (and ``$ARGUMENTS``) and has no ``arguments:`` key. Any other target has
+# neither, so the text is kept as written and one warning names it.
+_INPUT_PLACEHOLDERS = {"claude": "named", "opencode": "positional"}
+_INPUT_REFERENCE = re.compile(r"\$\{\{?\s*input\s*:\s*([\w-]+)\s*\}?\}")
+# Native positional placeholders a body may already use: mapping an input onto them
+# would change what the author wrote, so the text is kept.
+_NATIVE_POSITIONAL = re.compile(r"\$(?:\d|ARGUMENTS\b|@|\{@\})")
+
+
+def _input_style(target_name: str | None) -> str:
+    """The placeholder style for *target_name*; a caller with no target keeps today's."""
+    return "named" if target_name is None else _INPUT_PLACEHOLDERS.get(target_name, "")
+
+
 def _is_valid_input_name(name: str) -> bool:
     """Return True if *name* is a safe argument identifier."""
     return bool(_INPUT_NAME_RE.match(name))
@@ -164,6 +180,51 @@ def _extract_input_names(
 
 # Re-export for backward compat (tests import CommandIntegrationResult)
 CommandIntegrationResult = IntegrationResult
+
+
+def _map_input_references(
+    content: str,
+    input_names: list[str],
+    style: str,
+    target_name: str | None,
+    command_name: str,
+    warnings: list[str],
+) -> tuple[str, list[str]]:
+    """*content* with ``${input:name}`` in the form *style* expands, and the names mapped.
+
+    ``named``: ``$name``. ``positional``: ``$1..$n`` in ``input:`` order, unless the body
+    already uses native positional placeholders (the text is kept, with one warning).
+    No style: the text is kept, with one warning naming the placeholder (#6935).
+    """
+    if not input_names:
+        return content, []
+    if style == "named":
+        return _INPUT_REFERENCE.sub(r"$\1", content), input_names
+    referenced = sorted({match.group(1) for match in _INPUT_REFERENCE.finditer(content)})
+    if not referenced:
+        return content, []
+    shown = ", ".join(f"${{input:{name}}}" for name in referenced)
+    target = target_name or "this target"
+    if style == "positional" and _NATIVE_POSITIONAL.search(content):
+        warnings.append(
+            f"{target.capitalize()} command {command_name}: {shown} kept as written, because "
+            "the prompt also uses native positional placeholders ($1, $ARGUMENTS). Use one "
+            "form: input: names, or native $1..$n."
+        )
+        return content, []
+    if style == "positional":
+        position = {name: index for index, name in enumerate(input_names, start=1)}
+
+        def positional(match: re.Match) -> str:
+            name = match.group(1)
+            return f"${position[name]}" if name in position else match.group(0)
+
+        return _INPUT_REFERENCE.sub(positional, content), input_names
+    warnings.append(
+        f"{target.capitalize()} command {command_name}: {shown} is not expanded by "
+        f"{target}, so it is kept as written. Use {target}'s native argument syntax."
+    )
+    return content, []
 
 
 class CommandIntegrator(BaseIntegrator):
@@ -299,7 +360,8 @@ class CommandIntegrator(BaseIntegrator):
                 f"(must match [A-Za-z][\\w-]{{0,63}}): "
                 f"{', '.join(rejected_names[:5])}" + (" ..." if len(rejected_names) > 5 else "")
             )
-        if input_names:
+        style = _input_style(target_name)
+        if input_names and style == "named":
             claude_metadata["arguments"] = input_names
             if "argument-hint" not in claude_metadata:
                 claude_metadata["argument-hint"] = " ".join(f"<{name}>" for name in input_names)
@@ -308,14 +370,9 @@ class CommandIntegrator(BaseIntegrator):
             # An authored 'input' (even empty or fully rejected) still wins.
             claude_metadata["arguments"] = post.metadata["arguments"]
 
-        # Convert APM input references to Claude $name placeholders
-        content = post.content
-        if input_names:
-            content = re.sub(
-                r"\$\{\{?\s*input\s*:\s*([\w-]+)\s*\}?\}",
-                r"$\1",
-                content,
-            )
+        content, input_names = _map_input_references(
+            post.content, input_names, style, target_name, command_name, warnings
+        )
 
         # Create new post with Claude metadata
         new_post = frontmatter.Post(content)
@@ -483,8 +540,12 @@ class CommandIntegrator(BaseIntegrator):
                 ),
                 package=pkg_name,
                 detail=(
-                    f"${{input:name}} references in {source.name} were rewritten "
-                    f"to $name and 'argument-hint' was generated unless explicitly set."
+                    f"${{input:name}} references in {source.name} were rewritten to "
+                    + (
+                        "$1..$n in input: order."
+                        if _input_style(target_name) == "positional"
+                        else "$name and 'argument-hint' was generated unless explicitly set."
+                    )
                 ),
             )
 
