@@ -64,7 +64,15 @@ steps:
       - {append: .claude/skills/review/SKILL.md, text: "\nMy own review notes.\n"}
     run: [apm targets remove claude]
     exit: 0
-    note: catalog step 5, the migration to targets []
+    key_lines:
+      - "Kept .claude/skills/review/SKILL.md: it changed since APM deployed it."
+      - "Removed .claude/rules/style.md: no team harness uses it now"
+      - "Team targets in apm.yml: none (the team commits no harness files)"
+    forbidden_lines: ["Kept .claude/skills/review:"]
+    file_lines: {apm.yml: ["targets: []"]}
+    note: >-
+      catalog step 5, the migration to targets []: it deletes the unchanged team file,
+      keeps the edited one and names it once; the lock keeps the dependency
   - n: 7
     files: [.claude/*]
     run:
@@ -192,11 +200,14 @@ steps:
     chdir: ../project
     note: A pulls the bot's commit
   - n: 22
-    files: [.claude/*, apm_modules/]
+    files: [.claude/rules/style.md, apm_modules/]
     edit:
       - {append: .claude/skills/review/SKILL.md, text: "\nA personal note.\n"}
     run: [apm install]
     exit: 0
+    key_lines: [.claude/skills/review/SKILL.md]
+    forbidden_lines: ["Not deploying your claude"]
+    file_lines: {.claude/rules/style.md: [v2.0.0], .claude/skills/review/SKILL.md: [A personal note.]}
     note: catalog step 9, the personal copies move to v2; the file A edited is kept and named
   - n: 23
     files: [AGENTS.md]
@@ -236,6 +247,7 @@ steps:
       - apm uninstall acme/team-kit
       - git -c maintenance.auto=false -c gc.auto=0 commit -qam "drop acme/team-kit"
     exit: 0
+    key_lines: ["Kept your edited personal file .claude/skills/review/SKILL.md"]
     note: catalog step 12, the personal outputs and the lock entry go
   - n: 30
     run: [git -C ../bob pull -q ../project main]
@@ -309,3 +321,43 @@ known_cells:
     tracking: "#0"
     step: 20
     match: unintegrated
+  - id: migration-names-the-kept-skill-twice
+    law: FORBID
+    tracking: "#0"
+    step: 6
+    match: Kept
+  - id: one-edited-personal-file-blocks-the-whole-personal-update
+    law: FORBID
+    tracking: "#0"
+    step: 22
+    match: Not deploying
+  - id: personal-rule-stays-at-v1
+    law: O9
+    tracking: "#0"
+    step: 22
+    match: style\.md
+  - id: personal-rule-content-stays-at-v1
+    law: KEY
+    tracking: "#0"
+    step: 22
+    match: style\.md
+  - id: audit-ci-drift-red-after-the-remedy
+    law: O5
+    tracking: "#0"
+    step: 25
+    match: "'apm audit --ci' exited 1"
+  - id: legacy-null-refusal-prints-no-error-line
+    law: O5
+    tracking: "#0"
+    step: 27
+    match: without an \[x\] or error line
+  - id: uninstall-removes-a-personal-rule-unannounced
+    law: O6
+    tracking: "#0"
+    step: 29
+    match: style\.md
+  - id: teammate-install-never-retires-personal-copies-after-uninstall
+    law: O9
+    tracking: "#0"
+    step: 31
+    match: expected change (\.claude/\*|apm_modules/) did not happen

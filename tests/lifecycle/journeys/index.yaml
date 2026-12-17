@@ -4753,8 +4753,12 @@ journeys:
       - claude
     kind: apm
     exit: 0
-    key_lines: []
-    forbidden_lines: []
+    key_lines:
+    - 'Kept .claude/skills/review/SKILL.md: it changed since APM deployed it.'
+    - 'Removed .claude/rules/style.md: no team harness uses it now'
+    - 'Team targets in apm.yml: none (the team commits no harness files)'
+    forbidden_lines:
+    - 'Kept .claude/skills/review:'
     files:
     - apm.yml
     - apm.lock.yaml
@@ -5008,10 +5012,12 @@ journeys:
       - install
     kind: apm
     exit: 0
-    key_lines: []
-    forbidden_lines: []
+    key_lines:
+    - .claude/skills/review/SKILL.md
+    forbidden_lines:
+    - Not deploying your claude
     files:
-    - .claude/*
+    - .claude/rules/style.md
     - apm_modules/
     oracles:
     - O3
@@ -5108,7 +5114,8 @@ journeys:
       - acme/team-kit
     kind: apm
     exit: 0
-    key_lines: []
+    key_lines:
+    - Kept your edited personal file .claude/skills/review/SKILL.md
     forbidden_lines: []
     files:
     - apm.yml
