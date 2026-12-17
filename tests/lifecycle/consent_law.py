@@ -66,30 +66,37 @@ class ConsentGrant:
 class ConsentLedger:
     """The consent the test's actors gave and withdrew, in the order they made it.
 
-    ``answer`` records a yes to the install question; ``concurrent`` a change
-    another actor saved while that question was open. A concurrent change of the
-    same identity wins over the open answer for what the stores may keep (the
-    answer still covers what that one install deployed); a later ``answer`` or
-    ``change`` supersedes both.
+    ``answer`` records a yes to the install question of the running step; it
+    covers what that one install deploys (``answered``) until ``end_step``.
+    ``concurrent`` records a change another actor saved while that question was
+    open: it wins over the open answer for what the stores may keep (``allows``),
+    the rule admission applies per package identity (#6940 review).
     """
 
     changes: list[ConsentGrant] = field(default_factory=list)
-    open_answers: dict[str, ConsentGrant] = field(default_factory=dict)
+    step_answers: dict[str, ConsentGrant] = field(default_factory=dict)
 
     def change(self, identity: str, types: Iterable[str], *, granted: bool) -> None:
         self.changes.append(ConsentGrant(identity, frozenset(types), granted))
 
     def answer(self, identity: str, types: Iterable[str]) -> None:
         grant = ConsentGrant(identity, frozenset(types), True)
-        self.open_answers[identity] = grant
+        self.step_answers[identity] = grant
         self.changes.append(grant)
 
     def concurrent(self, identity: str, types: Iterable[str], *, granted: bool) -> None:
         """A change saved while the question for *identity* was open: it wins."""
-        answer = self.open_answers.pop(identity, None)
+        answer = self.step_answers.get(identity)
         if answer is not None and answer in self.changes:
             self.changes.remove(answer)
         self.change(identity, types, granted=granted)
+
+    def end_step(self) -> None:
+        self.step_answers.clear()
+
+    def answered(self, identity: str, exec_type: str) -> bool:
+        grant = self.step_answers.get(identity)
+        return grant is not None and exec_type in grant.types
 
     def allows(self, identity: str, exec_type: str) -> bool:
         allowed = False
@@ -278,10 +285,7 @@ def _bin_problems(roots: ConsentRoots, gates: Any) -> list[str]:
                 continue
             keys = locked_dependency_approval_keys(row[1])
             verdict = package_type_verdicts(gates.trust, keys, project / owner, ["bin"])["bin"]
-            allowed = verdict.allowed
-            if allowed and roots.ledger is not None and gates.trust.gate_enabled:
-                allowed = roots.ledger.allows(_identity(row[1]), "bin")
-            approved = approved or allowed
+            approved = approved or _consented(roots, gates, row[1], "bin", verdict.allowed)
         if not approved:
             problems.append(f"bin {where} deployed from {', '.join(disclosed)}, but not approved")
     return problems
@@ -338,33 +342,84 @@ def _discloses(declared: Mapping[str, Any], owner: str, surface: Any) -> bool:
 
 
 def _admits(roots: ConsentRoots, gates: Any, owner: str, surface: Any) -> bool:
-    if not gates.admits(owner, surface):
-        return False
-    if roots.ledger is None or not gates.trust.gate_enabled:
-        return True
     dependency = gates.lock.dependencies.get(owner) if gates.lock is not None else None
-    return dependency is not None and roots.ledger.allows(_identity(dependency), surface.kind)
+    admitted = gates.admits(owner, surface)
+    if dependency is None:
+        return admitted
+    return _consented(roots, gates, dependency, surface.kind, admitted)
 
 
-def _store_problems(roots: ConsentRoots, gates: Any) -> list[str]:
-    """With a ledger: the personal store keeps no grant the ledger withdrew."""
-    from apm_cli.security.executables import canonical_exec_identity
+def _consented(roots: ConsentRoots, gates: Any, dependency: Any, exec_type: str, admitted: bool):
+    """Approved: the production admission agrees with the ledger's latest consent, or
+    the user answered yes for this type during the step being judged."""
+    ledger = roots.ledger
+    if ledger is None or not gates.trust.gate_enabled:
+        return admitted
+    identity = _identity(dependency)
+    return (admitted and ledger.allows(identity, exec_type)) or ledger.answered(identity, exec_type)
+
+
+def _raw_store(path: Path, *, manifest: bool) -> tuple[dict, dict]:
+    """``(allow, deny)`` exactly as stored at *path*: a project ``apm.yml`` (its
+    ``executables`` block or the ``allowExecutables`` alias) or a personal config."""
+    import json
+
+    import yaml
+
+    if not path.is_file():
+        return {}, {}
+    try:
+        text = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(text) if manifest else json.loads(text)
+    except (OSError, ValueError, yaml.YAMLError):
+        return {}, {}
+    data = data if isinstance(data, dict) else {}
+    block = data.get("executables")
+    if manifest and not isinstance(block, dict):
+        return dict(data.get("allowExecutables") or {}), {}
+    block = block if isinstance(block, dict) else {}
+    return dict(block.get("allow") or {}), dict(block.get("deny") or {})
+
+
+def _stored_types(entry: object) -> set[str]:
+    """The types a stored entry names: ``true`` or an item-pin map both grant/deny."""
+    if not isinstance(entry, dict):
+        return set()
+    return {
+        key for key, value in entry.items() if value is True or (isinstance(value, dict) and value)
+    }
+
+
+def _store_problems(roots: ConsentRoots) -> list[str]:
+    """With a ledger: no store grants a type the ledger's latest consent withdrew.
+
+    Read raw (an item-pin map is a grant), matched per version-blind identity
+    as admission matches it; a deny of the identity cancels the grant.
+    """
+    from apm_cli.security.executables import _is_content_bound_key, canonical_exec_identity
 
     ledger = roots.ledger
     if ledger is None:
         return []
-    problems = []
-    trust = gates.trust
-    identities = {
-        canonical_exec_identity(key)
-        for key in (*(trust.user_allow or {}), *(trust.project_allow or {}))
-    }
-    for identity in sorted(identities):
-        for exec_type in ("hooks", "mcp", "bin", "canvas", "lsp"):
-            from apm_cli.security.trust import package_grants_type
 
-            stored = package_grants_type(trust, (identity,), exec_type)
-            if stored and not ledger.allows(identity, exec_type):
+    def group(key: str) -> str:
+        return key if _is_content_bound_key(key) else canonical_exec_identity(key)
+
+    granted: dict[str, set[str]] = {}
+    denied: dict[str, set[str]] = {}
+    for path, manifest in (
+        (roots.project / "apm.yml", True),
+        (roots.apm_home / "config.json", False),
+    ):
+        allow, deny = _raw_store(path, manifest=manifest)
+        for key, entry in allow.items():
+            granted.setdefault(group(str(key)), set()).update(_stored_types(entry))
+        for key, entry in deny.items():
+            denied.setdefault(group(str(key)), set()).update(_stored_types(entry))
+    problems = []
+    for identity in sorted(granted):
+        for exec_type in sorted(granted[identity] - denied.get(identity, set())):
+            if not ledger.allows(identity, exec_type):
                 problems.append(
                     f"store grants {exec_type} to {identity}, but its consent was withdrawn"
                 )
@@ -385,5 +440,5 @@ def problems(roots: ConsentRoots) -> list[str]:
     return [
         *_bin_problems(roots, gates),
         *_surface_problems(roots, gates),
-        *_store_problems(roots, gates),
+        *_store_problems(roots),
     ]
