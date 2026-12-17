@@ -1320,3 +1320,46 @@ def test_a_lock_from_another_replacement_contract_is_never_replayed(tmp_path) ->
     assert (node.dependency_ref.range_tag, node.dependency_ref.range_sha) == ("v1.3.0", "b" * 40)
     shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
     assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.3.0"
+
+
+def test_an_unverifiable_literal_queued_after_the_excluding_edge_is_discarded_unseen(
+    tmp_path: Path,
+) -> None:
+    """#6797 class B (Copilot :206): roots org/parent then org/shared ``^1.2.0``;
+    org/parent needs ``<1.5`` and shared@v1.9.0 pins its own commit and then a named ref
+    that does not exist. The ``<1.5`` edge is seen first, so v1.9.0's pins are discarded
+    unseen: their verification failure never refuses the install, and v1.4.2 installs."""
+    _manifest(tmp_path / "apm_modules" / "org" / "parent", "parent", ["org/shared#<1.5"])
+    _manifest(tmp_path, "consumer", ["org/parent", "org/shared#^1.2.0"])
+    tags = (("v1.4.2", "c"), ("v1.9.0", "d"))
+    pins = ["org/shared#" + "d" * 40, "org/shared#no-such-ref"]
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            pick = getattr(dep_ref, "range_pick", None)
+            dep_ref.reference = next((t for t, _ in tags if t.lstrip("v") == pick), "v1.9.0")
+            path = dep_ref.get_install_path(modules_dir)
+            _manifest(
+                path, f"shared-{dep_ref.reference}", pins if dep_ref.reference == "v1.9.0" else []
+            )
+            invalidate_apm_yml_cache_entry(path / "apm.yml")
+        return dep_ref.get_install_path(modules_dir)
+
+    refs = _tag_resolver(tags)
+
+    def resolve(dep):
+        if dep.reference == "no-such-ref":
+            raise ValueError("no such ref")
+        return Mock(resolved_commit=dep.reference)
+
+    refs.resolve_git_reference = resolve
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules",
+        download_callback=download,
+        reference_resolver=refs,
+    ).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert yaml.safe_load(shared.read_text(encoding="utf-8"))["name"] == "shared-v1.4.2"

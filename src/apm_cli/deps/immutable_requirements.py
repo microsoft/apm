@@ -198,8 +198,16 @@ class ImmutableRequirements:
         self._literals.setdefault(key, []).append((self._seq[id(requirement)], requirement))
         first = self._first.setdefault(key, requirement)
         if first.dependency.reference != dep.reference:
-            first_commit = self._commit(first, requirement.chain)
-            commit = self._commit(requirement, first.chain)
+            try:
+                first_commit = self._commit(first, requirement.chain)
+                commit = self._commit(requirement, first.chain)
+            except ImmutableRequirementError as failure:
+                if self._frozen:
+                    raise
+                # A verification failure waits for this edge's queue position too: an
+                # excluding edge seen first discards it unseen (Copilot :206).
+                self._conflicts.append((self._seq[id(requirement)], failure))
+                return
             if first_commit is not None and commit is not None:
                 try:
                     self._require_equal(first.chain, first_commit, requirement.chain, commit, key)

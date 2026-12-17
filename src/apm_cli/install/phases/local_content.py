@@ -615,21 +615,23 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
         # whether or not any range was resolved by download this run.
         if not staging_session.owns_path(install_path):
             return False
+        # A staged copy is reused only for the request it was fetched for: the selector
+        # and, for a range, the pick that chose it (Copilot local_content:621, :622). A
+        # changed tag, branch, range or pick re-stages and fetches; a pick made under a
+        # range the restart discarded never survives.
+        request = (dep_ref.reference, getattr(dep_ref, "range_pick", None))
+        staged = ctx.__dict__.setdefault("_staged_selectors", {})
+        if staged.get(install_path) != request:
+            staged[install_path] = request
+            staging_session.reselect(install_path)
+            return False
         resolutions = getattr(ctx, "git_semver_resolutions", None) or {}
         cached = resolutions.get(dep_ref.get_unique_key())
         if cached is not None and dep_ref.ref_kind == "semver":
             # The tag this run fetched, as a download rewrites it: the next level's ranges
             # check that release (the declared range stays in the resolution record).
             dep_ref.reference = cached.resolved_tag
-            return True
-        # Any other request reuses the staged copy only for the selector it was fetched
-        # for (Copilot local_content:622): a changed tag or branch re-stages and fetches.
-        staged = ctx.__dict__.setdefault("_staged_selectors", {})
-        if staged.get(install_path) == dep_ref.reference:
-            return True
-        staged[install_path] = dep_ref.reference
-        staging_session.reselect(install_path)
-        return False
+        return True
     if staging_session.owns_path(install_path):
         return True
     source_dir = local_dependency_source_dir(

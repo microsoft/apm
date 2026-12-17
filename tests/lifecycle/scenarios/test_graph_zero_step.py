@@ -353,3 +353,64 @@ def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
 
     assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
     assert ".agents/skills/g-tags/SKILL.md" in problems[0], problems
+
+
+def test_a_restart_drops_a_pick_made_under_a_discarded_range(lifecycle_world) -> None:
+    """#6797 class B (Copilot local_content:621): g-p declares g-a ``<2`` and then g-b
+    ``>=1``; g-a@2 requires g-b ``<2``. After g-a drops to v1, g-a@2's ``<2`` on g-b is
+    discarded unseen, so the restart re-resolves g-b under ``>=1`` alone and installs
+    v2.0.0, never the v1.0.0 the abandoned pass picked."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-b", {"v1.0.0": (), "v2.0.0": ()}, labels)
+    _repo(
+        lifecycle_world,
+        "g-a",
+        {"v1.0.0": (), "v2.0.0": ("lifecycle/g-b#<2.0.0",)},
+        labels,
+    )
+    _repo(
+        lifecycle_world,
+        "g-p",
+        {"v1.0.0": ("lifecycle/g-a#<2.0.0", "lifecycle/g-b#>=1.0.0")},
+        labels,
+    )
+    use_policy(lifecycle_world, "allow")
+
+    result = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-p#v1.0.0", "lifecycle/g-a#>=1.0.0")
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-b" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-b v2.0.0.\n"), output
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
+    """#6797 class B (Copilot range_selection:82): roots g-p then g-x ``^1.2.0``; g-p
+    needs g-x ``<1.5``; g-x@1.9 requires g-tags, which org policy denies; g-x@1.4 has no
+    dependencies. The restart selects g-x v1.4.2 and g-x@1.9's denied edge is discarded
+    unseen, so it refuses nothing: the install succeeds and never contacts g-tags."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-tags", {"v1.0.0": ()}, labels)
+    _repo(lifecycle_world, "g-x", {"v1.4.2": (), "v1.9.0": ("lifecycle/g-tags#v1.0.0",)}, labels)
+    _repo(lifecycle_world, "g-p", {"v1.0.0": ("lifecycle/g-x#<1.5",)}, labels)
+    use_policy(lifecycle_world, "deny-range-tags")
+    manifest = lifecycle_world.project / "apm.yml"
+    manifest.write_text(
+        "name: consumer\nversion: 1.0.0\ntargets:\n- copilot\ndependencies:\n  apm:\n"
+        "  - lifecycle/g-p#v1.0.0\n  - lifecycle/g-x#^1.2.0\n",
+        encoding="utf-8",
+    )
+    lifecycle_world.services.reset()
+
+    result = driver.run(lifecycle_world, ("install",))  # a plain install (Copilot's case)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-x" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-x v1.4.2.\n"), output
+    assert not (lifecycle_world.project / ".agents" / "skills" / "g-tags").exists(), output
+    assert [e for e in lifecycle_world.services.egress_log() if "g-tags" in e["path"]] == []
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)

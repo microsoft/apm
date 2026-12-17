@@ -52,7 +52,10 @@
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_carried_range_binds_a_literal_selected_identity",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_carried_pin_binds_a_range_selected_identity",
     "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_cached_respelled_replay_is_still_checked_by_a_deeper_range",
-    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_lock_from_another_replacement_contract_is_never_replayed"
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_lock_from_another_replacement_contract_is_never_replayed",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_an_unverifiable_literal_queued_after_the_excluding_edge_is_discarded_unseen",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_restart_drops_a_pick_made_under_a_discarded_range",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_denied_edge_discarded_by_a_restart_refuses_nothing"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
 }

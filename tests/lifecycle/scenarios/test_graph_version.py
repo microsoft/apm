@@ -1127,7 +1127,11 @@ def test_the_ab_graph_installs_a_consistent_pair_and_no_abandoned_rows(lifecycle
     scenario.assert_deployed()
     again = scenario.run("install")
     assert_changes(again.changed, (), label="the A/B pick repeats")
+    from tests.lifecycle.commit_oracle import CHECKED
+
+    before = CHECKED[0]
     scenario.finish()
+    assert CHECKED[0] >= before + 2, "Scenario.finish() must run the commit oracle (#6797)"
 
 
 def _section_74(lifecycle_world) -> dict[str, str]:

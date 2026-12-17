@@ -260,6 +260,11 @@ def _with_prefetch_denials(ctx: InstallContext) -> list:
     """
     denied = getattr(ctx, "prefetch_policy_denials", None) or ()
     graph = getattr(ctx, "dependency_graph", None)
+    if denied and graph is not None:
+        # Only denials the surviving traversal still reaches: an edge a re-selection
+        # discarded unseen (#6797 F1', Copilot range_selection:82) refuses nothing.
+        tree = graph.dependency_tree
+        denied = [d for d in denied if tree.get_node(d.get_unique_key()) is not None]
     if denied and getattr(ctx, "only_packages", None) and graph is not None:
         from apm_cli.install.package_selection import selected_subtree_dependencies
 

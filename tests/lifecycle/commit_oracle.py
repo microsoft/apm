@@ -17,6 +17,8 @@ from pathlib import Path
 from apm_cli.deps.lockfile import LockFile
 
 _SKILLS = ".agents/skills/"
+# Files the oracle compared in this process: a cell asserts it ran (never skipped).
+CHECKED = [0]
 
 
 def commit_mismatches(world) -> list[str]:
@@ -40,6 +42,7 @@ def commit_mismatches(world) -> list[str]:
             expected = _blob(origin, commit, source)
             if expected is None:
                 continue
+            CHECKED[0] += 1
             actual = hashlib.sha256((world.project / deployed).read_bytes()).hexdigest()
             if actual != expected:
                 problems.append(
