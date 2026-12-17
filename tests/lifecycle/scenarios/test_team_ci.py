@@ -178,6 +178,9 @@ def test_a_forged_receipt_never_hides_a_stray_file(tmp_path: Path) -> None:
     assert audit.returncode == 1, args
     assert "unmanaged-files" in _failed_checks(audit), args
     assert "stray-by-hand.md" in audit.stdout, args
+    # A foreign receipt exempts nothing: the otherwise-valid receipted files (right
+    # digest, managed exclude line) are unmanaged too (Copilot :180, a real control).
+    assert [path for path in personal if path in audit.stdout], args
 
 
 def _team_files(dev: Dev) -> list[str]:
