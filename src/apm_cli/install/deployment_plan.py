@@ -235,26 +235,6 @@ def keep_loose_for_parked_native(
     return kept
 
 
-def _native_skill_selection(
-    skill_subset: tuple | None, skill_pairing: Any, targets: Any
-) -> tuple | None:
-    """The skill selection a whole-plugin load must honor.
-
-    A per-target pairing (req-rs-018) can restrict one target while the flat
-    subset is ``None`` (all); a native load cannot honor that, so any target
-    restriction counts as a selection.
-    """
-    if skill_pairing is None:
-        return skill_subset
-    restricted = {
-        skill
-        for target in targets
-        if skill_pairing.selects_target(target.name)
-        for skill in skill_pairing.skills_for_target(target.name) or ()
-    }
-    return tuple(sorted(restricted)) or skill_subset
-
-
 def _warn_parked_plugin(package_name, package_info, allow_executables, diagnostics, logger, ctx):
     """Name why the trust owner parked a native plugin, with the next step.
 
@@ -383,7 +363,9 @@ def prepare_package_deployment(  # noqa: PLR0913
     log_package_target_restriction(logger, selection, package_name)
     if not selection.targets:
         return PackageDeploymentPlan(selection)
-    native_subset = _native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    from apm_cli.native_plugins.scopes import native_skill_selection
+
+    native_subset = native_skill_selection(skill_subset, skill_pairing, selection.targets)
     from apm_cli.claude_plugins.admission import native_claude_harnesses
 
     from .trust_question import ask_trust_before_deploying

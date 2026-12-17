@@ -103,6 +103,7 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.target_filter import resolve_effective_package_targets
 
+    selection = effective_dependency_selection(dep.to_dependency_ref())
     effective = resolve_effective_package_targets(
         list(targets or ()),
         effective_dependency_selection(dep.to_dependency_ref()).target_subset,
@@ -120,9 +121,30 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
             package_info,
             targets=list(effective.targets),
             scope=_install_scope_of(package_info),
-            skill_subset=effective_dependency_selection(dep.to_dependency_ref()).skill_subset,
+            # The skill selection install judged, per-target pairing included (#6825).
+            skill_subset=native_skill_selection(
+                selection.skill_subset, selection.skill_pairing, effective.targets
+            ),
         )
     return bool(harnesses) and loads_whole([t.name for t in effective.targets], harnesses)
+
+
+def native_skill_selection(skill_subset: Any, skill_pairing: Any, targets: Any) -> Any:
+    """The skill selection a whole-plugin load must honor, for install and replay alike.
+
+    A per-target pairing (req-rs-018) can restrict one target while the flat
+    subset is ``None`` (all); a native load cannot honor that, so any target
+    restriction counts as a selection.
+    """
+    if skill_pairing is None:
+        return skill_subset
+    restricted = {
+        skill
+        for target in targets
+        if skill_pairing.selects_target(target.name)
+        for skill in skill_pairing.skills_for_target(target.name) or ()
+    }
+    return tuple(sorted(restricted)) or skill_subset
 
 
 def _install_scope_of(package_info: Any) -> Any:
