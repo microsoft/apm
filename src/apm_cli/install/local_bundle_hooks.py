@@ -409,7 +409,10 @@ def _preview_hook_claims(
                 scripts.add(record)
                 if reached is not None and (
                     not _under_roots(record, reached)
-                    or _user_collision(project_root, record, managed_files, force)
+                    or HookIntegrator.collision_verdict(
+                        project_root / record, record, managed_files, force
+                    )
+                    != "write"
                 ):
                     continue  # unreached under HOME, or the real install skips it
                 if record not in result.script_hashes:
@@ -494,18 +497,6 @@ def _under_roots(record: str, roots: set[str]) -> bool:
     """Whether *record* sits under one of *roots* by ancestry ('.' is HOME itself)."""
     path = PurePosixPath(record)
     return any(path.is_relative_to(PurePosixPath(root)) for root in roots)
-
-
-def _user_collision(home: Path, record: str, managed: set[str], force: bool) -> bool:
-    """Read-only twin of the writers' check_collision for a planned -g script.
-
-    A linked destination is refused, and without --force an existing file no prior
-    bundle claim names is a user's and is skipped (#6927 Fkvwl).
-    """
-    dest = home / record
-    if dest.is_symlink():
-        return True
-    return not force and dest.exists() and record not in managed
 
 
 def _planned_user_hook_configs(
