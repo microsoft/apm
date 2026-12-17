@@ -777,40 +777,14 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
     # Replace only this project's entries; one that swapped folders with it is re-homed.
-    from apm_cli.install.overlay_rehome import rehome_displaced
+    from apm_cli.install.overlay_rehome import receipt_payload, rehome_displaced
 
     previous, roots = rehome_displaced(
         project_root, _receipt_files(project_root), roots, identity, recorded, offset
     )
-    merged = {
-        path: entry
-        for path, entry in previous.items()
-        if not _owned_by(entry, identity, offset if recorded is None else recorded)
-    }
-    unchanged = merged.copy()
-    for name, entry in files.items():
-        unchanged[prefix + name] = _receipt_row(
-            _settled_token(entry, previous.get(prefix + name), refresh=False), offset, identity
-        )
-    refresh = unchanged != previous  # the receipt is written anyway: settle racy tokens
-    for name, entry in files.items():
-        entry = _settled_token(entry, previous.get(prefix + name), refresh=refresh)
-        merged[prefix + name] = _receipt_row(entry, offset, identity)
-    roots = {root: ident for root, ident in roots.items() if ident != identity}
-    if files:
-        # An empty receipt claims no root: another identity's root at this folder (a
-        # reused inode) keeps its receipt, never overwritten by an empty save.
-        roots[project_root.resolve().as_posix()] = identity
-    live = {entry.get("project", ".") for entry in merged.values()}
-    payload = {
-        # A project whose receipt is empty leaves the map; the others keep theirs.
-        "roots": {
-            root: identity
-            for root, identity in sorted(roots.items())
-            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
-        },
-        "files": dict(sorted(merged.items())),
-    }
+    merged, payload = receipt_payload(
+        project_root, files, previous, roots, identity, recorded, offset, prefix
+    )
     # The ignore block first: a receipt is never published beside personal files git
     # could stage; if the exclude write fails, nothing is published (FERjR).
     sync_exclude(project_root, files, rows=merged)

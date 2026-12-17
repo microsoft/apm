@@ -56,3 +56,55 @@ def rehome_displaced(
     rehomed = {root: ident for root, ident in roots.items() if ident != moved}
     rehomed[vacated.as_posix()] = moved
     return rows, rehomed
+
+
+def receipt_payload(
+    project_root: Path,
+    files: Mapping,
+    previous: Mapping[str, dict],
+    roots: Mapping[str, list],
+    identity: list,
+    recorded: str | None,
+    offset: str,
+    prefix: str,
+) -> tuple[dict[str, dict], dict]:
+    """``(rows, payload)`` that ``save_receipt`` writes: this project's *files* replace
+    only its own rows; every other project's rows and roots stay (moved verbatim from
+    ``overlay_state.save_receipt``, its 1000-line cap)."""
+    from apm_cli.install.overlay_state import (
+        _owned_by,
+        _receipt_row,
+        _root_offset,
+        _settled_token,
+    )
+
+    merged = {
+        path: entry
+        for path, entry in previous.items()
+        if not _owned_by(entry, identity, offset if recorded is None else recorded)
+    }
+    unchanged = merged.copy()
+    for name, entry in files.items():
+        unchanged[prefix + name] = _receipt_row(
+            _settled_token(entry, previous.get(prefix + name), refresh=False), offset, identity
+        )
+    refresh = unchanged != previous  # the receipt is written anyway: settle racy tokens
+    for name, entry in files.items():
+        entry = _settled_token(entry, previous.get(prefix + name), refresh=refresh)
+        merged[prefix + name] = _receipt_row(entry, offset, identity)
+    roots = {root: ident for root, ident in roots.items() if ident != identity}
+    if files:
+        # An empty receipt claims no root: another identity's root at this folder (a
+        # reused inode) keeps its receipt, never overwritten by an empty save.
+        roots[project_root.resolve().as_posix()] = identity
+    live = {entry.get("project", ".") for entry in merged.values()}
+    payload = {
+        # A project whose receipt is empty leaves the map; the others keep theirs.
+        "roots": {
+            root: identity
+            for root, identity in sorted(roots.items())
+            if root == project_root.resolve().as_posix() or _root_offset(project_root, root) in live
+        },
+        "files": dict(sorted(merged.items())),
+    }
+    return merged, payload
