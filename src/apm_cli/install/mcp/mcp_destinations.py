@@ -12,6 +12,9 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+# A caller with no run decision at all (not "every runtime", which is None).
+UNKNOWN_RUNTIMES: Any = object()
+
 
 def mcp_destination_file(path: str) -> str:
     """The canonical form of an MCP config file path: resolved, normcased (#6655)."""
@@ -50,10 +53,6 @@ def active_mcp_destinations(
             if _selects(declaration, runtime, selected)
         )
     return _destinations(claims, configs, project_root, user_scope=user_scope)
-
-
-# A caller with no run decision at all (not "every runtime", which is None).
-UNKNOWN_RUNTIMES: Any = object()
 
 
 def mcp_runtime_selection(
