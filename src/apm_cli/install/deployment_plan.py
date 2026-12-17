@@ -337,6 +337,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     from apm_cli.claude_plugins.admission import plan_native_claude_plugin
     from apm_cli.codex_plugins.admission import plan_native_codex_plugin
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install import empty_team
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
     from apm_cli.utils.env_prompt import stdout_is_interactive
 
@@ -347,6 +348,8 @@ def prepare_package_deployment(  # noqa: PLR0913
     if not selection.targets:
         return PackageDeploymentPlan(selection)
     native_subset = _native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    if empty_team.declared(ctx):
+        native_subset = native_subset or ("*",)  # personal skills deploy loose (req-mf-030 (f))
     from .trust_question import ask_trust_before_deploying
 
     allow_executables = ask_trust_before_deploying(

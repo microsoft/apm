@@ -45,6 +45,10 @@
       "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.48.schema.json",
       "sha256": "8268ccd9ae8dad4abd4215de9d9560ed1196b8aa02015fef6c78a3c62413f066"
     },
+    "manifest-v0.1.89.schema.json": {
+      "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.89.schema.json",
+      "sha256": "1d140312ee25f2f0aaca65d2fdf2fdc372632e5f547ed3e5b9d5bf217ce9d151"
+    },
     "manifest-v0.1.schema.json": {
       "$id": "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.schema.json",
       "sha256": "7bdefbe443d3315d71add021c777d776c9cfd4942acb19750a799f46fa0d1344"
