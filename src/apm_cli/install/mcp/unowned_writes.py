@@ -211,18 +211,26 @@ def retire_unowned_mcp_writes(
     exclude: str | None,
     logger: Any,
     target_decision: Any = None,
+    resolved_targets: Any = None,
 ) -> None:
     """After a complete install, retire on the claims of the lockfile it just wrote.
 
-    The runtimes *target_decision* resolved for this install are where a declaration
-    without ``targets:`` holds its entry (mcp_destinations.target_less_selection).
+    The runtimes this install writes MCP config to (*resolved_targets*, else what
+    *target_decision* resolves to) are where a declaration without ``targets:`` holds
+    its entry (mcp_destinations.mcp_runtime_selection).
     """
     from apm_cli.install.mcp.mcp_destinations import UNKNOWN_RUNTIMES, mcp_runtime_selection
 
     selected_runtimes = (
         UNKNOWN_RUNTIMES
-        if target_decision is None
-        else mcp_runtime_selection(project_root, user_scope=user_scope, decision=target_decision)
+        if target_decision is None and resolved_targets is None
+        else mcp_runtime_selection(
+            project_root,
+            user_scope=user_scope,
+            decision=target_decision,
+            resolved=resolved_targets,
+            exclude=exclude,
+        )
     )
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.deps.lockfile_write_authority import lockfile_exists

@@ -92,16 +92,21 @@ def mcp_runtime_selection(
     user_scope: bool,
     decision: Any = None,
     manifest: Any = None,
+    resolved: Any = None,
+    exclude: str | None = None,
 ) -> tuple[str, ...] | None:
-    """The MCP runtimes a run selects: the one source install and audit both read (#6655).
+    """The runtimes a run writes MCP config to: the one source install and audit read (#6655).
 
-    Install passes the target *decision* it resolved. Audit passes none, and the same
-    chain install runs without a ``--target`` flag decides here: apm.yml's targets,
-    then ``apm config target``, then project auto-detection; at user scope with
-    neither, every runtime. Either way the runtimes come from the decision's
-    ``runtime_targets_for_scope``, never from target profile names. None means every
-    runtime.
+    A target-less declaration holds its entry only where the run writes it. Install
+    passes the targets it *resolved* (detection, the scripts filter, gating). Audit
+    passes none: the same decision chain install runs without a ``--target`` flag
+    decides (apm.yml's targets, then ``apm config target``, then project
+    auto-detection), and install's own resolver turns it into the write set, read
+    only. None (the chain cannot decide, so that install stops before any cleanup)
+    reads as every runtime: no entry is ever promised away.
     """
+    if resolved is not None:
+        return tuple(resolved.runtimes or ())
     if decision is None:
         from apm_cli.core.errors import TargetResolutionError
         from apm_cli.core.target_detection import resolve_effective_target_decision
@@ -116,10 +121,29 @@ def mcp_runtime_selection(
                 create_config=False,
             )
         except TargetResolutionError:
-            # No harness, or several: that install stops before any cleanup, so no
-            # entry is retired; read as every runtime, an entry is never promised away.
             return None
-    return decision.runtime_targets_for_scope(user_scope=user_scope)
+    from apm_cli.core.null_logger import NullCommandLogger
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.mcp_integrator_install import resolve_mcp_targets
+
+    try:
+        targets = resolve_mcp_targets(
+            runtime=None,
+            exclude=exclude,
+            apm_config=None,
+            project_root=project_root,
+            user_scope=user_scope,
+            explicit_target=None,
+            target_decision=decision,
+            scope=InstallScope.USER if user_scope else InstallScope.PROJECT,
+            logger=NullCommandLogger(),
+            verbose=False,
+            console=None,
+            materialize=False,
+        )
+    except Exception:  # an unloadable manifest: that install stops too
+        return None
+    return tuple(targets.runtimes or ())
 
 
 def target_less_selection(selected_runtimes: Any, manifest_targets: Any) -> set[str] | None:
