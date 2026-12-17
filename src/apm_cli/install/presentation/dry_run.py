@@ -304,7 +304,8 @@ def _name_predicted_shared_keeps(logger, lockfile, plan, apm_dir, project_root) 
 
 def preview_personal_mcp(ctx, apm_package, logger, install_mcp: bool) -> None:
     """Name in a dry run the MCP servers its personal harnesses would not get (#6608 R9):
-    the read-only selection a real run makes (CI detects nothing), then the one emitter."""
+    the read-only selection a real run makes (CI and --frozen detect nothing; an
+    unreadable record is named once and selects nothing), then the one emitter."""
     from types import SimpleNamespace
 
     from apm_cli.core.scope import InstallScope
@@ -330,9 +331,17 @@ def preview_personal_mcp(ctx, apm_package, logger, install_mcp: bool) -> None:
         return
     if not in_git_checkout(ctx.project_root):
         return
+    from apm_cli.install.overlay_state_file import name_unreadable, unreadable_state
+    from apm_cli.install.service import InstallService
+
+    if (unreadable := unreadable_state(ctx.project_root)) is not None:
+        name_unreadable(unreadable, logger.warning)  # named once; no personal selection
+        return
+    # CI and --frozen detect nothing; only a stated outside-team --target stays (T7).
+    detects = not (is_ci() or InstallService.frozen_disposition(ctx).replay)
     choice = (
-        PersonalChoice((), "")
-        if is_ci()
-        else personal_choice(ctx.project_root, probe_untracked=False)
+        personal_choice(ctx.project_root, probe_untracked=False)
+        if detects
+        else PersonalChoice((), "")
     )
     name_personal_mcp(view, personal_targets(split, choice).harnesses)
