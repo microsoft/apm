@@ -1188,6 +1188,22 @@ def test_a_converged_personal_overlay_replays_from_the_full_run_s_record(tmp_pat
     assert (tmp_path / ".cursor" / "rules" / "r.md").read_text(encoding="utf-8") == "rule\n"
 
 
+def _note_from_apm(root: Path, version: str) -> None:
+    """Rewrite every rendered note as if APM *version* had written it: the running
+    version's name in the note becomes *version* (a note naming none is unchanged)."""
+    import json
+
+    from apm_cli.version import get_version
+
+    state = root / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data["rendered"] = [
+        [project, name, note.replace(get_version(), version)]
+        for project, name, note in data["rendered"]
+    ]
+    state.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def _forget_rendered(root: Path) -> None:
     import json
 
@@ -1199,7 +1215,7 @@ def _forget_rendered(root: Path) -> None:
 
 @pytest.mark.parametrize(
     "change",
-    ["new-commit", "new-content-hash", "no-rendered-note", "widened-selection"],
+    ["new-commit", "new-content-hash", "no-rendered-note", "widened-selection", "older-renderer"],
 )
 def test_personal_files_rendered_for_another_revision_never_replay(
     tmp_path: Path, change: str
@@ -1219,6 +1235,10 @@ def test_personal_files_rendered_for_another_revision_never_replay(
         # Copilot on #6616 (overlay_revisions:24): a pulled lock widens the package from
         # Claude to Claude and Cursor at the same commit and hash.
         dep.target_subset = ["claude", "cursor"]
+    elif change == "older-renderer":
+        # Copilot on #6616 (overlay_revisions:25): the note was written by another APM
+        # version, whose renderer may have produced other personal bytes.
+        _note_from_apm(tmp_path, "0.0.1")
     else:
         _forget_rendered(tmp_path)
 
