@@ -17,6 +17,7 @@ import pytest
 
 from apm_cli.install.deployable_source_plan import DeployableSourcePlan
 from apm_cli.install.deployment_plan import _report_parked_hooks
+from apm_cli.security.executables import build_exec_trust_context
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-executable-item-admission")]
 
@@ -144,8 +145,13 @@ def test_a_write_that_drops_every_planned_hook_never_records_hooks_deployed(
         def __call__(self, path: Path) -> bool:
             return path.name == "b.json"
 
-    ctx = SimpleNamespace(
-        exec_trust_ctx=SimpleNamespace(gate_enabled=True),
+    tool = tmp_path / "bin" / "tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho tool\n", encoding="ascii")
+    tool.chmod(0o755)
+    grants = {"executables": {"allow": {"acme/hooks": {"hooks": True, "bin": True}}}}
+    ctx = SimpleNamespace(  # the real trust owner: both types granted at type level
+        exec_trust_ctx=build_exec_trust_context(policy=None, project_data=grants),
         package_exec_status={"acme/hooks": "deployed"},
         package_exec_allowed_types={},
     )
@@ -158,15 +164,7 @@ def test_a_write_that_drops_every_planned_hook_never_records_hooks_deployed(
         logger=None,
         ctx=ctx,
     )
-    declared = ("acme/hooks", tmp_path, False, ("bin", "hooks"))
-    allowed = SimpleNamespace(allowed=True, state="deployed")
-    verdicts = {"bin": allowed, "hooks": allowed}  # the trust owner allows both types
-
-    with (
-        patch("apm_cli.install.exec_gate._declared_exec_types", return_value=declared),
-        patch("apm_cli.security.trust.package_type_verdicts", return_value=verdicts),
-    ):
-        rebuilt = _recheck_hook_pins(SimpleNamespace(fresh=_Fresh), report, source)
+    rebuilt = _recheck_hook_pins(SimpleNamespace(fresh=_Fresh), report, source)
 
     assert rebuilt.hook_source_selection.descriptors_for("claude") == []
     assert ctx.package_exec_status["acme/hooks"] == "gated_pending_approval"
