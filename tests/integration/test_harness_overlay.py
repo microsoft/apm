@@ -1177,3 +1177,112 @@ def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_a
     assert overlay.load_receipt(q_now) == {shared: q_shared}
     rows = json.loads(state.read_text(encoding="utf-8"))["receipt"]
     assert not rows.get("orphans"), rows
+
+
+def _personal_claude_project(root: Path, monkeypatch: pytest.MonkeyPatch, rule_body: str) -> Path:
+    """A git project whose team targets cursor while this clone's claude is personal."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    (root / ".apm" / "instructions").mkdir(parents=True)
+    rule = f'---\napplyTo: "**"\ndescription: Team rule\n---\n{rule_body}'
+    (root / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (root / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    (root / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(root, ("claude",))
+    return root
+
+
+def _compile_personal(project: Path, warned: list[str] | None = None) -> list[str]:
+    from apm_cli.compilation import personal_instructions as personal
+
+    sink = warned if warned is not None else []
+    return personal.compile_personal_instructions(
+        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=sink.append
+    )
+
+
+def test_an_edit_saved_between_the_read_and_the_write_is_kept(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:363): your editor saves CLAUDE.local.md
+    after compile read it and before compile writes it. The publication is guarded by
+    the file as read: your edit survives, the file is named, and the section the
+    compile did not publish is not recorded."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    rows_before = personal.instruction_paths(project)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(
+        '---\napplyTo: "**"\ndescription: Team rule\n---\nA newer team rule.\n', "utf-8"
+    )
+    from apm_cli.utils import path_security
+
+    real_read = path_security.read_regular_file
+    saved = b"# My notes, saved while compile ran\n"
+
+    def read_then_editor_saves(path, *args, **kwargs):
+        data = real_read(path, *args, **kwargs)
+        if os.fspath(path) == os.fspath(local):
+            local.write_bytes(data + saved)
+        return data
+
+    monkeypatch.setattr(path_security, "read_regular_file", read_then_editor_saves)
+    warned: list[str] = []
+    written = _compile_personal(project, warned)
+    monkeypatch.undo()
+
+    assert written == [], written
+    assert local.read_bytes().endswith(saved), local.read_bytes()
+    assert b"A newer team rule." not in local.read_bytes()
+    assert [line for line in warned if "CLAUDE.local.md" in line], warned
+    assert personal.instruction_paths(project) == rows_before
+
+
+def test_a_section_with_a_build_id_line_is_retired_by_targets_remove(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:346): an instruction holding a standalone
+    Build ID placeholder line is stabilized when it is written. The recorded section
+    hash is the published section's, so retiring claude removes the unedited section."""
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.compilation.constants import BUILD_ID_PLACEHOLDER
+
+    project = _personal_claude_project(
+        _repo(tmp_path / "p"), monkeypatch, f"Team rule.\n\n{BUILD_ID_PLACEHOLDER}\n"
+    )
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    assert "__BUILD_ID__" not in local.read_text("utf-8")
+
+    retired = personal.retire_personal_instructions(project, ["claude"])
+
+    assert retired.kept_edited == (), retired
+    assert not local.exists()
+    assert personal.instruction_paths(project) == []
+
+
+def test_a_path_recorded_for_another_project_is_never_published(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:356): a new project sits where another
+    project recorded its CLAUDE.local.md. Its row is not stored, so nothing is
+    published: no file APM could never retire, and the reason is named."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    repo = _repo(tmp_path / "r")
+    first = _personal_claude_project(repo / "a", monkeypatch, "Team rule.\n")
+    assert _compile_personal(first) == ["CLAUDE.local.md"]
+    first.rename(repo / "a-moved")
+    second = _personal_claude_project(repo / "a", monkeypatch, "Team rule.\n")
+    warned: list[str] = []
+
+    written = _compile_personal(second, warned)
+
+    assert written == [], written
+    assert not (second / "CLAUDE.local.md").exists()
+    assert [line for line in warned if "CLAUDE.local.md" in line], warned
+    assert personal.instruction_paths(second) == []
