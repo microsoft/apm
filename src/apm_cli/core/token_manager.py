@@ -368,9 +368,14 @@ class GitHubTokenManager:
                 return None
             if username is not None and not _is_valid_credential_username(username):
                 username = None
-            from apm_cli.utils.secret_registry import register_secret
+            from apm_cli.utils.secret_registry import register_secret, register_userinfo
 
-            register_secret(password, username=username)
+            # Either half may be the token: a helper can return it as the username
+            # beside a dummy password; the userinfo owner registers both by value.
+            if username:
+                register_userinfo(username, password)
+            else:
+                register_secret(password)
             return GitHelperCredential(
                 host=host,
                 port=port,

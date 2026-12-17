@@ -100,6 +100,11 @@ _REGISTRATIONS = (
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.get_token_for_purpose"),
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager._get_available_tokens"),
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.resolve_git_helper_credential"),
+    (
+        "src/apm_cli/core/token_manager.py",
+        "GitHubTokenManager.resolve_git_helper_credential",
+        "register_userinfo",
+    ),
     ("src/apm_cli/core/token_manager.py", "GitHubTokenManager.resolve_credential_from_gh_cli"),
     (_OWNER, "RegistersResolvedCredential.__post_init__"),
     ("src/apm_cli/core/azure_cli.py", "AzureCliBearerProvider.get_bearer_token"),
