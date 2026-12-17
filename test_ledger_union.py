@@ -192,12 +192,22 @@ class OwnersMode(unittest.TestCase):
         self.assertEqual(conflicts, [])
         self.assertEqual(merged["owners"][0]["selectors"], ["a.py"])
 
-    def test_a_row_one_side_removed_and_the_other_edited_is_kept(self) -> None:
-        edited = _row(selectors=["a.py", "b.py", "c.py"])
-        merged, conflicts = self.run_owners(_owners(_row()), _owners(), _owners(edited))
+    def test_a_row_one_side_removed_and_the_other_edited_fails(self) -> None:
+        """Delete/modify fails back to the owner (QL): a silent keep could resurrect
+        a stale owner row for code that moved."""
+        edited = _owners(_row(selectors=["a.py", "b.py", "c.py"]))
+        files = _Files(self)
+        for ours, theirs, shown in (
+            (_owners(), edited, "ours=<absent>"),
+            (edited, _owners(), "theirs=<absent>"),
+        ):
+            code, stdout, out = files.run(_owners(_row()), ours, theirs, "--owners")
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
+            self.assertTrue(stdout.startswith("CONFLICT $.owners[r] "), stdout)
+            self.assertIn(shown, stdout)
+        merged, conflicts = self.run_owners(_owners(_row()), _owners(), _owners(_row()))
         self.assertEqual(conflicts, [])
-        self.assertEqual(merged["owners"], [edited])
-        merged, _ = self.run_owners(_owners(_row()), _owners(), _owners(_row()))
         self.assertEqual(merged["owners"], [])  # removed and untouched: stays removed
 
     def test_additions_on_both_sides_dedupe_in_ours_order(self) -> None:

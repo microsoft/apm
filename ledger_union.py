@@ -27,8 +27,9 @@ Field-wise rules, deterministic and idempotent:
   since BASE stays removed; either side's additions are kept, OURS' order
   first, then THEIRS' additions. A member removal is honoured, not a conflict.
 - Row lists are matched by their "id": OURS' rows in order, then THEIRS' new
-  rows. A row one side removed stays removed unless the other side edited it
-  (then the edited row is kept); rows both sides kept merge field by field.
+  rows. A row one side removed stays removed; if the other side edited it,
+  that is a delete/modify CONFLICT (a silent keep could resurrect a stale
+  owner row for code that moved). Rows both sides kept merge field by field.
 - Scalars as above: a one-sided change wins, two different changes fail.
 - Output keeps OURS' bytes for every row whose value did not change (the files
   are hand-formatted); a changed or added row is written with its string lists
@@ -163,7 +164,7 @@ class _OwnersUnion(_Union):
             at = f"{path}[{rid}]"
             if rid in b and rid not in t:
                 if not _same(row, b[rid]):
-                    out.append(row)  # THEIRS removed it, OURS edited it: kept
+                    self.conflict(at, b[rid], row, _MISSING)  # delete/modify
                 continue  # THEIRS removed it: honoured
             if rid in t:
                 out.append(self.merge(at, b.get(rid, _MISSING), row, t[rid]))
@@ -173,8 +174,10 @@ class _OwnersUnion(_Union):
             rid = row.get("id") if isinstance(row, dict) else None
             if rid in o:
                 continue
-            if rid not in b or not _same(row, b[rid]):
-                out.append(row)  # added by THEIRS, or OURS removed what THEIRS edited
+            if rid not in b:
+                out.append(row)  # added by THEIRS
+            elif not _same(row, b[rid]):
+                self.conflict(f"{path}[{rid}]", b[rid], _MISSING, row)  # delete/modify
         return out
 
 
