@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I7")]
@@ -144,3 +146,41 @@ def test_a_team_install_that_cannot_save_its_pull_risk_record_never_refuses_afte
         state_dir.chmod(0o700)
 
     assert personal.read_bytes() == before
+
+
+# QL seed (b0822888): _remember_left_team and the exclude sync run before the policy
+# gate, not after commit; P's train fix removes this expectation.
+_REFUSED_TARGET_WRITES = KnownFailure(
+    "#5955",
+    "a policy-refused install --target writes the overlay record and the exclude block",
+    r"Law C: refused install --target cursor \(exit 1\) wrote .*\.git/apm/harness-overlay\.json",
+    raises=LawCViolation,
+)
+
+
+@_REFUSED_TARGET_WRITES.mark()
+@pytest.mark.parametrize("history", ["never-copilot", "copilot-left-team"])
+def test_a_policy_refused_target_install_writes_nothing(tmp_path: Path, history: str) -> None:
+    """QL seed (b0822888): an org policy that allows only claude refuses
+    `apm install --target cursor` ("Nothing was changed"), so the overlay record under
+    .git/apm (left_team included) must keep its bytes. [copilot-left-team] first drops
+    copilot from a team that had it, the shape that remembered a left harness."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world)
+    if history == "copilot-left-team":
+        assert ana.apm("targets", "add", "copilot").returncode == 0
+        assert ana.apm("install").returncode == 0
+        assert ana.apm("targets", "remove", "copilot").returncode == 0
+        assert ana.apm("install").returncode == 0
+    policy = tmp_path / "allow-claude.yml"
+    policy.write_text(
+        'name: claude-only\nversion: "1.0.0"\nenforcement: block\n'
+        "compilation:\n  target:\n    allow: [claude]\n",
+        encoding="utf-8",
+    )
+    ana.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = ana.apm("install", "--target", "cursor")
+
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert not (ana.project / ".cursor").exists()
