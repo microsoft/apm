@@ -68,11 +68,12 @@ def system_admin_policy_path() -> Path:
 def _candidates() -> list[tuple[Path, str, bool]]:
     """``(path, label, system)`` per admin layer; the seam only ever adds one."""
     system = system_admin_policy_path()
-    found = [(system, f"admin policy {system}", True)]
+    return [(system, f"admin policy {system}", True), *_seam_candidates()]
+
+
+def _seam_candidates() -> list[tuple[Path, str, bool]]:
     seam = os.environ.get(SEAM_ENV, "").strip()
-    if seam:
-        found.append((Path(seam), f"test seam: {_printable(seam)}", False))
-    return found
+    return [(Path(seam), f"test seam: {_printable(seam)}", False)] if seam else []
 
 
 def _printable(value: str) -> str:
@@ -379,6 +380,11 @@ def _name_untrusted_folder(folder: Path, problem: str) -> None:
 def read_trusted(path: Path, *, system: bool) -> bytes:
     """:func:`_read_trusted`, with every other OS failure (an EIO from ``fstat`` or
     ``read``) refused, never left to discovery's warn-default route (#6724 T3)."""
+    return read_trusted_file(path, system=system)[0]
+
+
+def read_trusted_file(path: Path, *, system: bool) -> tuple[bytes, tuple[int, int]]:
+    """:func:`read_trusted`, with the ``(st_dev, st_ino)`` identity of the file read."""
     try:
         return _read_trusted(path, system=system)
     except (AdminFileAbsent, AdminPolicyRefused):
@@ -389,7 +395,7 @@ def read_trusted(path: Path, *, system: bool) -> bytes:
         raise AdminPolicyRefused(f"{path!r} is not a valid path ({exc})") from exc
 
 
-def _read_trusted(path: Path, *, system: bool) -> bytes:
+def _read_trusted(path: Path, *, system: bool) -> tuple[bytes, tuple[int, int]]:
     """The bytes of one admin-chain file, read once from a descriptor that was
     checked: no link at any component, every directory and the file owned by an
     administrator and writable by no one else, a regular file. Raises
@@ -433,8 +439,9 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
             raise _open_failure(exc, path) from exc
         try:
             _windows_trusted(descriptor, path, system=system)
+            info = os.fstat(descriptor)
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                return handle.read()
+                return handle.read(), (info.st_dev, info.st_ino)
         finally:
             os.close(descriptor)
     # Absolute but never collapsed: the walk resolves each '..' from the real directory
@@ -475,7 +482,7 @@ def _read_trusted(path: Path, *, system: bool) -> bytes:
             raise AdminPolicyRefused(f"{shown} is not a regular file")
         _ignore_if_user_owned(shown, info, system)
         _refuse_untrusted(handle.fileno(), str(shown), owners, info)
-        return handle.read()
+        return handle.read(), (info.st_dev, info.st_ino)
 
 
 def _ignore_if_user_owned(path: Path, info: os.stat_result, system: bool) -> None:
@@ -521,7 +528,13 @@ def _layers_snapshot() -> tuple[_AdminRead, ...]:
     import yaml
 
     reads = []
-    for path, label, system in _candidates():
+    try:
+        candidates = _candidates()
+    except AdminPolicyRefused as exc:
+        # No known machine policy location: refused, never guessed or skipped (#6734).
+        reads.append(_AdminRead(None, None, _labelled(exc, "admin policy")))
+        candidates = _seam_candidates()
+    for path, label, system in candidates:
         try:
             raw = read_trusted(path, system=system)
             document = _parse(path, raw, yaml)
@@ -825,7 +838,10 @@ def _walk_chain(layer: AdminPolicyFile, raw: bytes):
     from .inheritance import MAX_CHAIN_DEPTH
     from .parser import PolicyValidationError, load_policy_text
 
-    path, visited = layer.path, [os.path.abspath(layer.path)]
+    # Keyed on the identity of each file the trusted walk read, never on a lexical
+    # path: 'alias/../x' is the file the OS opens (#6734). A loop back to the leaf is
+    # caught one hop later, when the file after it repeats.
+    path, visited = layer.path, set()
     while True:
         try:
             policy, warnings = load_policy_text(raw.decode("utf-8"))
@@ -837,16 +853,17 @@ def _walk_chain(layer: AdminPolicyFile, raw: bytes):
             return
         _parse(path, raw, yaml)  # the local-only rule, at every depth
         target = _resolve_local_extends(path, policy.extends)
-        key = os.path.abspath(target)
-        if key in visited or len(visited) >= MAX_CHAIN_DEPTH:
-            error = f"Policy chain from {layer.path} loops or exceeds {MAX_CHAIN_DEPTH} levels"
-            raise _ChainStop(PolicyFetchResult(error=error, outcome="incomplete_chain"))
-        visited.append(key)
+        loop = f"Policy chain from {layer.path} loops or exceeds {MAX_CHAIN_DEPTH} levels"
+        if len(visited) + 1 >= MAX_CHAIN_DEPTH:
+            raise _ChainStop(PolicyFetchResult(error=loop, outcome="incomplete_chain"))
         try:
-            raw = read_trusted(target, system=layer.system)
+            raw, identity = read_trusted_file(target, system=layer.system)
         except AdminFileAbsent as exc:
             error = f"Policy chain incomplete: {target} does not exist"
             raise _ChainStop(PolicyFetchResult(error=error, outcome="incomplete_chain")) from exc
+        if identity in visited:
+            raise _ChainStop(PolicyFetchResult(error=loop, outcome="incomplete_chain"))
+        visited.add(identity)
         path = target
 
 

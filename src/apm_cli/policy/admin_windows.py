@@ -22,8 +22,6 @@ from ._win_security import (
     security_of_path,
 )
 
-_DEFAULT_PROGRAM_DATA = r"C:\ProgramData"
-
 _ADMIN_SIDS = frozenset(
     {
         "S-1-5-18",  # SYSTEM
@@ -93,12 +91,18 @@ class Ace(NamedTuple):
 def program_data_dir() -> Path:
     """The machine ProgramData folder, from the known-folder API; never the variable.
 
-    When the API cannot answer, the fixed Windows default stands in.
+    When the API cannot answer, the admin layer is refused, naming the failure: a
+    guessed folder could hide a relocated, required machine policy (#6734).
     """
     try:
         return Path(known_program_data())
-    except (AttributeError, OSError, ValueError):
-        return Path(_DEFAULT_PROGRAM_DATA)
+    except (AttributeError, OSError, ValueError) as exc:
+        from .admin_source import AdminPolicyRefused
+
+        raise AdminPolicyRefused(
+            f"the ProgramData known folder could not be resolved ({exc}); "
+            "the machine policy location is unknown"
+        ) from exc
 
 
 def trust_problem(

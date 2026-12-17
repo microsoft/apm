@@ -552,3 +552,56 @@ def test_an_admin_extends_through_a_link_then_dotdot_reads_the_parent_the_os_rea
     denied = set(policy.policy.dependencies.deny or ())
     assert "org/physical" in denied, denied
     assert "org/lexical" not in denied, denied
+
+
+def _admin_chain(tmp_path, monkeypatch, files: dict[str, str]) -> object:
+    for rel, extends in files.items():
+        name = rel.rsplit("/", 1)[-1].removesuffix(".yml")
+        body = f'name: {name}\nversion: "1.0"\ndependencies:\n  deny: ["org/{name}"]\n'
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body + (f'extends: "{extends}"\n' if extends else ""), encoding="utf-8")
+        path.chmod(0o644)
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(tmp_path / "admin.yml"))
+    return admin_source.discover_admin_layer(tmp_path, no_cache=False, cache_only=False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links")
+def test_an_alias_dotdot_chain_to_a_same_named_parent_is_not_a_cycle(tmp_path, monkeypatch):
+    """#6734 (Copilot admin_source:841): ``alias/../admin.yml`` names the real target's
+    ``admin.yml``, a different file from the leaf with the same lexical path. Cycle
+    detection keys on the file the trusted walk read, so the chain is accepted."""
+    inner = tmp_path / "target" / "inner"
+    inner.mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(inner, target_is_directory=True)
+
+    policy, failure = _admin_chain(
+        tmp_path,
+        monkeypatch,
+        {"admin.yml": "./alias/../admin.yml", "target/admin.yml": None},
+    )
+
+    assert failure is None, failure
+    assert set(policy.policy.dependencies.deny) == {"org/admin"}, policy.policy.dependencies
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory links")
+def test_a_chain_that_loops_back_through_a_link_is_refused(tmp_path, monkeypatch):
+    """#6734 (Copilot admin_source:841): a chain that returns to a file it already read,
+    spelled through a different link, is a loop and stops as an incomplete chain."""
+    inner = tmp_path / "target" / "inner"
+    inner.mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(inner, target_is_directory=True)
+    (tmp_path / "back").symlink_to(tmp_path, target_is_directory=True)
+
+    _policy, failure = _admin_chain(
+        tmp_path,
+        monkeypatch,
+        {
+            "admin.yml": "./alias/../p.yml",
+            "target/p.yml": f"{tmp_path / 'back' / 'admin.yml'}",
+        },
+    )
+
+    assert failure is not None and failure.policy is None, failure
+    assert "loops" in (failure.error or ""), failure.error
