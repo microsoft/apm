@@ -274,8 +274,7 @@ class APMDependencyResolver:
         # copied later via ``_copy_local_package``, defeating the
         # fail-closed posture this guard is meant to enforce.
         self._rejected_remote_local_keys: set[str] = set()
-        # Their notices, printed only for the pass that settles (Copilot range_selection:99).
-        self._remote_local_refusals: list[str] = []
+        self._remote_local_refusals: list[str] = []  # printed for the settling pass only
         # Protects mutations of ``_downloaded_packages`` and
         # ``_rejected_remote_local_keys`` when the parallel BFS
         # dispatches ``_try_load_dependency_package`` calls onto a
@@ -883,8 +882,7 @@ class APMDependencyResolver:
 
         # Initialize the tree
         tree = DependencyTree(root_package=root_package)
-        # Refusal notices wait for the pass to settle (Copilot range_selection:99).
-        self._buffering_refusals = True
+        self._buffering_refusals = True  # notices wait for the pass to settle (range_selection:99)
         self._edge_selections = {}
         self._edge_parents = {}
         self._edge_refs = {}
@@ -1253,8 +1251,7 @@ class APMDependencyResolver:
         settled = ranges_hold(
             self, tree, requirements, winner_ids, (root_apm_yml, root_package, _reselect)
         )
-        # A restart cleared its pass's notices, so only the settled pass prints any.
-        self._report_remote_local_refusals()
+        self._report_remote_local_refusals()  # a restart cleared its own pass's notices
         if settled is not None:
             return settled
         self._propagate_production(tree)
