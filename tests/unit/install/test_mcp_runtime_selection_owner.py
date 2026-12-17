@@ -17,7 +17,7 @@ import pytest
 
 from apm_cli.utils.paths import portable_relpath
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-mcp-target-selection-precedence")]
 
 _SRC = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
 _OWNER = "mcp_runtime_selection"

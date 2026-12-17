@@ -1584,17 +1584,21 @@ def test_audit_and_install_agree_on_a_held_entry_whatever_selects_the_runtimes(
         assert claude["notes"] == held, output
 
 
+@pytest.mark.parametrize("world", ["ambiguous", "no-harness"])
 @pytest.mark.parametrize("shape", ["proven", "edited"])
 def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_unchanged(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
     shape: str,
+    world: str,
 ) -> None:
     """#6655 refusal branch (QL): claude's pending ``notes`` row in a project whose
-    apm.yml lists no targets, with two harnesses on disk (claude and codex) and no
-    ``--target``: nothing selects the runtimes. audit --ci makes no "the next install
-    removes it" promise, install refuses (naming the ambiguity), and claude's and
-    codex's config bytes are unchanged, the pending entry included."""
+    apm.yml lists no targets and no ``--target``: nothing selects the runtimes, either
+    because two harnesses are on disk (claude and codex) or because none is (an
+    MCP-only project: .mcp.json committed, no .claude/ or .codex/, and the lock's
+    recorded targets drop MCP configs). audit --ci makes no "the next install removes
+    it" promise, install refuses (naming why), and every config's bytes are unchanged,
+    the pending entry included."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     if scenario.user_scope:
         pytest.skip("auto-detect ambiguity is a project-scope refusal")
@@ -1606,8 +1610,15 @@ def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_uncha
     manifest.pop("targets", None)
     dump_yaml(manifest, scenario.root / "apm.yml")
     _pin_path(scenario)
-    (scenario.project / ".claude").mkdir(exist_ok=True)
-    before = {target: scenario.path(target).read_bytes() for target in ("claude", "codex")}
+    targets = ("claude", "codex")
+    refusal = "Multiple harnesses detected"
+    if world == "ambiguous":
+        (scenario.project / ".claude").mkdir(exist_ok=True)
+    else:
+        shutil.rmtree(scenario.project / ".codex", ignore_errors=True)
+        shutil.rmtree(scenario.project / ".claude", ignore_errors=True)
+        targets, refusal = ("claude",), "No harness detected"
+    before = {target: scenario.path(target).read_bytes() for target in targets}
 
     audit = scenario.audit("--no-fail-fast")
     install = scenario.run("install", "--no-policy")
@@ -1616,8 +1627,9 @@ def test_an_ambiguous_target_world_promises_no_removal_and_install_refuses_uncha
     output = " ".join((install.stdout + install.stderr).split())
     assert _REMOVES not in reported, reported
     assert install.returncode != 0, output
-    assert "Multiple harnesses detected" in output, output
+    assert refusal in output, output
     assert {t: scenario.path(t).read_bytes() for t in before} == before, output
+    assert world == "ambiguous" or not (scenario.project / ".codex").exists(), output
     assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}, output
 
 
@@ -1746,14 +1758,14 @@ def test_a_pending_row_settles_then_the_next_install_is_a_no_op(
     apm_binary_path: Path,
     world: str,
 ) -> None:
-    """#6655 no-op fold (QL): a lock with a pending MCP retirement is never a no-op,
-    and settling it converges. proven: install #1 retires claude's entry through the
-    full pipeline, install #2 is the no-op. held (a target-less declaration renders
-    the same entry): install #1 settles the row and keeps the entry, install #2 is
-    the no-op. edited (ownership refused; audit fails kept-mcp-entries): install keeps
-    and names the entry, the row stays pending, and the fold leaves its no-op status
-    exactly as it was (verified identical with src at 6feaf1bd and 9736cccb: both
-    runs report "No changes" beside the Kept line)."""
+    """#6655 convergence through the full pipeline (``scenario.install`` passes
+    ``--target``, so the fast path never decides here; the fast path's own decision is
+    pinned by test_the_install_fast_path_settles_a_pending_row). proven: install #1
+    retires claude's entry, install #2 reports no changes. held (a target-less
+    declaration renders the same entry): install #1 settles the row and keeps the
+    entry, install #2 reports no changes. edited (ownership refused; audit fails
+    kept-mcp-entries): both installs keep and name the entry with the row pending,
+    and the pipeline's summary is "No changes" beside the Kept line."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     original = _refuse_deselection(scenario, {"url": _PERSONAL})
     if world != "edited":
@@ -1774,7 +1786,7 @@ def test_a_pending_row_settles_then_the_next_install_is_a_no_op(
         assert pending == {"notes"}, (one, two)
         for run in (one, two):
             assert "Kept MCP server 'notes'" in run, run
-            assert _NO_OP in run, run  # the pre-fold status, unchanged by the fold
+            assert _NO_OP in run, run
         return
     assert _NO_OP not in one, one
     assert not pending, (one, two)
@@ -1856,6 +1868,44 @@ def test_audit_says_nothing_about_targets_and_install_says_it_once(
     assert install.returncode == 0, output
     announced = [line for line in output.splitlines() if any(t in line for t in _TARGET_LINES)]
     assert len(announced) == 1, output
+
+
+@pytest.mark.parametrize("world", ["proven", "edited"])
+def test_the_install_fast_path_settles_a_pending_row(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    world: str,
+) -> None:
+    """#6655 (QL): a bare ``apm install`` (the only argv the fast path takes) never
+    decides a pending MCP retirement is a no-op. proven: install #1's fast path
+    declines on kept-mcp-entries and retires the entry audit promised; install #2 is
+    the fast path's no-op. edited (ownership refused): the row stays pending, so every
+    bare install declines to the full run, which keeps and names the entry."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("the fast path takes the bare project argv")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    if world == "proven":
+        scenario.edit("claude", "notes", original)
+    scenario.environment_overrides["APM_INSTALL_FAST_PATH"] = "trace"
+
+    first = scenario.run("install")
+    second = scenario.run("install")
+
+    said = [r.stdout + r.stderr for r in (first, second)]
+    declined = "install fast path: full run (audit: kept-mcp-entries)"
+    pending = scenario.lock()._pending_mcp_retirements.get("claude")
+    assert first.returncode == 0 and second.returncode == 0, said
+    assert declined in said[0], said[0]
+    if world == "edited":
+        assert declined in said[1], said[1]
+        assert pending == {"notes"}, said
+        assert scenario.servers("claude")["notes"] != original, said[1]
+        assert "Kept MCP server 'notes'" in said[1], said[1]
+        return
+    assert "notes" not in scenario.servers("claude"), said[0]
+    assert not pending, said
+    assert "install fast path: no-op" in said[1], said[1]
 
 
 def test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored(
