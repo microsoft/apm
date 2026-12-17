@@ -14,6 +14,7 @@ import yaml
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
+from apm_cli.install.manifest_journal import manifest_record_path
 from apm_cli.models.apm_package import APMPackage
 
 pytestmark = [
@@ -61,3 +62,37 @@ def test_every_read_after_uninstall_writes_apm_yml_sees_the_new_manifest(
     # the package parsed before the write.
     package = APMPackage.from_apm_yml(manifest)
     assert [dep.get_unique_key() for dep in package.get_apm_dependencies()] == ["../pkg-b"]
+
+
+@pytest.mark.parametrize(
+    ("section", "args"),
+    (
+        ("dependencies", ()),
+        ("devDependencies", ()),
+        ("dependencies", ("-g",)),
+    ),
+    ids=["no-lockfile", "dev-dependency", "global"],
+)
+def test_a_successful_uninstall_always_writes_its_apm_yml_edit(
+    tmp_path: Path, monkeypatch, section: str, args: tuple[str, ...]
+) -> None:
+    """#6966: the edit rides the lockfile commit; with no lockfile it is still written."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    root = home / ".apm" if args else tmp_path / "app"
+    (root / "apm_modules" / "acme" / "tool").mkdir(parents=True)
+    manifest = root / "apm.yml"
+    manifest.write_text(
+        f"name: app\nversion: 1.0.0\n{section}:\n  apm:\n    - acme/tool\n", encoding="ascii"
+    )
+    monkeypatch.chdir(tmp_path)
+    if not args:
+        monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(cli, ["uninstall", *args, "acme/tool"])
+
+    assert result.exit_code == 0, result.output
+    assert "acme/tool" not in manifest.read_text(encoding="ascii"), result.output
+    # No journal record is left to stop the next command.
+    assert not manifest_record_path(root).exists(), result.output

@@ -109,3 +109,9 @@ known_cells:
     tracking: "#6966"
     step: 9
     match: ".*"
+  # The same removal: the restored lock still records the deleted skill until step 10.
+  - id: uninstall-lock-commit-keeps-deleted-files-recorded
+    law: I1
+    tracking: "#6966"
+    step: 9
+    match: "recorded file is missing: \\.claude/skills/s1"

@@ -100,7 +100,12 @@ from .local_reanchor import (
     _undo_reanchor,
     discard_set_aside_copies,
 )
-from .manifest_commit import bind_to_lock_commit, drops_unbound_manifest, stage_manifest
+from .manifest_commit import (
+    bind_to_lock_commit,
+    drop_unbound_edit,
+    drops_unbound_manifest,
+    stage_manifest,
+)
 from .profile_scope import report_selected_profile_packages as _report_selected_profile_packages
 from .selection_shrink import (
     _shrink_surviving_selections,
@@ -357,6 +362,7 @@ def _persist_uninstall_lockfile(
     except LockfileSymlinkError:
         raise
     except Exception:
+        drop_unbound_edit()  # no lockfile was staged: apm.yml stays as it was
         logger.warning(
             "Failed to update lockfile -- it may be out of sync with uninstalled packages. "
             f"{UNINSTALL_LOCK_UNSAVED.sentence()}"

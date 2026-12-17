@@ -60,15 +60,31 @@ def bind_to_lock_commit(logger: Any) -> None:
         publish_now(journal)()
 
 
+def drop_unbound_edit() -> None:
+    """The lockfile was never staged: apm.yml keeps the user's bytes (#6966)."""
+    while _PENDING:
+        _PENDING.pop()[0].discard()  # staged only: nothing was written
+
+
 def drops_unbound_manifest(command: Callable[..., Any]) -> Callable[..., Any]:
-    """An uninstall that stops before its commit point never writes apm.yml."""
+    """An uninstall that fails before its commit point never writes apm.yml.
+
+    One that succeeds always does: an edit no lockfile commit bound is written as
+    the command ends, never dropped.
+    """
 
     @functools.wraps(command)
     def run(*args: Any, **kwargs: Any) -> Any:
         try:
-            return command(*args, **kwargs)
-        finally:
-            while _PENDING:
-                _PENDING.pop()[0].discard()  # staged only: apm.yml holds the user's bytes
+            result = command(*args, **kwargs)
+        except SystemExit as exit_:
+            if exit_.code in (None, 0):
+                bind_to_lock_commit(None)
+            raise
+        except BaseException:
+            drop_unbound_edit()
+            raise
+        bind_to_lock_commit(None)
+        return result
 
     return run
