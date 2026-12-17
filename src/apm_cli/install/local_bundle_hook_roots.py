@@ -117,6 +117,22 @@ def _shown_name(name: object) -> str:
     return printable_ascii_text(str(name))
 
 
+def _unrewritable_handlers(document: Any, stage: Path) -> dict[str, tuple[str, str]]:
+    """Each handler pointer whose command cannot be rewritten, with its event and command.
+
+    Reads commands through the canonical walker and prints nothing; the caller names
+    each skip through the hook display owner.
+    """
+    from ..hook_contract import walk_hook_commands
+
+    doomed: dict[str, tuple[str, str]] = {}
+    for declaration in walk_hook_commands(document):
+        if not _rewritable(declaration.command, stage):
+            handler = declaration.json_pointer.rsplit("/", 1)[0]
+            doomed.setdefault(handler, (declaration.event, declaration.command))
+    return doomed
+
+
 def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any) -> None:
     """Drop each staged hook handler with a command the integrator could not rewrite.
 
@@ -126,18 +142,12 @@ def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any)
     selects. *logger* ``False`` filters without naming (a preview the real
     install repeats).
     """
-    from ..hook_contract import walk_hook_commands
-
     for config in _hook_configs(stage):
         try:
             data = json.loads(read_package_text(config))
         except (OSError, ValueError):
             continue  # the hook contract reports a malformed file itself
-        doomed: dict[str, tuple[str, str]] = {}
-        for declaration in walk_hook_commands(data):
-            if not _rewritable(declaration.command, stage):
-                handler = declaration.json_pointer.rsplit("/", 1)[0]
-                doomed.setdefault(handler, (declaration.event, declaration.command))
+        doomed = _unrewritable_handlers(data, stage)
         for event, command in doomed.values():
             hook = (
                 f"Skipped hook command '{_shown(command)}' "
