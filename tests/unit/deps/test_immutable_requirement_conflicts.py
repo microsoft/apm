@@ -10,6 +10,7 @@ from apm_cli.deps.apm_resolver import APMDependencyResolver
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.models.apm_package import invalidate_apm_yml_cache_entry
 from apm_cli.models.dependency.types import GitReferenceType, RemoteRef, ResolvedReference
+from tests.lifecycle.known import KnownFailure
 
 pytestmark = pytest.mark.component
 
@@ -1492,3 +1493,32 @@ def test_a_moved_tag_never_admits_a_pin_through_a_resorted_winner(tmp_path) -> N
     assert not graph.is_valid()
     with open(tmp_path / "apm_modules" / "org" / "x" / "RELEASE", encoding="ascii") as fh:
         assert fh.read() == "v1.4.0"  # what was fetched (C), which the pin on D never holds
+
+
+_RESORTED_LITERAL = KnownFailure(
+    "#6891",
+    "a re-sorted unfetched literal winner is validated instead of the materialized release",
+    r"'v2\.0\.0' == 'v1\.0\.0'",
+)
+
+
+@_RESORTED_LITERAL.mark()
+def test_a_resorted_literal_tag_winner_is_checked_against_the_fetched_release(tmp_path) -> None:
+    """#6891 (Copilot immutable_requirements:676, follow-up F-6803-resorted-literal-winner,
+    pre-existing on main): org/x ``>=1.0.0`` fetches v2.0.0, which has a child, so a later
+    level re-sorts and the unfetched ``org/x#v1.0.0`` literal (same depth) wins. The
+    check must read the materialized v2.0.0, which the literal excludes, so org/x
+    re-selects to v1.0.0; today v2.0.0 stays on disk under the v1.0.0 literal."""
+    deps = {
+        ("org/x", "v1.0.0"): [],
+        ("org/x", "v2.0.0"): ["org/y#v1.0.0"],
+        ("org/y", "v1.0.0"): [],
+        ("org/p1", "v1.0.0"): ["org/x#>=1.0.0"],
+        ("org/p2", "v1.0.0"): ["org/x#v1.0.0"],
+    }
+
+    graph, _passes, _final = _release_graph(tmp_path, ["org/p1#v1.0.0", "org/p2#v1.0.0"], deps)
+
+    assert graph.is_valid(), graph.resolution_errors
+    with open(tmp_path / "apm_modules" / "org" / "x" / "RELEASE", encoding="ascii") as fh:
+        assert fh.read() == "v1.0.0"  # the materialized org/x must be the literal's release

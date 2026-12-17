@@ -389,6 +389,29 @@ def test_the_commit_oracle_catches_a_planted_mismatch(lifecycle_world) -> None:
     assert commit_mismatches(lifecycle_world) == problems
 
 
+def test_the_commit_oracle_catches_a_stale_file_the_locked_commit_lacks(lifecycle_world) -> None:
+    """Negative control (Copilot commit_oracle:54): a deployed file the lock records for
+    g-tags that its locked commit does not hold (a stale file a deploy left behind) is
+    reported, not skipped, for the standard ``skills/`` source layout."""
+    labels: dict[str, str] = {}
+    use_policy(lifecycle_world, "allow")
+    (install,) = _remote_diamond(lifecycle_world, labels)
+    assert driver.run(lifecycle_world, install).returncode == 0
+    assert commit_mismatches(lifecycle_world) == []
+    stale = ".agents/skills/g-tags/STALE.md"
+    (lifecycle_world.project / stale).write_text("left behind\n", encoding="ascii")
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    text = lock_path.read_text(encoding="utf-8")
+    listed = "- .agents/skills/g-tags/SKILL.md\n"
+    assert text.count(listed) == 1, text
+    lock_path.write_text(text.replace(listed, f"{listed}  - {stale}\n"), encoding="utf-8")
+
+    problems = commit_mismatches(lifecycle_world)
+
+    assert len(problems) == 1 and problems[0].startswith("lifecycle/g-tags "), problems
+    assert stale in problems[0] and "absent from the locked commit" in problems[0], problems
+
+
 def test_a_restart_drops_a_pick_made_under_a_discarded_range(lifecycle_world) -> None:
     """#6797 class B (Copilot local_content:621): g-p declares g-a ``<2`` and then g-b
     ``>=1``; g-a@2 requires g-b ``<2``. After g-a drops to v1, g-a@2's ``<2`` on g-b is
