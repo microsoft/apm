@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -2219,25 +2220,30 @@ def test_a_personal_output_force_added_to_git_is_never_overwritten(
     assert staged not in " ".join(_tree_personal(result.stdout)), args
 
 
-def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
-    tmp_path: Path,
-) -> None:
-    # #6608 FSN1l (I3): the team drops the package but commits its skill file as its
-    # own. Bob's receipt still proves APM wrote those bytes; install keeps the file
-    # git tracks, so audit --ci and install --frozen must not report it as an orphan
-    # that only another install could clear.
-    world = TeamWorld(tmp_path)
+def _committed_leftover(world: TeamWorld, edit: str = ""):
+    """The team drops review but commits its skill file (plus *edit*); bob pulls."""
     ana = _team_project(world)
     bob = world.dev("bob", harness="claude")
     first = bob.apm("install")
     assert first.returncode == 0, _args(bob, first)
     skill = ".claude/skills/review/SKILL.md"
-    kept = (bob.project / skill).read_text(encoding="utf-8")
+    committed = (bob.project / skill).read_text(encoding="utf-8") + edit
     ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
     assert ana.apm("install").returncode == 0
-    ana.write(skill, kept)
+    ana.write(skill, committed)
     ana.commit_push("the team keeps the review skill as its own file")
     bob.pull()
+    return bob, skill, committed
+
+
+def test_an_unedited_tracked_leftover_is_retired_and_neither_gate_names_it_after(
+    tmp_path: Path,
+) -> None:
+    # J29 (#6886, QL rule e; was #6608 FSN1l): the team drops the package but commits
+    # its unedited skill file. Teams commit deployed outputs, so tracked is no proof of
+    # adoption: install retires the file APM deployed (I1), and after it neither
+    # audit --ci nor install --frozen names it (I3, one veto).
+    bob, skill, _committed = _committed_leftover(TeamWorld(tmp_path))
 
     installed = bob.apm("install")
     audited = bob.apm("audit", "--ci")
@@ -2245,10 +2251,54 @@ def test_a_tracked_receipted_leftover_is_kept_by_install_and_by_both_gates(
 
     args = tuple(_args(bob, result) for result in (installed, audited, frozen))
     assert installed.returncode == 0, args
-    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+    assert not (bob.project / skill).exists(), args
     assert audited.returncode == 0 and skill not in audited.stdout, args
     assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
-    assert (bob.project / skill).read_text(encoding="utf-8") == kept, args
+
+
+def test_an_edited_tracked_leftover_is_kept(tmp_path: Path) -> None:
+    # J29 negative control (QL rule e): a committed leftover the team EDITED is no
+    # longer the bytes APM wrote (the receipt hash guards it): install never deletes it.
+    bob, skill, committed = _committed_leftover(TeamWorld(tmp_path), "\nTeam note.\n")
+
+    installed = bob.apm("install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
+
+
+def _materialized(dev) -> set[str]:
+    """The project-relative files *dev*'s materialization receipts still claim."""
+    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    from apm_cli.core.scope import InstallScope
+
+    with patch.dict(os.environ, {"APM_HOME": dev.env["APM_HOME"]}):
+        state, _identity = materialization_evidence_paths(dev.project, InstallScope.PROJECT)
+    root = dev.project.resolve()
+    data = json.loads(state.read_text(encoding="utf-8"))
+    return {Path(value).relative_to(root).as_posix() for value in data["destinations"].values()}
+
+
+@pytest.mark.parametrize("tracking", ["known", "unknown"])
+def test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_says(
+    tmp_path: Path, tracking: str
+) -> None:
+    # J29 (#6886, QL rule e; was #6858 FX8GS): an unedited team leftover no lock records
+    # is retired, file and receipt, whether git tracks it or cannot say: git's answer
+    # only guards a path a personal receipt claims (8eXZ force-added outputs).
+    bob, skill, _committed = _committed_leftover(TeamWorld(tmp_path))
+    assert skill in _materialized(bob)
+
+    if tracking == "known":
+        installed = bob.apm("install")
+    else:
+        installed = _apm_without_git_answers(bob, "corrupt-index", tmp_path, "install")
+
+    args = _args(bob, installed)
+    assert installed.returncode == 0, args
+    assert not (bob.project / skill).exists(), args
+    assert skill not in _materialized(bob), args
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:
