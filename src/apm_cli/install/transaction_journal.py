@@ -1,0 +1,56 @@
+"""Deploy-journal helpers of the install transaction owner (install/transaction.py).
+
+Moved verbatim from transaction.py, which imports them back and stays the
+one completion and rollback owner.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from apm_cli.install.deploy_snapshot import DeployJournal
+
+
+def _defer_to_lockfile_commit(journal: DeployJournal) -> bool:
+    """Bind *journal* to the staged lockfile: restored unless it commits, else discarded."""
+    from apm_cli.deps.lockfile_write_authority import (
+        after_lockfile_commit,
+        unless_lockfile_commits,
+    )
+
+    def put_back() -> None:
+        # restore() discards the journal once every path is back, and otherwise keeps
+        # the pre-command copies in a recovery folder: never delete that folder here.
+        issues = journal.restore()
+        if issues:  # never let a failed commit read as "nothing changed"
+            from apm_cli.install.deploy_snapshot import RETAINED_COPIES_REASON
+            from apm_cli.utils.console import _rich_error, _rich_warning
+
+            for path, why in issues:
+                if why == RETAINED_COPIES_REASON:
+                    _rich_warning(f"The pre-command copies are kept in {path}.")
+                else:
+                    _rich_error(f"Could not put {path} back after the failed command: {why}")
+
+    if not unless_lockfile_commits(put_back):
+        return False
+    after_lockfile_commit(journal.discard)
+    return True
+
+
+def _deploy_root_of(apm_modules_dir: Path) -> Path:
+    """The deploy root of the workspace whose ``apm_modules`` is *apm_modules_dir*."""
+    from apm_cli.core.scope import get_workspace_deploy_root
+
+    return get_workspace_deploy_root(Path(os.path.abspath(apm_modules_dir)).parent)
+
+
+def _receipts_directory(root: Path) -> Path:
+    """The deployment receipts directory: the parent of every receipt file."""
+    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    from apm_cli.core.scope import InstallScope
+
+    return materialization_evidence_paths(root, InstallScope.PROJECT)[0].parent

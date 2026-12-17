@@ -157,6 +157,8 @@ def run(ctx: InstallContext) -> None:
         retained_values=frozenset(_kept),
         include_ledger=True,
         user_scope=is_user_scope(getattr(ctx, "scope", None)),
+        # A hand edit to targets: [] keeps prior local rows until `apm targets remove`.
+        apply_disk_deletion=not _empty_team_declared(ctx),
     )
 
     from apm_cli.install.harness_overlay import route_personal_local
@@ -246,3 +248,9 @@ def _keep_earlier_rows(ctx: InstallContext, claimed: frozenset[str]) -> None:
     current = list(ctx.local_deployed_files)
     kept = [row for row in rows if row not in claimed and row not in current]
     DeploymentLedgerCodec.replace_context_local_files(ctx, [*current, *kept])
+
+
+def _empty_team_declared(ctx) -> bool:
+    from apm_cli.install import empty_team
+
+    return empty_team.declared(ctx)

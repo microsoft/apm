@@ -562,6 +562,7 @@ def set(key, value):  # noqa: F811
             parsed = set_install_target(value)
             rendered = _render_target_value(parsed)
             logger.success(f"Default install target set to: {render_config_value(key, rendered)}")
+            logger.warning(redact_secrets(deprecation_message("config-set-target")))
         except ValueError as exc:
             logger.error(redact_secrets(str(exc)))
             sys.exit(1)
