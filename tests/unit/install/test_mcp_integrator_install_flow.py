@@ -514,35 +514,31 @@ class TestRunMcpInstallConsoleNone:
 # ---------------------------------------------------------------------------
 
 
-class TestRunMcpInstallSkippedBySelection:
+class TestRunMcpInstallExplicitTargetWithoutMcp:
     @pytest.mark.parametrize("target", ["copilot-cowork", "copilot-app"])
-    def test_an_explicit_target_without_mcp_skips_what_it_announces(
+    def test_required_mcp_work_on_a_target_without_mcp_fails_closed(
         self, tmp_path, target: str
     ) -> None:
-        # #6912 J10:18 (red at 71d4a9d7: RequiredIntegrationError): the resolver warned
-        # "skipping MCP configuration" and returned the same None the caller reads as "no
-        # effective target", so a required install refused what it had just skipped.
+        # #6912 review (QL ruling, red at 43c529e8: exit 0): MCP deps with only a target
+        # that has no MCP client fail closed (test_hc_mcp_02's promise); the Cowork remedy
+        # names --only=apm instead of the install skipping required MCP work.
+        from apm_cli.install.errors import RequiredIntegrationError
         from apm_cli.integration.mcp_integrator_install import run_mcp_install
 
-        logger = MagicMock()
-        result = run_mcp_install(
-            [_make_registry_dep("io.github.example/fetch")],
-            explicit_target=target,
-            project_root=tmp_path,
-            user_scope=True,
-            fail_on_write_error=True,
-            logger=logger,
-        )
-
-        warnings = [c.args[0] for c in logger.warning.call_args_list]
-        assert result == 0
-        assert sum("No selected target supports MCP" in w for w in warnings) == 1, warnings
+        with pytest.raises(RequiredIntegrationError, match="no effective target"):
+            run_mcp_install(
+                [_make_registry_dep("io.github.example/fetch")],
+                explicit_target=target,
+                project_root=tmp_path,
+                user_scope=True,
+                fail_on_write_error=True,
+                logger=MagicMock(),
+            )
         assert list(tmp_path.iterdir()) == []
 
     def test_a_selection_that_leaves_no_target_still_refuses_a_required_install(
         self, tmp_path
     ) -> None:
-        # Negative control: an exclusion that leaves nothing is no announced skip.
         from apm_cli.install.errors import RequiredIntegrationError
         from apm_cli.integration.mcp_integrator_install import run_mcp_install
 

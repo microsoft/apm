@@ -236,7 +236,7 @@ def test_a_user_scope_only_harness_is_refused_as_a_personal_target(tmp_path: Pat
     text = added.stdout + added.stderr
     assert added.returncode == 2, _args(bob, added)
     assert "requires --global (user scope)" in text, _args(bob, added)
-    assert "apm install --target copilot-cowork --global" in text, _args(bob, added)
+    assert "apm install --target copilot-cowork --global --only=apm" in text, _args(bob, added)
     assert _saved_choice(bob) is None, _args(bob, added)
 
 
@@ -281,9 +281,68 @@ def test_a_database_backed_harness_installs_as_a_team_harness(tmp_path: Path) ->
     installed = ana.apm("install")
 
     assert installed.returncode == 0, _args(ana, installed)
-    with contextlib.closing(sqlite3.connect(str(database))) as connection:
-        prompts = [row[0] for row in connection.execute("SELECT prompt FROM workflows")]
+    prompts = _workflow_prompts(database)
     assert any("Say hi." in prompt for prompt in prompts), (prompts, _args(ana, installed))
+
+
+def _workflow_prompts(database: Path) -> list[str]:
+    with contextlib.closing(sqlite3.connect(str(database))) as connection:
+        return [row[0] for row in connection.execute("SELECT prompt FROM workflows")]
+
+
+def _app_project(world: TeamWorld) -> tuple[Dev, Path]:
+    """Ana's team project (claude) with a workflow prompt, copilot-app enabled for her."""
+    ana = world.dev("ana", harness="claude")
+    database = seed_copilot_app_db(ana.home / ".copilot" / "data.db")
+    assert ana.apm("experimental", "enable", "copilot-app").returncode == 0
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/flow/apm.yml", "name: flow\nversion: 1.0.0\n")
+    ana.write(
+        "packages/flow/.apm/prompts/hello.prompt.md",
+        "---\ndescription: Hi\ninterval: manual\n---\nSay hi.\n",
+    )
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/flow\n",
+    )
+    return ana, database
+
+
+def test_a_database_backed_harness_is_refused_as_a_stated_personal_target(
+    tmp_path: Path,
+) -> None:
+    # #6912 Copilot (target_detection:1282; red at 43c529e8: exit 0, a workflow row the
+    # personal receipt cannot track): --target copilot-app outside the team installed it
+    # as a personal harness. Refused by the same check as `targets add --local`.
+    ana, database = _app_project(TeamWorld(tmp_path))
+
+    installed = ana.apm("install", "--target", "claude,copilot-app")
+
+    text = installed.stdout + installed.stderr
+    assert installed.returncode != 0, _args(ana, installed)
+    assert "deployed outside the project tree" in text, _args(ana, installed)
+    assert _workflow_prompts(database) == [], _args(ana, installed)
+
+
+def test_a_database_backed_default_is_never_deployed_as_a_personal_harness(
+    tmp_path: Path,
+) -> None:
+    # #6912 Copilot (target_detection:1282; red at 43c529e8: a workflow row written and
+    # copilot-app saved for the clone): an enabled copilot-app config default became a
+    # personal harness. It is left out, named once, and no row is written; declared as a
+    # team harness it installs (test_a_database_backed_harness_installs_as_a_team_harness).
+    ana, database = _app_project(TeamWorld(tmp_path))
+    assert ana.apm("config", "set", "target", "copilot-app").returncode == 0
+
+    installed = ana.apm("install")
+
+    text = installed.stdout + installed.stderr
+    hint = "copilot-app is deployed outside the project tree; not deployed as one of your harnesses"
+    assert installed.returncode == 0, _args(ana, installed)
+    assert text.count(hint) == 1, _args(ana, installed)
+    assert _workflow_prompts(database) == [], _args(ana, installed)
+    assert "copilot-app" not in (_saved_choice(ana) or []), _args(ana, installed)
 
 
 @pytest.mark.parametrize("action", ["add", "remove"])
@@ -371,7 +430,7 @@ def test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target(
     added = bob.apm("targets", "add", "openclaw", "--local")
 
     assert added.returncode == 2, _args(bob, added)
-    assert "openclaw" not in (_saved_choice(bob) or []), _args(bob, added)
+    assert _saved_choice(bob) is None, _args(bob, added)  # not even an empty choice
 
 
 def test_a_ci_install_leaves_a_saved_personal_target_untouched(tmp_path: Path) -> None:
