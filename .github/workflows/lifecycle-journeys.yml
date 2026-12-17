@@ -249,6 +249,8 @@ jobs:
   # nightly and on every release-candidate dispatch. Serially it outgrew its
   # 40-minute cap (#5475), so it fans out round-robin: each shard replays
   # every job-total-th case, and the shards together replay every case once.
+  # Four shards reached 25-30 min of their 30-minute cap as the owner matrix
+  # grew, so it runs six; same runner minutes, more headroom per shard.
   architecture-cache-full-matrix:
     name: Architecture Cache Full Matrix (Linux, shard ${{ matrix.shard }})
     needs: resolve-ref
@@ -257,7 +259,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
