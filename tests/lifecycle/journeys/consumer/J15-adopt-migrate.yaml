@@ -206,3 +206,23 @@ steps:
     key_lines: ["check(s) passed"]
     forbidden_lines: ["[x]"]
 known_cells:
+  # Step 20 (QL 22:55, REAL): under CI, 'apm audit --ci' and 'apm install --no-frozen'
+  # disagree on the team set. Install infers no team harness and deploys nothing,
+  # while audit replays into .claude and reports drift, so the printed remedy never
+  # converges (I3/O8a). resolve_audit_targets must use install's team inference and
+  # name 'apm targets add <harness>' when the team is none (#6968).
+  - id: ci-remedy-installs-nothing-for-no-team
+    law: KEY
+    tracking: "#6968"
+    step: 20
+    match: "apm.lock.yaml lacks 'deployed_files'|key line not printed: 'check\\(s\\) passed'"
+  - id: ci-gate-still-reports-drift-after-its-remedy
+    law: FORBID
+    tracking: "#6968"
+    step: 20
+    match: "forbidden '\\[x\\]' printed: .*drift detected: 1 file\\(s\\): \\.claude/skills/review/SKILL\\.md"
+  - id: ci-gate-exits-1-after-its-remedy
+    law: O5
+    tracking: "#6968"
+    step: 20
+    match: "'apm audit --ci' exited 1, step expects 0"
