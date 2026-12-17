@@ -4606,3 +4606,206 @@ journeys:
     files: []
     oracles:
     - O3
+- id: J35
+  persona: consumer
+  title: Empty team updates with bots, a preview and a teammate
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/update-and-refresh.mdx
+  - reference/cli/targets.md
+  fixtures:
+  - 'acme/release-kit pinned at v1.0.0 with v1.1.0 available; acme/live-kit #main (J07, J26 twins)'
+  - 'targets: [] team; the developer has claude at home (personal, never locked)'
+  - runner, bot and CI clones run with CI=true, a cold cache and an empty APM_HOME
+  steps:
+  - n: 1
+    cmd: 'apm outdated'
+    argv:
+    - - apm
+      - outdated
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 2
+    cmd: 'serve acme/live-kit; git clone -q . ../runner'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 3
+    cmd: 'self-hosted runner (CI=true, claude at home): apm update --dry-run --format json acme/live-kit'
+    argv:
+    - - apm
+      - update
+      - --dry-run
+      - --format
+      - json
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 4
+    cmd: 'self-hosted runner (CI=true, claude at home): apm update --yes acme/live-kit'
+    argv:
+    - - apm
+      - update
+      - --yes
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml moves; apm.yml and harness folders unchanged
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 5
+    cmd: 'git clone -q . ../bot'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: 'hosted bot (CI=true, no harness): apm update --yes acme/live-kit'
+    argv:
+    - - apm
+      - update
+      - --yes
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml moves; apm.yml unchanged; no harness file
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 7
+    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "bot: bump acme/live-kit" && git status --porcelain'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 8
+    cmd: 'git pull -q --ff-only ../bot main && apm install && git status --porcelain'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - personal .claude/ copies follow the pulled lock, which stays byte-identical
+    oracles:
+    - I1
+    - O6
+    - O9
+  - n: 9
+    cmd: 'apm update --yes (personal claude active) && sh -c "! grep -n claude apm.lock.yaml"'
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml follows team intent only; never records claude
+    oracles:
+    - I1
+    - O6
+    - O9
+  - n: 10
+    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "update acme/release-kit" && git status --porcelain && git clone -q . ../teammate'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 11
+    cmd: 'teammate: apm uninstall acme/live-kit && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "drop acme/live-kit"'
+    argv:
+    - - apm
+      - uninstall
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml drop acme/live-kit
+    oracles:
+    - O6
+    - O9
+  - n: 12
+    cmd: 'edit a personal live-kit file; git pull -q --ff-only ../teammate main && apm update --yes && git status --porcelain'
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - personal acme/live-kit copies retire; the edited one is kept and named
+    oracles:
+    - I1
+    - O6
+    - O9
+  - n: 13
+    cmd: 'git clone -q . ../ci'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 14
+    cmd: 'CI (CI=true, no harness): apm install --frozen && apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - I3
+    - O5
