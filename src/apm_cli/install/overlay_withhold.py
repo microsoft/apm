@@ -896,3 +896,84 @@ def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger, *, spli
         {k: v for k, v in hashes.items() if k not in new},
         replace(ledger, records=records),
     )
+
+
+PERSONAL_OVERWRITE_RISK = (
+    "Your edited personal file {path} is kept out of git by APM's exclude block, so a "
+    "teammate commit at that path would overwrite it on pull. Edit its source package "
+    "({owner}) instead."
+)
+PERSONAL_REPLACED = (
+    "Your personal copy of {path} was replaced by a file git now tracks (a teammate "
+    "commit you pulled). APM leaves that file as git checked it out and no longer "
+    "treats it as yours."
+)
+
+
+def warn_personal_at_risk(ctx) -> None:
+    """Name, before any write, the personal files a pull can destroy or already did (#5955).
+
+    Git treats an excluded file as expendable: a teammate commit at the same path
+    overwrites it on pull, before APM runs. So a receipted personal file the developer
+    edited, still under APM's exclude block, is named once per run with the risk and
+    the source package to edit instead; one git now tracks with other bytes is named
+    once as replaced, and its receipt row is dropped once the install commits, so it is
+    never retired, re-excluded or named again. Unedited files are never named.
+
+    cost: one lstat per receipted file (an aged stat token proves its bytes, else one
+    hash), and one ``git ls-files`` only when some file changed.
+    """
+    from apm_cli.install.overlay_exclude import block_patterns
+    from apm_cli.install.overlay_state import (
+        _bytes_held,
+        contained_file,
+        exclude_pattern,
+        exclude_target,
+        load_receipt,
+        tracked_if_known,
+    )
+
+    root = ctx.project_root
+    if ctx.logger is None:
+        return
+    from apm_cli.integration.write_seam import is_previewing
+
+    if is_previewing():  # a preview spawns no git (exclude, tracked) and writes nothing
+        return
+    receipt = load_receipt(root)
+    changed = {  # a deleted file is missing, not edited: the install restores it
+        name: entry
+        for name, entry in receipt.items()
+        if contained_file(root, name)
+        and (root / name).is_file()
+        and not _bytes_held(root / name, entry)
+    }
+    if not changed:
+        return
+    replaced = sorted(tracked_if_known(root, changed))
+    for name in replaced:
+        ctx.logger.warning(PERSONAL_REPLACED.format(path=name))
+    located = exclude_target(root)
+    listed: frozenset[str] = frozenset()
+    offset = "."
+    if located is not None:
+        exclude, worktree = located
+        try:
+            listed = block_patterns(
+                exclude_bytes(exclude).decode("utf-8", "surrogateescape"), worktree
+            )
+            offset = root.resolve().relative_to(worktree).as_posix()
+        except (OSError, UnicodeDecodeError, ValueError):
+            listed = frozenset()
+    for name in sorted(set(changed) - set(replaced)):
+        if exclude_pattern(name if offset == "." else f"{offset}/{name}") in listed:
+            owner = changed[name].owner or "the package that deployed it"
+            ctx.logger.warning(PERSONAL_OVERWRITE_RISK.format(path=name, owner=owner))
+    if replaced:
+        from apm_cli.install.harness_overlay import _after_commit
+        from apm_cli.install.overlay_state import save_receipt
+
+        def forget() -> None:
+            save_receipt(root, {k: v for k, v in load_receipt(root).items() if k not in replaced})
+
+        _after_commit(ctx, forget)

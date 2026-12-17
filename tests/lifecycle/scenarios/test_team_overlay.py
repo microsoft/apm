@@ -3726,3 +3726,150 @@ def test_a_home_harness_installed_after_a_team_only_install_is_never_replayed_pa
     (bob.home / ".cursor").mkdir()
 
     assert _replay_refusal(bob, policy_constrains=False) == "personal harness detected"
+
+
+_OVERWRITE_RISK = "a teammate commit at that path would overwrite it on pull"
+_REPLACED = "was replaced by a file git now tracks"
+
+
+def _bob_with_a_personal_skill(world: TeamWorld) -> tuple[Dev, Dev, str]:
+    """Ana's claude team; Bob's personal cursor holds review/SKILL.md under the exclude block."""
+    ana = _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    rel = next(p for p in sorted(state["receipt"]["files"]) if p.endswith("review/SKILL.md"))
+    assert rel in (_exclude_block(bob) or []) or f"/{rel}" in (_exclude_block(bob) or []), rel
+    return ana, bob, rel
+
+
+def _said(result, needle: str) -> list[str]:
+    return [line for line in (result.stdout + result.stderr).splitlines() if needle in line]
+
+
+def _trap_git(dev: Dev, tmp_path: Path) -> Path | None:
+    """Put a logging ``git`` first on *dev*'s PATH; the log path, or None on Windows."""
+    if os.name == "nt":
+        return None
+    real = shutil.which("git", path=dev.env.get("PATH"))
+    assert real, "git is required"
+    trap, log = tmp_path / "git-trap", tmp_path / "git-calls.log"
+    trap.mkdir()
+    (trap / "git").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n')
+    (trap / "git").chmod(0o755)
+    dev.env = {**dev.env, "PATH": f"{trap}{os.pathsep}{dev.env.get('PATH', '')}"}
+    return log
+
+
+_REMOTE_VERBS = frozenset({"fetch", "ls-remote", "pull", "clone"})
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "unedited-control"])
+def test_an_edited_personal_file_is_warned_before_a_teammate_commit_can_overwrite_it(
+    tmp_path: Path, edited: bool
+) -> None:
+    """#5955 (INT 06:22): git treats an excluded file as expendable, so a teammate commit at
+    that path overwrites it on pull before APM runs. The run BEFORE the pull says so once,
+    naming the path and the source package to edit instead, and leaves the bytes intact."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    if edited:
+        personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    before = personal.read_bytes()
+    ana.write(rel, "---\nname: review\ndescription: Team\n---\nThe team's copy.\n")
+    ana.commit_push("team commits the same path")
+    log = _trap_git(bob, tmp_path)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_bytes() == before, args
+    if log is not None:  # #5757: a personal install never contacts the remote
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        assert calls, "the git trap saw no call: it is not on the install's PATH"
+        assert [c for c in calls if _REMOTE_VERBS & set(c.split())] == [], calls
+    warned = _said(result, _OVERWRITE_RISK)
+    if not edited:
+        assert warned == [], args
+        return
+    assert len(warned) == 1 and rel in warned[0] and "[!]" in warned[0], (warned, args)
+    assert "review" in warned[0] and "source package" in warned[0], (warned, args)
+
+
+def test_a_dry_run_with_an_edited_personal_file_previews_without_git(tmp_path: Path) -> None:
+    """#6840 :938: a preview never writes and never fails: an edited personal file makes
+    `install --dry-run` name the risk without running the replaced check."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    before = bob.snapshot()
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+    assert bob.snapshot() == before, args
+
+
+def test_a_deleted_personal_file_is_not_warned_as_edited(tmp_path: Path) -> None:
+    """#6840 :943: a personal file the developer deleted is missing, not edited: no
+    overwrite-risk warning names it (the install restores it)."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    (bob.project / rel).unlink()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert _said(result, _OVERWRITE_RISK) == [], args
+
+
+def test_an_edited_file_kept_by_a_local_remove_is_still_warned(tmp_path: Path) -> None:
+    """#6840 targets.py:526: `targets remove --local` keeps an edited personal file (its
+    receipt row and exclude line stay); every later install still names the risk."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    removed = bob.apm("targets", "remove", "cursor", "--local")
+    assert removed.returncode == 0, _args(bob, removed)
+    assert personal.exists(), _args(bob, removed)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    warned = _said(result, _OVERWRITE_RISK)
+    assert len(warned) == 1 and rel in warned[0], (warned, args)
+
+
+def test_a_personal_copy_a_teammate_commit_replaced_on_pull_is_named_once(tmp_path: Path) -> None:
+    """#5955 (INT 06:22): after the pull overwrote the receipted personal copy with a tracked
+    file of other bytes, the next install says the personal copy was replaced, once, and
+    leaves the team's file as git checked it out."""
+    world = TeamWorld(tmp_path)
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    team = "---\nname: review\ndescription: Team\n---\nThe team's copy.\n"
+    ana.write(rel, team)
+    ana.commit_push("team commits the same path")
+    bob.pull()
+    assert personal.read_text(encoding="utf-8") == team  # git overwrote the excluded copy
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert personal.read_text(encoding="utf-8") == team, args
+    replaced = _said(result, _REPLACED)
+    assert len(replaced) == 1 and rel in replaced[0] and "[!]" in replaced[0], (replaced, args)
+    assert _said(result, _OVERWRITE_RISK) == [], args
+    again = bob.apm("install")
+    assert again.returncode == 0 and _said(again, _REPLACED) == [], _args(bob, again)
