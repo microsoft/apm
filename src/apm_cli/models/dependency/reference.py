@@ -111,6 +111,14 @@ class DependencyReference(ProviderCoordinateMixin):
     pinned_by_parent: bool = field(default=False, repr=False, compare=False)
     # #5525: update fetches at this commit, the one its same-repo children got.
     fetch_commit: str | None = field(default=None, repr=False, compare=False)
+    # #6797 (req-rs-001): a version-range diamond's pick, the highest release every
+    # reachable range admits, and the forcing chain's range and parent to record.
+    range_pick: str | None = field(default=None, repr=False, compare=False)
+    range_constraint: str | None = field(default=None, repr=False, compare=False)
+    range_parent: "DependencyReference | None" = field(default=None, repr=False, compare=False)
+    # The picked release's concrete tag and commit: materialization fetches exactly these.
+    range_tag: str | None = field(default=None, repr=False, compare=False)
+    range_sha: str | None = field(default=None, repr=False, compare=False)
 
     artifactory_prefix: str | None = None  # e.g., "artifactory/github" (repo key path)
 

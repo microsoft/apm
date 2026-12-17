@@ -68,12 +68,13 @@ def _edit_source_keeping_stat(world: PluginWorld, config_root: Path) -> None:
 
 
 def _tamper_image(world: PluginWorld, config_root: Path) -> None:
-    skill = _image(config_root) / ".apm" / "skills" / _SKILL / "SKILL.md"
+    # #5838: the deploy reads the image's own skills/ (no .apm/skills copy is made).
+    skill = _image(config_root) / "skills" / _SKILL / "SKILL.md"
     skill.write_bytes(skill.read_bytes() + b"\nTampered in apm_modules.\n")
 
 
 def _plant_in_image(world: PluginWorld, config_root: Path) -> None:
-    planted = _image(config_root) / ".apm" / "skills" / _SKILL / "planted.md"
+    planted = _image(config_root) / "skills" / _SKILL / "planted.md"
     planted.write_text("# Planted in apm_modules\n", encoding="ascii")
 
 

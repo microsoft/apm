@@ -1,7 +1,0 @@
-{
-  "id": "targets-empty-list-refused",
-  "summary": "targets: [] (a team that commits no harness files) is still refused: the OpenAPM manifest requires a non-empty targets list, so install fails with EmptyTargetsListError and apm targets remove refuses to remove the last team harness rather than write it. The spec amendment and product change are #6615.",
-  "properties": [],
-  "bounded_by": "tests/lifecycle/scenarios/test_team_lock.py::test_an_empty_target_list_deploys_nothing_and_says_so",
-  "next_decision": "#6615: amend the spec so targets: [] declares an empty team, then accept it in the manifest parser, relax the remove-last refusal and flip this strict cell."
-}

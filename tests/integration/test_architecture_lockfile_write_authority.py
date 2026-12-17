@@ -23,7 +23,8 @@ _COMMIT_SITE_BASELINE = frozenset(
         ("src/apm_cli/install/bundle_admission.py", "record_unpacked_files"),
         ("src/apm_cli/commands/prune.py", "prune"),
         ("src/apm_cli/commands/uninstall/cli.py", "_abort_if_retained_target_cleanup_paths"),
-        ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),
+        # Moved, not added: uninstall and the empty-team migration share it (#6613).
+        ("src/apm_cli/deps/lockfile_write_authority.py", "persist_retired_lockfile"),
         ("src/apm_cli/commands/update.py", "_annotate_lockfile_revision_tags"),
         # apm init --discover --apply pins consented skills in place (#6550, QL-ruled).
         ("src/apm_cli/deps/lockfile_pins.py", "pin_local_skills"),

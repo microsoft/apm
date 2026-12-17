@@ -22,6 +22,15 @@ _POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX links, FIFOs and hard
 
 
 @pytest.fixture(autouse=True)
+def _local_one_copy_layout():
+    """Every image here is a raw-hashed local install's: no .apm/skills copy (#5838)."""
+    from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+    with one_copy_skill_layout():
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _private_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Build stamps live in the APM cache: keep each test's cache private."""
     monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "apm-cache"))
@@ -149,7 +158,6 @@ def test_an_image_activated_elsewhere_is_not_reused(tmp_path: Path) -> None:
 
 def _sealed_world(tmp_path: Path) -> tuple[Path, Path, Path, str]:
     """A source plugin, its normalized image under ``apm_modules`` and its lock hash."""
-    import shutil
 
     from apm_cli.install.local_plugin_image import stamp_normalized_image
     from apm_cli.install.source_helpers import package_digests
@@ -180,13 +188,18 @@ def test_an_unchanged_normalized_image_is_sealed(tmp_path: Path) -> None:
         ".claude-plugin/plugin.json",
         "skills/probe-s0/SKILL.md",
         "skills/probe-s0/references/r.md",
-        ".apm/skills/probe-s0/SKILL.md",
-        ".apm/skills/probe-s0/references/r.md",
     }
 
 
+def _planted_view(image: Path) -> Path:
+    """#5838: normalization writes no .apm/skills view, so any file there is planted."""
+    view = image / ".apm" / "skills" / "probe-s0"
+    view.mkdir(parents=True, exist_ok=True)
+    return view
+
+
 def _link(image: Path) -> None:
-    (image / ".apm" / "skills" / "probe-s0" / "linked.md").symlink_to(image / "apm.yml")
+    (_planted_view(image) / "linked.md").symlink_to(image / "apm.yml")
 
 
 def _fifo(image: Path) -> None:
@@ -200,12 +213,12 @@ def _extra_raw(image: Path) -> None:
 
 
 def _extra_apm(image: Path) -> None:
-    (image / ".apm" / "skills" / "probe-s0" / "planted.md").write_text("# p\n", encoding="utf-8")
+    (_planted_view(image) / "planted.md").write_text("# p\n", encoding="utf-8")
 
 
 def _tampered_apm(image: Path) -> None:
-    member = image / ".apm" / "skills" / "probe-s0" / "SKILL.md"
-    member.write_bytes(member.read_bytes() + b"\ntampered\n")
+    raw = image / "skills" / "probe-s0" / "SKILL.md"
+    (_planted_view(image) / "SKILL.md").write_bytes(raw.read_bytes() + b"\ntampered\n")
 
 
 def _tampered_manifest(image: Path) -> None:
@@ -233,8 +246,8 @@ def _tampered_raw_manifest(image: Path) -> None:
 def _hardlink(image: Path) -> None:
     import os
 
-    member = image / ".apm" / "skills" / "probe-s0" / "references" / "r.md"
-    member.unlink()
+    member = _planted_view(image) / "references" / "r.md"
+    member.parent.mkdir()
     os.link(image / "skills" / "probe-s0" / "references" / "r.md", member)
 
 
@@ -281,7 +294,6 @@ _NOT_ROOT = pytest.mark.skipif(
 
 
 def _linked_root(image: Path) -> None:
-    import shutil
 
     moved = image.parent.parent / "elsewhere"
     shutil.move(str(image.parent), moved)
@@ -639,73 +651,22 @@ def test_a_synthesized_name_containing_the_staging_slot_refuses_reuse(tmp_path: 
     assert reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src") is None
 
 
-def _skill_pairs(image: Path) -> list[tuple[Path, Path]]:
-    raw = image / "skills"
-    return [
-        (path, image / ".apm" / "skills" / path.relative_to(raw))
-        for path in sorted(raw.rglob("*"))
-        if path.is_file()
-    ]
-
-
-def _counting_skill_copies(image: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Skill files written byte by byte: shutil.copyfile opens each destination for writing."""
-    import builtins
-
-    written: list[str] = []
-    view = image / ".apm" / "skills"
-
-    def counted_open(file, mode="r", *args, **kwargs):
-        if "w" in mode and Path(os.fspath(file)).is_relative_to(view):
-            written.append(os.fspath(file))
-        return builtins.open(file, mode, *args, **kwargs)
-
-    monkeypatch.setattr(shutil, "open", counted_open, raising=False)
-    return written
-
-
-def _clones_here(directory: Path) -> bool:
-    from apm_cli.utils.reflink import clone_file
-
-    probe = directory / "clone-probe"
-    probe.write_bytes(b"x")
-    try:
-        return clone_file(probe, directory / "clone-probe-copy")
-    finally:
-        for name in ("clone-probe", "clone-probe-copy"):
-            (directory / name).unlink(missing_ok=True)
-
-
-def test_normalize_clones_skill_files_where_the_filesystem_can(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#5838 slice 1c: on a clone-capable filesystem no skill file is copied byte by byte."""
-    if not _clones_here(tmp_path):
-        pytest.skip("this filesystem cannot clone (ext4, Windows): the copy fallback applies")
-    image = _plugin(tmp_path / "apm_modules" / "_local" / "probe")
-    copied = _counting_skill_copies(image, monkeypatch)
-    normalize_plugin_directory(image, image / ".claude-plugin" / "plugin.json")
-    assert copied == []
-    for raw, view in _skill_pairs(image):
-        assert view.read_bytes() == raw.read_bytes()
-
-
 @pytest.mark.parametrize("clone", ["allowed", "refused"])
-def test_a_normalized_skill_view_is_an_independent_file(
+def test_normalize_writes_no_skill_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clone: str
 ) -> None:
-    """A clone or its copy fallback: same bytes, its own inode, nlink 1 (slice 8's G2 holds)."""
+    """#5838: the receipt maps each skill to its source; no clone, copy or link is made."""
     if clone == "refused":
         monkeypatch.setenv("APM_NO_REFLINK", "1")
     image = _plugin(tmp_path / "apm_modules" / "_local" / "probe")
+    raw = sorted(p for p in (image / "skills").rglob("*") if p.is_file())
+    before = {p: p.read_bytes() for p in raw}
     normalize_plugin_directory(image, image / ".claude-plugin" / "plugin.json")
-    pairs = _skill_pairs(image)
-    assert pairs
-    for raw, view in pairs:
-        assert view.read_bytes() == raw.read_bytes()
-        raw_info, view_info = os.lstat(raw), os.lstat(view)
-        assert (view_info.st_dev, view_info.st_ino) != (raw_info.st_dev, raw_info.st_ino)
-        assert view_info.st_nlink == raw_info.st_nlink == 1
+    assert not (image / ".apm" / "skills").exists()
+    assert raw
+    for path in raw:
+        assert path.read_bytes() == before[path]
+        assert os.lstat(path).st_nlink == 1
 
 
 @_POSIX
@@ -727,7 +688,6 @@ def test_a_stamp_planted_as_a_link_is_replaced_never_followed(tmp_path: Path) ->
 @_POSIX
 def test_a_linked_stamp_directory_is_never_written(tmp_path: Path) -> None:
     """W1: a link anywhere below the cache root refuses the write."""
-    import shutil
 
     from apm_cli.install.local_plugin_image import _stamp_path, stamp_normalized_image
 
@@ -924,13 +884,13 @@ def test_the_verifier_walks_each_tree_once_and_reads_each_file_once(
     """One walk per tree yields refusals, payload, per-file and package digests (#5838)."""
     source, image, modules, locked = _sealed_world(tmp_path)
     refs = Path("skills") / "probe-s0" / "references"  # only a full walk lists a leaf
-    leaves = (source / refs, image / refs, image / ".apm" / refs)
+    leaves = (source / refs, image / refs)
     listings, reads = _count_io(monkeypatch, leaves)
 
     _seal, reason = _verify(source, image, modules, locked)
 
     assert reason == ""
-    assert [listings[leaf] for leaf in leaves] == [1, 1, 1], dict(listings)
+    assert [listings[leaf] for leaf in leaves] == [1, 1], dict(listings)
     trees = (str(source.resolve()), str(image.resolve()))
     # Only the plugin manifest is read again: detection, the skills-only check and
     # the in-memory synthesis each parse it. Payload bytes are read once per tree.

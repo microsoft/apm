@@ -67,7 +67,7 @@ Remove `KEY` from `$APM_HOME/config.json`. No-op if the key is not set. Supporte
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `target` | target token | unset | Default target for package, MCP, and LSP phases of `apm install` and `apm update` when `--target` and `apm.yml target(s)` are absent. Uses the same parser as `apm install --target` (single or comma-separated). |
+| `target` | target token | unset | Default target for package, MCP, and LSP phases of `apm install` and `apm update` when `--target` and `apm.yml target(s)` are absent. Uses the same parser as `apm install --target` (single or comma-separated). Setting it is deprecated (one warning); use `apm targets add`. In a project whose `apm.yml` declares `targets:`, it is your personal default: a harness outside the team set gets the team's files for you only, and `apm.lock.yaml` never changes. |
 | `self-update.channel` | enum | `stable` | Default release channel for `apm self-update`: `stable` selects the latest stable release; `prerelease` selects the newest non-draft prerelease. Both pass the selected release to the installer as one normalized `VERSION`. `APM_SELF_UPDATE_CHANNEL` overrides config. |
 | `self-update.install-dir` | path | unset | Optional launcher preference; `APM_INSTALL_DIR` overrides it. On Unix, a set value must match the existing launcher and unset preserves it; neither migrates. Windows uses the installer destination/default. |
 | `temp-dir` | path | system temp | Directory used for clone and download operations. Useful when the OS temp directory is locked down (for example, corporate Windows endpoints rejecting `%TEMP%` with `[WinError 5]`). |
@@ -159,7 +159,9 @@ Show everything:
 apm config
 ```
 
-Persist a default install target:
+Persist a default install target (deprecated: it prints one warning and still
+works; use `apm targets add <harness> --local` for just you, or
+`apm targets add <harness>` for the team):
 
 ```bash
 apm config set target claude   # set the default once

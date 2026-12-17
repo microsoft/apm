@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1541,6 +1542,25 @@ class TestMapPluginArtifactsPrePositioned:
         )
         assert (skill_dir / "SKILL.md").read_text() == "# Skill"
 
+    @pytest.mark.usefixtures("one_copy")
+    def test_skills_inside_apm_survive_a_second_normalization(self, tmp_path):
+        """#5838 (Copilot :375, DATA LOSS): a declared skill that IS .apm/skills/<name>
+        is the receipt's source, never a legacy copy; normalizing twice keeps it."""
+        plugin_dir = tmp_path / "pkg"
+        apm_dir = plugin_dir / ".apm"
+        skill_dir = apm_dir / "skills" / "my-skill"
+        (skill_dir / "references").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_bytes(b"# Skill\n")
+        (skill_dir / "references" / "r.md").write_bytes(b"# r\n")
+        manifest = {"name": "test", "skills": [".apm/skills/my-skill"]}
+
+        _map_plugin_artifacts(plugin_dir, apm_dir, manifest=manifest)
+        _map_plugin_artifacts(plugin_dir, apm_dir, manifest=manifest)
+
+        assert (skill_dir / "SKILL.md").read_bytes() == b"# Skill\n"
+        assert (skill_dir / "references" / "r.md").read_bytes() == b"# r\n"
+        assert normalized_plugin_skill_sources(plugin_dir)[0] == {"my-skill": skill_dir.resolve()}
+
     def test_commands_inside_apm_are_preserved(self, tmp_path):
         """Manifest commands pointing into .apm/ must not be rmtree'd."""
         plugin_dir = tmp_path / "pkg"
@@ -2022,6 +2042,18 @@ class TestRootDeclaredComponents:
 
         assert second_tree == first_tree
 
+    @pytest.mark.usefixtures("one_copy")
+    def test_root_skill_maps_to_root_without_a_copy(self, tmp_path) -> None:
+        """#5838: a root skill deploys from the plugin root; normalization copies nothing."""
+        plugin_dir, _ = self._plugin(tmp_path, "skills")
+        apm_dir = plugin_dir / ".apm"
+        apm_dir.mkdir()
+
+        _map_plugin_artifacts(plugin_dir, apm_dir, {"name": "plug", "skills": ["./"]})
+
+        assert normalized_plugin_skill_sources(plugin_dir)[0] == {"plug": plugin_dir.resolve()}
+        assert not (apm_dir / "skills").exists()
+
 
 @pytest.mark.windows_compat
 class TestSyntheticManifestLineEndings:
@@ -2127,3 +2159,187 @@ def test_missing_declared_component_names_the_manifest_folder_cause(tmp_path):
     assert "'.github/plugin'" in message
     assert "Report it to the plugin publisher" in message
     assert ".apm-resolution-staging" not in message
+
+
+@pytest.fixture
+def one_copy():
+    """A raw-hashed local install's normalization: no .apm/skills tree copy (#5838)."""
+    from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+    with one_copy_skill_layout():
+        yield
+
+
+@pytest.mark.usefixtures("one_copy")
+class TestNormalizedSkillReaders:
+    """#5838: readers that disclose or count skills follow the receipt, not a copy."""
+
+    @staticmethod
+    def _normalized(tmp_path: Path) -> Path:
+        plugin_dir = tmp_path / "plugin"
+        skill = plugin_dir / "skills" / "tool-skill"
+        (skill / "bin").mkdir(parents=True)
+        (skill / "SKILL.md").write_text("# tool-skill\n", encoding="utf-8")
+        (skill / "bin" / "run-tool").write_text("#!/bin/sh\n", encoding="utf-8")
+        _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+        return plugin_dir
+
+    def test_skill_bin_is_disclosed_without_a_copy(self, tmp_path):
+        from apm_cli.security.executables import scan_package_executables
+
+        plugin_dir = self._normalized(tmp_path)
+        declaration = scan_package_executables(plugin_dir, "plugin", "1.0.0")
+
+        assert not (plugin_dir / ".apm" / "skills").exists()
+        assert declaration.bin_details == ["run-tool"]
+
+    def test_skill_is_counted_without_a_copy(self, tmp_path):
+        from apm_cli.commands.deps._utils import _count_primitives
+
+        plugin_dir = self._normalized(tmp_path)
+
+        assert not (plugin_dir / ".apm" / "skills").exists()
+        assert _count_primitives(plugin_dir)["skills"] == 1
+
+
+def _legacy_world(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A plugin normalized once, plus the .apm/skills copy an install before #5838 made."""
+    plugin_dir = tmp_path / "plugin"
+    source = plugin_dir / "skills" / "kept-skill"
+    (source / "references").mkdir(parents=True)
+    (source / "SKILL.md").write_bytes(b"# kept-skill\n")
+    (source / "references" / "r.md").write_bytes(b"# r\n")
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+    copy = plugin_dir / ".apm" / "skills" / "kept-skill"
+    shutil.copytree(source, copy)
+    return plugin_dir, source, copy
+
+
+def _edited(copy: Path, outside: Path) -> None:
+    (copy / "SKILL.md").write_bytes(b"# kept-skill\nmy local edit\n")
+
+
+def _extra(copy: Path, outside: Path) -> None:
+    (copy / "notes.md").write_bytes(b"# mine\n")
+
+
+def _missing(copy: Path, outside: Path) -> None:
+    (copy / "references" / "r.md").unlink()
+
+
+def _inner_link(copy: Path, outside: Path) -> None:
+    (copy / "references" / "r.md").unlink()
+    (copy / "references" / "r.md").symlink_to(outside)
+
+
+def _fifo(copy: Path, outside: Path) -> None:
+    os.mkfifo(copy / "references" / "pipe")
+
+
+@pytest.mark.usefixtures("one_copy")
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _edited,
+        _extra,
+        _missing,
+        pytest.param(_fifo, marks=pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO")),
+    ],
+)
+def test_a_legacy_skill_copy_that_is_not_exactly_its_source_is_kept_and_named(
+    tmp_path, capsys, mutate
+):
+    """#5838: the cleanup deletes only an exact lstat copy; anything else is kept, named once."""
+    plugin_dir, source, copy = _legacy_world(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(b"# outside\n")
+    mutate(copy, outside)
+    before = {
+        p.relative_to(copy).as_posix(): (p.is_symlink(), None if p.is_fifo() else p.read_bytes())
+        for p in copy.rglob("*")
+        if not p.is_dir()
+    }
+    capsys.readouterr()
+
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+
+    after = {
+        p.relative_to(copy).as_posix(): (p.is_symlink(), None if p.is_fifo() else p.read_bytes())
+        for p in copy.rglob("*")
+        if not p.is_dir()
+    }
+    assert after == before
+    assert outside.read_bytes() == b"# outside\n"
+    assert (source / "SKILL.md").read_bytes() == b"# kept-skill\n"
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("Kept .apm/skills/kept-skill:") == 1, out
+
+
+@pytest.mark.usefixtures("one_copy")
+@pytest.mark.skipif(os.name == "nt", reason="POSIX link")
+def test_a_legacy_skill_copy_holding_a_link_is_refused_and_kept(tmp_path):
+    """#5838: a link inside the copy fails closed before any removal; nothing is followed."""
+    plugin_dir, _source, copy = _legacy_world(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(b"# outside\n")
+    _inner_link(copy, outside)
+
+    with pytest.raises(PluginIntegrityError, match="symlinked entry"):
+        _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+
+    link = copy / "references" / "r.md"
+    assert link.is_symlink() and os.readlink(link) == str(outside)
+    assert (copy / "SKILL.md").read_bytes() == b"# kept-skill\n"
+    assert outside.read_bytes() == b"# outside\n"
+
+
+@pytest.mark.usefixtures("one_copy")
+def test_an_exact_legacy_skill_copy_is_removed_and_the_skill_maps_to_its_source(tmp_path, capsys):
+    """#5838: an exact copy goes; the receipt still maps the skill to its untouched source."""
+    plugin_dir, source, copy = _legacy_world(tmp_path)
+    capsys.readouterr()
+
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm")
+
+    assert not copy.exists()
+    assert (source / "SKILL.md").read_bytes() == b"# kept-skill\n"
+    assert (source / "references" / "r.md").read_bytes() == b"# r\n"
+    assert normalized_plugin_skill_sources(plugin_dir)[0] == {"kept-skill": source.resolve()}
+    assert "Kept " not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("held", "declared"),
+    [
+        ("nested/b/SKILL.md", "./.apm/skills/a/nested/b"),
+        ("note.md", "./.apm/skills/a/note.md"),
+    ],
+    ids=["skill-dir", "skill-file"],
+)
+@pytest.mark.usefixtures("one_copy")
+def test_a_legacy_copy_holding_another_declared_skill_source_is_kept(
+    tmp_path, capsys, held, declared
+):
+    """Copilot :654 and :690 (DATA LOSS): retiring the exact mirror of `a` must not
+    delete any declared source beneath it, a skill directory or a single skill file;
+    `a`'s copy is kept and named once, and the held source stays byte-equal."""
+    plugin_dir = tmp_path / "plugin"
+    for root in (plugin_dir / "skills" / "a", plugin_dir / ".apm" / "skills" / "a"):
+        (root / held).parent.mkdir(parents=True, exist_ok=True)
+        (root / "SKILL.md").write_bytes(b"# a\n")
+        (root / held).write_bytes(b"# held\n")
+    manifest = {"skills": ["./skills/a", declared]}
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm", manifest)
+    capsys.readouterr()
+
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm", manifest)
+
+    source = plugin_dir / ".apm" / "skills" / "a" / held
+    assert source.read_bytes() == b"# held\n"
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("Kept .apm/skills/a:") == 1, out
+    if held == "note.md":  # the declared file is copied flat beside the skills
+        assert (plugin_dir / ".apm" / "skills" / "note.md").read_bytes() == b"# held\n"
+    else:
+        sources = normalized_plugin_skill_sources(plugin_dir)[0]
+        assert sources["b"] == source.parent.resolve()
