@@ -232,7 +232,11 @@ MUTATING_COMMANDS = frozenset(
 )
 # Subcommands that write the project: profile apply and reset write this checkout's
 # personal skill copies (save and delete write only APM_HOME).
-MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {"profile": frozenset({"apply", "reset"})}
+MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "profile": frozenset({"apply", "reset"}),
+    # `apm targets` lists; `add` and `remove` edit apm.yml's team set and may migrate (#6613).
+    "targets": frozenset({"add", "remove"}),
+}
 # Read-only by contract (the list read_only law): I5 holds them to an empty write
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).

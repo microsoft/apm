@@ -1395,6 +1395,13 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
         pytest.param(
             "src/apm_cli/integration/base_integrator.py",
             "                    write_seam.copy2(source_file, target_file)\n",
+            "                    with write_seam.previewing():\n"
+            "                        write_seam.copy2(source_file, target_file)\n",
+            id="previewing-outside-its-two-sites",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "                    write_seam.copy2(source_file, target_file)\n",
             "                    seam = write_seam\n"
             "                    with seam.planning():\n"
             "                        write_seam.copy2(source_file, target_file)\n",

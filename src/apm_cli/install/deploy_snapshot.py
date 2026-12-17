@@ -46,6 +46,7 @@ from apm_cli.install import journal_modes as _modes
 from apm_cli.install.deploy_replay_state import LedgerUnavailable as LedgerUnavailable
 from apm_cli.install.deploy_replay_state import lockfile_identity as lockfile_identity
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
+from apm_cli.install.deploy_state import _absent_ancestors
 from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
 from apm_cli.install.deploy_state import tree_hashes as _tree_hashes
@@ -84,16 +85,6 @@ class _Unit:
     resolved: str | None = None  # where a -g write through a link landed (#5648)
 
 
-def _absent_ancestors(path: Path) -> tuple[Path, ...]:
-    """Return the missing parents of *path*, deepest first."""
-    missing = []
-    parent = path.parent
-    while parent != parent.parent and not os.path.lexists(parent):
-        missing.append(parent)
-        parent = parent.parent
-    return tuple(missing)
-
-
 def remove_empty_directories(directories: Iterable[Path]) -> None:
     """Remove each directory that is empty, deepest first; keep anything else."""
     for directory in sorted(set(directories), key=lambda p: len(p.parts), reverse=True):
@@ -110,6 +101,9 @@ def _remove(path: Path) -> None:
         robust_rmtree(path)
     elif os.path.lexists(path):
         path.unlink()
+
+
+RETAINED_COPIES_REASON = "pre-install copies retained here for recovery"
 
 
 class DeployJournal:
@@ -325,7 +319,7 @@ class DeployJournal:
                 issues.append((unit.path, f"could not restore: {exc}"))
         remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
         if issues and self.store is not None:
-            issues.append((self._retain(), "pre-install copies retained here for recovery"))
+            issues.append((self._retain(), RETAINED_COPIES_REASON))
         elif not keep:
             self.discard()
         return issues

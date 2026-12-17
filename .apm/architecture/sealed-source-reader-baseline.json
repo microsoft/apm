@@ -42,7 +42,7 @@
     "src/apm_cli/install/verdict_key.py": 2,
     "src/apm_cli/install/verdict_policy.py": 1,
     "src/apm_cli/install/withheld_merged_hooks.py": 2,
-    "src/apm_cli/integration/_hook_dropped_targets.py": 1,
+    "src/apm_cli/integration/_hook_dropped_targets.py": 2,
     "src/apm_cli/integration/base_integrator.py": 1,
     "src/apm_cli/integration/cleanup.py": 1,
     "src/apm_cli/integration/command_integrator.py": 2,
@@ -69,6 +69,7 @@
     "src/apm_cli/install/primitive_index.py": "probe fallback: _file_digest reads raw only when sealed_probe.verified_bytes says the file is in no seal",
     "src/apm_cli/install/transaction.py": "apm.yml metadata: the user's manifest snapshotted before an install and re-read for its rollback; never a package source",
     "src/apm_cli/install/unfinished_marker.py": "APM-written install state: a folder's unfinished-install marker and the install record it lists; never a package source",
+    "src/apm_cli/integration/_hook_dropped_targets.py": "_bytes_or_none reads a merge-hook config (.claude/settings.json and the like, user and harness state) and APM's ownership sidecar to name the files a dropped-target reconcile changed; never a package source (#6613)",
     "src/apm_cli/integration/hook_bundle.py": "probe fallback: _hook_module_type reads package.json raw only when sealed_probe.verified_bytes says it is in no seal"
   },
   "version": 1

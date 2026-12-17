@@ -29,8 +29,7 @@
     }
   ],
   "unrendered_catalog": [
-    "frozen-rendering-changed",
-    "team-targets-declare"
+    "frozen-rendering-changed"
   ],
   "rows": [
     {
@@ -495,6 +494,9 @@
       "id": "src/apm_cli/commands/_update_json.py::_resolve_scope | apm update --dry-run --format json",
       "command": "apm update --dry-run --format json",
       "placeholders": [],
+      "catalog": [
+        "update-json-project-required"
+      ],
       "step": "J33:2",
       "outcome": "the JSON preview lists acme/release-kit moving to v1.1.0 and applies nothing: apm.lock.yaml keeps the v1.0.0 commit"
     },
@@ -2065,6 +2067,15 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/targets.py::_retire_team_outputs | apm targets remove {again}",
+      "command": "apm targets remove {again}",
+      "placeholders": [
+        "{again}"
+      ],
+      "step": "J09:8",
+      "outcome": "the printed removal, run once the hook settings are fixed, retires the team files: .claude/skills/live/SKILL.md is gone and .claude/settings.json no longer runs echo p-exec"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_hold_native_registration | apm install --global",
       "command": "apm install --global",
       "placeholders": [],
@@ -2919,6 +2930,27 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/core/deprecations.py::<module> | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains the harness: targets: [claude, cursor]"
+    },
+    {
+      "id": "src/apm_cli/core/deprecations.py::<module> | apm targets add <harness> --local",
+      "command": "apm targets add <harness> --local",
+      "placeholders": [
+        "<harness>"
+      ],
+      "step": "J15:14",
+      "outcome": "the clone's saved choice gains the harness: .git/apm/harness-overlay.json names codex"
+    },
+    {
       "id": "src/apm_cli/core/deprecations.py::<module> | apm unpack",
       "command": "apm unpack",
       "placeholders": []
@@ -3283,14 +3315,6 @@
       ]
     },
     {
-      "id": "src/apm_cli/deps/immutable_requirements.py::ImmutableRequirements._check_locked | apm install --no-frozen",
-      "command": "apm install --no-frozen",
-      "placeholders": [],
-      "catalog": [
-        "frozen-lockfile-stale"
-      ]
-    },
-    {
       "id": "src/apm_cli/deps/immutable_requirements.py::ImmutableRequirements._require_equal | apm install",
       "command": "apm install",
       "placeholders": [],
@@ -3300,7 +3324,15 @@
       ]
     },
     {
-      "id": "src/apm_cli/deps/immutable_requirements.py::ImmutableRequirements._require_satisfied | apm install",
+      "id": "src/apm_cli/deps/immutable_requirements.py::_frozen_stale | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "frozen-lockfile-stale"
+      ]
+    },
+    {
+      "id": "src/apm_cli/deps/immutable_requirements.py::_ranges_conflict | apm install",
       "command": "apm install",
       "placeholders": [],
       "catalog": [

@@ -195,6 +195,31 @@ def test_only_profile_save_and_delete_may_write_saved_selections(tmp_path, args,
     assert writes == ((".apm/profiles",) if declared else ())
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("install", "--dry-run"),
+        ("install", "./pkg", "--dry-run"),
+        ("update", "--dry-run"),
+        ("marketplace", "add", "acme/market", "--dry-run"),
+    ],
+    ids=["install-preview", "install-pkg-preview", "update-preview", "marketplace-preview"],
+)
+def test_a_preview_declares_no_user_write(tmp_path, args):
+    """#6668 review (I5): a --dry-run writes nothing under APM_HOME, recovery records too."""
+    home = tmp_path / "home"
+    world = SimpleNamespace(home=home, apm_home=home / ".apm")
+    assert JourneyRun._user_writes(SimpleNamespace(world=world), args) == ()
+
+
+def test_an_install_still_declares_its_recovery_records(tmp_path):
+    """Control: without --dry-run an install may replay and retire its journal (J32)."""
+    home = tmp_path / "home"
+    world = SimpleNamespace(home=home, apm_home=home / ".apm")
+    writes = JourneyRun._user_writes(SimpleNamespace(world=world), ("install",))
+    assert ".apm/install-snapshots" in writes
+
+
 def test_a_personal_copy_reached_through_a_link_is_not_exempt(tmp_path) -> None:
     """#6668 review: a copy swapped for a link to identical bytes stays a lock finding."""
     import hashlib

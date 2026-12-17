@@ -286,12 +286,12 @@ _APM_HOME_WRITES: Mapping[str, tuple[str, ...]] = {
     # only save and delete write it (_user_writes).
     "profile": ("profiles",),
     # A trusted project lifecycle script run appends its log (reference/cli/lifecycle.md);
-    # an install replays and retires the journal a killed install left (#6383, J32).
+    # an install replays and retires the journal a killed install left (#6383, J32);
+    # a --dry-run writes none of these (_user_writes).
     "install": ("logs/scripts.log", "logs/scripts.log.lock", "install-snapshots"),
 }
 # Written only by a successful command: a marketplace install records its version pin,
-# and an applied update refreshes the registered marketplace's metadata cache. A
-# --dry-run writes neither (#4484).
+# and an applied update refreshes the registered marketplace's metadata cache.
 _APM_HOME_WRITES_ON_SUCCESS: Mapping[str, tuple[str, ...]] = {
     "install": ("cache/marketplace/version-pins.json", "cache/marketplace/version-pins.lock"),
     "update": ("cache/marketplace/lifecycle-market.meta.json",),
@@ -870,6 +870,20 @@ class JourneyRun:
         )
         return CommandResult(args, done.returncode, done.stdout, done.stderr, world.project)
 
+    def _scope_home_harnesses(self, kept) -> None:
+        """A journey models one developer: the harness homes the shared world seeds
+        for its user-scope cells exist only when the journey declares them, so a
+        developer without them never gets a home harness as personal (#5955)."""
+        seeded = {"copilot": (".copilot", None), "claude": (".claude", "CLAUDE_CONFIG_DIR")}
+        seeded["codex"] = (".codex", "CODEX_HOME")
+        for name, (folder, variable) in seeded.items():
+            if name in kept:
+                continue
+            if (self.world.home / folder).is_dir():
+                remove_tree(self.world.home / folder)
+            if variable is not None:
+                self.world.env.pop(variable, None)
+
     def _killed(self, line: str) -> _Command:
         """Run *line* under its killing seam: a killed process has no output contract.
 
@@ -884,20 +898,6 @@ class JourneyRun:
         finally:
             driver.OUTPUT_HOOKS.extend(hooks)
         return replace(command, killed=command.result.returncode == _KILLED_EXIT)
-
-    def _scope_home_harnesses(self, kept) -> None:
-        """A journey models one developer: the harness homes the shared world seeds
-        for its user-scope cells exist only when the journey declares them, so a
-        developer without them never gets a home harness as personal (#5955)."""
-        seeded = {"copilot": (".copilot", None), "claude": (".claude", "CLAUDE_CONFIG_DIR")}
-        seeded["codex"] = (".codex", "CODEX_HOME")
-        for name, (folder, variable) in seeded.items():
-            if name in kept:
-                continue
-            if (self.world.home / folder).is_dir():
-                remove_tree(self.world.home / folder)
-            if variable is not None:
-                self.world.env.pop(variable, None)
 
     def _execute(self, line: str, world=None, scope: str = "project") -> _Command:
         world = world or self.world
@@ -1054,9 +1054,14 @@ class JourneyRun:
         return command
 
     def _user_writes(self, args: tuple[str, ...], *, ok: bool = True) -> tuple[str, ...]:
-        """HOME-relative paths under APM_HOME a command declares it writes (I5)."""
+        """HOME-relative paths under APM_HOME a command declares it writes (I5).
+
+        A --dry-run writes nothing there: no recovery record, log or cache (#4484, #6668).
+        """
+        if "--dry-run" in args:
+            return ()
         names = _APM_HOME_WRITES.get(args[0], ())
-        if ok and "--dry-run" not in args:
+        if ok:
             names = (*names, *_APM_HOME_WRITES_ON_SUCCESS.get(args[0], ()))
         if args[0] == "lifecycle" and args[1:2] not in (("trust",), ("untrust",)):
             names = ()

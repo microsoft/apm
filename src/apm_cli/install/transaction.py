@@ -46,7 +46,9 @@ class ApplyRestoreIncomplete(Exception):
 
 
 @contextlib.contextmanager
-def journaled_apply(contain: Path) -> Iterator[DeployJournal]:
+def journaled_apply(
+    contain: Path, *, until_lockfile_commits: bool = False
+) -> Iterator[DeployJournal]:
     """Journal one verified fast apply (install/diff_apply.py) like an install's deploys.
 
     The caller records each path it creates; every path written at the
@@ -56,6 +58,11 @@ def journaled_apply(contain: Path) -> Iterator[DeployJournal]:
     any path behind raises :class:`ApplyRestoreIncomplete`. Call it under the
     lifecycle lock, after the install entry replayed any journal a killed
     install left (#4863).
+
+    *until_lockfile_commits* keeps the journal past a successful block while
+    the command's writer scope holds a staged lockfile: a commit that fails, or
+    a command abandoned before it, restores every recorded path too, and the
+    commit discards the journal.
     """
     from apm_cli.core.scope import get_apm_home
     from apm_cli.install.deploy_snapshot import DeployJournal
@@ -80,6 +87,10 @@ def journaled_apply(contain: Path) -> Iterator[DeployJournal]:
             raise ApplyRestoreIncomplete(issues) from exc
         raise
     write_seam.stop_listening(seam)
+    from apm_cli.install.transaction_journal import _defer_to_lockfile_commit
+
+    if until_lockfile_commits and _defer_to_lockfile_commit(journal):
+        return
     journal.discard()
 
 
@@ -109,6 +120,7 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
     from apm_cli.deps import lockfile_write_authority as authority
     from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.install.transaction_journal import _deploy_root_of
     from apm_cli.integration import write_seam
 
     apm_modules_dir = get_modules_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
@@ -140,21 +152,6 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         authority.after_lockfile_commit(settle, first=True)
 
 
-def _deploy_root_of(apm_modules_dir: Path) -> Path:
-    """The deploy root of the workspace whose ``apm_modules`` is *apm_modules_dir*."""
-    from apm_cli.core.scope import get_workspace_deploy_root
-
-    return get_workspace_deploy_root(Path(os.path.abspath(apm_modules_dir)).parent)
-
-
-def _receipts_directory(root: Path) -> Path:
-    """The deployment receipts directory: the parent of every receipt file."""
-    from apm_cli.core.deployment_ledger import materialization_evidence_paths
-    from apm_cli.core.scope import InstallScope
-
-    return materialization_evidence_paths(root, InstallScope.PROJECT)[0].parent
-
-
 def _committed_lockfile(apm_dir: Path) -> str | None:
     """The identity of the lockfile on disk in *apm_dir*, or ``None``."""
     from apm_cli.deps.lockfile import get_lockfile_path
@@ -181,6 +178,7 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     from apm_cli.install.deploy_snapshot import JournalReplayError, replay_abandoned_journals
     from apm_cli.install.errors import InstallFailureAlreadyRendered
     from apm_cli.install.manifest_journal import replay_abandoned_manifest, settle_marker
+    from apm_cli.install.transaction_journal import _deploy_root_of, _receipts_directory
 
     try:
         apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
@@ -610,6 +608,7 @@ class InstallTransaction:
         from apm_cli.cache.deploy_store import discard_staged
         from apm_cli.core.scope import get_apm_home
         from apm_cli.install.deploy_snapshot import DeployJournal
+        from apm_cli.install.transaction_journal import _deploy_root_of
         from apm_cli.integration import write_seam
 
         with self._lock:

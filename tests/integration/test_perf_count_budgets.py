@@ -895,11 +895,11 @@ def _assert_within_budget(
     over, tighten = compare(journey, observed, load_budgets().get(journey, {}))
     for note in tighten:
         warnings.warn(note, TightenNote, stacklevel=1)
-    if any(line.split(" ", 2)[1].startswith("fs.files_written") for line in over if " " in line):
-        over = [*over, "files written:", *sorted(written)]
     fallbacks = _FALLBACKS.get(journey)
     if over and fallbacks:
         over.append(f"{journey} in-process ref listings that ran git instead: {fallbacks}")
+    if any(line.split(" ", 2)[1].startswith("fs.files_written") for line in over if " " in line):
+        over = [*over, "files written:", *sorted(written)]
     assert not over, "count budget exceeded:\n" + "\n".join(over)
 
 

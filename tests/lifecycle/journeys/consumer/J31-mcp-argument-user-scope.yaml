@@ -8,30 +8,27 @@ title: MCP argument variable at user scope
 docs: [consumer/install-mcp-servers.md]
 world:
   project: empty
-  home_harnesses: [codex]  # the -g step deploys to the user's Codex config
   setup: ["apm init -y --target codex"]
 steps:
   # Step 1: Codex expands no reference in a project file's args, so the server
-  # is skipped and the notice names the user-scope install of that server (#6673).
+  # is skipped and the notice prints the user-scope install on its own line (#6673).
   - n: 1
     run: [apm install --mcp io.github.apm-fixture/argsrv]
     exit: 0
     files: [apm.yml, apm.lock.yaml]
-    key_lines: ["to install it at user scope, set FOO in the environment, then run:"]
-  # Step 2 runs step 1's user-scope install as printed, with FOO set: the server is
-  # configured in the user's Codex config.
+    key_lines:
+      - "to install it at user scope, set FOO in the environment, then run:"
+      - "    apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test"
+  # Step 2 sets FOO and runs step 1's user-scope install as printed; it declares the
+  # server in the user manifest and configures it in Codex's user config.
   - n: 2
     hint:
       from: 1
-      advice: apm install -g --mcp <server> --target <target> --registry <url>
-      values:
-        <server>: io.github.apm-fixture/argsrv
-        <target>: codex
-        <url>: https://mcp-registry.lifecycle.test
+      advice: apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test
       outcome:
-        has: {$HOME/.codex/config.toml: ["[mcp_servers.argsrv]"]}
+        has: {$HOME/.codex/config.toml: ["[mcp_servers.argsrv]", '"@acme/argsrv", "--key"']}
     scope: user
-    env: {FOO: lifecycle-argument}
+    env: {FOO: lifecycle-secret}
     run: [apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry https://mcp-registry.lifecycle.test]
     exit: 0
     files: []

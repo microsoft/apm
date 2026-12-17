@@ -1204,6 +1204,38 @@ journeys:
     oracles:
     - O5
     - I3
+  - n: 6
+    cmd: 'targets: [claude] plus a hooked package; apm install'
+    kind: edit
+    exit: 0
+    key_lines:
+    - 'the team deploys to claude only (source: apm.yml)'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 7
+    cmd: corrupt the merge hook settings; apm targets remove claude
+    kind: edit
+    exit: 1
+    key_lines:
+    - the refusal names the removal that finishes the migration
+    forbidden_lines:
+    - then run apm install
+    files: []
+    oracles:
+    - O5
+  - n: 8
+    cmd: fix the settings; run the printed apm targets remove; apm audit
+    kind: edit
+    exit: 0
+    key_lines:
+    - the empty team set retires the team files
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
 - id: J10
   persona: consumer
   title: Global (-g) setup
@@ -4151,11 +4183,17 @@ journeys:
     - O6
     - O9
   - n: 2
-    cmd: 'apm install -g (step 1''s printed user-scope install)'
+    cmd: 'apm install -g --mcp io.github.apm-fixture/argsrv --target codex --registry <registry> (step 1''s printed user-scope install, FOO set)'
     argv:
     - - apm
       - install
       - -g
+      - --mcp
+      - io.github.apm-fixture/argsrv
+      - --target
+      - codex
+      - --registry
+      - https://mcp-registry.lifecycle.test
     kind: apm
     exit: 0
     key_lines: []
@@ -4331,3 +4369,43 @@ journeys:
     oracles:
     - O3
     - O9
+  - n: 3
+    cmd: mkdir ../outside
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 4
+    cmd: 'apm update acme/release-kit --format json outside any project (refused)'
+    argv:
+    - - apm
+      - update
+      - acme/release-kit
+      - --format
+      - json
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 5
+    cmd: 'apm update acme/release-kit --dry-run --format json inside the project (step 4''s printed preview)'
+    argv:
+    - - apm
+      - update
+      - acme/release-kit
+      - --dry-run
+      - --format
+      - json
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3

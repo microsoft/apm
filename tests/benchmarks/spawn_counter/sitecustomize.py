@@ -17,7 +17,8 @@ them are not comparable.
 of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own oracle.
 
 ``APM_PERF_COUNT_JOURNAL=1`` counts every durable install-journal write
-(``calls.journal_writes``, #6383). ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
+(``calls.journal_writes``, #6383). ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls, every
+``shutil.copyfile`` (``copyfile``: each file copy, inside a copytree or not) and
 ``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
 ``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
 (every skill-folder walk, #5990) calls, the install hint's instruction walks
@@ -218,6 +219,16 @@ if _LOG:
                 _copy_depth.n = depth
 
         shutil.copytree = _copytree
+
+        _real_copyfile = shutil.copyfile
+
+        def _copyfile(*a, **k):
+            # Every file copy, top level or inside a copytree (#5838): copy2 and
+            # copytree reach it through the module global.
+            _bump(_calls, "copyfile")
+            return _real_copyfile(*a, **k)
+
+        shutil.copyfile = _copyfile
 
         # module -> functions counted under their own name when it first loads.
         _COUNTED = {

@@ -70,6 +70,10 @@ _PROSE = frozenset(
     }
 )  # fmt: skip
 _END = ",;.:)"
+# "'apm config set target' is deprecated": the quoted command names the deprecated
+# surface, never advice (QL, #6612). Only a quoted command immediately followed by
+# " is deprecated" is skipped; "'apm x' (is deprecated in 2.0)" still counts.
+_DEPRECATED_SURFACE = re.compile(r"'(?P<command>apm [^'\n]*)' is deprecated\b")
 _SHELL = frozenset({"&&", "||", ";", "|", ">", ">>"})
 # {value}, <user-value>, and a logging substitution (%s, %(name)s, %d, %r);
 # an escaped %% is a literal percent, never a slot (#6462).
@@ -112,10 +116,8 @@ NOT_COMMANDS: Mapping[tuple[str, str], str] = {
 }
 # Rows whose command is named in prose that never tells the user to run it,
 # keyed by the exact row id and read in the code; an unused entry is stale (#6617).
+# Pinned at one entry (test_remedy_inventory): any change needs a QL naming.
 NOT_ADVICE: Mapping[str, str] = {
-    "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update": (
-        "JSON output never forwards to 'apm self-update' (says what it does not do)"
-    ),
     "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update --check": (
         "--check forwards to 'apm self-update --check' in text mode only (says what it refuses)"
     ),
@@ -181,11 +183,14 @@ def commands_in(
     text = _RICH_TAG.sub(lambda tag: "\n" if tag.group(0)[1] == "/" else "", template)
     found = []
     position = 0
+    deprecated = {m.start("command") for m in _DEPRECATED_SURFACE.finditer(text)}
     # Resume after each command, never after its tail: "apm init, then add
     # lifecycle: with apm lifecycle init" prints two commands.
     while match := _COMMAND.search(text, position):
         name = match.group("name")
         position = match.end()
+        if match.start() in deprecated:
+            continue
         if name[0] != "{" and name not in names:
             if unknown is not None and name not in _PROSE:
                 unknown.append(name)
