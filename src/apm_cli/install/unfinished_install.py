@@ -163,10 +163,13 @@ def candidate_workspaces(
 ) -> list[tuple[Any, Path | None, bool]]:
     """:func:`_selected_workspaces`, plus the folder each candidate's linked apm.yml
     names (the user manifest's too): an install run there marked it, and this command
-    reads its apm.yml (#6649). Only that apm.yml is read there, not its deploy journals."""
+    reads its apm.yml (#6649). Only that apm.yml is read there, not its deploy journals.
+    ``compile`` also reads the user apm.yml: its pre-compile scripts load it."""
     from apm_cli.core.scope import InstallScope, get_apm_home, manifest_referent_workspace
 
     selected = _selected_workspaces(command, params, cwd, discovered)
+    if command[:1] == ("compile",) and all(scope != InstallScope.USER for scope, *_ in selected):
+        selected.append((InstallScope.USER, None, False))
     referents = [
         manifest_referent_workspace(
             workspace

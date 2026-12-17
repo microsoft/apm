@@ -483,10 +483,11 @@ def reads_user_workspace(verb: str | None, raw_args: list[str]) -> bool:
     The gate's pre-check runs before anything is parsed, so this over-approximates
     ``install.unfinished_install.candidate_workspaces``: ``-g``/``--global`` (or a short
     cluster holding ``g``), ``--all``, and the commands that read it without ``-g``
-    (``list`` outside CI, ``lifecycle``, ``approve``, ``deny``). A project-only command
-    never probes APM home.
+    (``list`` outside CI, ``lifecycle``, ``approve``, ``deny``, and ``compile``, whose
+    pre-compile scripts read the user apm.yml). A project-only command never probes
+    APM home.
     """
-    if verb in ("lifecycle", "approve", "deny"):
+    if verb in ("lifecycle", "approve", "deny", "compile"):
         return True
     if verb == "list":
         from apm_cli.lens.ci_scope import is_ci
