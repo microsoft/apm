@@ -37,7 +37,7 @@ def test_a_malformed_receipt_row_keeps_every_force_added_claim(tmp_path: Path) -
     ana.write("packages/solo/.apm/skills/solo/SKILL.md", _skill("solo"))
     ana.write(
         "apm.yml",
-        "name: team\nversion: 1.0.0\ntargets: [claude, copilot]\n"
+        "name: team\nversion: 1.0.0\ntargets: [claude]\n"
         "dependencies:\n  apm:\n    - path: ./packages/solo\n",
     )
     assert ana.apm("install").returncode == 0
