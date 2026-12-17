@@ -957,7 +957,12 @@ def _record_prompt_approval(
     if decl.install_path is None:
         result[decl.package_key] = {t: True for t in decl.exec_types}
         return
-    record_pins(result, _strip_version(decl.package_key), decl.exec_types, pins)
+    # A native plugin's whole-plugin pin decides every type: no content-blind true for
+    # bin, LSP or canvas beside it, only the item pins listed (#6825 review).
+    types = decl.exec_types
+    if decl.native_plugin:
+        types = [t for t in types if t in ITEM_EXEC_TYPES]
+    record_pins(result, _strip_version(decl.package_key), types, pins)
 
 
 def _is_fully_approved(
