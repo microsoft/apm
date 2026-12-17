@@ -961,6 +961,15 @@ def _render_bundle_result(
                     "the extracted folder that holds plugin.json under dependencies.apm "
                     f"in the consumer's apm.yml; then {CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
                 )
+            elif fmt == BundleFormat.CLAUDE_PLUGIN and not _declarable(share.resolve()):
+                # A path the dependency parser rejects (a newline or tab in it) would
+                # print a recipe that fails: name the move instead (#6826).
+                logger.info(
+                    "Share with: move or repack the bundle to a folder whose path has no "
+                    "control characters (such as a newline or tab), then declare that folder "
+                    "under dependencies.apm in the consumer's apm.yml; then "
+                    f"{CLAUDE_PLUGIN_BUNDLE_SHARE.clause()}."
+                )
             elif fmt == BundleFormat.CLAUDE_PLUGIN:
                 from ..utils.yaml_io import yaml_flow_scalar
 
@@ -981,6 +990,17 @@ def _render_bundle_result(
                     f"Share with: apm unpack {share_arg} (deprecated legacy layout; "
                     "pack without --format apm to share with 'apm install')"
                 )
+
+
+def _declarable(path: Path) -> bool:
+    """Whether *path* can be declared under dependencies.apm as a local entry."""
+    from ..models.dependency.reference import DependencyReference
+
+    try:
+        DependencyReference.parse(str(path))
+    except ValueError:
+        return False
+    return True
 
 
 def _render_marketplace_result(logger, report, dry_run, extra_warnings=None, outputs=None):
