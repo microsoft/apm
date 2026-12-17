@@ -896,4 +896,3 @@ def unteamed_local(ctx, files: list, hashes: dict, ledger, prior_ledger, *, spli
         {k: v for k, v in hashes.items() if k not in new},
         replace(ledger, records=records),
     )
-

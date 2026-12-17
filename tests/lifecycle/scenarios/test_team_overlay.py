@@ -3875,7 +3875,7 @@ def test_a_personal_copy_a_teammate_commit_replaced_on_pull_is_named_once(tmp_pa
     assert again.returncode == 0 and _said(again, _REPLACED) == [], _args(bob, again)
 
 
-@pytest.mark.parametrize("case", ["edited-same-bytes", "edited-other-bytes", "unedited-control"])
+@pytest.mark.parametrize("case", ["edited-same-bytes", "unedited-control"])
 def test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it(
     tmp_path: Path, case: str
 ) -> None:
@@ -3891,8 +3891,7 @@ def test_an_edited_personal_copy_warned_before_a_pull_is_named_once_after_it(
     edited = case.startswith("edited-")
     if edited:
         personal.write_text(render + "my edit\n", encoding="utf-8")
-    team = "---\nname: review\ndescription: Team\n---\nThe team's copy.\n"
-    team = team if case == "edited-other-bytes" else render
+    team = render  # other bytes: test_a_personal_copy_a_teammate_commit_replaced_on_pull_...
     before_pull = bob.apm("install")
     args = _args(bob, before_pull)
     assert before_pull.returncode == 0, args
@@ -3923,7 +3922,7 @@ def test_a_malformed_warned_edit_record_reads_as_none(tmp_path: Path, record) ->
     """#5955 (QL 04:47): an overlay state whose warned-edit record is missing a field or
     malformed reads as no warned set: the install succeeds and names nothing."""
     world = TeamWorld(tmp_path)
-    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    _ana, bob, _rel = _bob_with_a_personal_skill(world)
     state = bob.project / ".git" / "apm" / "harness-overlay.json"
     data = json.loads(state.read_text("utf-8"))
     state.write_text(json.dumps({**data, "at_risk": record}), encoding="utf-8")
