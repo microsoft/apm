@@ -143,7 +143,8 @@ def test_removing_from_an_undeclared_team_never_declares_an_empty_one(
 
     args = _args(ana, refused)
     assert refused.returncode == 2, args
-    assert "apm.yml declares no team targets" in refused.stdout + refused.stderr, args
+    # The refusal is an error line the user can see as one (I8 exit contract, J34 S9).
+    assert "[x] apm.yml declares no team targets" in refused.stderr, args
     assert (ana.project / "apm.yml").read_bytes() == manifest, args
 
 
