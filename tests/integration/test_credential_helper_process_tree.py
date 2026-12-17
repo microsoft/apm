@@ -98,7 +98,8 @@ def test_a_timed_out_credential_fill_leaves_no_helper_or_grandchild(
 
     credential = GitHubTokenManager.resolve_git_helper_credential("example.invalid", env=env)
 
-    recorded = _recorded(pids)
+    # The helper's own record of the processes it ran (durable state it leaves).
+    recorded = [int(line) for line in pids.read_text(encoding="ascii").split()]
     try:
         assert credential is None
         assert len(recorded) == 2, "the helper never started its grandchild"
