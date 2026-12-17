@@ -507,3 +507,59 @@ class TestRunMcpInstallConsoleNone:
             run_mcp_install([dep], runtime="copilot", logger=logger)
 
         logger.progress.assert_any_call("Targeting specific runtime: copilot")
+
+
+# ---------------------------------------------------------------------------
+# an explicit target without an MCP client skips MCP, as it announces
+# ---------------------------------------------------------------------------
+
+
+class TestRunMcpInstallSkippedBySelection:
+    @pytest.mark.parametrize("target", ["copilot-cowork", "copilot-app"])
+    def test_an_explicit_target_without_mcp_skips_what_it_announces(
+        self, tmp_path, target: str
+    ) -> None:
+        # #6912 J10:18 (red at 71d4a9d7: RequiredIntegrationError): the resolver warned
+        # "skipping MCP configuration" and returned the same None the caller reads as "no
+        # effective target", so a required install refused what it had just skipped.
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+        from apm_cli.integration.mcp_integrator_install import run_mcp_install
+
+        logger = MagicMock()
+        with (
+            patch("apm_cli.integration.mcp_integrator._get_console", return_value=None),
+            patch.object(MCPIntegrator, "_install_for_runtime") as install_mock,
+        ):
+            result = run_mcp_install(
+                [_make_registry_dep("io.github.example/fetch")],
+                explicit_target=target,
+                project_root=tmp_path,
+                user_scope=True,
+                fail_on_write_error=True,
+                logger=logger,
+            )
+
+        warnings = [c.args[0] for c in logger.warning.call_args_list]
+        assert result == 0
+        assert sum("No selected target supports MCP" in w for w in warnings) == 1, warnings
+        install_mock.assert_not_called()
+
+    def test_a_selection_that_leaves_no_target_still_refuses_a_required_install(
+        self, tmp_path
+    ) -> None:
+        # Negative control: an exclusion that leaves nothing is no announced skip.
+        from apm_cli.install.errors import RequiredIntegrationError
+        from apm_cli.integration.mcp_integrator_install import run_mcp_install
+
+        with (
+            patch("apm_cli.integration.mcp_integrator._get_console", return_value=None),
+            pytest.raises(RequiredIntegrationError, match="no effective target"),
+        ):
+            run_mcp_install(
+                [_make_registry_dep("io.github.example/fetch")],
+                runtime="claude",
+                exclude="claude",
+                project_root=tmp_path,
+                fail_on_write_error=True,
+                logger=MagicMock(),
+            )
