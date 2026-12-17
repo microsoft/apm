@@ -2256,16 +2256,25 @@ def test_an_unedited_tracked_leftover_is_retired_and_neither_gate_names_it_after
     assert frozen.returncode == 0 and skill not in frozen.stdout + frozen.stderr, args
 
 
-def test_an_edited_tracked_leftover_is_kept(tmp_path: Path) -> None:
-    # J29 negative control (QL rule e): a committed leftover the team EDITED is no
-    # longer the bytes APM wrote (the receipt hash guards it): install never deletes it.
+def test_an_edited_tracked_leftover_is_kept_and_named_once(tmp_path: Path) -> None:
+    # J29 negative control, named (QL rule e): a committed leftover the team EDITED is no
+    # longer the bytes APM wrote (the receipt hash guards it): install never deletes it,
+    # tells the user once that APM no longer manages it, and drops the receipt, so the
+    # next install is quiet about it.
     bob, skill, committed = _committed_leftover(TeamWorld(tmp_path), "\nTeam note.\n")
+    assert skill in _materialized(bob)
 
     installed = bob.apm("install")
+    again = bob.apm("install")
 
-    args = _args(bob, installed)
-    assert installed.returncode == 0, args
+    args = (_args(bob, installed), _args(bob, again))
+    assert installed.returncode == 0 and again.returncode == 0, args
     assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
+    named = [ln for ln in (installed.stdout + installed.stderr).splitlines() if skill in ln]
+    assert len(named) == 1 and "Kept" in named[0], args
+    assert "APM no longer manages it" in named[0], args
+    assert skill not in again.stdout + again.stderr, args
+    assert skill not in _materialized(bob), args
 
 
 def _materialized(dev) -> set[str]:
