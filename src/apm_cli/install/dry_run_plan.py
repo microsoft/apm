@@ -37,6 +37,7 @@ class _SilentLogger:
     """Discard the MCP resolver's progress lines while dry-run previews its choice."""
 
     verbose = False
+    discards = True  # a notice it swallows is not shown (overlay_state_file.name_unreadable)
 
     def __getattr__(self, _name: str) -> Any:
         return lambda *_args, **_kwargs: None
