@@ -91,11 +91,15 @@ def record_harnesses(package_type: str | None, marketplace_path: str) -> frozens
 def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
     """The routing owner's answer for one locked row (#6825 review): ``loads_whole``
     on the targets install deploys it to, resolved through the same
-    ``resolve_effective_package_targets`` install uses, never every workspace target."""
-    record = getattr(dep, "native_plugin", None)
-    if record is None:
-        return False
-    from apm_cli.claude_plugins.admission import loads_whole
+    ``resolve_effective_package_targets`` install uses, never every workspace target.
+
+    A parked whole plugin has no ``native_plugin`` record (that records deployed
+    ownership): its route is decided as install decided it, by
+    ``native_claude_harnesses`` on the same package, selection and targets.
+
+    cost: none with a record; otherwise one plugin-manifest probe per locked row.
+    """
+    from apm_cli.claude_plugins.admission import loads_whole, native_claude_harnesses
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.target_filter import resolve_effective_package_targets
 
@@ -106,10 +110,19 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
         None,
         key,
     )
-    return loads_whole(
-        [target.name for target in effective.targets],
-        record_harnesses(dep.package_type, record.marketplace_path),
-    )
+    record = getattr(dep, "native_plugin", None)
+    if record is not None:
+        harnesses = record_harnesses(dep.package_type, record.marketplace_path)
+    elif package_info is None or not getattr(package_info, "install_path", None):
+        return False
+    else:
+        harnesses = native_claude_harnesses(
+            package_info,
+            targets=list(effective.targets),
+            scope=None,  # a locked row replays in its own (project) workspace
+            skill_subset=effective_dependency_selection(dep.to_dependency_ref()).skill_subset,
+        )
+    return bool(harnesses) and loads_whole([t.name for t in effective.targets], harnesses)
 
 
 def native_source_current(locked: Any, source_root: Path) -> bool:
