@@ -1459,6 +1459,73 @@ def test_a_same_bytes_save_after_the_ownership_read_keeps_a_created_apm_yml(
     assert "keeps the save" in warned, warned
 
 
+@pytest.mark.parametrize("site", ["rollback", "replay"])
+def test_a_save_of_the_installs_bytes_during_a_restore_is_kept_and_never_restored_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: str
+) -> None:
+    """#6649 review (manifest_restore.py:68): the install rewrote an existing apm.yml,
+    and while the restore stages its snapshot the editor saves the bytes the install
+    wrote. The restore's identity re-check keeps the save as a ManifestKept, naming the
+    retained snapshot, so the record is marked kept: a fresh process's replay retires it
+    and names it, and never puts the snapshot back over the save."""
+    from apm_cli.install.locking import release_record_owner
+    from apm_cli.install.manifest_journal import (
+        forget_invocation_state,
+        publish_staged_manifest,
+        replay_abandoned_manifest,
+        rollback_manifest,
+    )
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    manifest = workspace / "apm.yml"
+    prior = b"name: project\nversion: 1.0.0\n"
+    text = b"name: project\nversion: 1.0.0\ndependencies:\n  apm:\n  - ./x\n"
+    manifest.write_bytes(prior)
+    journal = ManifestJournal(manifest, workspace, prior, ["./x"])
+    journal.publish(text.decode())
+    publish_staged_manifest(journal)  # the commit point wrote it, then the install died
+    assert manifest.read_bytes() == text
+    saved: list[str] = []
+    real_open = os.open
+
+    def save_while_the_restore_stages(path, flags, *args, **kwargs):
+        if not saved and os.path.basename(os.fspath(path)).startswith("apm-restore-"):
+            saved.append(site)
+            fresh = workspace / ".apm.yml.saving"
+            fresh.write_bytes(text)
+            os.replace(fresh, manifest)  # an editor's atomic save of the install's bytes
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", save_while_the_restore_stages)
+    logger = MagicMock()
+
+    if site == "rollback":
+        rollback_manifest(manifest, prior, logger, True, journal=journal)
+        said = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
+    else:
+        with pytest.raises(InstallFailureAlreadyRendered):
+            replay_abandoned_manifest(workspace, logger, manifest)
+        said = " ".join(str(call.args[0]) for call in logger.error.call_args_list)
+    monkeypatch.setattr(os, "open", real_open)
+
+    assert saved, "the save was never injected"
+    assert manifest.read_bytes() == text
+    assert "kept" in said and "apm-restore-" in said, said
+    assert journal.path.exists(), "the record was retired with the file kept"
+
+    forget_invocation_state()  # a fresh process: the killed one's state is gone
+    release_record_owner(journal.path)
+    later = MagicMock()
+    replay_abandoned_manifest(workspace, later, manifest)
+
+    assert manifest.read_bytes() == text, "the next replay put the snapshot over the save"
+    assert not journal.path.exists(), "the kept record was never retired"
+    warned = " ".join(str(call.args[0]) for call in later.warning.call_args_list)
+    assert "keeps the save" in warned, warned
+
+
 def test_a_kept_save_retires_only_its_record_and_the_deploy_journal_still_replays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
