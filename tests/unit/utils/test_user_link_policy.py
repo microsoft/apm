@@ -601,12 +601,15 @@ def test_a_g_batch_opens_a_root_link_only_as_the_identity_its_verdict_judged(
     assert (_tree(other), _tree(dotfiles)) == before
 
 
+@pytest.mark.parametrize("read_first", [False, True], ids=["judged-first", "read-before"])
 def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_first: bool
 ) -> None:
     """R-198u: ~/.claude reaches the dotfiles through a second link; that hop is
     replaced (same target, new link) while the chain is judged, so the verdict is
-    not about the chain now there: the delete is refused by name and not memoized."""
+    not about the chain now there: the delete is refused by name and not memoized.
+    *read_first* lstats the hop once more before the delete judges it, as another
+    reader may (the order a single-shot swap depended on)."""
     from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
     from apm_cli.integration import write_seam
 
@@ -633,6 +636,8 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
     monkeypatch.setattr(os, "lstat", lstat)
     with invocation_scope(), following_user_links([claude]):
         with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            if read_first:
+                os.lstat(hop)
             write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
         memo = invocation_memo("path-security-followed-user-link") or {}
         assert not [key for key in memo if key[0] == str(claude)]
