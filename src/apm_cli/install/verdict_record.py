@@ -242,7 +242,9 @@ _KILL_VALUES = frozenset({"0", "false", "no", "off"})
 _WARNING_LINE = re.compile(r"^\s*\[[!x]\]")
 _LIVE_NOTICES = (re.compile(r"^\s*\[!\] Parked MCP server '"),)
 _ELAPSED = "\x00elapsed\x00"
-_ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
+# The one elapsed stamp a verified no-op prints: the up-to-date line, or the summary a
+# converged native plugin row renders, as the full run does (core/command_logger.py).
+_ELAPSED_RE = re.compile(r"(up to date in |\d APM dependenc(?:y|ies) in )\d+\.\d(s\.)")
 _CLOCK_RE = re.compile(
     r"\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|min|sec|seconds|minutes|hours|days) (?:ago|left|remaining)\b|expires in"
 )
@@ -407,8 +409,14 @@ def _inputs(
     deployed: frozenset[str],
     notice: str,
     policy_files: list[str],
+    *,
+    lock: Any,
 ) -> None:
-    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state."""
+    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state.
+
+    *lock* is the parsed form of *lock_text* (the MAC'd bytes): what the lock holds is
+    read from it, never from a byte search a YAML escape could spell around.
+    """
     if os.path.lexists(os.path.join(root, ".apm")):
         raise ValueError("root .apm sources")  # not verdict inputs: never recorded, never a hit
     digest.put("version", str(RECORD_VERSION).encode())
@@ -479,6 +487,8 @@ def _inputs(
             here = f"{name}/{rel}" if rel else name
             listing = [entry.name for entry in files] + ["/", *dirs]
             digest.put(f"listing:{here}", "\x00".join(listing).encode("utf-8", "surrogateescape"))
+            if here == _NATIVE_ROOTS or here.startswith(f"{_NATIVE_ROOTS}/"):
+                _key_modes(digest, here, files)
             for entry in files:
                 if f"{here}/{entry.name}" in deployed and not entry.is_symlink():
                     continue  # its bytes are judged against the MAC'd lock (_deployed_intact)
@@ -489,6 +499,30 @@ def _inputs(
                     )
                 else:
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
+    native = [
+        row
+        for row in (lock.get("dependencies") or [] if isinstance(lock, dict) else [])
+        if isinstance(row, dict) and row.get("native_plugin") is not None
+    ]
+    if native or not isinstance(lock, dict):
+        from apm_cli.install import verdict_native
+
+        verdict_native.key_native_rows(digest, native, str(root), lock=lock)  # #6332
+
+
+# native_plugins/record.PLUGINS_RELATIVE (asserted equal in the cells): importing the
+# record owner costs a hit more than the whole replay.
+_NATIVE_ROOTS = ".agents/plugins"
+
+
+def _key_modes(digest: _Digest, here: str, files: list[os.DirEntry[str]]) -> None:
+    """A native root's permission bits, besides its bytes: the full run narrows a file
+    wider than owner-only (registrar._wider_than_owner), so a changed mode is a
+    changed deployment (#6332). Links are keyed by their target, never by a mode."""
+    for entry in files:
+        if not entry.is_symlink():
+            mode = entry.stat(follow_symlinks=False).st_mode & 0o7777
+            digest.put(f"mode:{here}/{entry.name}", b"%o" % mode)
 
 
 def _key_policy_files(digest: _Digest, policy_files: list[str]) -> None:
@@ -659,7 +693,10 @@ def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> A
     """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
     from apm_cli.install import lock_projection
 
-    projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    try:
+        projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    except lock_projection.Stale:
+        raise _Miss("record version") from None
     return projected if projected is not None else load_lock(lock_text)
 
 
@@ -701,22 +738,38 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock = _replay_lock(record, key, lock_tag, lock_text)
     if not isinstance(lock, dict):
         raise _Miss("lock")
-    digest = _Digest(key)
     rels = _deployed_rels(lock)
     keyed = _keyed_argv(record, argv) if attested else argv
-    _inputs(
-        digest, root, keyed, lock_text, run_env, surfaces, git_system, rels, notice, policy_files
-    )
-    if attested:
-        digest.put("disposition", str(record.get("disposition")).encode())
-    _body(digest, record)
+
+    def keyed_inputs(tagged: bool) -> _Digest:
+        digest = _Digest(key, tagged=tagged)
+        _inputs(
+            digest,
+            root,
+            keyed,
+            lock_text,
+            run_env,
+            surfaces,
+            git_system,
+            rels,
+            notice,
+            policy_files,
+            lock=lock,
+        )
+        if attested:
+            digest.put("disposition", str(record.get("disposition")).encode())
+        _body(digest, record)
+        return digest
+
+    digest = keyed_inputs(tagged=False)
     now = time.time()
     issued, expires = float(record.get("issued_at", 0)), float(record.get("expires_at", 0))
     if now > expires or now < issued - _CLOCK_SKEW:
         raise _Miss("expired")
     if not hmac.compare_digest(digest.hexdigest(), str(record.get("mac", ""))):
+        # Only a miss names its input: one more keyed pass, tagged (Digest docstring).
         old = dict(record.get("tags") or [])
-        changed = sorted(t for t, h in digest.tags if old.get(t) != h)
+        changed = sorted(t for t, h in keyed_inputs(tagged=True).tags if old.get(t) != h)
         raise _Miss(f"inputs changed: {', '.join(changed[:6])}")
     if not _deployed_intact(root, lock):
         raise _Miss("deployed bytes")

@@ -44,19 +44,29 @@ def read_nofollow(path: Path | str) -> bytes | None:
 
 
 class Digest:
-    """Length-prefixed HMAC over tagged inputs (QL C7)."""
+    """Length-prefixed HMAC over tagged inputs (QL C7).
 
-    def __init__(self, key: bytes) -> None:
+    *tagged* also keeps a keyed per-input digest of each input, which only names
+    the changed input of a miss: a record writer keeps them, a replay does not, and
+    a replay whose MAC mismatches keys its inputs once more, tagged, to name one
+    (#6824 follow-up, QL). The MAC is the same either way. An input that changes
+    between the two passes can make the reason name another input; the verdict, a
+    miss, is unaffected.
+    """
+
+    def __init__(self, key: bytes, *, tagged: bool = True) -> None:
         self._key = key
         self._mac = hmac.new(key, digestmod=hashlib.sha256)
+        self._tagged = tagged
         self.tags: list[tuple[str, str]] = []
 
     def put(self, tag: str, data: bytes) -> None:
         encoded = tag.encode("utf-8", "surrogateescape")
         self._mac.update(len(encoded).to_bytes(4, "little") + encoded)
         self._mac.update(len(data).to_bytes(8, "little") + data)
-        # Keyed per-input digests (diagnostics only): a secret value never leaves unkeyed.
-        self.tags.append((tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16]))
+        if self._tagged:
+            # Keyed per-input digests (diagnostics only): a secret value never leaves unkeyed.
+            self.tags.append((tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16]))
 
     def file(self, tag: str, path: Path | str) -> None:
         data = read_nofollow(path)
