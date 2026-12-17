@@ -632,6 +632,37 @@ def test_a_failed_personal_edit_never_restores_through_a_git_folder_linked_befor
     assert sorted(p.name for p in (real / ".git" / "info").iterdir()) == ["exclude"]
 
 
+def test_an_unsearchable_record_folder_names_an_access_repair_and_never_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6865 review (overlay_state_file:59): when .git/apm cannot be searched, every
+    backup-name probe fails; the remedy stops at the first such failure and names the
+    folder to repair, instead of probing sibling names forever (install hung)."""
+    import os
+
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_remedy
+
+    record = tmp_path / ".git" / "apm" / "harness-overlay.json"
+    real_lstat = os.lstat
+    probes = []
+
+    def _unsearchable(name, *args, **kwargs):
+        if os.fspath(name).startswith(f"{record}.bak-"):
+            probes.append(name)
+            if len(probes) > 50:
+                raise RuntimeError("the backup name is probed without end")
+            raise PermissionError(13, "Permission denied", os.fspath(name))
+        return real_lstat(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", _unsearchable)
+
+    remedy = unreadable_remedy(OverlayStateUnreadable(record, "permission denied"))
+
+    assert len(probes) == 1, probes
+    assert "mv " not in remedy and str(record.parent) in remedy, remedy
+    assert "chmod" in remedy, remedy
+
+
 def test_a_folder_is_tracked_only_when_git_lists_a_file_under_it() -> None:
     """#6836 FWc7j: the tracked set is judged by folder membership built once; a folder
     holding a listed file is tracked, a look-alike sibling prefix never is."""

@@ -27,36 +27,37 @@ class OverlayStateUnreadable(Exception):
         self.remedy = remedy
 
 
-def _aside_name(path: Path) -> str:
+def _aside_name(path: Path) -> str | None:
     """A name beside *path* that nothing holds yet: ``<path>.bak-<local time>``, then
-    ``-2``, ``-3`` and so on, so the move never replaces an earlier copy."""
+    ``-2``, ``-3`` and so on, so the move never replaces an earlier copy. ``None`` when
+    the folder cannot be examined: every probe would fail, so none is retried."""
     from datetime import datetime
 
     stem = f"{os.fspath(path)}.bak-{datetime.now().strftime('%Y%m%d%H%M%S')}"
     name, count = stem, 1
-    while _taken(name):
+    while True:
+        try:
+            os.lstat(name)
+        except FileNotFoundError:
+            return name
+        except OSError:
+            return None
         count += 1
         name = f"{stem}-{count}"
-    return name
-
-
-def _taken(name: str) -> bool:
-    try:
-        os.lstat(name)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True  # cannot be examined: never offered as the target
-    return True
 
 
 def unreadable_remedy(error: OverlayStateUnreadable) -> str:
     """The fix for *error*: its own (a moved worktree's git repair), else move the
-    record aside, so the next run starts a new one."""
+    record aside, so the next run starts a new one; an unsearchable folder is
+    repaired first (#6865 overlay_state_file:59)."""
     if error.remedy:
         return error.remedy
     shown = shlex.quote(os.fspath(error.path))
-    return f"move it aside with `mv {shown} {shlex.quote(_aside_name(error.path))}`, then rerun"
+    aside = _aside_name(error.path)
+    if aside is None:
+        folder = shlex.quote(os.fspath(error.path.parent))
+        return f"APM cannot examine {folder}: restore your access with `chmod u+rwx {folder}`, then rerun"
+    return f"move it aside with `mv {shown} {shlex.quote(aside)}`, then rerun"
 
 
 def unreadable_line(error: OverlayStateUnreadable) -> str:
