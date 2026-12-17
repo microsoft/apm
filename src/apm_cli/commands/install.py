@@ -1195,6 +1195,9 @@ def install(  # noqa: PLR0913
     # One CLI selection whatever its spelling (--runtime is the single-value --target):
     # every preflight and the team/personal split judge it; only --target bootstraps apm.yml.
     selection = target or runtime
+    # A lone --runtime IS the selection: the services and LSP read it through the
+    # target decision (team-projected), never again as a raw runtime filter (FX8G9).
+    runtime_filter = runtime if target else None
     frozen = resolve_frozen(frozen, update or refresh or packages or mcp_name, global_, root)
     ctx.with_resource(InstallService.frozen_writes(frozen))
     ctx.with_resource(
@@ -1592,7 +1595,7 @@ def install(  # noqa: PLR0913
                 dry_run=dry_run,
                 update=update,
                 dev=dev,
-                runtime=runtime,
+                runtime=runtime_filter,
                 exclude=exclude,
                 target=selection,
                 parallel_downloads=parallel_downloads,
