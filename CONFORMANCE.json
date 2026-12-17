@@ -1923,6 +1923,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_reqs.py::test_a_deny_naming_a_repository_denies_its_virtual_path_packages",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_qualified_patterns_match_effective_host",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_recognition_grammar_and_scope",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_identity_casing_matches_dependency_source_semantics",
@@ -1936,8 +1937,9 @@
       "keyword": "MUST",
       "section": "6.3.1",
       "status": "active",
-      "test_count": 7,
+      "test_count": 8,
       "tests": [
+        "tests/spec_conformance/test_policy_reqs.py::test_a_deny_naming_a_repository_denies_its_virtual_path_packages",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_qualified_patterns_match_effective_host",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_host_recognition_grammar_and_scope",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_identity_casing_matches_dependency_source_semantics",
