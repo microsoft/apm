@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
+from tests.lifecycle import law_c
 from tests.utils.apm_launcher import apm_command, guarded_env, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 
@@ -152,9 +153,26 @@ def run(
     else:
         env = world.env if entry_point is not None else driver_env(world.env)
     runner = ApmLifecycleRunner(entry_point or driver_command(), timeout_seconds=TIMEOUT_SECONDS)
+    roots = law_c.world_roots(world) if law_c.enabled() else {}
+    before = law_c.capture(roots) if roots else None
     result = runner.run(
         args, cwd=command_cwd(world, scope), env=env, scenario_id=f"lifecycle-{args[0]}"
     )
     for hook in tuple(OUTPUT_HOOKS):
         hook(args, result, scope)
+    if before is not None and law_c.refused(result):
+        _judge_law_c(args, result, before, law_c.capture(roots))
     return result
+
+
+def _judge_law_c(args: Sequence[str], result: CommandResult, before, after) -> None:
+    """Law C on every lifecycle command: a refusal writes nothing (tests/lifecycle/law_c.py)."""
+    from tests.lifecycle import oracles
+
+    op = oracles.Operation(name=args[0], command=args[0])
+    kept = oracles._i7_x2_kept_writes(op, result) or frozenset()
+    allowed = {f"project:{path}" for path in kept} | ({"project:apm.lock.yaml"} if kept else set())
+    report = oracles._requested_report(result.command)
+    found = law_c.unexempt(before, after, report, frozenset(allowed))
+    if found:
+        raise law_c.LawCViolation("Law C: " + law_c.message(" ".join(args), result, found))

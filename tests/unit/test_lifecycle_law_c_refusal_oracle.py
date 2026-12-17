@@ -32,6 +32,8 @@ class _World:
         (self.project / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
         (self.project / ".git" / "index").write_bytes(b"index")
         (self.apm_home / "approvals.json").write_text("{}", encoding="utf-8")
+        (self.apm_home / "verdicts").mkdir()
+        (self.apm_home / "verdicts" / "old.json").write_text("{}", encoding="utf-8")
 
     def observe(self) -> oracles.Observation:
         return oracles.Observation(
@@ -122,3 +124,38 @@ def test_a_generated_step_that_refuses_and_writes_fails_its_obligation(tmp_path:
         )
 
     assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def _new_verdict(world: _World) -> None:
+    (world.apm_home / "verdicts" / "new.json").write_text('{"ok": true}', encoding="utf-8")
+
+
+def _changed_verdict(world: _World) -> None:
+    (world.apm_home / "verdicts" / "old.json").write_text('{"ok": true}', encoding="utf-8")
+
+
+def _dropped_verdict(world: _World) -> None:
+    (world.apm_home / "verdicts" / "old.json").unlink()
+
+
+@pytest.mark.parametrize(
+    ("write", "hit"),
+    [
+        (_new_verdict, "apm_home:verdicts/new.json"),
+        (_changed_verdict, "apm_home:verdicts/old.json"),
+    ],
+    ids=["verdict-added", "verdict-changed"],
+)
+def test_a_refusal_that_records_a_replayable_verdict_is_red(
+    tmp_path: Path, write, hit: str
+) -> None:
+    """QL: the entrypoint verdict store is judged, not exempt. A refusal that adds or
+    changes an entry a later run could replay as success writes durable state."""
+    found = _law_c(_World(tmp_path), write, 1, "[x] refused")
+
+    assert found is not None and len(found) == 1 and hit in found[0], found
+
+
+def test_a_refusal_may_drop_a_verdict(tmp_path: Path) -> None:
+    """Negative control: removing or invalidating a verdict entry is fail-safe."""
+    assert _law_c(_World(tmp_path), _dropped_verdict, 1, "[x] refused") == []
