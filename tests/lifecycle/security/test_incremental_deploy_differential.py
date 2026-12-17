@@ -81,6 +81,23 @@ _PRE_PLACE = {
 }
 
 
+def _carry_clone_state(incremental: World, fresh: World) -> None:
+    """The fresh twin keeps the clone's saved overlay state, never its deployed files.
+
+    Clone state is an input like the approval store: the developer's saved choice
+    (and its once-per-clone hints) decide the personal set. A harness that leaves the
+    team does not join that set on its own (T13: APM's leftovers never become a
+    personal signal); the printed ``apm targets add NAME --local`` hint is the
+    developer's choice (#6608, QL rule (e)). The receipt it holds is bound to the
+    incremental clone's identity, so the fresh twin never inherits its files.
+    """
+    state = incremental.project / ".git" / "apm" / "harness-overlay.json"
+    if state.is_file() and (fresh.project / ".git").is_dir():
+        carried = fresh.project / ".git" / "apm" / state.name
+        carried.parent.mkdir(mode=0o700, exist_ok=True)
+        carried.write_bytes(state.read_bytes())
+
+
 @pytest.mark.parametrize("change", sorted(CHANGES))
 def test_install_after_a_change_equals_a_fresh_deploy(
     lifecycle_template: World, tmp_path: Path, change: str
@@ -107,6 +124,7 @@ def test_install_after_a_change_equals_a_fresh_deploy(
     if config.is_file():
         text = config.read_text(encoding="utf-8").replace(str(incremental.root), str(fresh.root))
         (fresh.apm_home / "config.json").write_text(text, encoding="utf-8")
+    _carry_clone_state(incremental, fresh)
     pre_place = _PRE_PLACE.get(change)
     if pre_place is not None:
         pre_place(incremental, fresh)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -95,6 +97,95 @@ def test_u3_reports_an_exit_change_an_unclean_audit_and_a_list_schema_bump() -> 
         "U3 'audit --ci' exit 1 under candidate, 0 under 0.40.3",
         "U3 'audit --ci' exit 1",
         "U3 list schema_version 2 != 1",
+    ]
+
+
+_LISTING = ("list", "--format", "json")
+_PRODUCED = {
+    "schema_version": 1,
+    "summary": {"copies": {"total": 1, "locked": 1}},
+    "items": [{"name": "x", "source": {"layer": "lock"}, "locations": [{"status": "locked"}]}],
+}
+
+
+def _u3_list(after: dict) -> list[str]:
+    baseline = _run("0.41.0", {_LISTING: _step(0, stdout=json.dumps(_PRODUCED))})
+    candidate = _run("candidate", {_LISTING: _step(0, stdout=json.dumps(after))})
+    return oracles.u3_exit_parity(baseline, candidate)
+
+
+def _changed(**edits) -> dict:
+    after = copy.deepcopy(_PRODUCED)
+    for path, value in edits.items():
+        *keys, last = path.split("__")
+        holder = after
+        for key in keys:
+            holder = holder[int(key)] if key.isdigit() else holder[key]
+        if value is _DROP:
+            del holder[last]
+        else:
+            holder[last] = value
+    return after
+
+
+_DROP = object()
+_SHAPE_CHANGED = ["U3 'list --format json' payload shape changed"]
+
+
+def test_u3_accepts_an_additive_list_superset() -> None:
+    """Rule (e) (QL 07:20): keys added under one schema_version, at the top, in a nested
+    object and inside a list element (F1's personal fields), keep the list compatible."""
+    after = _changed(
+        summary__copies__personal=0, items__0__personal=True, items__0__source__package="p"
+    )
+    assert _u3_list(after) == []
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"summary__copies__locked": _DROP},
+        {"items__0__source__layer": _DROP},
+        {"summary__copies__locked": "1"},
+        {"items__0__name": 1},
+        {"items__0__locations": {"status": "locked"}},
+    ],
+    ids=["removed", "removed-in-element", "retyped", "retyped-in-element", "element-type"],
+)
+def test_u3_fails_a_removed_or_retyped_list_key(edits: dict) -> None:
+    assert _u3_list(_changed(**edits)) == _SHAPE_CHANGED
+
+
+def _two_items(*items: dict) -> list[str]:
+    def payload(elements) -> str:
+        return json.dumps({"schema_version": 1, "items": list(elements)})
+
+    pair = [{"name": "a", "source": {"layer": "lock"}}, {"name": "b", "source": {"layer": "lock"}}]
+    baseline = _run("0.41.0", {_LISTING: _step(0, stdout=payload(pair))})
+    candidate = _run("candidate", {_LISTING: _step(0, stdout=payload(items))})
+    return oracles.u3_exit_parity(baseline, candidate)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [{"name": 3, "source": {"layer": "lock"}}, {"name": "b"}],
+    ids=["retyped-beside-unchanged", "removed-beside-unchanged"],
+)
+def test_u3_fails_one_regressed_element_beside_an_unchanged_one(second: dict) -> None:
+    # #6608 Copilot 8eXy: an unchanged element never masks a retyped or removed key in
+    # another; every candidate element must keep an old element's shape.
+    first = {"name": "a", "source": {"layer": "lock"}}
+    assert _two_items(first, second) == _SHAPE_CHANGED
+
+
+def test_u3_accepts_an_additive_key_in_one_of_two_elements() -> None:
+    first = {"name": "a", "source": {"layer": "lock"}, "personal": True}
+    assert _two_items(first, {"name": "b", "source": {"layer": "lock"}}) == []
+
+
+def test_u3_fails_a_list_schema_version_change_even_when_additive() -> None:
+    assert _u3_list(_changed(schema_version=2, summary__copies__personal=0)) == [
+        "U3 list schema_version 2 != 1"
     ]
 
 
@@ -428,3 +519,22 @@ def test_a_passing_downgrade_audit_that_deletes_a_skill_is_a_u4_finding() -> Non
         "U4b producer 'audit --ci' exit 0 but rewrote project/apm.lock.yaml"
     ]
     assert oracles.u4b_audit_certification(_step(0, after=dict(before)), before=before) == []
+
+
+def test_a_frozen_install_the_producer_refused_is_held_to_the_producer_state() -> None:
+    """#6647: past a producer refusal (#6332) the candidate's frozen install writes nothing."""
+    skill = "project/.claude/skills/s/SKILL.md"
+    state = {"project/apm.yml": b"name: p\n", skill: b"Use s.\n", "project/apm.lock.yaml": LOCK}
+    frozen = ("install", "--frozen")
+    refused = _run("0.40.3", {frozen: _step(1, oracles.RECREATED_ROOT_REFUSAL)})
+    clean = _run("candidate", {frozen: _step(0, after=dict(state))})
+    assert oracles.unreferenced_candidate(refused, clean, state) == []
+
+    corrupt = {**state, skill: b"clobbered\n"}
+    relocked = {**state, "project/apm.lock.yaml": LOCK.replace(b"c1", b"c2")}
+    for after, finding in (
+        (corrupt, f"U1 'install --frozen' bytes changed: {skill}"),
+        (relocked, "U1 'install --frozen' lock changed: project/apm.lock.yaml: dependencies"),
+    ):
+        candidate = _run("candidate", {frozen: _step(0, after=after)})
+        assert oracles.unreferenced_candidate(refused, candidate, state) == [finding]

@@ -93,6 +93,10 @@ COMPONENT_ONLY: dict[str, str] = {
     "local-dependency-unmapped": "needs a hand-edited lockfile local key",
     "local-dependency-unresolved": _FAULT,
     "lockfile-records-inconsistent": "needs duplicate or invalid lockfile rows",
+    "lockfile-pin-format-upgrade": (
+        "executed end to end by tests/integration/test_brownfield_lifecycle.py::"
+        "test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges and J15 step 8 (#6550)"
+    ),
     "lockfile-version-upgrade-apm": _NETWORK,
     "lockfile-state-unreconciled": _FAULT,
     "marketplace-add-failed": _OUTSIDE,

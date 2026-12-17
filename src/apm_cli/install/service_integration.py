@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -93,8 +93,11 @@ def run_service_integrations(  # noqa: PLR0913
             user_scope=ctx.scope is InstallScope.USER,
         )
 
+    from apm_cli.install.harness_overlay import team_service_decision
     from apm_cli.install.lsp.integration import lsp_target_config, prepare_lsp_integration
 
+    # Shared MCP/LSP files are the team's: personal harnesses are left out (S4).
+    target_decision = team_service_decision(ctx, target_decision, apm_package)
     apm_modules_path = get_modules_dir(ctx.scope)
     apm_config = lsp_target_config(apm_package)
     selected_target = target_decision.value if target_decision else explicit_target
@@ -118,7 +121,21 @@ def run_service_integrations(  # noqa: PLR0913
         logger=ctx.logger,
         claude_native_keys=claude_native_keys,
     )
+    from apm_cli.install.overlay_services import judged_service_writes
+
+    # A server the target policy never judged is not written (#6608 FPpH4).
+    prepared_lsp = replace(
+        prepared_lsp,
+        dependencies=judged_service_writes(
+            prepared_lsp.dependencies, target_decision, ctx.logger, "LSP"
+        ),
+    )
     prepared_lsp.require_capable_target()
+    from apm_cli.install.overlay_services import judge_unjudged_service_targets
+
+    judge_unjudged_service_targets(
+        ctx, target_decision, writes=bool(prepared_lsp.dependencies or mcp_deps)
+    )
     if judge_unmanaged_files:
         from apm_cli.install.config_writes import refuse_unmanaged_service_writes
 

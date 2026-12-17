@@ -21,6 +21,8 @@ Journey YAML schema (``schema: 1``)
       policy: allow              # org policy variant (world.scopes.use_policy)
       setup: [<line>]            # command lines run before step 1; each must exit 0
       env: {K: V}                # added to the world env for the whole journey
+      home_harnesses: [codex]    # harness homes this developer has (default: none);
+                                 # the shared world seeds them for user-scope cells
     allow_repeat: []             # O4: lines allowed to print twice within one command
     steps:                       # exactly the index's steps, numbered 1..N
       - n: 1
@@ -589,6 +591,7 @@ class JourneyRun:
         self.world.env["APM_LIFECYCLE_JOURNEY"] = self.journey["id"]
         world = self.journey.get("world") or {}
         self.world.env.update({k: str(v) for k, v in (world.get("env") or {}).items()})
+        self._scope_home_harnesses(world.get("home_harnesses") or ())
         if world.get("from"):
             source = journey_by_id(world["from"])
             if self.journey.get("harness"):
@@ -632,7 +635,7 @@ class JourneyRun:
             self.world.apm_home.mkdir(parents=True)
         for edit in step.get("edit") or ():
             if "lockfile" in edit:
-                _edit_lockfile(self.world.project / edit["lockfile"], edit)
+                _edit_lockfile(_world_path(self.world, edit["lockfile"]), edit)
                 continue
             if "record" in edit:
                 _record_current_hash(self.world, edit["record"])
@@ -723,6 +726,20 @@ class JourneyRun:
             check=False,
         )
         return CommandResult(args, done.returncode, done.stdout, done.stderr, world.project)
+
+    def _scope_home_harnesses(self, kept) -> None:
+        """A journey models one developer: the harness homes the shared world seeds
+        for its user-scope cells exist only when the journey declares them, so a
+        developer without them never gets a home harness as personal (#5955)."""
+        seeded = {"copilot": (".copilot", None), "claude": (".claude", "CLAUDE_CONFIG_DIR")}
+        seeded["codex"] = (".codex", "CODEX_HOME")
+        for name, (folder, variable) in seeded.items():
+            if name in kept:
+                continue
+            if (self.world.home / folder).is_dir():
+                remove_tree(self.world.home / folder)
+            if variable is not None:
+                self.world.env.pop(variable, None)
 
     def _execute(self, line: str, world=None, scope: str = "project") -> _Command:
         world = world or self.world
@@ -854,7 +871,8 @@ class JourneyRun:
         writes = bool(step.get("files")) or bool(step.get("chdir")) or bool(user_writes)
         op = operation_for(
             args,
-            scope=scope,
+            # A command run from APM_HOME acts on the user scope (#6635).
+            scope="user" if scope == "apm-home" else scope,
             forbidden={"home": ("*",)} if scope == "project" else {},
             allowed={"home": (*_HOME_ALLOWED, *user_writes)},
             mutating=mutating,
@@ -1145,7 +1163,9 @@ class JourneyRun:
                 ("stderr", self._normalize(command.result.stderr)),
             )
             for name, text in streams:
-                lines = [] if helps else text.splitlines()
+                # A whole-stdout JSON document is machine output, not human lines (#6734).
+                machine = name == "stdout" and norm.is_json_document(command.result.stdout)
+                lines = [] if helps or machine else text.splitlines()
                 found += [
                     f"{command.line!r} {name} repeats {d!r}"
                     for d in norm.duplicate_lines(lines, allow)
