@@ -395,3 +395,34 @@ def test_binding_an_unreadable_selection_never_crashes_user_scope(
         locked.chmod(0o700)
 
     assert os.environ["APM_POLICY_SOURCE"] == str(Path.cwd() / "locked" / "policy.yml")
+
+
+def test_the_ignored_policy_source_note_is_rendered_by_the_command_logger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 Copilot (_helpers.py:771): the -g note that APM_POLICY_SOURCE does not
+    apply goes through the running command's logger, which owns stream routing in
+    JSON mode; it is never printed past it."""
+    from apm_cli.commands._helpers import note_ignored_policy_variable
+    from apm_cli.core.command_logger import CommandLogger, library_output
+
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text('name: org\nversion: "1.0"\n', encoding="utf-8")
+    monkeypatch.setenv("APM_POLICY_SOURCE", str(policy))
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+
+    class _Recording(CommandLogger):
+        def __init__(self) -> None:
+            super().__init__("update")
+            self.lines: list[str] = []
+
+        def info(self, message: str, symbol: str = "info", *, soft_wrap: bool = False):
+            self.lines.append(message)
+
+    logger = _Recording()
+    with library_output(logger):
+        note_ignored_policy_variable(user_scope=True)
+        note_ignored_policy_variable(user_scope=False)
+
+    assert len(logger.lines) == 1, logger.lines
+    assert logger.lines[0].startswith("APM_POLICY_SOURCE does not apply to user-scope (-g)")
