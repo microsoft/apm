@@ -769,20 +769,34 @@ def native_plugin_exec_types(plugin_root: Path) -> tuple[str, ...]:
 
 
 def _publisher_skill_bins(root: Path) -> bool:
-    """Whether a plugin ships a skill-level ``skills/<skill>/bin/`` file (#6940 review).
+    """Whether a plugin ships a file in a skill's ``bin/`` (#6940 review).
 
     The package scan reads skill binaries under APM's ``.apm/skills/*/bin/``,
-    which a native plugin's sealed view excludes; the plugin's own layout is the
-    one its harness loads, so it is classified here from the same root.
+    which a native plugin's sealed view excludes; the plugin's own skill roots
+    (the default ``skills/<skill>/`` or the manifest's declared ones, nested or
+    custom) are resolved by the parser's owner, ``plugin_skill_dirs``, so the
+    classifier and install read the same set.
 
-    cost: one directory listing of ``skills/`` and one per skill ``bin/``.
+    cost: one manifest read plus one listing per skill root and per ``bin/``.
     """
-    skills = root / "skills"
-    if not skills.is_dir() or skills.is_symlink():
-        return False
-    for skill in skills.iterdir():
+    import json
+
+    from apm_cli.deps.plugin_parser import plugin_skill_dirs
+
+    manifest: dict = {}
+    for name in _PLUGIN_MANIFESTS:
+        path = root / name
+        if path.is_file() and not path.is_symlink():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                manifest = data
+                break
+    for skill in plugin_skill_dirs(root, manifest):
         folder = skill / "bin"
-        if skill.is_symlink() or not folder.is_dir() or folder.is_symlink():
+        if not folder.is_dir() or folder.is_symlink():
             continue
         if any(f.is_file() and not f.name.startswith(".") for f in folder.iterdir()):
             return True

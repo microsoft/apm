@@ -1788,7 +1788,9 @@ def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, list[
     for key, entry in allow.items():
         if baseline.get(key) == entry:
             continue
-        if key in saved_deny or saved_allow.get(key) != baseline.get(key):
+        if _denies_a_granted_type(entry, saved_deny.get(key)) or (
+            saved_allow.get(key) != baseline.get(key)
+        ):
             refused.append(key)
             continue
         merged[key] = entry
@@ -1796,6 +1798,14 @@ def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, list[
         if key not in allow and saved_allow.get(key) == entry:
             merged.pop(key, None)
     return merged, saved_deny, refused
+
+
+def _denies_a_granted_type(entry: Any, denied: Any) -> bool:
+    """Whether a saved deny refuses a type *entry* grants: a deny of another type
+    (a ``bin`` deny next to a hooks grant) does not conflict (#6940 review)."""
+    if not isinstance(denied, dict) or not isinstance(entry, dict):
+        return bool(denied)
+    return any(value and denied.get(exec_type) for exec_type, value in entry.items())
 
 
 def _saved_user_executables(*, presence: bool = False) -> tuple:

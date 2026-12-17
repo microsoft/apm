@@ -253,6 +253,73 @@ def _immediate_skill_dirs(candidate: Path) -> list[Path]:
         return []
 
 
+def component_sources(
+    plugin_path: Path, manifest: dict[str, Any], component: str, default_dir: str
+) -> list[Path]:
+    """Existing source paths (dirs or files) of one plugin component: the manifest's
+    entries when it declares the component, else the default directory.
+
+    Every manifest-controlled path must resolve inside *plugin_path* (already
+    resolved) with no symlinked component, or it is skipped.
+    """
+    custom = manifest.get(component)
+    if component == "skills" and component in manifest and not isinstance(custom, (list, str)):
+        return []
+    if isinstance(custom, list):
+        paths = []
+        for p in custom:
+            if not isinstance(p, str):
+                continue
+            raw = p
+            src = plugin_path / raw
+            if (
+                src.exists()
+                and not _has_symlink_component(src, plugin_path)
+                and _is_within_plugin(src, plugin_path, component=component)
+            ):
+                paths.append(src.resolve())
+        return paths
+    elif isinstance(custom, str):
+        src = plugin_path / custom
+        if (
+            src.exists()
+            and not _has_symlink_component(src, plugin_path)
+            and _is_within_plugin(src, plugin_path, component=component)
+        ):
+            return [src.resolve()]
+        return []
+    default = plugin_path / default_dir
+    if (
+        default.exists()
+        and not _has_symlink_component(default, plugin_path)
+        and default.is_dir()
+        and _is_within_plugin(default, plugin_path, component=component)
+    ):
+        return [default.resolve()]
+    return []
+
+
+def plugin_skill_dirs(plugin_path: Path, manifest: dict[str, Any]) -> list[Path]:
+    """The skill directories the parser authorizes in a plugin (#6940 review).
+
+    A declared entry that carries its own ``SKILL.md`` is one skill, however deep
+    (``skills/engineering/tdd``); a container (the default ``skills/`` or a declared
+    folder of skills) contributes its immediate skill children. Install's skill
+    mapping and the native trust classifier read the same set.
+    """
+    declared = isinstance(manifest.get("skills"), (list, str))
+    found: list[Path] = []
+    sources = component_sources(Path(plugin_path).resolve(), manifest, "skills", "skills")
+    for directory in (source for source in sources if source.is_dir()):
+        if declared and not _holds_skill_dirs(directory):
+            skill = directory / "SKILL.md"
+            if skill.is_file() and not skill.is_symlink():
+                found.append(directory)
+            continue
+        found.extend(_immediate_skill_dirs(directory))
+    return found
+
+
 def _map_plugin_skills(
     plugin_path: Path,
     apm_dir: Path,
@@ -1538,41 +1605,7 @@ def _map_plugin_artifacts(
     # there into ``.github/prompts/`` via auto-integration).
     def _resolve_sources(component: str, default_dir: str):
         """Return list of existing source paths (dirs or files) for a component."""
-        custom = manifest.get(component)
-        if component == "skills" and component in manifest and not isinstance(custom, (list, str)):
-            return []
-        if isinstance(custom, list):
-            paths = []
-            for p in custom:
-                if not isinstance(p, str):
-                    continue
-                raw = p
-                src = plugin_path / raw
-                if (
-                    src.exists()
-                    and not _has_symlink_component(src, plugin_path)
-                    and _is_within_plugin(src, plugin_path, component=component)
-                ):
-                    paths.append(src.resolve())
-            return paths
-        elif isinstance(custom, str):
-            src = plugin_path / custom
-            if (
-                src.exists()
-                and not _has_symlink_component(src, plugin_path)
-                and _is_within_plugin(src, plugin_path, component=component)
-            ):
-                return [src.resolve()]
-            return []
-        default = plugin_path / default_dir
-        if (
-            default.exists()
-            and not _has_symlink_component(default, plugin_path)
-            and default.is_dir()
-            and _is_within_plugin(default, plugin_path, component=component)
-        ):
-            return [default.resolve()]
-        return []
+        return component_sources(plugin_path, manifest, component, default_dir)
 
     # Helper: True when *src* and *dst* resolve to the same filesystem path
     # (e.g. a manifest entry pointing at a file already inside the target).
