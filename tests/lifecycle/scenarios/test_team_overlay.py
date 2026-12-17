@@ -3799,6 +3799,56 @@ def test_an_edited_personal_file_is_warned_before_a_teammate_commit_can_overwrit
     assert "review" in warned[0] and "source package" in warned[0], (warned, args)
 
 
+def test_a_dry_run_with_an_edited_personal_file_previews_without_git(tmp_path: Path) -> None:
+    """#6840 :938: a preview never writes and never fails: an edited personal file makes
+    `install --dry-run` name the risk without running the replaced check."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    before = bob.snapshot()
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Traceback" not in result.stdout + result.stderr, args
+    assert bob.snapshot() == before, args
+
+
+def test_a_deleted_personal_file_is_not_warned_as_edited(tmp_path: Path) -> None:
+    """#6840 :943: a personal file the developer deleted is missing, not edited: no
+    overwrite-risk warning names it (the install restores it)."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    (bob.project / rel).unlink()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert _said(result, _OVERWRITE_RISK) == [], args
+
+
+def test_an_edited_file_kept_by_a_local_remove_is_still_warned(tmp_path: Path) -> None:
+    """#6840 targets.py:526: `targets remove --local` keeps an edited personal file (its
+    receipt row and exclude line stay); every later install still names the risk."""
+    world = TeamWorld(tmp_path)
+    _ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    personal.write_text(personal.read_text(encoding="utf-8") + "my edit\n", encoding="utf-8")
+    removed = bob.apm("targets", "remove", "cursor", "--local")
+    assert removed.returncode == 0, _args(bob, removed)
+    assert personal.exists(), _args(bob, removed)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    warned = _said(result, _OVERWRITE_RISK)
+    assert len(warned) == 1 and rel in warned[0], (warned, args)
+
+
 def test_a_personal_copy_a_teammate_commit_replaced_on_pull_is_named_once(tmp_path: Path) -> None:
     """#5955 (INT 06:22): after the pull overwrote the receipted personal copy with a tracked
     file of other bytes, the next install says the personal copy was replaced, once, and
