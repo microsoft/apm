@@ -235,13 +235,17 @@ def install_targets(project_root: Path, manifest: Any) -> Any:
 
 def _announce_targets(project_root: Path, manifest: Any, logger: Any, resolved: Any) -> None:
     """*resolved* is :func:`install_targets`' answer when the caller already holds it."""
+    logger.announce_targets(announced_line(project_root, manifest, resolved))
+
+
+def announced_line(project_root: Path, manifest: Any, resolved: Any = None) -> str:
+    """The one target line a replay announces now: the owner both the fast path's
+    announcement and the record writer's targets-settled check (A1) compare (#6616)."""
     from apm_cli.core.target_detection import format_provenance
 
     if resolved is None:
         resolved = install_targets(project_root, manifest)
-    logger.announce_targets(
-        _selection(project_root, manifest, resolved) or format_provenance(resolved)
-    )
+    return _selection(project_root, manifest, resolved) or format_provenance(resolved)
 
 
 def _selection(project_root: Path, manifest: Any, resolved: Any) -> str | None:
