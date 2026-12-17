@@ -83,6 +83,27 @@ def test_plugin_declared_angle_text_is_not_held_back_without_a_lock(tmp_path: Pa
     assert [dependency.name for dependency in dependencies] == ["fromplugin"]
 
 
+def test_a_manifestless_claude_plugin_server_is_not_held_back(tmp_path: Path) -> None:
+    """#6297: a Claude plugin with .claude-plugin/ and .mcp.json but no plugin.json is
+    still a plugin; normalization synthesizes its server, so <PTOKEN> is its syntax."""
+    from apm_cli.deps.plugin_parser import normalize_plugin_directory
+
+    package = tmp_path / "apm_modules" / "acme" / "plug"
+    (package / ".claude-plugin").mkdir(parents=True)
+    (package / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"fromplugin": {"command": "echo", "env": {"T": "<PTOKEN>"}}}}),
+        encoding="utf-8",
+    )
+    normalize_plugin_directory(package, None)
+    clear_apm_yml_cache()
+
+    dependencies = _collect_transitive_compat(
+        tmp_path / "apm_modules", None, True, logger=None, diagnostics=None
+    )
+
+    assert [dependency.name for dependency in dependencies] == ["fromplugin"]
+
+
 def test_authored_server_beside_plugin_files_is_still_held_back(tmp_path: Path) -> None:
     """#6297: plugin files exempt only the declarations they produce, never an authored one."""
     modules = tmp_path / "apm_modules"

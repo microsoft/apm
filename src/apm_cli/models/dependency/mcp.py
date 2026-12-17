@@ -1,7 +1,9 @@
 """MCP dependency model."""
 
+import contextlib
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -18,6 +20,18 @@ from .subsets import parse_target_subset
 # parses the same manifest several times, but the user needs one warning per
 # server.
 _PASSTHROUGH_WARNED: set[str] = set()
+
+
+@contextlib.contextmanager
+def passthrough_warnings_unrecorded() -> Iterator[None]:
+    """A silent parse (a probe) records no passthrough warning as shown, so the
+    command's own parse still shows each one once."""
+    shown = set(_PASSTHROUGH_WARNED)
+    try:
+        yield
+    finally:
+        _PASSTHROUGH_WARNED.clear()
+        _PASSTHROUGH_WARNED.update(shown)
 
 
 def _warn_passthrough_once(message: str) -> None:

@@ -892,18 +892,19 @@ def synthesize_apm_yml_from_plugin(
 def plugin_mcp_declarations(package_dir: Path) -> tuple[Any, ...]:
     """The MCP servers *package_dir*'s own plugin files declare, as normalization renders them.
 
-    Empty unless the directory carries a plugin manifest. The ``<VAR>`` removal
-    (#6297) exempts exactly these declarations: their syntax is the plugin's,
-    never apm.yml's. Read-only and never raises.
+    Empty unless the Claude plugin detector admits the directory (a plugin.json
+    or a manifestless ``.claude-plugin/``). The ``<VAR>`` removal (#6297) exempts
+    exactly these declarations: their syntax is the plugin's, never apm.yml's.
+    Read-only and never raises.
     """
     from ..models.dependency.mcp import MCPDependency
-    from ..utils.helpers import find_plugin_json
+    from ..models.format_detection import ClaudePluginDetector
 
-    plugin_json = find_plugin_json(package_dir)
-    if plugin_json is None:
-        return ()
     try:
-        manifest = _normalization_manifest(package_dir, plugin_json)
+        evidence = ClaudePluginDetector().detect(package_dir)
+        if evidence is None:
+            return ()
+        manifest = _normalization_manifest(package_dir, evidence.plugin_json_path)
         servers = _extract_mcp_servers(package_dir, manifest, warn_on_invalid=False)
         entries = _mcp_servers_to_apm_deps(servers, package_dir, warn_on_invalid=False)
         return tuple(MCPDependency.from_dict(entry) for entry in entries)
