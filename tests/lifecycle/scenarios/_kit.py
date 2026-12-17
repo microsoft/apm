@@ -853,7 +853,9 @@ class Scenario:
         from tests.lifecycle.commit_oracle import assert_deployed_bytes_are_the_locked_commits
 
         assert_deployed_bytes_are_the_locked_commits(
-            self.world, {self.deploy_root / r: sha for r, sha in self.user_bytes.items()}
+            self.world,
+            {self.deploy_root / r: sha for r, sha in self.user_bytes.items()},
+            scope=self.scope,
         )
 
     # -- internals ---------------------------------------------------------------

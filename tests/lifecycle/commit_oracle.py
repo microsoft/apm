@@ -29,15 +29,33 @@ _LAYOUTS = ("skills/", ".apm/skills/")
 CHECKED = [0]
 
 
-def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> list[str]:
+def _scope_roots(world, scope: str) -> tuple[Path, Path]:
+    """(the lock file, the folder deployed paths are relative to) of *scope* (#6928):
+    a user-scope install locks under the APM home and deploys under the home."""
+    if scope == "user":
+        return world.apm_home / "apm.lock.yaml", world.home
+    return world.project / "apm.lock.yaml", world.project
+
+
+def commit_mismatches(
+    world, user_edited: Mapping[Path, str] | None = None, *, scope: str = "project"
+) -> list[str]:
     """Every deployed skill file whose bytes differ from its locked commit's. A path in
     *user_edited* (absolute path -> sha256 of the bytes a user step wrote) is skipped
     only while it still holds those bytes."""
+    return _compare(world, user_edited, scope)[0]
+
+
+def _compare(world, user_edited, scope: str) -> tuple[list[str], int, int]:
+    """(problems, files judged (compared, or holding a user step's bytes), deployed skill
+    files the lock records on disk)."""
     user_edited = user_edited or {}
-    lock = LockFile.read(world.project / "apm.lock.yaml")
+    lock_path, root = _scope_roots(world, scope)
+    lock = LockFile.read(lock_path)
     if lock is None:
-        return []
+        return [], 0, 0
     problems: list[str] = []
+    compared = deployed_count = 0
     for row in lock.get_package_dependencies():
         commit = row.resolved_commit
         try:
@@ -47,10 +65,12 @@ def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> l
         if not commit:
             continue
         for deployed in row.deployed_files or ():
-            if not deployed.startswith(_SKILLS) or not (world.project / deployed).is_file():
+            if not deployed.startswith(_SKILLS) or not (root / deployed).is_file():
                 continue
-            path = world.project / deployed
+            deployed_count += 1
+            path = root / deployed
             if user_edited.get(path) == hashlib.sha256(path.read_bytes()).hexdigest():
+                compared += 1  # judged: it holds exactly the bytes the user step wrote
                 continue
             rest = deployed[len(_SKILLS) :]
             expected = next(
@@ -63,28 +83,47 @@ def commit_mismatches(world, user_edited: Mapping[Path, str] | None = None) -> l
                     # The skill exists at the commit but this file does not: stale bytes
                     # a deploy left behind (Copilot commit_oracle:54).
                     CHECKED[0] += 1
+                    compared += 1
                     problems.append(
                         f"{row.repo_url} {deployed}: deployed, but absent from the locked "
                         f"commit {commit[:12]}"
                     )
                 continue  # a skill in no known source layout: unverifiable here
             CHECKED[0] += 1
-            actual = hashlib.sha256((world.project / deployed).read_bytes()).hexdigest()
+            compared += 1
+            actual = hashlib.sha256(path.read_bytes()).hexdigest()
             if actual != expected:
                 problems.append(
                     f"{row.repo_url} {deployed}: deployed sha256:{actual[:12]} is not the "
                     f"locked commit {commit[:12]}'s sha256:{expected[:12]}"
                 )
-    return problems
+    return problems, compared, deployed_count
 
 
 def assert_deployed_bytes_are_the_locked_commits(
-    world, user_edited: Mapping[Path, str] | None = None
+    world, user_edited: Mapping[Path, str] | None = None, *, scope: str = "project"
 ) -> None:
-    problems = commit_mismatches(world, user_edited)
+    problems, compared, deployed = _compare(world, user_edited, scope)
     assert not problems, "deployed bytes differ from apm.lock.yaml's commits:\n" + "\n".join(
         problems
     )
+    # Never a silent pass (#6928): deployed skills the world serves were compared.
+    served = sum(1 for _ in _served_rows(world, scope))
+    assert not (served and deployed) or compared, (
+        f"the commit oracle compared no file of {deployed} deployed in {scope} scope"
+    )
+
+
+def _served_rows(world, scope: str):
+    """The lock's git rows whose repository the world serves, with a commit."""
+    lock = LockFile.read(_scope_roots(world, scope)[0])
+    for row in lock.get_package_dependencies() if lock is not None else ():
+        try:
+            world.services.served_repository(row.repo_url)
+        except (KeyError, AttributeError):
+            continue
+        if row.resolved_commit:
+            yield row
 
 
 def _has(origin: Path, commit: str, path: str) -> bool:

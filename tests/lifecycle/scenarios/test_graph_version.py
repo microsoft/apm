@@ -149,6 +149,26 @@ def test_user_scope_diamond_deploys_the_shared_child(lifecycle_world) -> None:
     scenario.finish()
 
 
+@pytest.mark.parametrize("tamper", [False, True], ids=["locked-bytes", "tampered"])
+def test_the_commit_oracle_judges_user_scope_deploys(lifecycle_world, tamper: bool) -> None:
+    """#6928 (_kit.py:856, QL false credit): the commit-bytes oracle read only the
+    project, so a user-scope scenario compared nothing and passed whatever the home
+    held. A served git package installed with -g: its locked bytes pass, and tampered
+    bytes in the home deploy fail the scenario's finish."""
+    specs = {"p-skill": "lifecycle/p-skill#v1.0.0"}
+    scenario = _scenario(lifecycle_world, specs, kinds={"p-skill": ("skill",)}, scope="user")
+    scenario.run("install p-skill")
+    skill = lifecycle_world.home / ".agents" / "skills" / "p-skill" / "SKILL.md"
+    assert skill.is_file()
+    if not tamper:
+        scenario.finish()
+        return
+    skill.write_bytes(skill.read_bytes() + b"\nnot the locked commit's bytes\n")
+
+    with pytest.raises(AssertionError, match="deployed bytes differ"):
+        scenario.finish()
+
+
 @pytest.mark.parametrize(
     ("root_ref", "parent_ref", "exit_code"),
     [
