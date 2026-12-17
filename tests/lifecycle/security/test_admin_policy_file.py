@@ -89,19 +89,23 @@ def test_an_admin_file_that_denies_the_package_refuses_it(
     lifecycle_world: World, scope: str
 ) -> None:
     # At user scope (`apm install -g`) the machine (admin) layer applies even though no
-    # org policy reaches it: the refusal names the admin file and ~/.apm (the user
-    # manifest and lock included) keeps every byte.
+    # org policy reaches it: the refusal names the admin file, and ~/.apm (the user
+    # manifest and lock) and HOME's harness roots keep every byte.
     world = lifecycle_world
     admin = _admin_file(world, _deny())
-    root = world.apm_home if scope == "user" else world.project
-    before = _tree(root)
+    roots = (world.apm_home, world.home) if scope == "user" else (world.project,)
+    before = [_tree(root) for root in roots]
 
     result = _install(world, scope)
 
     assert result.returncode == 1, _output(result)
     assert admin.name in _output(result), _output(result)
     assert not _deployed(world, scope)
-    assert _tree(root) == before, (sorted(set(_tree(root)) ^ set(before)), _output(result))
+    after = [_tree(root) for root in roots]
+    assert after == before, (
+        [sorted(set(a) ^ set(b)) for a, b in zip(after, before, strict=True)],
+        result,
+    )
 
 
 def test_an_admin_file_that_denies_one_package_still_installs_another_globally(
