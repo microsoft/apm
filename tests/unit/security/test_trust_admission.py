@@ -1358,3 +1358,121 @@ def test_sealing_a_linked_native_plugin_binds_nothing_and_leaves_the_refusal(
     # Nothing was bound or read through the link: the plugin and its target are untouched.
     assert (plugin / "linked").read_text(encoding="utf-8") == "echo outside\n"
     assert (plugin / "hooks" / "hooks.json").exists()
+
+
+# -- #6882 trust.py:903: classify the sealed bytes, not a live re-read ------------
+
+_SEALED_HOOK = 'exec "${CLAUDE_PLUGIN_ROOT}/.apm/run.sh"\n'
+
+
+def _sealed_pinned_plugin(tmp_path: Path, hook_text: str = _SEALED_HOOK):
+    """A superpowers-shaped plugin whose hook holds *hook_text*, pinned as it is."""
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    hook = plugin / "hooks" / "run-hook.cmd"
+    hook.write_text(hook_text, encoding="utf-8")
+    effective = materialize_exec_map(_ctx(_plugin_grant(native_plugin_fingerprint(plugin))))
+    return plugin, hook, effective
+
+
+def _admit_sealed(plugin: Path, effective, *, seal: bool = True):
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    with invocation_scope():
+        if seal:
+            seal_native_plugin(plugin)
+        return admit_native_plugin(effective, (PKG,), plugin)
+
+
+def test_a_hook_swapped_benign_for_the_live_read_is_still_classified_sealed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6882 trust.py:903: the hook reads benign only while it is read after the seal,
+    then gets its sealed bytes back before the seal comparison. The deny judges the
+    sealed (published) bytes, so the swap cannot launder the .apm/ reference."""
+    plugin, hook, effective = _sealed_pinned_plugin(tmp_path)
+    real_read_text = Path.read_text
+    swapped = []
+
+    def read_text(self, *args, **kwargs):
+        if self != hook:
+            return real_read_text(self, *args, **kwargs)
+        hook.write_text("exec true\n", encoding="utf-8")
+        try:
+            text = real_read_text(self, *args, **kwargs)
+            swapped.append(text)
+            return text
+        finally:
+            hook.write_bytes(_SEALED_HOOK.encode("utf-8"))
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    verdict = _admit_sealed(plugin, effective)
+
+    assert hook.read_bytes() == _SEALED_HOOK.encode("utf-8")  # published = sealed
+    assert (verdict.allowed, verdict.reason) == (False, "apm-owned-reference"), verdict
+    assert verdict.detail == "hooks/run-hook.cmd references '.apm/run.sh'"
+
+
+def test_a_hook_hidden_while_the_plugin_is_listed_is_still_classified_sealed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6882 trust.py:903, listing variant: the hook is moved away only while the hooks
+    folder is listed after the seal, then restored. Classification walks the sealed
+    member list, so the hidden hook is still judged."""
+    plugin, hook, effective = _sealed_pinned_plugin(tmp_path)
+    aside = tmp_path / "aside.cmd"
+    real_rglob = Path.rglob
+
+    def rglob(self, *args, **kwargs):
+        if self != hook.parent or not hook.exists():
+            return real_rglob(self, *args, **kwargs)
+        hook.rename(aside)
+        try:
+            return iter(list(real_rglob(self, *args, **kwargs)))
+        finally:
+            aside.rename(hook)
+
+    monkeypatch.setattr(Path, "rglob", rglob)
+    verdict = _admit_sealed(plugin, effective)
+
+    assert hook.read_bytes() == _SEALED_HOOK.encode("utf-8")
+    assert (verdict.allowed, verdict.reason) == (False, "apm-owned-reference"), verdict
+
+
+def test_a_hook_added_while_the_plugin_is_listed_never_admits(tmp_path: Path, monkeypatch) -> None:
+    """Control (c): a member that appears after the seal is not in the sealed set; the
+    seal comparison parks the plugin, whatever the classifier saw."""
+    plugin, hook, effective = _sealed_pinned_plugin(tmp_path, "exec true\n")
+    extra = hook.parent / "extra.cmd"
+    real_rglob = Path.rglob
+
+    def rglob(self, *args, **kwargs):
+        if self == hook.parent and not extra.exists():
+            extra.write_text(_SEALED_HOOK, encoding="utf-8")
+        return real_rglob(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rglob", rglob)
+    verdict = _admit_sealed(plugin, effective)
+
+    assert extra.exists()
+    assert verdict.allowed is False, verdict
+    assert verdict.reason in {"definition-changed", "apm-owned-reference"}, verdict
+
+
+@pytest.mark.parametrize("seal", [True, False], ids=["sealed", "no-seal"])
+def test_an_apm_owned_reference_parks_and_a_benign_pinned_plugin_admits(
+    tmp_path: Path, seal: bool
+) -> None:
+    """Controls (a), (b), (d): with no swap, an .apm/ reference parks and a benign
+    plugin with its matching pin is admitted, sealed or not (no seal: live read)."""
+    plugin, _hook, effective = _sealed_pinned_plugin(tmp_path / "ref")
+    parked = _admit_sealed(plugin, effective, seal=seal)
+    benign, _hook, pinned = _sealed_pinned_plugin(tmp_path / "benign", "exec true\n")
+    admitted = _admit_sealed(benign, pinned, seal=seal)
+
+    assert (parked.allowed, parked.reason) == (False, "apm-owned-reference"), parked
+    assert parked.detail == "hooks/run-hook.cmd references '.apm/run.sh'"
+    assert admitted.allowed is True, admitted
