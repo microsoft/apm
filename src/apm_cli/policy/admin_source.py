@@ -35,12 +35,21 @@ SEAM_ENV = "APM_TEST_ADMIN_POLICY_FILE"
 _REQUIRED_KEY = "required"
 
 
-class AdminPolicyRefused(Exception):
-    """The admin policy file cannot be trusted or loaded; *label* names that layer."""
+#: The user's own way out when the OS cannot name ProgramData: no apm command fixes it.
+PROGRAMDATA_REMEDY = (
+    "Restore the SYSTEMDRIVE and ALLUSERSPROFILE environment variables, or run from a "
+    "normal Windows session."
+)
 
-    def __init__(self, message: str, label: str | None = None) -> None:
+
+class AdminPolicyRefused(Exception):
+    """The admin policy file cannot be trusted or loaded; *label* names that layer, and
+    *remedy* replaces the administrator advice when the user can act."""
+
+    def __init__(self, message: str, label: str | None = None, remedy: str | None = None) -> None:
         super().__init__(message)
         self.label = label
+        self.remedy = remedy
 
 
 @dataclass(frozen=True)
@@ -51,15 +60,24 @@ class AdminPolicyFile:
     label: str
     required: bool
     system: bool = True
+    #: Why the layer was refused (trust, read or parse); it then counts as required.
+    refused: str | None = None
+    remedy: str | None = None
 
 
 def system_admin_policy_path() -> Path:
     """The system path an administrator writes, for this operating system."""
     if sys.platform == "win32":
-        from .admin_windows import program_data_dir
+        from .admin_windows import ProgramDataUnknown, program_data_dir
 
-        # The known folder, never the user-controlled PROGRAMDATA variable (#6724).
-        return program_data_dir() / "apm" / "policy.yml"
+        # The known folder, never the user-controlled PROGRAMDATA variable (#6724),
+        # and never a guess: an unresolved folder refuses the layer (#6835).
+        try:
+            return program_data_dir() / "apm" / "policy.yml"
+        except ProgramDataUnknown as exc:
+            raise AdminPolicyRefused(
+                str(exc), label=ADMIN_FILE_LABEL, remedy=PROGRAMDATA_REMEDY
+            ) from exc
     if sys.platform == "darwin":
         return Path("/Library/Application Support/apm/policy.yml")
     return Path("/etc/apm/policy.yml")
@@ -68,12 +86,11 @@ def system_admin_policy_path() -> Path:
 def _candidates() -> list[tuple[Path, str, bool]]:
     """``(path, label, system)`` per admin layer; the seam only ever adds one."""
     system = system_admin_policy_path()
-    return [(system, f"admin policy {system}", True), *_seam_candidates()]
-
-
-def _seam_candidates() -> list[tuple[Path, str, bool]]:
+    found = [(system, f"admin policy {system}", True)]
     seam = os.environ.get(SEAM_ENV, "").strip()
-    return [(Path(seam), f"test seam: {_printable(seam)}", False)] if seam else []
+    if seam:
+        found.append((Path(seam), f"test seam: {_printable(seam)}", False))
+    return found
 
 
 def _printable(value: str) -> str:
@@ -98,11 +115,25 @@ def is_admin_source(source: str) -> bool:
     return source.startswith(_ADMIN_PREFIXES) or source == ADMIN_FILE_LABEL
 
 
-def admin_failure_line(source: str, error: str) -> str:
-    """The one line for an admin layer that failed closed: the file and the way out."""
-    return (
-        f"{source} could not be loaded ({error}). "
-        "Only an administrator can change or remove that file."
+def admin_failure_line(source: str, error: str, remedy: str | None = None) -> str:
+    """The one line for an admin layer that failed closed: the file and the way out
+    (*remedy* when the user can act, else the administrator).
+
+    Both parts print as printable ASCII: a failure's text can repeat a seam path raw.
+    """
+    way_out = remedy or "Only an administrator can change or remove that file."
+    return f"{_printable(source)} could not be loaded ({_printable(error)}). {way_out}"
+
+
+def refusal_remedy(error: str) -> str | None:
+    """The remedy of this invocation's refused admin layer whose text is *error*, if any."""
+    return next(
+        (
+            read.refused.remedy
+            for read in _read_layers()
+            if read.refused is not None and str(read.refused) == error
+        ),
+        None,
     )
 
 
@@ -530,10 +561,8 @@ def _layers_snapshot() -> tuple[_AdminRead, ...]:
     reads = []
     try:
         candidates = _candidates()
-    except AdminPolicyRefused as exc:
-        # No known machine policy location: refused, never guessed or skipped (#6734).
-        reads.append(_AdminRead(None, None, _labelled(exc, "admin policy")))
-        candidates = _seam_candidates()
+    except AdminPolicyRefused as exc:  # the machine path is unknown: refused, never guessed
+        return (_AdminRead(None, None, _labelled(exc, ADMIN_FILE_LABEL)),)
     for path, label, system in candidates:
         try:
             raw = read_trusted(path, system=system)
@@ -557,7 +586,7 @@ def _layers_snapshot() -> tuple[_AdminRead, ...]:
 
 
 def _labelled(exc: AdminPolicyRefused, label: str) -> AdminPolicyRefused:
-    return AdminPolicyRefused(str(exc), label=refused_label(label))
+    return AdminPolicyRefused(str(exc), label=refused_label(label), remedy=exc.remedy)
 
 
 def _parse(path: Path, raw: bytes, yaml) -> object:
@@ -637,7 +666,9 @@ def required_admin_file() -> AdminPolicyFile | None:
     required system file, which comes first."""
     for read in _read_layers():
         if read.refused is not None:
-            return AdminPolicyFile(Path(), read.refused.label or ADMIN_FILE_LABEL, True, False)
+            label = read.refused.label or ADMIN_FILE_LABEL
+            refused, remedy = str(read.refused), read.refused.remedy
+            return AdminPolicyFile(Path(), label, True, False, refused=refused, remedy=remedy)
         if read.layer is not None and read.layer.required:
             return read.layer
     return None
@@ -651,6 +682,10 @@ def bypass_refusal(*, no_policy: bool, disabled_by_env: bool) -> str | None:
     if layer is None:
         return None
     bypass = "--no-policy" if no_policy else "APM_POLICY_DISABLE=1"
+    if layer.refused is not None:  # it cannot be shown optional: name the real failure
+        return (
+            f"{bypass} is refused: {admin_failure_line(layer.label, layer.refused, layer.remedy)}"
+        )
     return (
         f"{bypass} is refused: {layer.label} sets required: true. "
         "Only an administrator can change or remove that file."

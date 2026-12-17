@@ -372,9 +372,14 @@ def test_the_admin_merge_names_both_sources_and_drops_partial_attribution() -> N
     assert merged.rule_origins is None
 
 
+class _EntryFails(int):
+    """An ACL whose entry walk fails with this errno (not the end-of-entries EINVAL)."""
+
+
 class _FakeAclLibc:
     """The macOS ACL calls, answered per inode; every decision in _mac_acl runs for
-    real (errno mapping, entry walk, tag check), only the OS calls are replaced."""
+    real (errno mapping, entry walk, tag check), only the OS calls are replaced. As
+    Darwin's libc does, the end of the entries is -1 with errno EINVAL."""
 
     def __init__(self, acls: dict[int, object]) -> None:
         self.acls, self.asked = acls, []
@@ -385,16 +390,22 @@ class _FakeAclLibc:
         inode = os.fstat(fd).st_ino
         self.asked.append(inode)
         found = self.acls.get(inode, errno.ENOENT)
-        if isinstance(found, int):
+        if isinstance(found, int) and not isinstance(found, _EntryFails):
             ctypes.set_errno(found)
             return None
         return inode
 
     def acl_get_entry(self, acl, which, entry) -> int:
+        import ctypes
+
         tags = self.acls[acl]
+        if isinstance(tags, _EntryFails):
+            ctypes.set_errno(int(tags))
+            return -1
         # The entry handle is index + 1: a NULL c_void_p reads back as None.
         index = 0 if which == 0 else entry.contents.value
         if index >= len(tags):
+            ctypes.set_errno(errno.EINVAL)
             return -1
         entry.contents.value = index + 1
         self._current = (acl, index)
@@ -445,6 +456,12 @@ _USER_ALLOW, _DENY_EVERYONE = (_ALLOW, _UID, _OTHER_UID), (_DENY, _GID, 12)
         pytest.param("file", errno.ENOENT, None, id="no-acl"),
         pytest.param("file", errno.EOPNOTSUPP, None, id="no-acl-support"),
         pytest.param("file", errno.EIO, "cannot have its access control list", id="eio"),
+        # #6835 Copilot (security): an entry walk that fails is refused, never read as
+        # the end of the entries (EINVAL, accepted above by every allow-free list).
+        pytest.param(
+            "file", _EntryFails(errno.EIO), "cannot have its access control list", id="entry-eio"
+        ),
+        pytest.param("folder", [], None, id="empty-acl"),
     ],
 )
 def test_a_macos_extended_acl_that_grants_access_is_refused(

@@ -1,0 +1,25 @@
+{
+  "issue": 6792,
+  "pr": [
+    6794,
+    6833
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "apm install wrote a Cursor rule for an instruction without a description whose description was an HTML comment, a code fence opener or a heading number ('1' for '# 1. Python style'), and a Codex agent lost a real heading below a leading HTML comment or code fence (it fell back to its name). Cursor rules and Codex agents now derive it through one owner that skips comments and fenced code and keeps a heading whole; a declared description is written byte for byte as before.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_cursor_rule_description.py::test_a_rule_without_a_description_gets_a_readable_one",
+    "tests/lifecycle/scenarios/test_codex_agent_description_shapes.py::test_a_codex_agent_description_comes_from_its_first_heading",
+    "tests/unit/integration/test_instruction_integrator.py::TestConvertToCursorRules::test_derived_description_skips_comments_fences_and_keeps_headings_whole",
+    "tests/unit/integration/test_body_description_owner.py::test_the_owner_derives_from_the_first_heading_or_sentence",
+    "tests/unit/integration/test_body_description_owner.py::test_fences_follow_commonmark_open_and_close_rules",
+    "tests/unit/integration/test_body_description_owner.py::test_fence_openers_and_closes_follow_commonmark_indent_and_info"
+  ],
+  "why_missed": "the derivation took the first non-blank line, and its tests only used bodies that start with a heading or a plain sentence",
+  "negative_control": "tests/lifecycle/scenarios/test_cursor_rule_description.py::test_a_declared_description_is_written_unchanged"
+}

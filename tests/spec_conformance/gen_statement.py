@@ -75,6 +75,12 @@ STAGED_REPLACEMENT_RECOVERY = (
 # Requirements APM implements only in part. An otherwise active requirement
 # is reported `partial` with this scope statement.
 PARTIAL_CONFORMANCE = {
+    "req-pl-001": (
+        "amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected "
+        "policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which "
+        "replaces discovery and fails closed; pinned by "
+        "tests/lifecycle/security/test_user_scope_policy_source.py"
+    ),
     "req-rs-001": (
         "breadth-first traversal in declaration order and fail-closed conflicts are implemented; "
         "a package reached through several constraints takes the release of its shallowest, "
@@ -90,12 +96,10 @@ PARTIAL_CONFORMANCE = {
         "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path "
         "anchored on its declaring manifest is admitted even outside the project root, where "
         "the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and "
-        "remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clause "
-        "(e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781), and "
-        "clause (e)(2) except that --frozen does not compare a parent-pinned same-repository "
-        "child's locked commit with its parent's (a strict known cell, #2818); no passing cell "
-        "yet evidences marketplace classification through marketplace resolution (clause "
-        "(e)(3)) or frozen anchor recompute (clause (h))"
+        "remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses "
+        "(e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure "
+        "(#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification "
+        "through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))"
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "
@@ -119,6 +123,13 @@ PARTIAL_CONFORMANCE = {
         "where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and "
         "documented by #6057, and pinned by tests/unit/deps/"
         "test_github_downloader_single_file_sha.py::TestProxyRouteResidual"
+    ),
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.94 before adoption.
+    "req-tg-001": (
+        "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working "
+        "copy, a personal harness chosen by a saved choice, config default, home session or home "
+        "folder deploys outside the lockfile; team targets still activate only by registered "
+        "predicates"
     ),
     # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
     "req-mf-005": (

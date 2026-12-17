@@ -88,20 +88,21 @@ class Ace(NamedTuple):
     inherit_only: bool
 
 
+class ProgramDataUnknown(OSError):
+    """The ProgramData known folder cannot be resolved; no guessed path stands in."""
+
+
 def program_data_dir() -> Path:
     """The machine ProgramData folder, from the known-folder API; never the variable.
 
-    When the API cannot answer, the admin layer is refused, naming the failure: a
-    guessed folder could hide a relocated, required machine policy (#6734).
+    When the API cannot answer, the location is unknown: a guessed default could miss
+    a policy that lives elsewhere, so the caller refuses the machine layer (#6835).
     """
     try:
         return Path(known_program_data())
     except (AttributeError, OSError, ValueError) as exc:
-        from .admin_source import AdminPolicyRefused
-
-        raise AdminPolicyRefused(
-            f"the ProgramData known folder could not be resolved ({exc}); "
-            "the machine policy location is unknown"
+        raise ProgramDataUnknown(
+            f"the ProgramData known folder cannot be resolved ({exc})"
         ) from exc
 
 
