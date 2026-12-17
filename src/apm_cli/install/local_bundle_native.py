@@ -239,6 +239,7 @@ def guarded_servers(
         bundle_arg=bundle_arg,
         archive=bundle_info.is_archive,
         logger=guard_logger(bundle_info, targets, logger, user_scope=user_scope),
+        user_scope=user_scope,
     )
     if not native_eligible(bundle_info, targets, user_scope=user_scope):
         return loose, None

@@ -111,4 +111,63 @@ steps:
     run: [apm install, apm audit --ci]
     exit: 0
     files: ["*"]
+  # Steps 12-18 (#6823 FfeBf): a skills-only bundle whose MCP server runs from
+  # ${CLAUDE_PLUGIN_ROOT}, installed imperatively for copilot, skips the server and
+  # names the declared route for the scope that printed it; followed as printed, the
+  # server is configured (project: apm.yml + 'apm install'; -g: the user manifest +
+  # 'apm install -g' without the bundle argument).
+  - n: 12
+    run: ["python -c \"from pathlib import Path as P; r = P('../srvpkg'); d = r / '.apm/skills/s'; d.mkdir(parents=True); (d / 'SKILL.md').write_text('---\\nname: s\\ndescription: Serve.\\n---\\n\\nUse s.\\n'); (d / 'server.js').write_text('// server\\n'); (r / 'apm.yml').write_text('name: srvpkg\\nversion: 1.0.0\\nlicense: MIT\\ndescription: d\\ntargets: [claude]\\ndependencies:\\n  apm: []\\n  mcp:\\n    - name: pr-mcp\\n      registry: false\\n      transport: stdio\\n      command: node\\n      args: [\\'$CPR/skills/s/server.js\\']\\n'.replace('$CPR', '$' + '{CLAUDE_PLUGIN_ROOT}'))\""]
+    exit: 0
+    chdir: ../srvpkg
+  - n: 13
+    run: [apm install, apm pack --format claude-plugin]
+    exit: 0
+    chdir: ../project
+    files: []
+    key_lines: ["Share with: apm install <PROJECT>/build/srvpkg-1.0.0"]
+  - n: 14
+    run: [apm install ../srvpkg/build/srvpkg-1.0.0]
+    exit: 0
+    files: ["*"]
+    key_lines:
+      - "Skipped MCP server 'pr-mcp'"
+      - "Declare the bundle folder under dependencies.apm in apm.yml, then run 'apm install'."
+  - n: 15
+    edit:
+      - {replace: apm.yml, old: "    - ../producer/build/share-pkg-1.0.1\n", new: "    - ../producer/build/share-pkg-1.0.1\n    - ../srvpkg/build/srvpkg-1.0.0\n"}
+    hint:
+      from: 14
+      advice: apm install
+      outcome:
+        has:
+          .mcp.json: [pr-mcp]
+    run: [apm install]
+    exit: 0
+    files: ["*"]
+  - n: 16
+    run: ["python -c \"import os, shutil; shutil.copytree('../srvpkg/build/srvpkg-1.0.0', os.path.expanduser('~/srvpkg-1.0.0'))\""]
+    scope: user
+    exit: 0
+  - n: 17
+    run: ["apm install -g --target copilot ../srvpkg/build/srvpkg-1.0.0"]
+    scope: user
+    exit: 0
+    files: []
+    key_lines:
+      - "then run 'apm install -g' without the bundle argument."
+  - n: 18
+    edit:
+      - {replace: $APM_HOME/apm.yml, old: "  apm: []\n", new: "  apm:\n  - ~/srvpkg-1.0.0\n"}
+    hint:
+      from: 17
+      advice: apm install -g
+      outcome:
+        has:
+          $APM_HOME/apm.yml: [~/srvpkg-1.0.0]
+    run: [apm install -g]
+    scope: user
+    exit: 0
+    files: []
+    key_lines: ["[+] ~/srvpkg-1.0.0 (local)"]
 known_cells:

@@ -206,6 +206,7 @@ def install_local_bundle(  # noqa: PLR0913
             archive=bundle_info.is_archive,
             logger=logger,
             kind="LSP",
+            user_scope=global_,
         )
         bundle_approval_key = _bundle_approval_key(bundle_info, allow_executables)
         bundle_record = _stage_bundle_executables(
