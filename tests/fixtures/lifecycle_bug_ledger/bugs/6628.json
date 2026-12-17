@@ -1,0 +1,19 @@
+{
+  "issue": 6628,
+  "pr": 6628,
+  "fixed_in": "Unreleased",
+  "summary": "Under an org unmanaged_files: deny policy, apm audit --ci counted the files a developer's personal harness overlay deployed (recorded only in the local personal receipt, never in the lock) as unmanaged, so CI failed on a teammate's personal harness. The check now treats receipt-recorded personal files as APM's; a hand-made stray beside them still fails.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.ci_judges_team_set_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_ci.py::test_audit_ci_never_counts_personal_files_as_unmanaged",
+    "tests/lifecycle/scenarios/test_team_ci.py::test_a_personal_file_the_team_now_tracks_is_unmanaged_again"
+  ],
+  "why_missed": "the unmanaged-files check knew only the lock's deployed files; no test ran audit --ci under an unmanaged_files policy beside a personal overlay that lives outside the lock; and the unmanaged-files oracle only checked files that stayed untracked, never a receipt path that a pull made git-tracked.",
+  "negative_control": "tests/lifecycle/scenarios/test_team_ci.py::test_a_forged_receipt_never_hides_a_stray_file",
+  "note": "PR-keyed; epic #6609 (team adoption), promise P-LAW-team.ci_judges_team_set_only"
+}
