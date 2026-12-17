@@ -111,7 +111,8 @@ def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then
     # Negative control (8eXZ): Bob's cursor-only skill on the shared .agents/skills
     # root is his personal output; force-added to git it is the team's, never retired,
     # however many installs follow and after Bob drops cursor (Copilot on #6886: the
-    # claim survives personal retirement).
+    # claim survives personal retirement). [harness-removed] is the red-first case;
+    # [once] and [reinstall] are controls that already passed before that fix.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="claude")
     ana.write(".gitignore", "apm_modules/\n")
