@@ -1,0 +1,18 @@
+{
+  "issue": 6912,
+  "pr": 6912,
+  "fixed_in": "Unreleased",
+  "summary": "After apm experimental enable openclaw, apm targets add openclaw --local still exited 2: the personal-target editor validated against the stable-only target set, while install --target and the team-target editor accept an enabled experimental harness. It now validates through the manifest's feature-gated owner (apm_yml.is_manifest_target); a disabled experimental target keeps the unknown-target refusal.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_enabled_experimental_harness_can_be_a_personal_target",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target"
+  ],
+  "why_missed": "The --local cells (#6608) only ever added stable harnesses (cursor, codex), and the experimental-gate lifecycle rows (test_experimental_gates_lifecycle) drove install --target and the manifest, never the personal-target editor, so the second validator that the --local path called (target_detection._validate_canonical_v2, stable-only) was never exercised with an enabled experimental flag.",
+  "negative_control": "tests/lifecycle/scenarios/test_team_overlay.py::test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target; mutation: making _personal_names accept every known capability name (dropping the flag check) -> the disabled cell exits 0 and saves openclaw"
+}

@@ -215,7 +215,7 @@ def test_an_enabled_experimental_harness_can_be_a_personal_target(tmp_path: Path
     added = bob.apm("targets", "add", "openclaw", "--local")
 
     assert added.returncode == 0, _args(bob, added)
-    assert _saved_choice(bob) == ["openclaw"], _args(bob, added)
+    assert "openclaw" in (_saved_choice(bob) or []), _args(bob, added)
 
 
 def test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target(

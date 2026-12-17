@@ -87,6 +87,8 @@ apm targets remove cursor --local   # removes its deployed files
 - With no saved choice, install picks a personal harness from your
   `apm config` target, the harness you run in, a harness installed in your
   home folder, or an untracked harness folder in the project.
+- `--local` accepts the same names as the team list: an experimental
+  harness once `apm experimental enable <flag>` has turned it on.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
 - Git treats excluded files as expendable: a teammate commit at the same
