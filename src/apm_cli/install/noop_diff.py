@@ -129,6 +129,8 @@ def up_to_date(project_root: Path) -> bool:
         return False
     if lock.lsp_servers or lock.local_deployed_files:
         return False
+    if any(lock._pending_mcp_retirements.values()):
+        return False  # the next complete install retires or reports them, as audit says (#4864)
     from apm_cli.native_plugins.claude_marketplaces import project_release_pending
 
     if project_release_pending(project_root):
