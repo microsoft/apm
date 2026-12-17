@@ -243,6 +243,12 @@ def _render_table(report: dict[str, Any]) -> None:
         *([("Schema pin", report["schema_pin"])] if "schema_pin" in report else []),
         ("Cache age", report["cache_age_human"]),
         (
+            "Layers",
+            "; ".join(f"{row['layer']}: {row['source']} ({row['state']})" for row in layers)
+            if (layers := report.get("layers"))
+            else "none",
+        ),
+        (
             "Extends chain",
             ", ".join(report["extends_chain"]) if report["extends_chain"] else "none",
         ),
@@ -371,6 +377,7 @@ def status(policy_source, no_cache, as_json, output_format, check, global_):
             project_root,
             policy_override=policy_source,
             no_cache=no_cache,
+            **({"user_scope": True} if global_ else {}),  # names the -g layer
         )
     except Exception as e:
         # Diagnostic must never exit non-zero; surface the failure as a
@@ -388,6 +395,10 @@ def status(policy_source, no_cache, as_json, output_format, check, global_):
     chain = _resolve_chain_refs(result, project_root)
     counts = _count_rules(result.policy)
     report = _build_report(result, chain, counts, scope="user" if global_ else "project")
+    # Every composed layer, admin first (#3703 slice 3).
+    report["layers"] = [
+        {**row, "source": _redact_policy_ref(row["source"])} for row in result.layers or ()
+    ]
 
     use_json = as_json or output_format.lower() == "json"
     try:

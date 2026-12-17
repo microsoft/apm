@@ -75,6 +75,12 @@ STAGED_REPLACEMENT_RECOVERY = (
 # Requirements APM implements only in part. An otherwise active requirement
 # is reported `partial` with this scope statement.
 PARTIAL_CONFORMANCE = {
+    "req-pl-001": (
+        "amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected "
+        "policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which "
+        "replaces discovery and fails closed; pinned by "
+        "tests/lifecycle/security/test_user_scope_policy_source.py"
+    ),
     "req-rs-001": (
         "breadth-first traversal in declaration order and fail-closed conflicts are implemented; "
         "a package reached through several constraints takes the release of its shallowest, "

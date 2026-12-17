@@ -152,6 +152,30 @@ def test_a_successful_changing_command_keeps_the_pair_once(
     assert (kept / "apm.yml").read_text(encoding="utf-8") == "name: user\nversion: 1.0.0\n"
 
 
+def test_a_command_that_commits_then_removes_the_user_lockfile_keeps_no_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removed lockfile keeps no previous pair, even when an earlier commit in the
+    same ``-g`` command wrote new bytes: the removal is what the command left."""
+    from apm_cli.deps.lockfile_write_authority import remove_lockfile
+    from apm_cli.install.locking import lifecycle_operation
+
+    home = tmp_path / "apm-home"
+    home.mkdir()
+    (home / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    (home / "apm.yml").write_text("name: user\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.setenv("APM_HOME", str(home))
+    context = click.Context(click.Command("uninstall"))
+    context.params = {"global_": True}
+    with context, lifecycle_operation():
+        _commit_lockfile(home, "lockfile_version: '1'\nchanged: 1\n")
+        with lockfile_write_scope(LockfileWriter.UNINSTALL):
+            remove_lockfile(home / "apm.lock.yaml")
+
+    assert not (home / "apm.lock.yaml").exists()
+    assert not (home / "previous").exists()
+
+
 def test_only_the_outermost_lifecycle_operation_keeps_the_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

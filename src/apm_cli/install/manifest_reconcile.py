@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.scope import manifest_file
 
@@ -320,15 +320,18 @@ def union_preserving(
 
 
 def _declared_manifest_profiles(
-    project_root: Path, *, user_scope: bool
+    project_root: Path, *, user_scope: bool, data: Any = None
 ) -> list[TargetProfile] | None:
-    """The profiles apm.yml's ``target:``/``targets:`` names; None without a declaration."""
+    """The profiles apm.yml's (or pending *data*'s) target fields name; None without one."""
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.target_catalog import normalize_target_name
     from apm_cli.integration.targets import KNOWN_TARGETS
-    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+    from apm_cli.models import manifest_targets as mt
 
-    declaration = read_manifest_target_declaration(manifest_file(project_root), lenient=True)
+    if data is not None:  # a manifest the caller writes next (init --discover --apply)
+        declaration = mt.ManifestTargetDeclaration.from_mapping(data)
+    else:
+        declaration = mt.read_manifest_target_declaration(manifest_file(project_root), lenient=True)
     if declaration is None:
         return None
     try:
@@ -346,13 +349,9 @@ def _declared_manifest_profiles(
     return profiles
 
 
-def declared_target_names(project_root: Path, *, user_scope: bool = False) -> list[str]:
-    """The target names apm.yml declares ([] for auto-detect), as the lock records them.
-
-    Only the declaration: never the gated and always-on targets
-    :func:`declared_target_profiles` adds to its reconcile universe (#4517).
-    """
-    profiles = _declared_manifest_profiles(project_root, user_scope=user_scope)
+def declared_target_names(project_root: Path, *, user_scope: bool = False, data=None) -> list[str]:
+    """Locked target names apm.yml (or pending *data*) declares; [] auto-detects (#4517)."""
+    profiles = _declared_manifest_profiles(project_root, user_scope=user_scope, data=data)
     return sorted({profile.name for profile in profiles or ()})
 
 

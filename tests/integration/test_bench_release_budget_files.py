@@ -302,3 +302,277 @@ def test_a_duplicate_inside_one_run_is_still_void(tmp_path: Path, capsys) -> Non
     assert code == 1
     assert "duplicate pair labels (run-1/perf-bench-shard-1/00)" in row
     assert "| VOID (" in row
+
+
+# -- the budget report exits on its verdict, with one rerun (#6279) ----------------
+
+_KEY = "tree-10/install-cold/30"
+
+
+def _other_release_cells(*measured: str) -> list[dict]:
+    """A real release run measures every required cell (release_engagement.REQUIRED_CELLS);
+    the ones a cell does not vary are measured unchanged."""
+    from tests.benchmarks.release_engagement import RULES
+
+    return [
+        {
+            "fixture": "tree-10",
+            "journey": journey,
+            "rtt_ms": 30,
+            "cpu_p50_s": 1.0,
+            "samples": [{"replay": RULES[journey][0]}],
+        }
+        for journey in RULES
+        if journey not in measured
+    ]
+
+
+def _bench_root(root: Path, new_cpu: float | list[float], pairs: int = 15) -> None:
+    for pair in range(pairs):
+        for side in ("base", "new"):
+            ratio = new_cpu[pair % len(new_cpu)] if isinstance(new_cpu, list) else new_cpu
+            cpu = ratio if side == "new" else 1.0
+            results = [
+                {
+                    "fixture": "tree-10",
+                    "journey": journey,
+                    "rtt_ms": 30,
+                    "cpu_p50_s": cpu if journey == "install-cold" else 1.0,
+                    "samples": [{"replay": "attested"}],
+                }
+                for journey in ("install-cold", "copy-14-plugins")
+            ] + _other_release_cells("install-cold")
+            run = root / "shard-1" / "runs" / f"{side}-{pair:02d}"
+            run.mkdir(parents=True)
+            (run / "journeys-1.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+
+
+def _budget_report(
+    root: Path,
+    budget: dict,
+    prior: Path | None = None,
+    pairs: int = 15,
+    base: str = "0.41.0",
+    new: str = "0.42.0",
+) -> int:
+    from tests.benchmarks.release_engagement import REQUIRED_CELLS
+
+    # As the checked-in T files do: every required cell not gated is reported.
+    reported = sorted({*budget["reported"], *(set(REQUIRED_CELLS) - set(budget["gated"]))})
+    budget = {**budget, "reported": reported}
+    (root / "T.json").write_text(json.dumps(budget), encoding="utf-8")
+    argv = ["report", str(root), "--release", "--population", "binary", "--shards", "1"]
+    argv += ["--base", base, "--new", new]
+    argv += ["--pairs", str(pairs), "--control", "copy-14-plugins"]
+    argv += ["--budget", str(root / "T.json"), "--json", str(root / "out.json")]
+    return ci_bench.main(argv + (["--prior", str(prior)] if prior else []))
+
+
+def test_the_budget_report_exits_on_its_verdict(tmp_path: Path) -> None:
+    budget = {"population": "binary", "gated": {_KEY: 0.05}, "reported": []}
+    passing, failing = tmp_path / "pass", tmp_path / "fail"
+    _bench_root(passing, 1.04)
+    _bench_root(failing, 1.06)
+
+    assert _budget_report(passing, budget) == 0
+    assert _budget_report(failing, budget) == 1
+    verdicts = json.loads((failing / "out.json").read_text(encoding="utf-8"))
+    gated = [c for c in verdicts["meta"]["budget"]["cells"] if c["cell"] == _KEY]
+    assert [c["verdict"] for c in gated] == ["FAIL"]
+
+
+def test_an_inconclusive_report_reruns_once_and_never_again(tmp_path: Path) -> None:
+    budget = {"population": "binary", "gated": {_KEY: 0.02}, "reported": []}
+    first, second, third = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    _bench_root(first, [0.9, 1.0, 1.1])  # p50 1.0, band upper 1.1 > 1.03
+    _bench_root(second, 1.0, pairs=30)
+    _bench_root(third, 1.0, pairs=30)
+
+    assert _budget_report(first, budget) == 3
+    assert _budget_report(second, budget, first / "out.json", pairs=30) == 0
+    assert _budget_report(third, budget, second / "out.json", pairs=30) == 2
+    rerun = json.loads((second / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    gated = [c["verdict"] for c in rerun["cells"] if c["cell"] == _KEY]
+    assert (rerun["attempt"], gated) == (2, ["PASS"])
+
+
+# -- a rerun never re-checks a cell settled in attempt 1 (#6279) --------------------
+
+_REPLAY = "tree-10/install-noop-replay/30"
+_OUTCOME = {
+    "install-cold": "attested",
+    "install-cold-auth": "attested",
+    "install-noop": "recorded",
+    "install-noop-replay": "hit",
+    "copy-14-plugins": None,
+}
+
+
+def _bench_journeys(
+    root: Path,
+    ratios: dict,
+    pairs: int,
+    untraced: str = "",
+    control_pairs: int | None = None,
+    oracle_mismatch: str = "",
+) -> None:
+    for pair in range(pairs):
+        for side in ("base", "new"):
+            results = []
+            for journey, ratio in ratios.items():
+                if journey == "copy-14-plugins" and control_pairs is not None:
+                    if pair >= control_pairs:
+                        continue
+                value = ratio[pair % len(ratio)] if isinstance(ratio, list) else ratio
+                outcome = None if journey == untraced else _OUTCOME[journey]
+                sample = {"replay": outcome} if outcome else {}
+                record = {
+                    "fixture": "tree-10",
+                    "journey": journey,
+                    "rtt_ms": 30,
+                    "cpu_p50_s": value if side == "new" else 1.0,
+                    "samples": [sample],
+                }
+                if journey == oracle_mismatch:
+                    sample["oracle"] = {"deployed": 3 if side == "base" else 4}
+                    record["oracle"] = sample["oracle"]
+                results.append(record)
+            results += _other_release_cells(*ratios)
+            run = root / "shard-1" / "runs" / f"{side}-{pair:02d}"
+            run.mkdir(parents=True)
+            (run / "journeys-1.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+
+
+def test_a_rerun_ignores_a_settled_cells_new_samples(tmp_path: Path) -> None:
+    budget = {"population": "binary", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+    first, second = tmp_path / "a", tmp_path / "b"
+    spread = [0.9, 1.0, 1.1]  # p50 1.0, band upper 1.1 > 1.06: INCONCLUSIVE
+    _bench_journeys(
+        first, {"install-cold": 1.0, "install-noop-replay": spread, "copy-14-plugins": 1.0}, 15
+    )
+    _bench_journeys(
+        second,
+        {"install-cold": 1.0, "install-noop-replay": 1.0, "copy-14-plugins": 1.0},
+        30,
+        untraced="install-cold",
+    )
+
+    assert _budget_report(first, budget) == 3
+    assert _budget_report(second, budget, first / "out.json", pairs=30) == 0
+    cells = json.loads((second / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]["cells"]
+    gated = {c["cell"]: c["verdict"] for c in cells if c["cell"] in (_KEY, _REPLAY)}
+    assert gated == {_KEY: "PASS", _REPLAY: "PASS"}
+
+
+def test_a_rerun_of_another_release_comparison_is_refused(tmp_path: Path) -> None:
+    """Attempt 1 compared 0.42.0 with 0.41.0 (cold PASS, replay INCONCLUSIVE). A "rerun"
+    of 0.42.0 against 0.40.0 must not carry that cold PASS over a cold regression."""
+    budget = {"population": "binary", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+    first, other = tmp_path / "a", tmp_path / "b"
+    spread = [0.9, 1.0, 1.1]
+    _bench_journeys(
+        first, {"install-cold": 1.0, "install-noop-replay": spread, "copy-14-plugins": 1.0}, 15
+    )
+    _bench_journeys(
+        other, {"install-cold": 1.3, "install-noop-replay": 1.0, "copy-14-plugins": 1.0}, 30
+    )
+
+    assert _budget_report(first, budget) == 3
+    refused = _budget_report(other, budget, first / "out.json", pairs=30, base="0.40.0")
+
+    assert refused == 2
+    assert not (other / "out.json").exists()
+    # Judged on its own, that comparison's cold cell is the regression it is.
+    assert _budget_report(other, budget, pairs=30, base="0.40.0") == 1
+    judged = json.loads((other / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    assert {c["cell"]: c["verdict"] for c in judged["cells"]}[_KEY] == "FAIL"
+
+
+@pytest.mark.parametrize(("control_pairs", "cold"), [(14, "VOID"), (15, "PASS")])
+def test_an_incomplete_control_voids_every_cell_before_judging(
+    control_pairs: int, cold: str, tmp_path: Path
+) -> None:
+    """14 of 15 control pairs: the instrument is unproven, so no cell is PASS or rerunnable.
+    The complete control (15) is the negative control: the same cells still judge."""
+    budget = {"population": "binary", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+    first = tmp_path / "a"
+    ratios = {"install-cold": 1.0, "install-noop-replay": [0.9, 1.0, 1.1], "copy-14-plugins": 1.0}
+    _bench_journeys(first, ratios, 15, control_pairs=control_pairs)
+
+    code = _budget_report(first, budget)
+
+    judged = json.loads((first / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    assert {c["cell"]: c["verdict"] for c in judged["cells"]}[_KEY] == cold
+    assert judged["rerun"] is (cold == "PASS")
+    assert code == (1 if cold == "VOID" else 3)
+
+
+@pytest.mark.parametrize(("mismatch", "cold"), [("install-cold", "VOID"), ("", "PASS")])
+def test_a_cell_whose_outputs_differ_is_void_never_a_carried_pass(
+    mismatch: str, cold: str, tmp_path: Path
+) -> None:
+    """Copilot ci_bench:694: a cold oracle mismatch must not save cold=PASS that a rerun
+    then carries. The cell is VOID and not rerunnable; the equal-output run still judges."""
+    budget = {"population": "binary", "gated": {_KEY: 0.05, _REPLAY: 0.05}, "reported": []}
+    first = tmp_path / "a"
+    ratios = {"install-cold": 1.0, "install-noop-replay": [0.9, 1.0, 1.1], "copy-14-plugins": 1.0}
+    _bench_journeys(first, ratios, 15, oracle_mismatch=mismatch)
+
+    code = _budget_report(first, budget)
+
+    judged = json.loads((first / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    by_cell = {c["cell"]: c for c in judged["cells"]}
+    assert by_cell[_KEY]["verdict"] == cold
+    assert by_cell[_KEY]["rerunnable"] is False
+    assert code == (1 if cold == "VOID" else 3)
+
+
+def test_an_uncalibrated_budget_never_passes_without_the_required_cells(tmp_path: Path) -> None:
+    """Copilot release_engagement:359: with the checked-in `gated: {}` T file, a run that
+    measured only the control and the two reported journeys must not exit 0. Each missing
+    required release cell is VOID; with every required cell measured, it judges."""
+    from tests.benchmarks.release_engagement import REQUIRED_CELLS
+
+    t_file = json.loads(
+        (Path(__file__).resolve().parents[2] / "scripts/perf/budget/linux-binary.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    partial, full = tmp_path / "partial", tmp_path / "full"
+    ratios = {"install-cold-auth": 1.0, "install-noop": 1.0, "copy-14-plugins": 1.0}
+    _OUTCOME.setdefault("install-cold-auth", "attested")
+    for pair in range(15):
+        for side in ("base", "new"):
+            results = [
+                {
+                    "fixture": "tree-10",
+                    "journey": journey,
+                    "rtt_ms": 30,
+                    "cpu_p50_s": 1.0,
+                    "samples": [{"replay": _OUTCOME[journey]} if _OUTCOME[journey] else {}],
+                }
+                for journey in ratios
+            ]
+            run = partial / "shard-1" / "runs" / f"{side}-{pair:02d}"
+            run.mkdir(parents=True)
+            (run / "journeys-1.json").write_text(json.dumps({"results": results}), encoding="utf-8")
+    _bench_journeys(full, {"copy-14-plugins": 1.0}, 15)
+
+    code = _report_with(partial, t_file)
+    judged = json.loads((partial / "out.json").read_text(encoding="utf-8"))["meta"]["budget"]
+    by_cell = {c["cell"]: c["verdict"] for c in judged["cells"]}
+
+    assert code != 0
+    missing = {"tree-10/install-cold/30", "tree-10/install-noop-replay/30"}
+    assert {cell: by_cell[cell] for cell in missing} == dict.fromkeys(missing, "VOID")
+    assert set(REQUIRED_CELLS) <= set(by_cell)
+    # Every required cell measured, none calibrated: inconclusive, never a pass.
+    assert _report_with(full, t_file) != 0
+
+
+def _report_with(root: Path, t_file: dict) -> int:
+    (root / "T.json").write_text(json.dumps(t_file), encoding="utf-8")
+    argv = ["report", str(root), "--release", "--population", "binary", "--shards", "1"]
+    argv += ["--base", "0.41.0", "--new", "0.42.0", "--pairs", "15"]
+    argv += ["--control", "copy-14-plugins", "--budget", str(root / "T.json")]
+    return ci_bench.main([*argv, "--json", str(root / "out.json")])

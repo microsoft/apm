@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 
 try:
@@ -132,7 +133,11 @@ class PackedCell(probe.Cell):
     def apm_install(self, plugin: Path) -> bool:
         if self.evidence.get("apm_error"):
             return False
-        if bundle_digest(plugin, self.tars) != self.evidence["artifact"]["sha256"]:
+        # The candidate is hashed apart: a refused bundle never overwrites the saved
+        # tar, which must still verify against the recorded digest (#5752).
+        with tempfile.TemporaryDirectory() as scratch:
+            candidate = bundle_digest(plugin, Path(scratch))
+        if candidate != self.evidence["artifact"]["sha256"]:
             # Only the bytes this cell packed are ever installed (#5752).
             self.evidence["apm_error"] = "the packed bundle changed before install"
             return False

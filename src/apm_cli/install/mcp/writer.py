@@ -116,7 +116,9 @@ def add_mcp_to_apm_yml(
             # see what they are about to confirm.
             for line in diff:
                 log.tree_item(line)
-            if not click.confirm(f"Replace MCP server '{name}'?", default=False):
+            from apm_cli.utils import interactive
+
+            if not interactive.confirm(f"Replace MCP server '{name}'?", default=False):
                 return "skipped", diff
             mcp_list[existing_idx] = entry
             status = "replaced"
