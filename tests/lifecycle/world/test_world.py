@@ -929,6 +929,7 @@ _POLICY_EXIT = {
     "garbage_response": 0,
     "cached_stale": 1,
     "deny-all-deps": 1,
+    "deny-p-skill-tree": 0,  # p-exec is not p-skill
     "allow-list": 1,
     "scripts-deny": 0,
     "unmanaged-deny": 0,
