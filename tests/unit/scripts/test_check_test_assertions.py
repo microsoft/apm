@@ -478,6 +478,8 @@ def test_aq006_team_world_drives_the_installed_cli_but_never_excuses_cli_runner(
     result = _run(root, baseline)
 
     assert "tests/test_sample.py:1" not in result.stderr
+    assert result.returncode != 0, result.stderr
+    assert f"tests/test_team_shortcut.py:1: {RULE_AQ006}" in result.stderr
 
 
 def test_update_refuses_growth_without_writing(tmp_path: Path) -> None:
