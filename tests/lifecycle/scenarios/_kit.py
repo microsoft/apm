@@ -445,6 +445,9 @@ class Scenario:
         """
         self.world = world
         self.scope = scope
+        if scope == "user":
+            # Before any snapshot: the first step's changed set is the command's alone.
+            driver.seed_world_homes(world)
         if not isinstance(packages, Mapping):
             packages = {name: world.packages[name].spec for name in packages}
         self.specs: dict[str, str] = dict(packages)

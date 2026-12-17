@@ -231,6 +231,50 @@ def test_each_world_starts_with_an_empty_egress_log(lifecycle_world: World) -> N
     assert not (lifecycle_world.project / "apm_modules").exists()
 
 
+_HARNESS_HOMES = ("home:.claude", "home:.codex", "home:.copilot")
+_CREATE_CLAUDE_HOME = (
+    "import os\nos.makedirs(os.path.join(os.path.expanduser('~'), '.claude'), exist_ok=True)\n"
+)
+
+
+def test_a_user_scope_scenario_has_the_harness_homes_before_its_first_snapshot(
+    lifecycle_world: World,
+) -> None:
+    """A user-scope cell starts with the developer's harness homes (0d4ccda4 seeded
+    them at the first command, after the step's before-snapshot), so its first step's
+    changed set holds the command's own writes only."""
+    from tests.lifecycle.scenarios._kit import Scenario
+
+    world = lifecycle_world
+    assert not (world.home / ".claude").exists(), "an unmarked cell starts without them"
+    scenario = Scenario(world, scope="user")
+    assert all((world.home / name.split(":", 1)[1]).is_dir() for name in _HARNESS_HOMES)
+    step = scenario.run("list", read_only=True, exit=0)
+    assert not set(step.changed) & set(_HARNESS_HOMES), sorted(step.changed)
+
+
+@pytest.mark.bare_home
+def test_a_harness_home_the_product_creates_in_a_bare_home_is_a_change(
+    lifecycle_world: World,
+) -> None:
+    """Negative control: seeding at user scope never hides a home the product writes.
+    A bare_home cell gets no seeded harness home, so one the command creates (here a
+    preload in the APM process standing in for the product) is in the changed set."""
+    from tests.lifecycle.scenarios._kit import Scenario, Step, assert_changes
+
+    world = lifecycle_world
+    scenario = Scenario(world, scope="user")
+    assert not any((world.home / name.split(":", 1)[1]).exists() for name in _HARNESS_HOMES)
+    before = scenario.observe()
+    result = driver.run(world, "list", scope="user", preload=_CREATE_CLAUDE_HOME)
+    step = Step("list", result, before, scenario.observe())
+    assert (world.home / ".claude").is_dir()
+    assert "home:.claude" in step.changed, sorted(step.changed)
+    assert not {"home:.codex", "home:.copilot"} & set(step.changed), sorted(step.changed)
+    with pytest.raises(AssertionError, match=r"unexpected: .*home:\.claude"):
+        assert_changes(step.changed, (), label="bare home")
+
+
 # -- packages at project and user scope --------------------------------------
 
 

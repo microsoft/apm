@@ -23,6 +23,7 @@ import pytest
 
 from tests.lifecycle.world.builder import (
     build_template,
+    keep_home_bare,
     seed_home_harnesses,
     unseed_home_harnesses,
 )
@@ -84,7 +85,12 @@ def lifecycle_world(request, lifecycle_template: World, _world_dir: Path) -> Wor
     # A project-scope cell models a developer with no harness at home (a home
     # harness is a personal target). A cell marked home_harnesses, or a cell run at
     # user scope, keeps them from the start, so they are in its before-snapshot.
-    if request.node.get_closest_marker("home_harnesses") is None and not _user_scope_cell(request):
+    # A bare_home cell never gets them: it proves what the product itself creates.
+    bare = request.node.get_closest_marker("bare_home") is not None
+    keep_home_bare(world.home, bare)
+    if bare or (
+        request.node.get_closest_marker("home_harnesses") is None and not _user_scope_cell(request)
+    ):
         unseed_home_harnesses(world.home)
     else:
         seed_home_harnesses(world.home)  # already there: recorded as seeded
