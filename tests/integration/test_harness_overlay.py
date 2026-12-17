@@ -1776,6 +1776,40 @@ def test_a_record_unreadable_after_the_scan_never_fails_the_publish(
         assert list(recorded) == [rel], recorded
 
 
+def test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:156: the scan queues both the warned-edit record
+    and the forget step for a teammate-tracked file, then the state turns unreadable.
+    Neither step changes anything: the forget step reads the state strictly before it
+    touches the receipt, so the exclude block still covers the kept personal file."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    kept, tracked = ".cursor/rules/a.mdc", ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {kept: _written(repo, kept), tracked: _written(repo, tracked)})
+    (repo / kept).write_text("mine, edited\n", encoding="utf-8")
+    (repo / tracked).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", tracked], check=True)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    exclude = _exclude(repo).read_bytes()
+    with invocation_scope():  # one command: a named record is read as no state after
+        warn_personal_at_risk(ctx)  # queues the record (kept) and the forget step (tracked)
+        assert len(ctx.personal_publish) == 2, lines
+        state.write_text("{not json", encoding="utf-8")
+        for action in ctx.personal_publish:
+            action()
+
+    assert state.read_bytes() == b"{not json"
+    assert _exclude(repo).read_bytes() == exclude, "the exclude block changed"
+    assert f"/{kept}".encode() in exclude
+    named = [line for line in lines if str(state) in line or "harness record" in line]
+    assert len(named) == 1, lines
+
+
 def _committed(warn, ctx) -> None:
     """Run *warn*, then the personal steps a committed install publishes (#6840 I7)."""
     warn(ctx)
