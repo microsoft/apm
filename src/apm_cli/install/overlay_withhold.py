@@ -443,9 +443,29 @@ def publish_established(ctx) -> None:
     if getattr(ctx, "personal_exclude_refused", None) or exclude_refused():
         ctx.personal_publish = []
         return
-    from apm_cli.install.harness_overlay import publish_personal
+    from apm_cli.install.harness_overlay import _after_commit, publish_personal
 
+    if served := tuple(getattr(ctx, "personal_targets", None) or ()):
+        _after_commit(ctx, lambda: note_served(ctx.project_root, served))
     publish_personal(ctx)
+
+
+_SERVED = "served"  # overlay state: the personal harnesses the last committed run deployed
+
+
+def note_served(project_root: Path, harnesses: Iterable[str]) -> None:
+    """Record the personal harnesses a committed run deployed, files or none, so a replay
+    never reads a saved harness the package gives nothing as not yet deployed (#6616)."""
+    from apm_cli.install.overlay_state_file import _write_state
+
+    _write_state(project_root, _SERVED, sorted(set(harnesses)))
+
+
+def _noted_served(project_root: Path) -> set[str]:
+    from apm_cli.install.overlay_state_file import _read_state
+
+    noted = _read_state(project_root).get(_SERVED)
+    return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
 
 
 def missing_personal(project_root: Path) -> frozenset[str]:
@@ -576,6 +596,7 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     team = {*split.team, *(split.declared or ())}
     # A shared destination serves every harness that reads it (#6608 FERkR).
     served = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
+    served |= _noted_served(project_root)  # deployed by a committed run, even with no file
     return [name for name in saved if name not in team and name not in served]
 
 
