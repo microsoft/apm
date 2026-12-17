@@ -268,15 +268,16 @@ _CX_SKILL = _SKILL.replace("name: review", "name: cx")
 
 
 @pytest.mark.parametrize("source", ["local", "git"])
-def test_a_personal_only_dependency_names_its_personal_file_in_the_tree(
+def test_a_personal_only_dependency_on_the_teams_shared_root_is_withheld_and_named(
     tmp_path: Path, lifecycle_world, source: str
 ) -> None:
-    # #6608 C3e (J v2 point 9, QL R5 false credit): team [copilot] and a dependency
-    # whose own apm.yml says targets: [codex]; Bob (with ~/.codex) gets the codex copy on
-    # the shared .agents/skills root, yet its tree block printed "(files unchanged)". The
-    # block names the personal files the summary counts; apm.yml and the lock stay
-    # byte-identical. Control:
-    # the team-only package in the same run still prints "(files unchanged)".
+    # #6608 C3e, re-ruled by #5955 record 7778116911 (shared roots, #6612 FYmfb): team
+    # [copilot] and a dependency whose own apm.yml says targets: [codex]. Bob's codex copy
+    # would be a NEW file in .agents/skills, which the team's copilot reads, so it is
+    # withheld before any write and named once; apm.yml and the lock stay byte-identical.
+    # Control: the team-only package in the same run still prints "(files unchanged)".
+    # (The tree naming personal files is pinned by
+    # test_the_tree_names_exactly_the_personal_files_the_receipt_records.)
     world = TeamWorld(tmp_path, base=lifecycle_world)
     ana = world.dev("ana", harness="copilot")
     ana.write(".gitignore", "apm_modules/\n")
@@ -308,13 +309,11 @@ def test_a_personal_only_dependency_names_its_personal_file_in_the_tree(
     args = _args(bob, result)
     assert result.returncode == 0, args
     personal = bob.project / ".agents" / "skills" / "cx" / "SKILL.md"
-    assert personal.is_file(), args
+    assert not personal.exists(), args
+    withheld = [line for line in _warned(result) if "a team harness reads that folder" in line]
+    assert len(withheld) == 1 and "your codex" in withheld[0], (withheld, args)
+    assert cx_header.removeprefix("[+] ") in withheld[0], (withheld, args)
     lines = result.stdout.splitlines()
-    cx = lines.index(next(line for line in lines if cx_header in line))
-    assert "(files unchanged)" not in lines[cx + 1], args
-    named = lines[cx + 1].split("->", 1)[-1].split(", ")
-    assert ".agents/skills/cx/SKILL.md" in [n.strip() for n in named], args
-    assert f"|-- {_summary_personal(result.stdout)} personal files ->" in lines[cx + 1], args
     review = lines.index(next(line for line in lines if "[+] ./packages/review" in line))
     assert lines[review + 1].strip() == "|-- (files unchanged)", args
     assert (bob.project / "apm.yml").read_bytes() == manifest, args
@@ -1385,13 +1384,15 @@ def test_a_personal_harness_on_the_shared_skills_root_never_takes_the_teams_file
     assert not [p for p in files if p.startswith(".agents/skills/")], (files, args)
 
 
-def test_a_personal_only_skill_on_the_teams_shared_root_stays_the_personal_harness(
+def test_a_personal_only_skill_never_lands_on_the_teams_shared_root(
     tmp_path: Path,
 ) -> None:
-    # #6608 C3d (#6613 review, harness_overlay:882): team [copilot]; a dependency
-    # restricted to [codex] deploys a skill into the shared .agents/skills root only
-    # for Bob's personal codex. The team plan has no such output, so it is codex's
-    # (receipt), never copilot's in the team lock, and retiring copilot keeps it.
+    # #5955 record 7778116911 (shared roots), #6612 FYmfb: team [copilot]; a dependency
+    # restricted to [codex] would put a NEW skill into .agents/skills, the folder the
+    # team's copilot reads, only for Bob's personal codex. The personal output is
+    # withheld before any write and named once; the team lock and receipt stay clean.
+    # Control: once no team harness reads that folder (copilot leaves the team), the
+    # same personal skill deploys as Bob's codex copy.
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="copilot")
     ana.write(".gitignore", "apm_modules/\n")
@@ -1412,12 +1413,12 @@ def test_a_personal_only_skill_on_the_teams_shared_root_stays_the_personal_harne
 
     args = _args(bob, result)
     assert result.returncode == 0, args
-    assert (bob.project / rel).is_file(), args
-    assert rel not in (world.lock_bytes(bob) or b"").decode("utf-8"), args
+    assert not (bob.project / rel).exists(), args
+    named = [line for line in _warned(result) if "a team harness reads that folder" in line]
+    assert len(named) == 1 and "your codex" in named[0], (named, args)
+    assert ".agents" in named[0] and "solo" in named[0], (named, args)
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
-    state = bob.project / ".git" / "apm" / "harness-overlay.json"
-    files = json.loads(state.read_text("utf-8"))["receipt"]["files"] if state.is_file() else {}
-    assert files.get(rel, {}).get("harness") == "codex", (files, args)
+    assert rel not in _receipt_digests(bob), args
     widen = bob.apm("targets", "add", "claude")
     retire = (bob.apm("targets", "remove", "copilot"), bob.apm("install"))
     after = (args, _args(bob, widen), *(_args(bob, r) for r in retire))
@@ -1428,8 +1429,9 @@ def test_a_personal_only_skill_on_the_teams_shared_root_stays_the_personal_harne
 
 def test_a_personal_only_skill_is_never_recorded_as_team_output(tmp_path: Path) -> None:
     # #6608 C3d (#6613 review, harness_overlay:882): team [copilot]; the package's
-    # own apm.yml restricts it to [codex], so its skill deploys only for Bob's
-    # personal codex and the team lock records no copilot output for it.
+    # own apm.yml restricts it to [codex], so the team lock records no copilot output
+    # for it. Its skill would be a NEW personal output in .agents/skills, which the
+    # team's copilot reads, so it is withheld too (#5955 record 7778116911, FYmfb).
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness="copilot")
     ana.write(".gitignore", "apm_modules/\n")
@@ -1452,7 +1454,7 @@ def test_a_personal_only_skill_is_never_recorded_as_team_output(tmp_path: Path) 
 
     args = _args(bob, result)
     assert result.returncode == 0, args
-    assert (bob.project / rel).exists(), args
+    assert not (bob.project / rel).exists(), args
     lock_after = world.lock_bytes(bob)
     assert ".agents/skills/solo" not in (lock_after or b"").decode("utf-8"), args
     assert lock_after == lock_before, (lock_before, lock_after, args)
