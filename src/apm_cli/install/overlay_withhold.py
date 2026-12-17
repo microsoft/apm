@@ -289,10 +289,13 @@ def linked_exclude(exclude: Path) -> str | None:
 
 
 def exclude_bytes(exclude: Path) -> bytes:
-    """git's exclude file, read only when :func:`linked_exclude` finds no link."""
+    """git's exclude file, read only when :func:`linked_exclude` finds no link, and only
+    as a regular file opened non-blocking: a FIFO there never hangs a run (#6608 C3i)."""
+    from apm_cli.utils.path_security import read_regular_file
+
     if (linked := linked_exclude(exclude)) is not None:
         raise ValueError(linked)
-    return exclude.read_bytes()
+    return read_regular_file(exclude)
 
 
 def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
@@ -356,9 +359,9 @@ def establish_exclude(ctx) -> str | None:
     if located is None:
         return None
     exclude = located[0]
-    if (linked := linked_exclude(exclude)) is not None:
-        return linked
-    try:
+    try:  # an unsearchable info folder is a refusal too, never an aborted run (C3i)
+        if (linked := linked_exclude(exclude)) is not None:
+            return linked
         try:
             data = exclude_bytes(exclude)
         except FileNotFoundError:

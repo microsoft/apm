@@ -162,12 +162,22 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
 
     It holds the saved choice, the once-per-clone hints and the receipt. Outside
     git there is no personal state at all: no file and no write under APM_HOME
-    (#5955, I5).
+    (#5955, I5). A link on its path raises :class:`OverlayStateUnreadable` naming the
+    link, so only the personal layer is disabled (#6608 C3i).
     """
-    from apm_cli.personal.store import checkout_state_file
+    from apm_cli.personal.store import ProfileError, checkout_state_file
 
     checkout = _checkout(project_root)
-    return None if checkout is None else checkout_state_file(checkout, _STATE_NAME, create=create)
+    if checkout is None:
+        return None
+    try:
+        return checkout_state_file(checkout, _STATE_NAME, create=create)
+    except ProfileError as error:
+        from apm_cli.core.git_checkout import checkout_state_file as state_file
+
+        path = state_file(checkout.git_dir, _STATE_NAME, refuse_links=False)
+        linked = next((p for p in (path.parent, path) if p.is_symlink()), path)
+        raise OverlayStateUnreadable(linked, "a link, which APM never follows") from error
 
 
 def read_saved_choice(project_root: Path) -> tuple[str, ...] | None:
@@ -676,7 +686,11 @@ def personal_state_restored(project_root: Path) -> Iterator[None]:
     byte-for-byte when the work inside fails, so a half-applied promotion never lands
     alone (#6608 FSN2O). A linked file is never written through: it was refused."""
     located = exclude_target(project_root)
-    files = [p for p in (state_path(project_root), located and located[0]) if p]
+    try:
+        state = state_path(project_root)
+    except OverlayStateUnreadable:  # a linked record is refused, never restored through
+        state = None
+    files = [p for p in (state, located and located[0]) if p]
     before: dict[Path, bytes | None] = {}
     for path in (p for p in files if not p.is_symlink()):
         if path.exists() and not path.is_file():

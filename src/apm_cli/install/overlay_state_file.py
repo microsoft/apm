@@ -124,12 +124,12 @@ def load_state(path: Path) -> tuple[dict, bytes | None]:
 
 
 def unreadable_state(project_root: Path) -> OverlayStateUnreadable | None:
-    """Why this clone's state file cannot be read, else ``None`` (also outside git)."""
+    """Why this clone's state file cannot be read or reached (a link on its path), else
+    ``None`` (also outside git)."""
     from apm_cli.install.overlay_state import state_path
 
-    path = state_path(project_root)
     try:
-        if path is not None:
+        if (path := state_path(project_root)) is not None:
             load_state(path)
     except OverlayStateUnreadable as error:
         return error
@@ -144,11 +144,9 @@ def _read_state(project_root: Path) -> dict:
     """
     from apm_cli.install.overlay_state import state_path
 
-    path = state_path(project_root)
-    if path is None:
-        return {}
     try:
-        return load_state(path)[0]
+        path = state_path(project_root)
+        return {} if path is None else load_state(path)[0]
     except OverlayStateUnreadable as error:
         if _named(error.path):
             return {}
