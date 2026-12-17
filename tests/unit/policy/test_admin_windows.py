@@ -297,6 +297,55 @@ def test_a_squatted_folder_without_a_policy_file_warns_once_and_reads_absent(
     assert "ask an administrator to remove or re-own it" in notices[0], notices
 
 
+def test_an_unresolved_programdata_folder_refuses_the_machine_layer(monkeypatch, tmp_path) -> None:
+    """#6835 Copilot (security): when the known-folder API cannot name ProgramData, the
+    machine layer is refused, never read from a guessed C:\\ProgramData, so a required
+    policy that lives elsewhere still fails closed and its bypass stays refused."""
+    from apm_cli.policy import admin_windows
+
+    def unavailable() -> str:
+        raise OSError(-2147024894, "SHGetKnownFolderPath failed")
+
+    monkeypatch.setattr(admin_windows, "known_program_data", unavailable)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+    monkeypatch.delenv("APM_POLICY_DISABLE", raising=False)
+
+    layer = admin_source.required_admin_file()
+    policy, failure = admin_source.discover_admin_layer(tmp_path, no_cache=True, cache_only=False)
+    refusal = admin_source.refuse_disabled_under_required_admin(no_policy=True)
+
+    assert layer is not None and layer.refused is not None, layer
+    assert "known folder cannot be resolved" in layer.refused, layer
+    assert policy is None and failure is not None, (policy, failure)
+    assert refusal is not None and "could not be loaded (" in refusal, refusal
+    assert "C:\\ProgramData" not in refusal, refusal
+
+
+def test_policy_status_json_stays_parseable_while_an_admin_folder_is_ignored(
+    monkeypatch, tmp_path
+) -> None:
+    """#6835 Copilot (data), guard: under --json the CLI routes console output to stderr
+    (set_console_stderr), so the ignored-folder notice never breaks the JSON document."""
+    import json
+
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    _programdata(monkeypatch, tmp_path, "user-squatted")
+    _as_windows(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv(admin_source.SEAM_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(cli, ["policy", "status", "--json"])
+
+    json.loads(result.stdout)
+    assert "is not admin-controlled" in result.stderr, result.stderr
+    assert "is not admin-controlled" not in result.stdout, result.stdout
+
+
 @pytest.mark.parametrize(
     ("case", "outcome"),
     [
