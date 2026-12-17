@@ -1331,22 +1331,107 @@ def test_a_named_install_commit_never_advances_an_undeployed_packages_note(
     assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
 
 
+def _monorepo(tmp_path: Path) -> tuple[Path, Path]:
+    """Two projects sharing one hand-built checkout (one per-clone overlay state)."""
+    for folder in (".git/objects", ".git/refs/heads"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    return first, second
+
+
+@pytest.mark.parametrize("prior", ["sibling-project", "unscoped-legacy-note", "single-project"])
+def test_a_rendered_revision_is_this_projects_own(tmp_path: Path, prior: str) -> None:
+    """#6616 (Copilot overlay_revisions:84): monorepo projects share the clone's overlay
+    state. Project b noting v2 of the same package never stands as project a's proof
+    (a's personal files are still v1); a note written before notes were scoped by
+    project proves nothing, so the replay declines and the full run decides."""
+    from apm_cli.install.overlay_revisions import (
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+    from apm_cli.install.overlay_state_file import _write_state
+
+    first, second = _monorepo(tmp_path)
+    v1 = _lock(**{"o/p": {}})
+    v2 = _lock(**{"o/p": {}})
+    v2.dependencies["o/p"].resolved_commit = "9" * 40
+    if prior == "sibling-project":
+        note_rendered(first, v1.dependencies)
+        note_rendered(second, v2.dependencies)
+        expected = package_revision(v1.dependencies["o/p"])
+    elif prior == "unscoped-legacy-note":
+        _write_state(first, "rendered", [["o/p", package_revision(v2.dependencies["o/p"])]])
+        expected = None
+    else:  # control: a project at the top of its checkout keeps its own note
+        first = tmp_path
+        note_rendered(first, v1.dependencies)
+        expected = package_revision(v1.dependencies["o/p"])
+
+    assert rendered_revision(first, "o/p") == expected
+    if prior == "sibling-project":
+        assert rendered_revision(second, "o/p") == package_revision(v2.dependencies["o/p"])
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+def test_projects_that_swap_folders_never_read_each_others_rendered_revision(
+    tmp_path: Path,
+) -> None:
+    """#6616 (Copilot overlay_revisions:82): receipts follow a project's folder identity,
+    not its path. After two monorepo projects swap folders, the project now at a's path
+    is b; a's note never stands as its proof (the replay declines and the full run
+    decides), while each project still reads its own note before the swap."""
+    from apm_cli.install.overlay_revisions import (
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+
+    first, second = _monorepo(tmp_path)
+    v1 = _lock(**{"o/p": {}})
+    v2 = _lock(**{"o/p": {}})
+    v2.dependencies["o/p"].resolved_commit = "9" * 40
+    note_rendered(first, v1.dependencies)
+    note_rendered(second, v2.dependencies)
+    assert rendered_revision(first, "o/p") == package_revision(v1.dependencies["o/p"])
+
+    parked = tmp_path / "parked"
+    first.rename(parked)
+    second.rename(first)
+    parked.rename(second)
+
+    assert rendered_revision(first, "o/p") is None
+    assert rendered_revision(second, "o/p") is None
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
 def test_the_rendered_revisions_are_read_once_per_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#6616 (Copilot overlay_revisions:40, QL gamma): the replay asks once per package;
     the note is read once per command and looked up in O(1). A write in the same
     command is seen by the next lookup (the memo is invalidated where it is written)."""
+    import importlib
+
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.install import overlay_state_file
     from apm_cli.install.overlay_revisions import note_rendered, rendered_revision
 
     _personal_clone(tmp_path, "claude", ["cursor"], ["cursor"])
     lock = _lock(**{"o/a": {}, "o/b": {}})
     note_rendered(tmp_path, lock.dependencies)
-    reads = []
-    real = overlay_state_file.load_state
-    monkeypatch.setattr(overlay_state_file, "load_state", lambda p: reads.append(p) or real(p))
+    reads = []  # counted at the I/O boundary: reads of the clone's overlay state file
+    boundary = importlib.import_module("apm_cli.utils.path_security")
+    real = boundary.read_regular_file
+
+    def counted_read(path, **kwargs):
+        if Path(path).name == "harness-overlay.json":
+            reads.append(path)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(boundary, "read_regular_file", counted_read)
 
     with invocation_scope():
         first = [rendered_revision(tmp_path, key) for key in ("o/a", "o/b")]
@@ -1358,6 +1443,8 @@ def test_the_rendered_revisions_are_read_once_per_command(
     assert first[0] is not None and first[1] is not None
     assert counted == 1, reads
     assert after is not None and after.startswith("f" * 40)
+    state = (tmp_path / ".git" / "apm" / "harness-overlay.json").read_text(encoding="utf-8")
+    assert "f" * 40 in state
 
 
 def _edit_personal(root: Path) -> None:

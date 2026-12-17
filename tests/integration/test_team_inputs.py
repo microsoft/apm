@@ -817,3 +817,40 @@ def test_a_new_projects_target_flag_selects_the_service_team_too(
     if decision.from_flag:
         assert package_split.mode != "inferred"  # the package split: the flag is the team
     _assert_tree_unchanged(project, before)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX-only")
+def test_a_fifo_notices_file_never_blocks_the_notice_or_its_check(tmp_path: Path) -> None:
+    """#6616 (Copilot team_inputs:196/231): a FIFO where the clone's notices file belongs
+    is no regular file. The pending check and the claim refuse it at once (the notice
+    is withheld), never block the replay check or the install on an open read."""
+    import threading
+
+    from apm_cli.core.team_inputs import team_notice_pending
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    inferred = infer_team_set(*gather_team_inputs(project))
+    assert inferred is not None
+    fifo = project / ".git" / "apm" / "notices.json"
+    fifo.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(fifo)
+    results: list[object] = []
+
+    def ask() -> None:
+        results.append(team_notice_pending(project))
+        results.append(inferred_team_notice(project, inferred))
+
+    worker = threading.Thread(target=ask, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    blocked = worker.is_alive()
+    if blocked:  # release the blocked reader so the run can end
+        with open(fifo, "w", encoding="utf-8"):
+            pass
+        worker.join(timeout=5)
+
+    assert not blocked, "a read blocked on the FIFO notices file"
+    assert results == [False, None]
+    assert fifo.exists() and not fifo.is_file()
