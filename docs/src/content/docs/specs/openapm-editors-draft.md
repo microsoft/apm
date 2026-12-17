@@ -29,6 +29,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.92 | #6626, #6638 | minor | [req-pl-009](/apm/specs/openapm-v01/#req-pl-009) | Proposed |
 | 0.1.93 | [#2818](https://github.com/microsoft/apm/issues/2818) | Substantive, not behavior-neutral (Section 9.2) | [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) | Proposed: Section 9.3 panel and public comment pending |
 | 0.1.96 | none (PR-keyed under #6299) | Errata, behavior-neutral (Section 9.4) | None ([req-rs-007](/apm/specs/openapm-v01/#req-rs-007) text unchanged; Section 7.3.1 dialect statement clarified) | Proposed, not adopted |
+| 0.1.97 | #3703 ([scope record](https://github.com/microsoft/apm/issues/3703#issuecomment-7755772195)) | Normative addition, non-breaking (Section 9.2: a new optional policy layer and an optional `required` field) | One new governance MUST (ID allocated at adoption); [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) applies to the admin leaf, text unchanged | Proposed, not adopted |
 | 0.1.99 | #6298 | Deprecation notice (removal scheduled at the next major) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 
@@ -426,6 +427,27 @@ count, schema or conformance fixture. The `comma-and` case of
 `tests/fixtures/spec-conformance/resolution/semver-dialect.json` stays as
 it is.
 
+### 0.1.97: machine (admin) policy file
+
+Add to Section 6.1, after the explicit-source requirements:
+
+> A conforming **governance** implementation that supports a machine
+> policy file MUST read it from one fixed, administrator-owned path per
+> operating system and apply it to user-scope and project operations as
+> the base of the policy chain: every other source composes on top of it
+> under the tighten-only merge of [req-pl-006](/apm/specs/openapm-v01/#req-pl-006).
+> It MUST refuse the file, and stop the operation, when the file is a
+> link, is writable by a non-administrator, or cannot be read or parsed,
+> and MUST open it without following links. The file is a local leaf:
+> per [req-pl-004](/apm/specs/openapm-v01/#req-pl-004) its `extends:` MUST
+> name only a local file, and any other reference MUST be rejected at
+> parse time, before any fetch. When the file sets `required: true`, a
+> policy that cannot be resolved MUST fail closed with one error naming
+> the file, and every bypass of policy enforcement MUST be refused.
+
+The file is optional: with no file at the path, behaviour is unchanged.
+No existing requirement text, schema or conformance fixture changes.
+
 ### 0.1.99 (deprecation): singular `target:` is removed at OpenAPM 1.0.0
 
 For issue #6298 (scope record
@@ -761,40 +783,23 @@ adopted in 1.0.0".
     (amendment 0.1.100, not adopted in 1.0.0)."
   - Closing sentence: "Otherwise, unknown keys warn and never fail
     parsing."
-- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, held for panel
-  #4660). OpenAPM 1.0.0 is not cut until that panel adopts or withdraws
-  0.1.93. If it is withdrawn, the deviation reads: "APM admits a local
-  path anchored on its declaring manifest even when the path escapes the
-  project root through `..`, which OpenAPM 1.0.0 refuses (amendment
-  0.1.93, not adopted in 1.0.0). Unanchored user-scope input,
-  registry-declared paths and remote, symlink and destination escapes are
-  refused." If it is adopted, the partial ends only when APM meets every
-  clause (a) to (h) and a passing cell evidences each one. Each
-  conformance gap still open at the cut is listed as: "APM does not yet
-  meet req-mf-016 as amended by 0.1.93:" followed by the open items among
-  these:
-  - a same-repository child falls back to the declarer's symbolic ref when
-    no full commit is available, including after a ref-refresh error
-    (clause (e)(2));
-  - the refusal diagnostic can include resolved filesystem locations
-    (clause (e));
-  - an absolute `anchored_local_path` is recorded without install-output
-    disclosure (clause (h));
-  - it classifies a declarer by a source-string heuristic that treats an
-    unrecognised source as local, not by its Section 7.1 kind (clause
-    (e)(4)), until PR #6781 lands;
-  - a refused entry is skipped and the install exits zero (clause (e)),
-    until PR #6781 lands.
+- [req-mf-016](/apm/specs/openapm-v01/#req-mf-016) (0.1.93, adopted for
+  OpenAPM 1.0.0 final by maintainer decision of 2026-12-16, without a
+  Section 9.3 panel). The partial ends only when APM meets every clause
+  (a) to (h) and a passing cell evidences each one. PR #6781 (landed)
+  closed clause (e)(4) (a declarer whose Section 7.1 kind is unknown fails
+  closed), the clause (e) diagnostic and its non-zero exit on a refused
+  local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
+  disclosure, so they carry no deviation text. Each conformance gap still
+  open at the cut is listed as: "APM does not yet meet req-mf-016 as
+  amended by 0.1.93:" followed by the open items among these:
+  - a frozen install does not compare a parent-pinned same-repository
+    child's locked commit with its parent's (clause (e)(2)), until PR
+    #6818 lands.
 
-  The last two items carry no deviation text once PR #6781 (signed, not
-  yet landed) lands: it makes a refused local path fail the install with a
-  non-zero exit, and a declarer whose Section 7.1 kind is unknown fail
-  closed instead of being treated as local. Per the Regent's ruling, the
-  non-zero exit closes before the final cut in any case.
-
-  Each evidence gap still open at the cut is listed as: "No passing cell
-  yet evidences req-mf-016 as amended by 0.1.93 for:" followed by the open
-  items among these:
+  Each evidence gap still open at the cut is listed as:
+  "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
+  followed by the open items among these:
   - marketplace classification through marketplace resolution (clause
     (e)(3));
   - frozen anchor recompute (clause (h)).

@@ -1,0 +1,51 @@
+"""The one owner of a description derived from a Markdown body (#6792).
+
+Cursor rules and Codex agents derive a description when their source declares
+none. It comes from the first heading or prose line of the body, past HTML
+comments and fenced code blocks: a heading keeps its full text, and a prose
+line ends at its first sentence (a period followed by a space or the line end,
+so "package.json" and "3.12" stay whole).
+"""
+
+from __future__ import annotations
+
+import re
+
+_SENTENCE_END = re.compile(r"\.(?:\s|$)")
+_FENCES = ("```", "~~~")
+
+
+def body_description(body: str, *, headings_only: bool = False) -> str:
+    """Return the description *body* yields, or "" when it yields none.
+
+    With *headings_only*, only a heading counts: a body whose first content
+    line is prose yields "" (Codex agents then fall back to their name).
+    """
+    fence = ""
+    in_comment = False
+    for line in body.splitlines():
+        text = line.strip()
+        if fence:
+            fence = "" if text.startswith(fence) else fence
+            continue
+        if text[:3] in _FENCES:
+            fence = text[:3]
+            continue
+        if in_comment or text.startswith("<!--"):
+            # Text after comments closed on the same line still counts.
+            while True:
+                end = text.find("-->")
+                in_comment = end < 0
+                text = "" if in_comment else text[end + 3 :].strip()
+                if not text.startswith("<!--"):
+                    break
+            if not text:
+                continue
+        if text.startswith("#"):
+            heading = text.lstrip("#").strip()
+            if heading:
+                return heading
+            continue
+        if text:
+            return "" if headings_only else _SENTENCE_END.split(text, maxsplit=1)[0].strip()
+    return ""
