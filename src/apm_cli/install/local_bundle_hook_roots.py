@@ -43,8 +43,32 @@ def _rewritable(command: str, stage: Path) -> bool:
 
 
 def _hook_configs(stage: Path) -> list[Path]:
-    configs = [stage / "hooks.json", *sorted((stage / "hooks").glob("*.json"))]
-    return [path for path in configs if path.is_file() and not path.is_symlink()]
+    """Every hook file the integrator selects from *stage*, after normalization (#6823).
+
+    The integrator's own selector (``.apm/hooks/`` and ``hooks/``) plus a root
+    ``hooks.json``, so a descriptor normalization materialized is filtered too.
+    """
+    from ..integration.hook_integrator import HookIntegrator
+
+    found: list[Path] = []
+    for path in [stage / "hooks.json", *HookIntegrator().find_hook_files(stage)]:
+        if path.is_file() and not path.is_symlink() and path not in found:
+            found.append(path)
+    return found
+
+
+def _unescape(segment: str) -> str:
+    return segment.replace("~1", "/").replace("~0", "~")
+
+
+def _drop_handlers(document: Any, pointers: list[str]) -> None:
+    """Remove each handler at a JSON pointer, deepest and highest index first."""
+    parsed = [[_unescape(part) for part in pointer.split("/")[1:]] for pointer in pointers]
+    for parts in sorted(parsed, key=lambda parts: (-len(parts), -int(parts[-1]))):
+        container = document
+        for part in parts[:-1]:
+            container = container[int(part)] if isinstance(container, list) else container[part]
+        del container[int(parts[-1])]
 
 
 def _warn(logger: Any, message: str) -> None:
@@ -76,39 +100,35 @@ def _shown_name(name: object) -> str:
 
 
 def skip_unrewritable_hooks(stage: Path, bundle_arg: str, fix: str, logger: Any) -> None:
-    """Drop each staged hook command the integrator could not rewrite, naming it.
+    """Drop each staged hook handler with a command the integrator could not rewrite.
 
-    *logger* ``False`` filters without naming (a preview the real install repeats).
+    Every command field of every handler shape (wrapped or naked event maps, flat
+    or nested handlers, shell-specific keys) is read through the canonical
+    walker, ``hook_contract.walk_hook_commands``, in each file the integrator
+    selects. *logger* ``False`` filters without naming (a preview the real
+    install repeats).
     """
+    from ..hook_contract import walk_hook_commands
+
     for config in _hook_configs(stage):
         try:
             data = json.loads(read_package_text(config))
         except (OSError, ValueError):
             continue  # the hook contract reports a malformed file itself
-        events = data.get("hooks") if isinstance(data, dict) else None
-        if not isinstance(events, dict):
-            continue
-        changed = False
-        for event, entries in events.items():
-            for entry in entries if isinstance(entries, list) else ():
-                hooks = entry.get("hooks") if isinstance(entry, dict) else None
-                if not isinstance(hooks, list):
-                    continue
-                kept = []
-                for hook in hooks:
-                    command = hook.get("command") if isinstance(hook, dict) else None
-                    if isinstance(command, str) and not _rewritable(command, stage):
-                        _warn(
-                            logger,
-                            f"Skipped hook command '{_shown(command)}' "
-                            f"({_shown_name(event)} in {_shown_name(config.name)}) from "
-                            f"{bundle_arg}: it runs from "
-                            "${CLAUDE_PLUGIN_ROOT}, which this install can neither set nor "
-                            f"rewrite to a script it deploys. {fix}",
-                        )
-                        changed = True
-                        continue
-                    kept.append(hook)
-                entry["hooks"] = kept
-        if changed:
+        doomed: dict[str, tuple[str, str]] = {}
+        for declaration in walk_hook_commands(data):
+            if not _rewritable(declaration.command, stage):
+                handler = declaration.json_pointer.rsplit("/", 1)[0]
+                doomed.setdefault(handler, (declaration.event, declaration.command))
+        for event, command in doomed.values():
+            _warn(
+                logger,
+                f"Skipped hook command '{_shown(command)}' "
+                f"({_shown_name(event)} in {_shown_name(config.name)}) from "
+                f"{bundle_arg}: it runs from "
+                "${CLAUDE_PLUGIN_ROOT}, which this install can neither set nor "
+                f"rewrite to a script it deploys. {fix}",
+            )
+        if doomed:
+            _drop_handlers(data, list(doomed))
             config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
