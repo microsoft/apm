@@ -624,6 +624,11 @@ def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
         if staged.get(install_path) != request:
             staged[install_path] = request
             staging_session.reselect(install_path)
+            if dep_ref.ref_kind != "semver":
+                # The request is no longer a range: an earlier pass's semver resolution
+                # must not reach the lock writer (Copilot local_content, B^2 -> B#v1).
+                resolved = getattr(ctx, "git_semver_resolutions", None) or {}
+                resolved.pop(dep_ref.get_unique_key(), None)
             return False
         resolutions = getattr(ctx, "git_semver_resolutions", None) or {}
         cached = resolutions.get(dep_ref.get_unique_key())

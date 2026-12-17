@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.deps.lockfile import LockFile
 from tests.lifecycle import driver
 from tests.lifecycle.commit_oracle import (
     assert_deployed_bytes_are_the_locked_commits,
@@ -413,4 +414,38 @@ def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -
     assert deployed.read_text(encoding="ascii").endswith("Use g-x v1.4.2.\n"), output
     assert not (lifecycle_world.project / ".agents" / "skills" / "g-tags").exists(), output
     assert [e for e in lifecycle_world.services.egress_log() if "g-tags" in e["path"]] == []
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
+def test_a_restart_to_a_literal_retires_the_ranges_lock_metadata(lifecycle_world) -> None:
+    """#6797 (Copilot local_content): g-a@2 declares ``g-a<2`` then g-b ``^2.0.0``; g-a@1
+    declares g-b#v1.0.0. After the restart g-b is literal-selected: the lock row keeps
+    the git-literal shape for v1.0.0 (its ref and commit, no constraint, tag or version
+    from the abandoned ``^2.0.0`` resolution) and v1.0.0's tree is deployed."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-b", {"v1.0.0": (), "v2.0.0": ()}, labels)
+    _repo(
+        lifecycle_world,
+        "g-a",
+        {
+            "v1.0.0": ("lifecycle/g-b#v1.0.0",),
+            "v2.0.0": ("lifecycle/g-a#<2.0.0", "lifecycle/g-b#^2.0.0"),
+        },
+        labels,
+    )
+    use_policy(lifecycle_world, "allow")
+
+    result = driver.run(lifecycle_world, ("install", "lifecycle/g-a#>=1.0.0"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    lock = LockFile.read(lifecycle_world.project / "apm.lock.yaml")
+    (row,) = [r for r in lock.get_package_dependencies() if r.repo_url == "lifecycle/g-b"]
+    b1 = next(sha for sha, label in labels.items() if label == "g-b:v1.0.0")
+    assert (row.resolved_ref, row.resolved_commit) == ("v1.0.0", b1), output
+    # Nothing of the abandoned ^2.0.0 resolution survives: a transitive literal row
+    # (its parent recorded as resolved_by, like any transitive row).
+    assert (row.constraint, row.resolved_tag) == (None, None), output
+    assert row.version in (None, "1.0.0"), output  # v1.0.0's own, never the abandoned 2.x
+    assert row.resolved_by == "lifecycle/g-a", output
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)

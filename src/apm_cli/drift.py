@@ -917,13 +917,12 @@ def build_download_ref(
             raise ValueError("remote source has no immutable locked commit")
 
     fetch_commit = getattr(dep_ref, "fetch_commit", None)
-    locked_row = (
-        existing_lockfile.get_dependency(dep_ref.get_unique_key()) if existing_lockfile else None
-    )
-    if locked_row is not None and _moved_pick(dep_ref, locked_row):
-        # A diamond pick that moved off the locked commit (an equal tag name included) is
-        # fetched by its own commit, so no cache keyed by the tag serves the old tree.
-        fetch_commit = dep_ref.range_sha
+    pick_sha = getattr(dep_ref, "range_sha", None)
+    if isinstance(pick_sha, str) and is_full_revision_pin(pick_sha):
+        # An established diamond pick is fetched by its own commit, lock row or not: a
+        # tag that moved after selection, or a cache keyed by the tag, never serves
+        # another tree (Copilot drift:926).
+        fetch_commit = pick_sha
     if isinstance(fetch_commit, str) and is_full_revision_pin(fetch_commit):
         # Resolution (update or --refresh) pinned this package's same-repository
         # children to this commit (#5525); the package comes from it too.

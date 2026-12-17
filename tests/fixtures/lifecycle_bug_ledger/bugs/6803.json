@@ -13,7 +13,9 @@
   "regression_tests": [
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_same_version_pin_at_another_commit_fetches_that_commit",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_restart_never_reuses_a_staged_copy_for_another_selector",
-    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_catches_a_planted_mismatch"
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_catches_a_planted_mismatch",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_restart_to_a_literal_retires_the_ranges_lock_metadata",
+    "tests/unit/install/test_resolve_spec_drift.py::test_an_established_diamond_pick_is_fetched_by_its_commit_without_a_lock_row"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_catches_a_planted_mismatch: another release's bytes planted in a deployed skill are named with both hashes"
 }
