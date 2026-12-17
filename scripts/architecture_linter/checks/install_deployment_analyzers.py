@@ -186,6 +186,10 @@ from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
 )
+from scripts.architecture_linter.checks.install_overlay_cross_read import (
+    GUARD_OVERLAY_CROSS_READ,
+    check_overlay_cross_read_judge,
+)
 from scripts.architecture_linter.checks.install_overwrite_evidence import (
     GUARD_OVERWRITE_EVIDENCE,
     check_overwrite_evidence,
@@ -782,6 +786,11 @@ RULES: tuple[Rule, ...] = (
         "Only diff_apply reaches the personal-overlay replay proof, which keeps the lock's "
         "one matcher and the receipt's one reader.",
         check_diff_apply_personal,
+    ),
+    _rule(
+        GUARD_OVERLAY_CROSS_READ,
+        "One judge decides whether a personal skill a team harness also reads is shared.",
+        check_overlay_cross_read_judge,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,

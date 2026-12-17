@@ -3891,6 +3891,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Install outcome owner stops defining the result finalizer.",
     ),
     MutationCase(
+        guard_id="install-deployment-overlay-cross-read-judge",
+        rule_id="install-deployment-overlay-cross-read-judge",
+        path="src/apm_cli/install/overlay_shared_root.py",
+        old="self.judge = judge or cross_read_denial",
+        new="self.judge = judge or (lambda *_: None)",
+        intent="The shared-root veto stops asking org policy, so every cross-read is shared.",
+    ),
+    MutationCase(
         guard_id="install-deployment-overwrite-evidence",
         rule_id="install-deployment-overwrite-evidence",
         path="src/apm_cli/integration/base_integrator.py",
