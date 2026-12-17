@@ -639,6 +639,34 @@ def test_a_discarded_diamond_pick_never_survives_on_a_cached_manifest(lifecycle_
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
 
 
+def test_an_update_follows_a_moved_tag_to_the_commit_it_fetches(lifecycle_world) -> None:
+    """#6797 (QL guard beside Copilot immutable_requirements:266): the lock and the
+    deployed bytes are the commit an install FETCHED. Install g-t at v1.0.0, move the
+    tag to a new commit, then ``apm update``: the lock records the new commit, the
+    deployed skill holds its bytes, and the commit oracle agrees."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-t", {"v1.0.0": ()}, labels)
+    use_policy(lifecycle_world, "allow")
+    assert driver.run(lifecycle_world, ("install", "lifecycle/g-t#v1.0.0")).returncode == 0
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    (first,) = (sha for sha, label in labels.items() if label == "g-t:v1.0.0")
+    assert f"resolved_commit: {first}" in lock_path.read_text(encoding="utf-8")
+    moved_body = "---\nname: g-t\ndescription: g-t moved.\n---\n\nUse g-t moved.\n"
+    moved = lifecycle_world.services.publish_revision(
+        "lifecycle/g-t", {"skills/g-t/SKILL.md": moved_body}, tag="v1.0.0"
+    )
+
+    result = driver.run(lifecycle_world, ("update", "--yes"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    row = _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-t")
+    assert f"resolved_commit: {moved}" in row and first not in row, row
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-t" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii") == moved_body, output
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
 def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
     """#6797 class B (Copilot range_selection:82): roots g-p then g-x ``^1.2.0``; g-p
     needs g-x ``<1.5``; g-x@1.9 requires g-tags, which org policy denies; g-x@1.4 has no
