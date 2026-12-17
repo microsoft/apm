@@ -157,6 +157,25 @@ def test_a_removal_opens_the_scope_and_runs_after_commit_actions(lock: Path) -> 
     assert ran == [False]
 
 
+def test_a_removal_after_a_flushed_commit_reports_the_lockfile_gone(
+    lock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removal is what the command left: after an earlier flushed commit the
+    previous-state owner hears that the lockfile is gone, not the flushed bytes."""
+    noted: list[bytes | None] = []
+    monkeypatch.setattr(
+        "apm_cli.deps.previous_user_state.note_published",
+        lambda path, data: noted.append(data),
+    )
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+        flush_lockfile_writes()
+        remove_lockfile(lock)
+
+    assert noted == [DOC_A.encode(), None]
+    assert not lock.exists()
+
+
 def test_a_restore_discards_what_was_staged(lock: Path) -> None:
     with lockfile_write_scope(LockfileWriter.INSTALL):
         stage_lockfile(lock, DOC_B)
