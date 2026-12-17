@@ -339,6 +339,26 @@ def team_read_roots(team: Iterable[str]) -> frozenset[str]:
     return frozenset(roots)
 
 
+def team_readers(team: Iterable[str]) -> dict[str, frozenset[str]]:
+    """Every project folder a team harness reads, with the team harnesses reading it.
+
+    The one reader owner (#5955 D1): each harness's own root and skill root
+    (:func:`team_read_roots`) plus the reader catalog's project reads, so a team
+    copilot or cursor reading ``.claude/skills`` is a reader of that folder.
+    """
+    from apm_cli.lens.readers.records import READERS
+
+    readers: dict[str, set[str]] = {}
+    for name in team:
+        for root in team_read_roots([name]):
+            readers.setdefault(root, set()).add(name)
+        record = READERS.get(name)
+        for source in record.sources if record is not None else ():
+            if source.scope == "project":
+                readers.setdefault(source.path_template.rstrip("/"), set()).add(name)
+    return {folder: frozenset(names) for folder, names in readers.items()}
+
+
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
 
