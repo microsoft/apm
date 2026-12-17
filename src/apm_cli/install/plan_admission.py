@@ -178,7 +178,18 @@ def manifest_targets(apm_package: Any, project_root: Path, *, user_scope: bool) 
     from apm_cli.integration.targets import resolve_targets
     from apm_cli.models.apm_package import package_target_declaration
 
-    declared = package_target_declaration(apm_package).restriction()
+    try:
+        declared = package_target_declaration(apm_package).restriction()
+    except ValueError as exc:  # one target vocabulary: install's refusal (#6825 review)
+        from apm_cli.core.errors import TargetResolutionError, UnknownTargetError
+        from apm_cli.core.errors import render_unknown_target_error as render
+        from apm_cli.core.target_catalog import target_error_values
+        from apm_cli.core.target_detection import UnknownTargetValueError
+
+        if isinstance(exc, UnknownTargetValueError):
+            valid = list(target_error_values("install"))
+            raise UnknownTargetError(render(exc.token, valid)) from None
+        raise TargetResolutionError(str(exc)) from None
     explicit = sorted(declared) if declared else None
     try:
         return resolve_targets(
