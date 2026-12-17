@@ -153,6 +153,7 @@ def _rendered_exclude(
     from apm_cli.install.overlay_state import (
         _moved_worktrees,
         _owned_by,
+        _read_state,
         _receipt_files,
         _root_identity,
     )
@@ -168,11 +169,19 @@ def _rendered_exclude(
         for path, entry in (_receipt_files(project_root, state) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
+    # The personal instruction files compile writes (#6672), kept by worktree path.
+    from apm_cli.compilation.personal_instructions import PERSONAL_INSTRUCTIONS_KEY
+
+    section = (_read_state(project_root) if state is None else state).get(PERSONAL_INSTRUCTIONS_KEY)
+    recorded = section.get("files") if isinstance(section, dict) else None
+    instructions = set(recorded) if isinstance(recorded, dict) else set()
     if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
         from apm_cli.install.overlay_rehome import orphan_paths
 
         others += orphan_paths(project_root, identity, offset, state)
-    rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
+    rooted = sorted(
+        {*others, *instructions, *(path if offset == "." else f"{offset}/{path}" for path in files)}
+    )
     try:  # no newline translation, no decode loss: foreign bytes keep every byte (FERjR)
         data = exclude_bytes(exclude)  # a linked info folder or file is refused (FN7M0)
         existing = data.decode("utf-8", errors="surrogateescape")
