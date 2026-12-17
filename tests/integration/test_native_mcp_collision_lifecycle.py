@@ -2210,23 +2210,36 @@ def test_the_stray_row_remedy_keeps_its_scope_when_the_audit_replay_fails(
     assert scenario.path("claude").read_bytes() == claude_before, output
 
 
+@pytest.mark.parametrize("rebuild", [False, True], ids=["no-package", "with-package"])
 def test_a_pending_retirement_survives_removing_the_last_mcp_declaration(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
+    rebuild: bool,
 ) -> None:
-    """#6655 Copilot _deployment_legacy:160: after a refused claude deselection the
-    user removes the last MCP declaration. That install leaves no claim, so the lock
-    has an empty mcp_target_servers map, while claude's pending row stays: the edited
-    entry is kept. Once APM's render is restored, a complete install on a machine
-    without the write receipt still retires it, and a repeat install converges."""
+    """#6655 Copilot _deployment_legacy:160 and :200: after a refused claude
+    deselection the user removes the last MCP declaration. That install leaves no
+    claim, so the lock has an empty mcp_target_servers map, while claude's pending row
+    stays: the edited entry is kept. with-package also declares a local package, so
+    install rebuilds the lock from its dependencies and carries only the pending rows
+    into it. Either way the written lock still records the map, so a reread keeps the
+    row; once APM's render is restored, a complete install on a machine without the
+    write receipt still retires it, and a repeat install converges."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     original = _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
     scenario.declare([])
+    if rebuild:
+        package = LocalPackageFactory(scenario.isolated.work_root / "packages").create("work")
+        manifest = load_yaml(scenario.root / "apm.yml")
+        manifest.setdefault("dependencies", {})["apm"] = [str(package.root)]
+        dump_yaml(manifest, scenario.root / "apm.yml")
 
     removed = scenario.install()
 
     _success(removed)
     assert scenario.lock().mcp_target_servers == {}
+    written = load_yaml(scenario.root / "apm.lock.yaml")
+    assert written.get("mcp_target_servers") == {}, written
+    assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}, written
     # The fingerprinted claude row stays in the committed lock.
     rows = load_yaml(scenario.root / "apm.lock.yaml").get("deployments", [])
     assert [
