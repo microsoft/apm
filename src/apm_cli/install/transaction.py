@@ -505,7 +505,9 @@ class InstallTransaction:
                     self._ref_pins.commit()
                     self._verdicts.commit()
                     self._completed = True
-                    cleanup_issues.extend(self._resolution.remove_abandoned_roots())
+                    cleanup_issues.extend(
+                        self._resolution.remove_abandoned_roots(reclaim_redeployed=True)
+                    )
                     self._report_resolution_cleanup_issues(cleanup_issues)
                     self._publish_deploy_evidence()
                     self._settle_manifest_journal()

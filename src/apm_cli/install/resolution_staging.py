@@ -22,6 +22,8 @@ from apm_cli.utils.staging_guard import STAGING_DIR_NAME
 # (full uuid4().hex) name used before the MAX_PATH fix, so upgrading APM does
 # not strand orphaned staging roots created by an older version (issue #2896).
 _STAGING_NAME = re.compile(r"[0-9a-f]{12}|[0-9a-f]{32}")
+# Package install paths sit at most this deep below apm_modules (owner/repo/sub/path).
+_SLOT_DEPTH = 6
 
 
 def _publish_no_clobber(staged: Path, destination: Path) -> None:
@@ -313,10 +315,14 @@ class ResolutionStagingSession:
                 cleanup_issues.extend(self._release_staging_lock())
         return cleanup_issues
 
-    def remove_abandoned_roots(self) -> list[tuple[Path, str]]:
-        """Remove inactive backups created by lock-aware APM versions."""
+    def remove_abandoned_roots(self, *, reclaim_redeployed: bool = False) -> list[tuple[Path, str]]:
+        """Remove inactive backups created by lock-aware APM versions.
+
+        With *reclaim_redeployed* (only once this run committed), a dead run's backups
+        whose every destination is live again are obsolete and go with its root (#6403).
+        """
         try:
-            return self._remove_abandoned_staging_roots()
+            return self._remove_abandoned_staging_roots(reclaim_redeployed)
         except Exception as exc:
             return [
                 (
@@ -519,7 +525,36 @@ class ResolutionStagingSession:
             return [(staging_parent, f"could not remove empty staging directory: {exc}")]
         return []
 
-    def _remove_abandoned_staging_roots(self) -> list[tuple[Path, str]]:
+    def _backups_redeployed(self, backups: Path) -> bool:
+        """Whether every backup slot under *backups* names a destination live again.
+
+        A slot is the digest of its destination below ``apm_modules``
+        (:meth:`_isolated_staging_path`), so a slot no present package directory
+        answers for may hold the only copy of a package and is never reclaimed.
+        """
+        try:
+            slots = {entry.name for entry in backups.iterdir()}
+        except OSError:
+            return False
+        modules = ensure_path_within(self._modules_dir, self._modules_dir)
+        live: set[str] = set()
+        for folder, children, _files in os.walk(modules):
+            depth = len(Path(folder).relative_to(modules).parts)
+            children[:] = [
+                child
+                for child in children
+                if child != STAGING_DIR_NAME and not os.path.islink(os.path.join(folder, child))
+            ]
+            if depth >= _SLOT_DEPTH:
+                children[:] = []
+            if depth:
+                relative = Path(folder).relative_to(modules).as_posix().encode("utf-8")
+                live.add(sha256(relative).hexdigest()[:16])
+        return bool(slots) and slots <= live
+
+    def _remove_abandoned_staging_roots(
+        self, reclaim_redeployed: bool = False
+    ) -> list[tuple[Path, str]]:
         """Remove inactive, APM-named staging roots left by earlier runs."""
         issues: list[tuple[Path, str]] = []
         staging_parent = self._staging_root.parent
@@ -580,8 +615,15 @@ class ResolutionStagingSession:
                 candidate_lock.acquire(timeout=0)
             except (OSError, Timeout, ValueError):
                 continue
+            # A root whose backups stay keeps its activity lock: without it every later
+            # install would name it a legacy backup that may belong to a running one.
+            kept = False
             try:
-                if (candidate / "backups").exists():
+                backups = candidate / "backups"
+                if backups.exists() and not (
+                    reclaim_redeployed and self._backups_redeployed(backups)
+                ):
+                    kept = True
                     issues.append(
                         (
                             candidate,
@@ -600,7 +642,8 @@ class ResolutionStagingSession:
                     issues.append((lock_path, f"could not release cleanup lock: {exc}"))
                 else:
                     try:
-                        lock_path.unlink(missing_ok=True)
+                        if not kept:
+                            lock_path.unlink(missing_ok=True)
                     except OSError as exc:
                         issues.append((lock_path, f"could not remove cleanup lock: {exc}"))
         with contextlib.suppress(OSError):
