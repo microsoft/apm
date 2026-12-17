@@ -4705,15 +4705,17 @@ journeys:
     - O6
     - O9
   - n: 4
-    cmd: apm compile
+    cmd: apm compile && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "team CLAUDE.md"
     argv:
     - - apm
       - compile
     kind: apm
     exit: 0
-    key_lines: []
+    key_lines:
+    - Generated 1 CLAUDE.md file (imports AGENTS.md)
     forbidden_lines: []
-    files: []
+    files:
+    - CLAUDE.md
     oracles:
     - O3
     - O4
@@ -4763,6 +4765,7 @@ journeys:
     - apm.yml
     - apm.lock.yaml
     - .claude/*
+    - CLAUDE.md
     oracles:
     - O3
     - O4
@@ -4847,7 +4850,7 @@ journeys:
     - O6
     - O9
   - n: 12
-    cmd: apm compile --target codex && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "team AGENTS.md"
+    cmd: apm compile --target codex && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -q --allow-empty -m "B compiles for codex"
     argv:
     - - apm
       - compile
@@ -4857,8 +4860,7 @@ journeys:
     exit: 0
     key_lines: []
     forbidden_lines: []
-    files:
-    - AGENTS.md
+    files: []
     oracles:
     - O3
     - O4
@@ -4898,6 +4900,7 @@ journeys:
     - Orphaned AGENTS.md
     files:
     - .claude/*
+    - CLAUDE.local.md
     oracles:
     - O3
     - O4
@@ -4934,8 +4937,7 @@ journeys:
     exit: 0
     key_lines: []
     forbidden_lines: []
-    files:
-    - CLAUDE.md
+    files: []
     oracles:
     - O3
     - O4
@@ -5008,10 +5010,10 @@ journeys:
       - --ci
     kind: apm
     exit: 1
-    key_lines:
-    - AGENTS.md
+    key_lines: []
     forbidden_lines:
     - unintegrated
+    - AGENTS.md
     files: []
     oracles:
     - O3
@@ -5049,18 +5051,22 @@ journeys:
     - O6
     - O9
   - n: 24
-    cmd: apm compile --target codex && git -c maintenance.auto=false -c gc.auto=0 commit -qam "recompile AGENTS.md"
+    cmd: apm compile --target codex && apm compile --target claude
     argv:
     - - apm
       - compile
       - --target
       - codex
+    - - apm
+      - compile
+      - --target
+      - claude
     kind: apm
     exit: 0
     key_lines: []
     forbidden_lines: []
     files:
-    - AGENTS.md
+    - CLAUDE.local.md
     oracles:
     - O3
     - O4
