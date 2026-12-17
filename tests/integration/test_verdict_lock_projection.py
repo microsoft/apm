@@ -82,9 +82,7 @@ def _rebind(project: Path, lock_text: bytes, lock: dict) -> None:
     _set_projection(project, lock_projection.encode(key, tag, lock))
 
 
-@pytest.mark.parametrize(
-    "mismatch", ["absent", "changed byte", "truncated", "another lock", "wrong version"]
-)
+@pytest.mark.parametrize("mismatch", ["absent", "changed byte", "truncated", "another lock"])
 def test_a_projection_not_bound_to_the_lock_bytes_falls_back_to_the_yaml_lock(
     project: Path, capsys, yaml_loads: list[int], mismatch: str
 ) -> None:
@@ -99,19 +97,33 @@ def test_a_projection_not_bound_to_the_lock_bytes_falls_back_to_the_yaml_lock(
         _set_projection(project, raw[:-2] + chr(ord(raw[-2]) ^ 1) + raw[-1:])
     elif mismatch == "truncated":
         _set_projection(project, raw[: len(raw) // 2])
-    elif mismatch == "another lock":
-        _rebind(project, lock_text + b"# another lock\n", lock)
     else:
-        version = lock_projection.VERSION
-        payload = raw.partition("\n")[2].replace(f'"v":{version}', f'"v":{version + 1}')
-        assert payload != raw.partition("\n")[2]
-        key = verdict_record._key(create=False)
-        _set_projection(project, lock_projection._mac(key, payload.encode()) + "\n" + payload)
+        _rebind(project, lock_text + b"# another lock\n", lock)
     yaml_loads.clear()
 
     assert verdict_record.replay(["install"]) is True
     assert yaml_loads, "the hit must parse the YAML lock when the projection is not bound"
     assert "up to date in " in capsys.readouterr().out
+
+
+def test_a_keyed_projection_of_another_version_is_a_strict_miss(
+    project: Path, capsys, yaml_loads: list[int]
+) -> None:
+    """#6824 (QL): a correctly keyed projection of another VERSION (here a newer apm's)
+    is a miss, never a YAML fallback: the full run re-records at this VERSION."""
+    _record()
+    capsys.readouterr()
+    raw = _projection(project)
+    version = lock_projection.VERSION
+    payload = raw.partition("\n")[2].replace(f'"v":{version}', f'"v":{version + 1}')
+    assert payload != raw.partition("\n")[2]
+    key = verdict_record._key(create=False)
+    _set_projection(project, lock_projection._mac(key, payload.encode()) + "\n" + payload)
+    yaml_loads.clear()
+
+    assert verdict_record.replay(["install"]) is False, "another version's projection hit"
+    assert not yaml_loads, "a version mismatch fell back to the YAML lock"
+    assert capsys.readouterr().out == ""
 
 
 def test_a_forged_projection_that_drops_a_file_never_skips_its_hash(project: Path, capsys) -> None:
@@ -303,10 +315,13 @@ def _version_one(project: Path) -> None:
     _set_projection(project, lock_projection._mac(key, payload.encode()) + "\n" + payload)
 
 
-def test_a_version_one_projection_is_never_decoded_or_re_recorded(project: Path, capsys) -> None:
+def test_a_version_one_projection_is_a_miss_and_the_full_run_re_records(
+    project: Path, capsys
+) -> None:
     """#6360 review (red at VERSION 1): a projection #6359 wrote decodes, the hit looks
     for apm_modules/o/p, and the recorder reuses that verified projection, so the
-    record keeps omitting the source-cased path. A version-2 build reads the YAML."""
+    record keeps omitting the source-cased path. #6824 (QL): another version is a
+    strict miss, never a YAML fallback; the full run re-records at VERSION."""
     modules = project / "apm_modules"
     if not _case_sensitive(modules):
         pytest.skip("needs a case-sensitive filesystem")
@@ -319,8 +334,8 @@ def test_a_version_one_projection_is_never_decoded_or_re_recorded(project: Path,
     _version_one(project)
     capsys.readouterr()
 
-    assert verdict_record.replay(["install"]) is True, "a version-1 projection was decoded"
-    assert "up to date in " in capsys.readouterr().out
+    assert verdict_record.replay(["install"]) is False, "a version-1 projection hit"
+    assert capsys.readouterr().out == ""
     _record()
     stored = _projection(project).partition("\n")[2]
     assert f'"v":{lock_projection.VERSION}' in stored, "re-recorded version 1"
@@ -330,3 +345,40 @@ def test_a_version_one_projection_is_never_decoded_or_re_recorded(project: Path,
     (modules / "O" / "P" / "apm.yml").write_text("name: tampered\n", encoding="utf-8")
     assert verdict_record.replay(["install"]) is False, "the hit did not hash apm_modules/O/P"
     assert capsys.readouterr().out == ""
+
+
+def _version_two(project: Path) -> None:
+    """A correctly keyed projection as #6360 (version 2) wrote it: no native fields."""
+    key = verdict_record._key(create=False)
+    lock_text = (project / "apm.lock.yaml").read_bytes()
+    tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
+    lock = lock_projection.project(yaml.safe_load(lock_text))
+    dropped = ("native_plugin", "native_declared")
+    lock["dependencies"] = [
+        {k: v for k, v in row.items() if k not in dropped} for row in lock["dependencies"]
+    ]
+    body = {"v": 2, "lock_tag": tag, "lock": lock}
+    payload = json.dumps(body, separators=(",", ":"), sort_keys=True)
+    _set_projection(project, lock_projection._mac(key, payload.encode()) + "\n" + payload)
+
+
+def test_a_version_two_projection_is_a_miss_then_a_v3_record_hits(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6824 (QL): VERSION 3 carries the native fields the hit keys. A correctly
+    keyed version-2 projection is a strict miss (never decoded, never a YAML
+    fallback); the full run records version 3, and the next install hits."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    _cells._claude_registered(project)
+    _record()
+    _version_two(project)
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False, "a version-2 projection hit"
+    assert capsys.readouterr().out == ""
+    _record()
+    stored = _projection(project).partition("\n")[2]
+    assert f'"v":{lock_projection.VERSION}' in stored, "the full run kept version 2"
+    assert '"native_plugin":' in stored
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
