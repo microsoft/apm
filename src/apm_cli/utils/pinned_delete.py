@@ -75,7 +75,7 @@ def _held_parent(project_root: Path, relative: str) -> int | str:
     following a link; ``"missing"`` or ``"moved"`` when it cannot be held."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        descriptor = os.open(project_root, os.O_RDONLY | os.O_DIRECTORY)
+        descriptor = os.open(project_root, flags)  # the root itself is never followed
     except OSError:
         return _MOVED
     for part in Path(relative).parts[:-1]:
