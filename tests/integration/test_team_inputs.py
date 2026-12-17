@@ -115,17 +115,105 @@ def test_outside_git_keeps_todays_behaviour(tmp_path: Path) -> None:
     _assert_tree_unchanged(project, before)
 
 
-def test_an_uncommitted_lock_is_no_lock(tmp_path: Path) -> None:
+def test_an_uncommitted_lock_keeps_its_harnesses_on_the_team(tmp_path: Path) -> None:
+    """INT on #6616 (7778116911, T13): the lock APM wrote stands in for the committed
+    one until one is committed, so a gitignored lock's rows are never demoted."""
     project = _repo(tmp_path / "repo")
     _write(project, "apm.lock.yaml", _lock_text("claude"))
     _write(project, "README.md")
     _commit(project, "README.md")
     before = _tree(project)
 
-    lock_records, _markers = gather_team_inputs(project)
+    inferred = infer_team_set(*gather_team_inputs(project))
 
-    assert lock_records is None
-    assert infer_team_set(*gather_team_inputs(project)) is None
+    assert inferred == InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK)
+    _assert_tree_unchanged(project, before)
+
+
+def test_a_tracked_marker_without_any_lock_is_the_team(tmp_path: Path) -> None:
+    """INT on #6616: with no lock anywhere the lock part is empty, so the team is the
+    harness folders git tracks."""
+    project = _repo(tmp_path / "repo")
+    _write(project, ".claude/settings.json")
+    _commit(project, ".claude/settings.json")
+    before = _tree(project)
+
+    lock_records, markers = gather_team_inputs(project)
+    inferred = infer_team_set(lock_records, markers)
+
+    assert lock_records == {}
+    assert inferred == InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK_AND_MARKERS)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_untracked_marker_without_any_lock_is_personal(tmp_path: Path) -> None:
+    """INT on #6616: no lock and an untracked .claude/: the team is empty and claude
+    comes in as personal through detection."""
+    from apm_cli.core.target_detection import split_declared_targets
+    from apm_cli.install.harness_overlay import detected_choice, personal_targets
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "README.md")
+    _commit(project, "README.md")
+    _write(project, ".claude/settings.json")
+    before = _tree(project)
+
+    inferred = infer_team_set(*gather_team_inputs(project))
+    split = split_declared_targets(None, None, inferred)
+
+    assert inferred == InferredTeam(frozenset(), INFERRED_FROM_LOCK)
+    assert split.mode == "inferred"
+    assert personal_targets(
+        split, detected_choice(project, env={}, home=tmp_path / "host-home")
+    ).harnesses == ("claude",)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_unborn_head_with_a_staged_marker_is_the_team(tmp_path: Path) -> None:
+    """INT on #6616: before the first commit HEAD holds nothing, so the lock part is
+    empty and the harness folder git tracks (staged) is the team."""
+    project = _repo(tmp_path / "repo")
+    _write(project, ".claude/settings.json")
+    _git(project, "add", "--", ".claude/settings.json")
+    before = _tree(project)
+
+    inferred = infer_team_set(*gather_team_inputs(project))
+
+    assert inferred == InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK_AND_MARKERS)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_unreadable_committed_lock_never_falls_back_to_the_working_tree(
+    tmp_path: Path,
+) -> None:
+    """QL (1) on #6616: HEAD's lock always wins; an unreadable one makes the team
+    unknown even when the working-tree lock reads fine."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", "lockfile_version: [unclosed\n")
+    _commit(project, "apm.lock.yaml")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    before = _tree(project)
+
+    with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
+    _assert_tree_unchanged(project, before)
+
+
+def test_an_unreadable_uncommitted_lock_makes_the_team_unknown(tmp_path: Path) -> None:
+    """QL (1) on #6616: with no lock in HEAD, an unreadable working-tree lock never
+    reads as "no lock": the team is unknown."""
+    from apm_cli.core.team_inputs import TeamInputsUnknown
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "README.md")
+    _commit(project, "README.md")
+    _write(project, "apm.lock.yaml", "lockfile_version: [unclosed\n")
+    before = _tree(project)
+
+    with pytest.raises(TeamInputsUnknown, match=r"apm\.lock\.yaml cannot be read"):
+        gather_team_inputs(project)
     _assert_tree_unchanged(project, before)
 
 
