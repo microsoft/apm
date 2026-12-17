@@ -1377,6 +1377,37 @@ def test_a_rendered_revision_is_this_projects_own(tmp_path: Path, prior: str) ->
     assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
 
 
+def test_projects_that_swap_folders_never_read_each_others_rendered_revision(
+    tmp_path: Path,
+) -> None:
+    """#6616 (Copilot overlay_revisions:82): receipts follow a project's folder identity,
+    not its path. After two monorepo projects swap folders, the project now at a's path
+    is b; a's note never stands as its proof (the replay declines and the full run
+    decides), while each project still reads its own note before the swap."""
+    from apm_cli.install.overlay_revisions import (
+        note_rendered,
+        package_revision,
+        rendered_revision,
+    )
+
+    first, second = _monorepo(tmp_path)
+    v1 = _lock(**{"o/p": {}})
+    v2 = _lock(**{"o/p": {}})
+    v2.dependencies["o/p"].resolved_commit = "9" * 40
+    note_rendered(first, v1.dependencies)
+    note_rendered(second, v2.dependencies)
+    assert rendered_revision(first, "o/p") == package_revision(v1.dependencies["o/p"])
+
+    parked = tmp_path / "parked"
+    first.rename(parked)
+    second.rename(first)
+    parked.rename(second)
+
+    assert rendered_revision(first, "o/p") is None
+    assert rendered_revision(second, "o/p") is None
+    assert (tmp_path / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
 def test_the_rendered_revisions_are_read_once_per_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
