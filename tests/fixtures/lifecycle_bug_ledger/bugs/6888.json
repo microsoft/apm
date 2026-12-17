@@ -10,6 +10,7 @@
     "runtime.setup_success_means_runnable"
   ],
   "regression_tests": [
+    "tests/integration/test_runtime_setup_runnable_lifecycle.py::test_setup_fails_when_the_installed_runtime_cannot_run",
     "tests/integration/test_runtime_setup_runnable_check.py::test_copilot_setup_names_one_apm_action_when_copilot_cannot_run",
     "tests/integration/test_runtime_setup_runnable_check.py::test_the_windows_copilot_setup_names_the_same_one_action"
   ],
