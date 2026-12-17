@@ -355,6 +355,12 @@ def _report_written(
     after reading it, the inode, mtime and size of the write, and the very bytes it
     wrote. Anything else (an edit since, even same-size with its mtime set back) is
     not this write's.
+
+    Named limit (#6649 review): a save of these very bytes in place, in the instant
+    between the rename and this read, is credited to the write. The rename moves the
+    change time on some filesystems, so it cannot be compared with *wrote*, and a
+    coarse change-time clock gives such a save the rename's own. A save after this
+    read moves the recorded token's change time, so it is never the write's.
     """
     if written is None or wrote is None:
         return
