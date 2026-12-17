@@ -19,7 +19,6 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.install.overlay_state import (
-    PERSONAL_INSTRUCTIONS_KEY,
     RetireResult,
     _read_state,
     _write_state,
@@ -34,6 +33,8 @@ from apm_cli.install.overlay_state import (
 MARK_START = "<!-- >>> APM-managed team instructions; each compile replaces edits here -->"
 MARK_END = "<!-- <<< APM-managed team instructions -->"
 DOCS = "https://microsoft.github.io/apm/reference/cli/targets/#personal-instructions"
+# The overlay state section this module alone writes; the exclude render reads it.
+PERSONAL_INSTRUCTIONS_KEY = "instructions"
 _STATE_KEY = PERSONAL_INSTRUCTIONS_KEY
 # Claude Code stops reading AGENTS.md once a CLAUDE.local.md exists unless the
 # repository tracks a CLAUDE.md (its claude-md-and-agents-md setting aside).
