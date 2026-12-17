@@ -96,11 +96,8 @@ _LS_FILES_ARGV_CHARS = 8000
 
 
 def _ls_files(project_root: Path, wanted: list[str]) -> set[str] | None:
-    """Every path ``git ls-files -z -- <wanted>`` lists, in argv-bounded batches.
-
-    ``None`` outside any repository; raises :class:`TrackingUnknownError` when any
-    batch fails, so a partial answer is never read as complete (FGRHM).
-    """
+    """Every path ``git ls-files -z -- <wanted>`` lists, in argv-bounded batches; ``None``
+    outside git. A failed batch raises :class:`TrackingUnknownError` (FGRHM)."""
     listed: set[str] = set()
     batch: list[str] = []
     size = 0
@@ -122,11 +119,9 @@ def _ls_files(project_root: Path, wanted: list[str]) -> set[str] | None:
 
 
 def tracked_paths(project_root: Path, paths: Iterable[str]) -> frozenset[str]:
-    """The subset of project-relative *paths* git tracks (one batched call).
-
-    Raises :class:`TrackingUnknownError` when git cannot answer: "unknown" is never
-    "nothing tracked" (#6608 8eWO), so no caller deletes or adopts on a failure.
-    """
+    """The subset of project-relative *paths* git tracks (one batched call). Raises
+    :class:`TrackingUnknownError` when git cannot answer: "unknown" is never "nothing
+    tracked" (#6608 8eWO), so no caller deletes or adopts on a failure."""
     wanted = sorted(set(paths))
     if not wanted:
         return frozenset()
@@ -340,8 +335,8 @@ class ReceiptEntry:
 class RetireResult:
     deleted: tuple[str, ...] = ()
     kept_edited: tuple[str, ...] = ()
-    kept_unknown: tuple[str, ...] = ()  # kept because git could not say what it tracks
-    unknown: str = ""
+    kept_unknown: tuple[str, ...] = ()  # kept: git cannot say what it tracks, or the
+    unknown: str = ""  # exclude block cannot be saved; *unknown* is the reason (FXQej)
     kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
     lock: bool = False  # kept because apm.lock.yaml cannot be read, not because of git
 
@@ -349,13 +344,9 @@ class RetireResult:
         """One kept line per file retirement kept for a reason other than an edit (#6608)."""
         from apm_cli.core.remediation import kept_note
 
-        why = (
-            self.unknown
-            if self.lock
-            else f"git could not say whether it is tracked ({self.unknown})"
-        )
-        return [kept_note(path, why) for path in self.kept_unknown] + [
-            kept_note(path, "its folder changed while APM checked it") for path in self.kept_moved
+        moved = "its folder changed while APM checked it"
+        return [kept_note(path, self.unknown) for path in self.kept_unknown] + [
+            kept_note(path, moved) for path in self.kept_moved
         ]
 
 
@@ -811,25 +802,28 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
 def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     """Remove personal files no longer wanted: only bytes APM recorded writing.
 
-    A missing file just leaves the receipt. An edited file is kept, named once
-    and stays excluded from git. Folders emptied by a removal are pruned up to
-    the project root. A git-tracked or lock-recorded path is the team's: it
-    leaves the receipt and is never deleted. A path reached through a linked folder is never read
-    or deleted, so nothing outside the project is touched.
+    A missing file leaves the receipt; an edited one is kept, named once and stays
+    excluded. Emptied folders are pruned up to the root. A git-tracked or lock-recorded
+    path is the team's: it leaves the receipt, never deleted. Nothing behind a link is
+    read or deleted, nor anything when git cannot say what it tracks or the exclude
+    block cannot be saved (FXQej): a personal failure never half-applies.
     """
-    # Resolved once, before every check: the pinned open then refuses only a later swap.
-    project_root = Path(os.path.realpath(project_root))
+    from apm_cli.install.overlay_withhold import establish_exclude
+
+    project_root = Path(os.path.realpath(project_root))  # once: a later swap is refused
     receipt = load_receipt(project_root)
     wanted = set(keep)
+    held = tuple(sorted(name for name in receipt if name not in wanted))
     try:
         tracked = tracked_paths(project_root, receipt) | lock_claimed(
             project_root, receipt, strict=True
         )
-    except (TrackingUnknownError, LockUnreadableError) as unknown:  # unknown: delete nothing
-        held = tuple(sorted(name for name in receipt if name not in wanted))
-        return RetireResult(
-            (), (), held, str(unknown), lock=isinstance(unknown, LockUnreadableError)
-        )
+    except TrackingUnknownError as unknown:  # git cannot say what it tracks: delete nothing
+        return RetireResult((), (), held, f"git could not say whether it is tracked ({unknown})")
+    except LockUnreadableError as unknown:  # the lock cannot be read: delete nothing
+        return RetireResult((), (), held, str(unknown), lock=True)
+    if held and (refused := establish_exclude(project_root, remember=False)) is not None:
+        return RetireResult((), (), held, refused)
     remaining: dict[str, ReceiptEntry] = {}
     deleted: list[str] = []
     edited: list[str] = []
