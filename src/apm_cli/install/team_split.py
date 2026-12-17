@@ -241,6 +241,13 @@ PREVIEW_UNINFERRED = (
 )
 
 
+def announce_preview_uninferred(ctx) -> None:
+    """``--dry-run``'s one ``[i]`` that it previews without the inferred team (#6616)."""
+    logger = getattr(ctx, "logger", None)
+    if logger is not None and _previewed_without_inference(ctx):
+        logger.info(PREVIEW_UNINFERRED)
+
+
 def _previewed_without_inference(ctx) -> bool:
     """A preview of a git project without apm.yml ``targets:``, said once per command.
 
@@ -254,7 +261,8 @@ def _previewed_without_inference(ctx) -> bool:
 
     package = getattr(ctx, "apm_package", None)
     root = getattr(ctx, "project_root", None)
-    if not is_previewing() or package is None or root is None or _user_scope(ctx):
+    previewing = is_previewing() or getattr(ctx, "dry_run", False)
+    if not previewing or package is None or root is None or _user_scope(ctx):
         return False
     if package_target_selection(package) is not None:
         return False
