@@ -86,8 +86,6 @@ def _known(row: ts.TsRow) -> KnownFailure | None:
     personal = (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS
     if personal and cell["TEAM"] != "explicit":  # only an undeclared or empty team
         return _PERSONAL_SAVE_AFTER_COMMIT
-    if policy_refuses(row):
-        return _TARGET_POLICY
     return None
 
 
