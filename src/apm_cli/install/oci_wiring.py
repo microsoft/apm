@@ -72,15 +72,23 @@ def oci_override_options(func):
                 callback=_remember,
                 help="Why the --override is needed (written to the audit receipt).",
             ),
+            # Never given on the command line, so click processes it after the
+            # three above and it can validate them together (exit 2 on misuse).
+            click.option(
+                "--oci-override-check",
+                hidden=True,
+                expose_value=False,
+                callback=lambda ctx, _p, _v: requested_overrides(ctx),
+            ),
         )
     ):
         func = opt(func)
     return func
 
 
-def requested_overrides() -> tuple[Any, ...]:
+def requested_overrides(ctx: click.Context | None = None) -> tuple[Any, ...]:
     """The validated ``--override`` of the current command, or ``()``."""
-    ctx = click.get_current_context(silent=True)
+    ctx = ctx or click.get_current_context(silent=True)
     meta = (ctx.find_root().meta if ctx else {}).get(_META_KEY) or {}
     code = meta.get("oci_override")
     digest, reason = meta.get("oci_override_digest"), meta.get("oci_override_reason")

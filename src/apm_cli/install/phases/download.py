@@ -73,7 +73,7 @@ def run(ctx: InstallContext) -> None:
             continue
         # Registry-sourced deps are fetched in resolve.py's callback; the git
         # downloader must never handle them here.
-        if getattr(_pd_ref, "source", None) == "registry":
+        if getattr(_pd_ref, "source", None) in ("registry", "oci"):
             continue
         # Skip if already downloaded during BFS resolution
         if _pd_key in callback_downloaded:

@@ -120,9 +120,7 @@ def list_cmd() -> None:
         _rich_error(f"{exc.outcome.value}: {exc.detail}", symbol="error")
         sys.exit(2)
     if not rules:
-        _rich_info(
-            f"No OCI trust anchors. Add one with 'apm trust add' ({config_path()}).", symbol="info"
-        )
+        _rich_info(f"No OCI trust anchors configured in {config_path()}.", symbol="info")
         return
     _rich_info(f"OCI trust anchors (user scope, {config_path()}):", symbol="info")
     for rule in rules:
