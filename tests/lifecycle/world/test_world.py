@@ -223,6 +223,38 @@ def test_clone_is_fast_private_and_moves_every_path(
     assert (lifecycle_template.project / "apm.yml").read_text(encoding="utf-8") != "edited\n"
 
 
+def _maintenance_left_on(env: dict[str, str], repo: Path) -> list[str]:
+    """The git settings that would let a detached auto-maintenance run in *repo*."""
+    problems = []
+    for key, wanted in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        found = subprocess.run(
+            ("git", "-C", str(repo), "config", "--get", key),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        if found != wanted:
+            problems.append(f"{key}={found or '<unset>'}")
+    return problems
+
+
+def test_world_git_never_starts_auto_maintenance_under_the_snapshot(
+    lifecycle_world: World,
+) -> None:
+    """#6961: a detached auto-maintenance writes .git/objects/maintenance.lock while the
+    snapshot walks the project, so every git call in a world has it off.
+    Control: the same repository read without the world's git config leaves it on."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    assert _maintenance_left_on(world.env, world.project) == []
+    host_config = {**world.env, "GIT_CONFIG_GLOBAL": os.devnull}
+    assert _maintenance_left_on(host_config, world.project) == [
+        "maintenance.auto=<unset>",
+        "gc.auto=<unset>",
+    ]
+
+
 def test_each_world_starts_with_an_empty_egress_log(lifecycle_world: World) -> None:
     assert lifecycle_world.services.egress_log() == []
     assert set(lifecycle_world.packages) >= set(PACKAGE_NAMES)
