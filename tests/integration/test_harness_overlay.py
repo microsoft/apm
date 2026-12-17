@@ -865,6 +865,53 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
 
 
+def test_a_targets_add_whose_manifest_write_fails_keeps_the_personal_instruction_section(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (harness_overlay.py:681): ``apm targets add claude`` promotes the
+    personal harness, but apm.yml is never published (its replace fails), so claude
+    stays personal: CLAUDE.local.md keeps its bytes, its record and its exclude line.
+    The section is retired only once apm.yml names claude."""
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.core.team_targets import add_team_target
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    rule = '---\napplyTo: "**"\ndescription: Team rule\n---\nTeam rule.\n'
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (project / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "CLAUDE.md", ".apm"], check=True)
+    manifest = project / "apm.yml"
+    manifest.write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(project, ("claude",))
+    written = personal.compile_personal_instructions(
+        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+    )
+    assert written == ["CLAUDE.local.md"], written
+    local = project / "CLAUDE.local.md"
+    exclude = project / ".git" / "info" / "exclude"
+    before = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    declared = manifest.read_bytes()
+    real_replace = os.replace
+
+    def manifest_never_lands(source, destination, *args, **kwargs):
+        if os.path.basename(os.fspath(destination)) == "apm.yml":
+            raise OSError(28, "No space left on device")
+        return real_replace(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", manifest_never_lands)
+    with pytest.raises(OSError):
+        add_team_target(project, ["claude"])
+    monkeypatch.setattr(os, "replace", real_replace)
+
+    assert manifest.read_bytes() == declared
+    after = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    assert after == before, "a failed targets add retired the personal instructions"
+
+
 def test_an_install_refused_after_the_team_adds_claude_keeps_its_personal_file(
     tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
