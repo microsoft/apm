@@ -111,6 +111,8 @@ def retire_pending_mcp_rows(
                 # An active claim (any runtime writing that file, this one included) now
                 # owns the entry at that key: only the row is obsolete (#6655).
                 settled.setdefault(runtime, set()).add(name)
+            elif row is not None and row.ambiguous:
+                _warn_kept(name, runtime, content_hash, project_root, user_scope, logger)
             elif _retire(
                 name, runtime, content_hash, written, project_root, user_scope, logger, row
             ):
@@ -180,9 +182,10 @@ def pending_mcp_verdicts(
                     {**lock.mcp_configs, name: row.declaration},
                     {name: content_hash},
                 )
-            if undecided and not conflicts:
+            proven = not conflicts and not row.ambiguous
+            if undecided and proven:
                 continue
-            verdicts.append((runtime, name, display, not conflicts))
+            verdicts.append((runtime, name, display, proven))
     return verdicts
 
 
@@ -194,10 +197,15 @@ class _Reading:
 
 
 class _Row:
-    """A pending row's declaration form, and the (config file, native key) it sits at."""
+    """A pending row's declaration form, and the (config file, native key) it sits at.
 
-    def __init__(self, declaration: dict, destination: tuple[str, str]) -> None:
+    *ambiguous*: more than one of its keys holds the fingerprint's content, so the
+    content cannot say which entry APM wrote; it is kept and reported (#6655).
+    """
+
+    def __init__(self, declaration: dict, destination: tuple[str, str], ambiguous: bool) -> None:
         self.declaration, self.destination = declaration, destination
+        self.ambiguous = ambiguous
 
 
 def _read_runtime(runtime: str, project_root: Path, user_scope: bool) -> _Reading | None:
@@ -236,16 +244,17 @@ def _judged_row(
 
     if reading is None or reading.state != TABLE:
         return None
-    declaration = _pending_declaration(reading.client, name, stored, content_hash, reading.value)
-    if declaration is None:
+    judged = _pending_declaration(reading.client, name, stored, content_hash, reading.value)
+    if judged is None:
         return None
+    declaration, ambiguous = judged
     key = _native_config_key(reading.client, name, stored_config=declaration)
-    return _Row(declaration, (reading.config, key))
+    return _Row(declaration, (reading.config, key), ambiguous)
 
 
 def _pending_declaration(
     client: Any, name: str, stored: Any, content_hash: str | None, existing: Mapping[str, Any]
-) -> dict | None:
+) -> tuple[dict, bool] | None:
     """The declaration form whose native key holds *name*'s pending write (#6655).
 
     The lock's declaration can key *name* differently from the write the row
@@ -253,7 +262,8 @@ def _pending_declaration(
     ``io.example/registered``), and no lock field keeps the old key. *name* has
     a registry and a self-defined key on *client*: the pending write is the
     present entry its fingerprint proves, else the first present one (any value,
-    an object or not), which the removal then keeps and reports. None when no
+    an object or not), which the removal then keeps and reports. The flag says
+    more than one key proves it (ambiguous: kept and reported). None when no
     form's key is present.
     """
     from apm_cli.install.mcp.fingerprint import (
@@ -271,16 +281,16 @@ def _pending_declaration(
         if key not in keys and key in existing:
             keys.add(key)
             present.append((form, existing[key]))
-    for form, native in present:
-        if (
-            isinstance(native, dict)
-            and not is_masked_fingerprint(content_hash)
-            and proves_managed_fingerprint(
-                client, client.managed_server_config(native), content_hash
-            )
-        ):
-            return form
-    return present[0][0] if present else None
+    proving = [
+        form
+        for form, native in present
+        if isinstance(native, dict)
+        and not is_masked_fingerprint(content_hash)
+        and proves_managed_fingerprint(client, client.managed_server_config(native), content_hash)
+    ]
+    if proving:
+        return proving[0], len(proving) > 1
+    return (present[0][0], False) if present else None
 
 
 def _retire(
