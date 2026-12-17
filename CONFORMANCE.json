@@ -571,21 +571,23 @@
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_keeps_shared_root_paths_another_declared_target_governs",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_reconciles_inactive_target_paths_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_personal_install_on_an_inferred_team_keeps_the_team_lock_rows"
       ],
       "conformance_class": "consumer",
       "id": "req-lk-020",
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 6,
+      "test_count": 7,
       "tests": [
         "tests/spec_conformance/test_lockfile_reqs.py::TestFinalLockfileTargetContraction::test_removes_dropped_target_instruction_file",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_keeps_shared_root_paths_another_declared_target_governs",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_reconciles_inactive_target_paths_fail_safe",
         "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_spec_states_a_claim_leaves_only_on_a_clean_disproof"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_spec_states_a_claim_leaves_only_on_a_clean_disproof",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_personal_install_on_an_inferred_team_keeps_the_team_lock_rows"
       ]
     },
     {
@@ -3228,6 +3230,7 @@
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_claude_cleanup_writes_only_to_selected_registered_root",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.PROJECT]",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.USER]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_an_inferred_team_and_a_personal_harness_deploy_only_under_registered_roots",
         "tests/spec_conformance/test_team_targets_overlay_reqs.py::test_a_personal_harness_deploys_only_under_its_registered_roots"
       ],
       "conformance_class": "consumer",
@@ -3235,12 +3238,13 @@
       "keyword": "MUST",
       "section": "8.5",
       "status": "active",
-      "test_count": 5,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_claude_cleanup_writes_only_to_selected_registered_root",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_deploys_only_under_registered_roots",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.PROJECT]",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.USER]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_an_inferred_team_and_a_personal_harness_deploy_only_under_registered_roots",
         "tests/spec_conformance/test_team_targets_overlay_reqs.py::test_a_personal_harness_deploys_only_under_its_registered_roots"
       ]
     },
@@ -3376,7 +3380,8 @@
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration0-selection0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration1-selection1]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_package_restricted_to_the_team_never_reaches_the_personal_harness"
       ],
       "conformance_class": "consumer",
       "id": "req-tg-008",
@@ -3384,7 +3389,7 @@
       "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected",
       "section": "8.5.3",
       "status": "partial",
-      "test_count": 8,
+      "test_count": 9,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
@@ -3393,7 +3398,8 @@
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration0-selection0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration1-selection1]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_package_restricted_to_the_team_never_reaches_the_personal_harness"
       ]
     },
     {
