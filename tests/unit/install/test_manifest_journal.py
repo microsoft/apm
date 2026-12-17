@@ -1666,3 +1666,58 @@ def test_a_save_made_after_a_rollbacks_ownership_check_is_kept_and_named(
     assert manifest.read_bytes() == _USERS
     warned = " ".join(str(call.args[0]) for call in logger.warning.call_args_list)
     assert str(manifest) in warned and "kept" in warned, warned
+
+
+def _relinked_after_staging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """apm.yml held prior bytes, an install staged new ones, then the user re-pointed it."""
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home"))
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    manifest = workspace / "apm.yml"
+    prior = b"name: project\nversion: 1.0.0\n"
+    manifest.write_bytes(prior)
+    journal = ManifestJournal(manifest, workspace, prior, ["./x"])
+    journal.publish("name: project\nversion: 1.0.0\ndependencies:\n  apm:\n  - ./x\n")
+    (workspace / "other.yml").write_bytes(b"name: other\n")
+    manifest.unlink()
+    try:
+        manifest.symlink_to("other.yml")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks need privileges on this platform")
+    return workspace, prior, journal
+
+
+def test_a_relinked_apm_yml_keeps_a_byte_identical_copy_of_its_prior_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5707 / #6664: a staged apm.yml dropped after the user re-pointed the link is never
+    restored through it; its prior content is kept beside it, byte-identical, and named."""
+    workspace, prior, journal = _relinked_after_staging(tmp_path, monkeypatch)
+    logger = MagicMock()
+
+    assert drop_staged_manifest(journal, logger) is True
+
+    copies = sorted(workspace.glob("apm-yml-before-install-*"))
+    assert [c.read_bytes() for c in copies] == [prior]
+    assert (workspace / "other.yml").read_bytes() == b"name: other\n"
+    named = [str(c.args[0]) for c in logger.warning.call_args_list if c.args]
+    assert len(named) == 1 and str(copies[0]) in named[0], named
+
+
+def test_a_relinked_apm_yml_with_no_prior_content_keeps_no_recovery_copy(
+    tmp_path: Path,
+) -> None:
+    """#6664 (QL): the relink owner keeps a recovery copy only of prior content. With
+    none (a file the install was creating) it writes no empty copy and never claims
+    one was kept. No path reaches it today (a bootstrap writes apm.yml at once and
+    never stages it); the owner's contract holds regardless."""
+    from apm_cli.install.manifest_restore import keep_unrestored_snapshot
+
+    logger = MagicMock()
+
+    keep_unrestored_snapshot(tmp_path / "apm.yml", None, logger)
+
+    assert sorted(tmp_path.glob("apm-yml-before-install-*")) == []
+    named = [str(c.args[0]) for c in logger.warning.call_args_list if c.args]
+    assert len(named) == 1 and "links to a different file" in named[0], named
+    assert "kept at" not in named[0], named[0]

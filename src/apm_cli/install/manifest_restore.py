@@ -121,19 +121,24 @@ def mark_kept(path: Path, workspace: Path, manifest: Path) -> None:
             _write(path, {**record, "prior": encoded, "kept": True})
 
 
-def keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes, logger: Any) -> None:
-    """Keep *snapshot* beside the link, which now names another file: never restore through it."""
-    fd, kept = tempfile.mkstemp(prefix="apm-yml-before-install-", dir=str(manifest_path.parent))
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(snapshot)
-    if logger is not None:
-        from apm_cli.utils.diagnostics import printable_ascii_text
+def keep_unrestored_snapshot(manifest_path: Path, snapshot: bytes | None, logger: Any) -> None:
+    """Keep *snapshot* beside the link, which now names another file: never restore through it.
 
-        logger.warning(
-            f"{manifest_path.name} now links to a different file than when this install "
-            f"started, so it was not restored. "
-            f"Its previous content is kept at {printable_ascii_text(kept)}."
-        )
+    With no prior content (``None``) there is nothing to recover: no copy is written and
+    the warning claims none (#6664)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    line = (
+        f"{manifest_path.name} now links to a different file than when this install "
+        f"started, so it was not restored."
+    )
+    if snapshot is not None:
+        fd, kept = tempfile.mkstemp(prefix="apm-yml-before-install-", dir=str(manifest_path.parent))
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(snapshot)
+        line += f" Its previous content is kept at {printable_ascii_text(kept)}."
+    if logger is not None:
+        logger.warning(line)
 
 
 def _kept_line(name: str) -> str:
@@ -177,7 +182,7 @@ def report_dropped(journal: Any, logger: Any) -> None:
     prior = base64.b64decode(record["prior"]) if record["prior"] is not None else None
     link, referent = manifest_link_identity(path)
     if link != record.get("link") or (link is not None and referent != record.get("resolved")):
-        keep_unrestored_snapshot(path, prior or b"", logger)
+        keep_unrestored_snapshot(path, prior, logger)
         _KEPT_FOR_USER.add(Path(os.path.abspath(path)))  # named once: no later restore
         return
     try:
