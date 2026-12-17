@@ -434,3 +434,117 @@ def test_a_same_name_user_entry_apm_did_not_write_stays_not_installed_by_apm(
         ("project", "apm-project", "unverifiable"),
         ("user", "unrecorded", "found"),
     ]
+
+
+def _plugin_claim(scope: str = "project"):
+    from apm_cli.lens.apm_layers import PluginClaim
+
+    source = Source(layer=f"apm-{scope}", owner="team", tier="knows", package="acme/kit")
+    return PluginClaim("kit@apm-p-1", source, "yes", f"{PROJECT}/apm.lock.yaml")
+
+
+def _plugin(path: str, harness: str, *, scope="project", declared_scope=None) -> Item:
+    location = Location(
+        path=path,
+        entry="enabledPlugins.kit@apm-p-1",
+        harnesses=(HarnessRef(harness=harness, detected=True),),
+        targets=(),
+        evidence=Evidence(),
+    )
+    source = Source(
+        layer="harness-plugin",
+        owner="you",
+        tier="reads",
+        plugin_id="kit@apm-p-1",
+        record_kind=f"{harness} plugin",
+        # Only the folded cell sets it, so the other cells also run before it exists.
+        **({"declared_scope": declared_scope} if declared_scope else {}),
+    )
+    return Item("plugin", "kit", scope, source, "found", (location,))
+
+
+def test_a_lock_recorded_plugin_claims_only_the_claude_entry_of_its_id() -> None:
+    """#6764: another harness's plugin with the same name@market is not APM's."""
+    layer = replace(_layer(), plugins=(_plugin_claim(),))
+    scan = NativeScan(
+        items=(
+            _plugin(f"{PROJECT}/.claude/settings.json", "claude"),
+            _plugin(f"{PROJECT}/.codex/plugins/cache/apm-p-1/kit", "codex"),
+        )
+    )
+
+    items = join([layer], scan)
+
+    assert [(item.source.record_kind, item.source.package, item.state) for item in items] == [
+        ("claude plugin", "acme/kit", "unverifiable"),
+        ("codex plugin", None, "found"),
+    ]
+
+
+def test_a_project_entry_folded_into_a_user_install_record_keeps_its_claim() -> None:
+    """#6764: Claude's user install record activated by the project settings entry
+    (the reader folds one into the other) is still the project lock's plugin."""
+    layer = replace(_layer(), plugins=(_plugin_claim(),))
+    folded = _plugin(
+        f"{HOME}/.claude/plugins/installed_plugins.json",
+        "claude",
+        scope="user",
+        declared_scope="project",
+    )
+
+    (item,) = join([layer], NativeScan(items=(folded,)))
+
+    assert (item.source.package, item.state) == ("acme/kit", "unverifiable")
+
+
+def _folded() -> Item:
+    """Claude's user install record, activated by the project settings entry."""
+    return _plugin(
+        f"{HOME}/.claude/plugins/installed_plugins.json",
+        "claude",
+        scope="user",
+        declared_scope="project",
+    )
+
+
+def test_a_readable_project_claim_wins_over_an_unreadable_user_lock() -> None:
+    """The activating (project) scope is judged first: its readable claim names the package."""
+    layers = [
+        replace(_layer(), plugins=(_plugin_claim(),)),
+        _layer(scope="user", lock="unreadable"),
+    ]
+
+    (item,) = join(layers, NativeScan(items=(_folded(),)))
+
+    assert (item.source.package, item.state) == ("acme/kit", "unverifiable")
+
+
+def test_a_user_install_claim_survives_a_project_settings_override() -> None:
+    """A project entry for a user-installed APM plugin falls back to the user lock's claim."""
+    layers = [_layer(), replace(_layer(scope="user"), plugins=(_plugin_claim("user"),))]
+
+    (item,) = join(layers, NativeScan(items=(_folded(),)))
+
+    assert (item.source.layer, item.source.package, item.state) == (
+        "apm-user",
+        "acme/kit",
+        "unverifiable",
+    )
+
+
+@pytest.mark.parametrize(
+    "layers",
+    [
+        [
+            _layer(lock="unreadable"),
+            replace(_layer(scope="user"), plugins=(_plugin_claim("user"),)),
+        ],
+        [_layer(), _layer(scope="user", lock="unreadable")],
+    ],
+    ids=["activating-scope-unreadable", "install-scope-unreadable"],
+)
+def test_an_unreadable_lock_on_either_scope_leaves_the_plugin_not_checked(layers) -> None:
+    """Ownership is not guessed past an unreadable lock that could hold the claim."""
+    (item,) = join(layers, NativeScan(items=(_folded(),)))
+
+    assert (item.source.layer, item.source.package) == ("not-checked", None)

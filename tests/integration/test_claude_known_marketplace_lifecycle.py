@@ -476,25 +476,46 @@ def test_a_malformed_claude_config_counts_as_untrusted(
     assert _TRUST_HINT in _text(result), _evidence(result)
 
 
-def test_a_lock_recording_another_identitys_name_writes_no_entry(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("origin", ["fork", "same"])
+def test_a_fork_clone_lists_the_teams_marketplace_on_its_first_install(
+    tmp_path: Path, apm_binary_path: Path, origin: str
 ) -> None:
-    """Only the name derived from this checkout's own identity is registered."""
-    world = _World(tmp_path, apm_binary_path, trusted=False)
-    world.ok("install", "--no-policy")
-    recorded = world.marketplace()
-    manifest = world.project / "apm.yml"
-    manifest.write_text(
-        manifest.read_text("utf-8").replace("name: consumer", "name: renamed"), encoding="utf-8"
+    """#6609: a clone whose origin names another repository (a fork) lists the team's
+    committed marketplace name at its own root, so Claude's first session loads the
+    plugins; committed files stay byte-identical. Control: a same-origin clone elsewhere."""
+    team = _World(tmp_path, apm_binary_path)
+    team.git("init", "-q", "--initial-branch=main")
+    team.git("remote", "add", "origin", "https://github.com/team/consumer.git")
+    team.ok("install", "--no-policy")
+    team.git("add", "-A")
+    team.git("commit", "-q", "-m", "team")
+    committed = team.marketplace()
+    clone = team.isolated.work_root / "elsewhere" / "consumer"
+    team.git("clone", "-q", str(team.project), str(clone))
+    url = "https://github.com/fork/consumer.git" if origin == "fork" else _TEAM_URL
+    team.git("remote", "set-url", "origin", url, cwd=clone)
+    team.trust(clone)
+    # A contributor's own machine: no registry entry and no receipt yet.
+    team.known.unlink()
+    team.receipt.unlink()
+
+    result = team.ok("install", "--no-policy", cwd=clone)
+
+    assert team.marketplace(clone) == committed
+    entry = _known(team)[committed]
+    assert {k: entry[k] for k in ("source", "installLocation")} == _expected_entry(team, clone)
+    diff = subprocess.run(
+        ("git", "status", "--porcelain"), cwd=clone, capture_output=True, text=True, check=True
     )
-    world.trust(world.project)
+    assert diff.stdout == "", diff.stdout
+    text = _text(result)
+    assert "own marketplace name is" not in text, _evidence(result)
+    listed = f"[i] Listed marketplace '{committed}' from apm.lock.yaml for Claude Code"
+    assert text.count(listed) == (1 if origin == "fork" else 0), _evidence(result)
+    assert (team.name(clone) == committed) is (origin == "same")
 
-    result = world.ok("install", "--no-policy")
 
-    assert world.marketplace() == recorded != world.name()
-    assert not world.known.exists()
-    assert not world.receipt.exists()
-    assert f"own marketplace name is '{world.name()}'" in _text(result), _evidence(result)
+_TEAM_URL = "https://github.com/team/consumer.git"
 
 
 def test_a_failed_uninstall_cleanup_converges_on_the_next_install(
@@ -617,7 +638,8 @@ def test_a_clone_with_different_plugins_warns_and_audit_reports_it(
     assert f"[!] {world.known} lists marketplace '{world.name()}' at {other}" in text, _evidence(
         result
     )
-    assert "Sessions started in this checkout load its own plugins." in text
+    assert "Sessions started in this checkout load its own plugin files and skills" in text
+    assert f"but run plugin hooks from {other}, the last checkout" in text
     assert (
         "then run 'apm install' to have Claude Code resolve the marketplace from this checkout."
         in text
@@ -654,3 +676,36 @@ def test_a_clone_with_different_plugins_warns_and_audit_reports_it(
     assert entry["source"]["path"] == str((clone / ".agents/plugins").resolve())
     receipt = json.loads(world.receipt.read_text("utf-8"))["entries"]
     assert [r["root"] for r in receipt.values()] == [str((clone / ".agents/plugins").resolve())]
+
+
+@pytest.mark.parametrize("argv", [("install",), ("install", "--no-policy")], ids=["replay", "full"])
+@pytest.mark.parametrize("entry", ["this", "another"])
+def test_an_install_reads_the_claude_registry_once(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], entry: str, argv: tuple[str, ...]
+) -> None:
+    """#6431: the replay check and the full install share one read of the registry, whether
+    its entry names this checkout or another one, on the replay path and the full path."""
+    from tests.fixtures.perf.counters import run_counted
+
+    world = _World(tmp_path, Path(apm_engine_command[0]))
+    world.runner = ApmLifecycleRunner(apm_engine_command)
+    name = world.name()
+    location = (
+        world.project / ".agents" / "plugins"
+        if entry == "this"
+        else world.isolated.work_root / "elsewhere" / ".agents" / "plugins"
+    )
+    location.mkdir(parents=True, exist_ok=True)
+    before = _seed(
+        world.known, (json.dumps({name: _foreign_entry(location.resolve())}) + "\n").encode()
+    )
+    world.ok("install")  # converged: the counted run below may replay
+
+    env = {**world.env, "APM_PERF_COUNT_OPENED": "known_marketplaces.json"}
+    result, counts = run_counted(
+        [*apm_engine_command, *argv], cwd=world.project, env=env, log=tmp_path / "count.jsonl"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert counts["fs"].get("opened.known_marketplaces.json") == 1, (counts["fs"], result.stderr)
+    assert world.known.read_bytes() == before

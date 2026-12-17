@@ -561,3 +561,41 @@ class TestMcpTransportAllowCanonicalization(unittest.TestCase):
         child, _ = load_policy("mcp:\n  transport:\n    allow: [streamable-http, sse]\n")
         merged = merge_policies(parent, child)
         self.assertEqual(merged.mcp.transport.allow, ("streamable-http",))
+
+
+class TestUnknownMcpKeyWarning(unittest.TestCase):
+    """A misspelled key under ``mcp`` warns instead of silently switching a rule off (#5542)."""
+
+    def test_misspelled_require_pinned_version_warns_with_closest_key(self):
+        errors, warnings = validate_policy(
+            {"mcp": {"require_pinned_versions": True, "self_defined": "deny"}}
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            warnings,
+            [
+                "Unknown policy key: 'mcp.require_pinned_versions' "
+                "(ignored; did you mean 'mcp.require_pinned_version'?)"
+            ],
+        )
+
+    def test_unrelated_unknown_mcp_key_warns_without_hint(self):
+        _, warnings = validate_policy({"mcp": {"zzz": 1}})
+        self.assertEqual(warnings, ["Unknown policy key: 'mcp.zzz' (ignored)"])
+
+    def test_known_and_extension_mcp_keys_do_not_warn(self):
+        errors, warnings = validate_policy(
+            {
+                "mcp": {
+                    "allow": [],
+                    "deny": [],
+                    "transport": {"allow": ["stdio"]},
+                    "self_defined": "warn",
+                    "trust_transitive": False,
+                    "require_pinned_version": True,
+                    "x-acme-note": "kept",
+                }
+            }
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])

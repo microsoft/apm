@@ -156,5 +156,10 @@ def _discovery_unproven(root: Path, identity: Any) -> bool:
     refs = candidate_refs(org, host, discovery._policy_repo_candidates(host))
     pin = read_project_policy_hash_pin(root)
     expected = pin.normalized if pin is not None else None
-    entry = discovery._read_cache_entry(refs[0], root, expected_hash=expected)
+    from apm_cli.policy.parser import UnsupportedPolicySchemaError
+
+    try:
+        entry = discovery._read_cache_entry(refs[0], root, expected_hash=expected)
+    except UnsupportedPolicySchemaError:  # discovery decides it (#6626), never this probe
+        return True
     return entry is None or entry.stale

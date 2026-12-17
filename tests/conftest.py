@@ -89,6 +89,9 @@ for _xdg_variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):
 if os.name == "nt":
     os.environ["LOCALAPPDATA"] = str(_TMP_HOME / "AppData" / "Local")
     os.environ["APPDATA"] = str(_TMP_HOME / "AppData" / "Roaming")
+# The session values; each test gets its own under its home (windows_app_data).
+_APP_DATA_VARIABLES = ("LOCALAPPDATA", "APPDATA")
+_SESSION_APP_DATA = {name: os.environ.get(name) for name in _APP_DATA_VARIABLES}
 # A developer's APM_HOME must not redirect user-scope metadata during tests.
 os.environ.pop("APM_HOME", None)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
@@ -260,6 +263,43 @@ def _reset_config_cache():
     config._invalidate_config_cache()
 
 
+@contextlib.contextmanager
+def windows_app_data(root: Path, *, windows: bool = os.name == "nt"):
+    """%LOCALAPPDATA% and %APPDATA% under *root* for one test (Windows only).
+
+    One session-wide value let a test's JetBrains config (under %LOCALAPPDATA%) make
+    every later probe on that xdist worker see JetBrains installed (#6766). A fixture
+    or test that already moved either variable keeps its own; off Windows nothing is
+    set (the install verdict key hashes both variables).
+    """
+    current = {name: os.environ.get(name) for name in _APP_DATA_VARIABLES}
+    if not windows or current != _SESSION_APP_DATA:
+        yield
+        return
+    os.environ["LOCALAPPDATA"] = str(root / "AppData" / "Local")
+    os.environ["APPDATA"] = str(root / "AppData" / "Roaming")
+    try:
+        yield
+    finally:
+        for name, value in _SESSION_APP_DATA.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def _isolate_app_data(_isolate_apm_home, tmp_path_factory):
+    """Per-test Windows app-data roots, under the test's isolated home when it has one
+    (so ``_isolate_apm_home``'s version-check stamp stays where APM looks)."""
+    if os.name != "nt":
+        yield
+        return
+    root = _isolate_apm_home or tmp_path_factory.mktemp("app-data")
+    with windows_app_data(root):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_apm_home(tmp_path_factory):
     """Isolate ``APM_HOME`` per test and clear legacy attribute overrides.
@@ -278,7 +318,7 @@ def _isolate_apm_home(tmp_path_factory):
         _SESSION_HOME_ROOTS
     ):
         try:
-            yield
+            yield None
         finally:
             config_vars.pop("CONFIG_DIR", None)
             config_vars.pop("CONFIG_FILE", None)
@@ -299,7 +339,7 @@ def _isolate_apm_home(tmp_path_factory):
     os.environ["HOME"] = home_str
     os.environ["USERPROFILE"] = home_str
     try:
-        yield
+        yield isolated_home
     finally:
         config_vars.pop("CONFIG_DIR", None)
         config_vars.pop("CONFIG_FILE", None)
@@ -386,6 +426,15 @@ def _reset_once_per_process_warnings():
     yield
     for notices in shown:
         notices.clear()
+
+
+@pytest.fixture(autouse=True)
+def _restore_apm_logger_state():
+    """An ``apm_cli`` logger a test disabled or re-levelled is restored after it."""
+    from tests.utils.logger_state import apm_logger_state_restored
+
+    with apm_logger_state_restored():
+        yield
 
 
 @pytest.fixture(autouse=True)
