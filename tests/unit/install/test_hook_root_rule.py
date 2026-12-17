@@ -39,3 +39,75 @@ def test_the_plan_and_the_writers_share_one_root_rule(
 
     assert bool(planned) == reaches
     assert reaches == (state != "absent" or name not in ("cursor", "codex", "gemini", "kiro"))
+
+
+@pytest.mark.parametrize(
+    "root", ["C:/external/claude", "C:claude", "//server/share/claude", "/abs/claude", "../out", ""]
+)
+def test_a_user_preview_never_stands_a_scratch_in_for_a_root_outside_home(root: str) -> None:
+    """#6927 Fkvv2: a root a scratch dir cannot contain (any absolute flavour, or '..')
+    plans no scripts, so a -g dry run never creates it on disk."""
+    from apm_cli.install.local_bundle_hooks import _scratch_roots
+
+    assert _scratch_roots([f"{root}/settings.json"]) == set()
+
+
+@pytest.mark.parametrize(
+    ("record", "roots", "under"),
+    [
+        ("hooks/p/run.sh", {"."}, True),
+        (".claude/hooks/p/run.sh", {".claude"}, True),
+        (".claudex/hooks/p/run.sh", {".claude"}, False),
+    ],
+    ids=["home-root", "harness-root", "sibling-prefix"],
+)
+def test_a_planned_script_is_kept_by_root_ancestry(record: str, roots: set, under: bool) -> None:
+    """#6927 FkvxF: CLAUDE_CONFIG_DIR=$HOME makes the root '.', whose scripts carry no
+    './' prefix; ancestry, not a string prefix, keeps them."""
+    from apm_cli.install.local_bundle_hooks import _scratch_roots, _under_roots
+
+    assert _scratch_roots(["./settings.json"]) == {"."}
+    assert _under_roots(record, roots) is under
+
+
+@pytest.mark.parametrize(
+    ("shape", "managed", "force", "verdict"),
+    [
+        ("absent", False, False, "write"),
+        ("user-file", False, False, "skip"),
+        ("user-file", False, True, "write"),
+        ("managed-file", True, False, "write"),
+        ("symlink", False, False, "refuse"),
+        ("symlink", False, True, "refuse"),
+    ],
+)
+def test_the_preview_and_the_writers_share_one_collision_verdict(
+    tmp_path: Path, shape: str, managed: bool, force: bool, verdict: str
+) -> None:
+    """#6927 (QL): check_collision acts on collision_verdict for every shape, and the
+    -g hook preview asks that same predicate, never a twin of it."""
+    import inspect
+    from unittest.mock import Mock
+
+    from apm_cli.install import local_bundle_hooks
+    from apm_cli.integration.base_integrator import BaseIntegrator
+    from apm_cli.utils.path_security import PathTraversalError
+
+    rel = ".claude/hooks/p/run.sh"
+    dest = tmp_path / rel
+    dest.parent.mkdir(parents=True)
+    if shape in ("user-file", "managed-file"):
+        dest.write_text("mine\n", encoding="utf-8")
+    elif shape == "symlink":
+        (tmp_path / "elsewhere").write_text("x\n", encoding="utf-8")
+        dest.symlink_to(tmp_path / "elsewhere")
+    keys = {rel} if managed else set()
+
+    try:
+        skipped = BaseIntegrator.check_collision(dest, rel, keys, force, diagnostics=Mock())
+        acted = "skip" if skipped else "write"
+    except PathTraversalError:
+        acted = "refuse"
+
+    assert BaseIntegrator.collision_verdict(dest, rel, keys, force) == verdict == acted
+    assert "collision_verdict(" in inspect.getsource(local_bundle_hooks._preview_hook_claims)
