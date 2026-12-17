@@ -93,6 +93,7 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     withheld_kinds,
     withhold_unreadable_state,
 )
+from apm_cli.policy.schema import unmanaged_deny_refuses
 
 if TYPE_CHECKING:
     from apm_cli.core.target_detection import TargetSplit
@@ -739,7 +740,7 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     """
     personal = set(getattr(ctx, "personal_targets", ()) or ())
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
-    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    denied = unmanaged_deny_refuses(policy)
     owners = _team_root_owners(ctx) if personal and not denied else {}
     dropped: dict[str, list[str]] = {}
     collided: dict[str, list[str]] = {}
@@ -780,7 +781,7 @@ def keep_edited_promoted(ctx, conflicts) -> list:
     """
     promoted = getattr(ctx, "promoted_claims", None) or {}
     policy = getattr(getattr(ctx, "policy_fetch", None), "policy", None)
-    denied = policy is not None and policy.unmanaged_files.effective_action == "deny"
+    denied = unmanaged_deny_refuses(policy)
     if not promoted:
         return list(conflicts)
     remaining, kept, named = [], [], []
