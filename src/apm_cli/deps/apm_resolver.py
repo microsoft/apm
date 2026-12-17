@@ -1765,18 +1765,16 @@ class APMDependencyResolver:
             PackageType.SKILL_BUNDLE,
             PackageType.HOOK_PACKAGE,
         ):
-            from apm_cli.deps.plugin_parser import one_copy_skill_layout
+            from apm_cli.deps.resolved_package_validation import validate_resolved_package
 
-            # A local dependency is raw-hashed: its plugin skills map to their source
-            # with no .apm/skills copy (#5838); a remote one keeps the mirror it hashes.
-            with one_copy_skill_layout(bool(dep_ref.is_local)):
-                validation = validate_apm_package(
-                    install_path,
-                    source_path=dep_source_path,
-                    read_only=self._read_only,
-                    create_config=self._create_config,
-                    detected=detected,  # nothing is written to install_path in between (#5838)
-                )
+            validation = validate_resolved_package(
+                install_path,
+                dep_ref,
+                source_path=dep_source_path,
+                read_only=self._read_only,
+                create_config=self._create_config,
+                detected=detected,
+            )
             if not validation.is_valid:
                 self._raise_downloaded_package_error(
                     downloaded_candidate,
