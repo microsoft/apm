@@ -11,8 +11,12 @@
     "transaction.failed_command_keeps_concurrent_user_edit"
   ],
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile"
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile",
+    "tests/unit/core/test_team_targets.py::test_a_removal_never_drops_a_user_comment",
+    "tests/lifecycle/crash/test_targets_remove_keeps_user_comment.py::test_targets_remove_that_empties_the_team_keeps_a_user_comment",
+    "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.core.team_targets:_write:before:targets-remove:succeeds]",
+    "tests/lifecycle/crash/test_edit_points.py::test_a_save_at_an_edit_point_survives_the_command[apm_cli.core.team_targets:_write:before:targets-remove:faults]"
   ],
-  "why_missed": "the targets-remove restore was proven only with no concurrent edit; the kept-save identity check lived in manifest_journal, not in the targets-remove restore (team_targets.restore_team_manifest)",
+  "why_missed": "the targets-remove restore was proven only with no concurrent edit; the kept-save identity check lived in manifest_journal, not in the targets-remove restore (team_targets.restore_team_manifest); the team-set writer deleted dropped list items through ruamel, which stores the text after an item (its end-of-line note and the comment lines that follow) on that item, so removing the last harness dropped the user's apm.yml comments, and no cell asserted that user text outside the edited key survives a targets edit that empties the list",
   "negative_control": "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_lockfile_write_leaves_every_file_byte_identical (no concurrent save: the failed removal still puts apm.yml and every file back byte for byte)"
 }

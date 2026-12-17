@@ -342,3 +342,51 @@ def test_the_split_compares_the_profiles_the_run_deploys(declared, flag, team, o
     assert set(split.team) | set(split.outside) == deployed
     if outside is not None:
         assert split.outside == outside
+
+
+@pytest.mark.parametrize(
+    ("text", "removed", "team"),
+    [
+        pytest.param(
+            "name: p\ntargets:\n  - claude\n# a trailing user comment\n",
+            ["claude"],
+            [],
+            id="emptied-trailing-comment",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # mine\n# kept note\nversion: 1.0.0\n",
+            ["claude"],
+            [],
+            id="emptied-before-next-key",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # c\n  - copilot  # k\n# tail\nversion: 1.0.0\n",
+            ["copilot"],
+            ["claude"],
+            id="last-item-dropped",
+        ),
+        pytest.param(
+            "name: p\ntargets:\n  - claude  # c\n# between\n  - copilot  # k\nversion: 1.0.0\n",
+            ["claude"],
+            ["copilot"],
+            id="first-item-dropped",
+        ),
+    ],
+)
+def test_a_removal_never_drops_a_user_comment(
+    tmp_path: Path, text: str, removed: list[str], team: list[str]
+) -> None:
+    """S1 (QL, #6613 code): ruamel stores the text after a list item on that item, so
+    the writer moves a dropped item's comments instead of deleting them; apm.yml stays
+    valid YAML with the edited team set."""
+    import yaml
+
+    root = _project(tmp_path, text)
+
+    team_after, _ = remove_team_target(root, removed)
+
+    written = (root / "apm.yml").read_text(encoding="utf-8")
+    comments = [line[line.index("#") :] for line in text.splitlines() if "#" in line]
+    assert team_after == team
+    assert [c for c in comments if c not in written] == [], written
+    assert yaml.safe_load(written)["targets"] == team
