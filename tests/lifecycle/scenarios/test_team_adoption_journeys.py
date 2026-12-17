@@ -218,7 +218,8 @@ def test_t3_two_tracked_harnesses_and_one_untracked_lock_only_the_tracked(
     evidence = _installed(ana, "install")
 
     assert _recorded_targets(world.lock_bytes(ana)) == {"claude", "kiro"}, evidence
-    assert "cursor yours, untracked project folder" in evidence[3], evidence
+    assert "cursor stays yours" in evidence[3], evidence
+    assert "Targets: claude, kiro" in evidence[3], evidence  # never auto-detect's union
 
 
 @_breaks("T4", r"T4: recorded team targets moved")
