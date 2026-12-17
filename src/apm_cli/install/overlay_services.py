@@ -172,6 +172,29 @@ def judged_service_writes(dependencies, decision, logger, kind: str):
     return kept
 
 
+def team_service_runtime(runtime: str | None, before, after, logger=None) -> str | None:
+    """The ``--runtime`` filter for the team's services (#6865 install.py:1200).
+
+    A runtime naming a personal harness the team projection removed (``--target claude
+    --runtime claude`` with team copilot) filters nothing: the services land on the
+    team's harnesses exactly as with ``--target claude`` alone, and *logger* says so.
+    """
+    if runtime is None or before is None or after is None or after is before:
+        return runtime
+    removed = set(before.canonical_targets or ()) - set(after.canonical_targets or ())
+    # A service-only runtime (intellij) is judged through its primitive profile (copilot),
+    # as team_service_decision judges it (Copilot overlay_services:185).
+    if runtime not in removed and _profile(runtime) not in removed:
+        return runtime
+    if logger is not None:
+        team = ", ".join(after.canonical_targets or ())
+        logger.progress(
+            f"--runtime {runtime} is your personal harness; team services follow the "
+            f"team targets ({team})"
+        )
+    return None
+
+
 def judge_unjudged_service_targets(ctx, decision, *, writes: bool) -> None:
     """Judge where the services land when no target check published a judgment (#6865).
 
