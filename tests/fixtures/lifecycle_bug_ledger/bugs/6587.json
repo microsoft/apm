@@ -2,7 +2,7 @@
   "issue": 6587,
   "pr": 6942,
   "fixed_in": "Unreleased",
-  "summary": "An apm install that installs only MCP servers under enforcement: warn printed no policy warning; only apm audit --ci reported it. With no APM dependencies no package pipeline runs, so the post-install summary got no collector, while the MCP policy gate recorded its warn findings on the command logger's collector. install/summary.render_post_install_summary now renders that collector (the one the pipeline uses) when no pipeline ran.",
+  "summary": "An apm install that installs only MCP servers under enforcement: warn printed no policy warning; only apm audit --ci reported it. With no APM dependencies no package pipeline runs, so the post-install summary got no collector, while the MCP policy gate recorded its warn findings on the command logger's collector. install/summary.render_post_install_summary now renders that collector (the one the pipeline uses) when no pipeline ran. The unmanaged-files gate no longer renders that collector early on such installs, so the summary owner renders every finding exactly once (output oracle I9).",
   "failure_modes": [
     "observation"
   ],
