@@ -329,7 +329,9 @@ def refuse_unmanaged_service_writes(
         )
     if not projected:
         return  # no config write: the install changes nothing the gate governs
-    check = refuse_unmanaged_files(
+    # Warnings land on the logger's collector, which the post-install summary renders
+    # once, with the MCP policy gate's, when no pipeline ran (#6587).
+    refuse_unmanaged_files(
         ctx.logger,
         policy,
         ctx.project_root,
@@ -337,9 +339,6 @@ def refuse_unmanaged_service_writes(
         dry_run=dry_run,
         projected_writes=projected,
     )
-    if check is not None and check.details and not dry_run:
-        # No pipeline summary renders this entry's warnings; render them as --mcp does.
-        ctx.logger.render_summary()
 
 
 def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
