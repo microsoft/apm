@@ -159,7 +159,14 @@
     "policy-outcome-routing": {
       "accepted_survivors": [],
       "equivalent_survivors": {
-        "apm_cli.policy.outcome_routing._report_miss_neutrally__mutmut_6": "getattr default None vs False: bool() of both is False."
+        "apm_cli.policy.outcome_routing._report_miss_neutrally__mutmut_6": {
+          "reason": "getattr default None vs False: bool() of both is False.",
+          "diff_sha256": "8311908bfeb9658816e66474a7fe4dbc1a373ca365afc24610352521e0d3e09d"
+        },
+        "apm_cli.policy.outcome_routing.resolve_trust_policy__mutmut_6": {
+          "reason": "no_policy=None vs False: refuse_disabled_under_required_admin and bypass_refusal read it only as a truth value, and both are falsy.",
+          "diff_sha256": "7b601406ac1cb15eefe543557ef88cacef4d12cb172350f920a0a6f73633a82c"
+        }
       },
       "functions": [
         "classify_discovery_outcome",
@@ -172,7 +179,7 @@
         "_TrustReaderLog.flush",
         "_TrustReaderLog.policy_discovery_miss"
       ],
-      "kill_rate_floor": 0.994,
+      "kill_rate_floor": 1.0,
       "source": "src/apm_cli/policy/outcome_routing.py",
       "test_seams": [
         "tests/unit/policy/test_outcome_routing.py"
