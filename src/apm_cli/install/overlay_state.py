@@ -398,9 +398,10 @@ def _git_identity(project_root: Path) -> list:
     if checkout is None:
         return []
     own = checkout.git_dir
-    try:
-        pointer = (own / "commondir").read_text(encoding="utf-8")
-        pointer = pointer.strip()
+    try:  # non-blocking and regular-only: a FIFO or device raises OSError, never hangs
+        from apm_cli.utils.path_security import read_regular_file
+
+        pointer = read_regular_file(own / "commondir").decode("utf-8").strip()
         common = (own / pointer).resolve() if pointer else own
     except OSError:
         common = own
