@@ -1909,6 +1909,32 @@ class AuditTargetDisabledError(ClickException):
     exit_code = 3
 
 
+def _audit_team_decision(project_root: Path, decision, recorded, *, user_scope: bool):
+    """The team set audit judges, read as install reads it (#6968).
+
+    A declared ``targets: []`` audits only what the lock still records (the
+    rows a hand edit preserved), never a detected harness root. An undeclared,
+    unrecorded project audits the team install infers from what git shares;
+    outside git, or when that team is unknown, audit's discovery is unchanged.
+    """
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+
+    if decision.value == []:
+        return EffectiveTargetDecision(list(recorded), "deployment ledger")
+    if user_scope or decision.value is not None:
+        return decision
+    from apm_cli.core.team_inference import infer_team_set
+    from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
+
+    try:
+        inferred = infer_team_set(*gather_team_inputs(project_root))
+    except TeamInputsUnknown:
+        return decision
+    if inferred is None:
+        return decision
+    return EffectiveTargetDecision(sorted(inferred.team), inferred.source)
+
+
 def resolve_audit_targets(
     project_root: Path,
     *,
@@ -1949,6 +1975,9 @@ def resolve_audit_targets(
         manifest_target=manifest_target,
         recorded_targets=recorded,
     )
+    decision = _audit_team_decision(project_root, decision, recorded, user_scope=user_scope)
+    if decision.value == []:
+        return []  # a declared or inferred empty team: no harness root to audit (#6968)
     for name in decision.canonical_targets or ():
         profile = KNOWN_TARGETS.get(name)
         if (

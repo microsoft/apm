@@ -920,12 +920,16 @@ def _check_compilation_target(
     policy: CompilationPolicy,
     *,
     source: str = "apm.yml",
+    personal: tuple[str, ...] = (),
 ) -> CheckResult:
     """Check 11: the selected target profiles match compilation-target policy.
 
     *targets* must be an :attr:`EffectiveTargetDecision.canonical_targets`
     projection: aliases resolved, ``all`` expanded, MCP-only targets mapped to
-    their primitive profile. ``None`` or empty means nothing is selected.
+    their primitive profile. ``None`` means nothing is selected; an empty tuple
+    is a declared empty team (``targets: []``), which ``enforce`` judges (#6968).
+    *personal* names this run's personal harnesses: ``allow`` judges them, never
+    ``enforce``.
     """
     from ..core.target_detection import (
         EffectiveTargetDecision,
@@ -943,15 +947,16 @@ def _check_compilation_target(
             message="No compilation target restrictions configured",
         )
 
-    if not targets:
+    if targets is None and not personal:
         return CheckResult(
             name="compilation-target",
             passed=True,
             message="No compilation target set in manifest",
         )
 
-    target_list = list(targets)
-    if enforce:
+    target_list = list(targets or ())
+    failures: list[CheckResult] = []
+    if enforce and targets is not None:
         required = (
             EffectiveTargetDecision("all", "policy").canonical_targets or ()
             if enforce == "all"
@@ -959,36 +964,81 @@ def _check_compilation_target(
         )
         missing = [name for name in required if name not in target_list]
         if missing:
-            return CheckResult(
-                name="compilation-target",
-                passed=False,
-                message=f"Enforced target '{enforce}' not present in {target_list}",
-                details=[f"targets: {target_list} (source: {source}), enforced: {enforce}"],
-                rule_hits=(value_hit(0, "compilation.target.enforce", policy.target.enforce),),
-            )
-    elif allow is not None:
-        disallowed = [name for name in target_list if name not in allow]
+            failures.append(_enforce_failure(enforce, missing, target_list, source, policy))
+    # allow is judged whether or not enforce is set (#6968): both can fail.
+    if allow is not None:
+        judged = [*target_list, *(name for name in personal if name not in target_list)]
+        disallowed = [name for name in judged if name not in allow]
         if disallowed:
-            return CheckResult(
-                name="compilation-target",
-                passed=False,
-                message=f"Target(s) {disallowed} not in allowed list {sorted(allow)}",
-                details=[f"targets: {target_list} (source: {source}), allowed: {sorted(allow)}"],
-                rule_hits=(
-                    allow_hit(
-                        0,
-                        "compilation.target.allow",
-                        lambda listed: bool(
-                            set(disallowed) - set(canonical_policy_target_names(listed) or ())
-                        ),
-                    ),
-                ),
-            )
+            failures.append(_allow_failure(disallowed, judged, allow, source, len(failures)))
+    if failures:
+        return _merged_failures(failures)
 
     return CheckResult(
         name="compilation-target",
         passed=True,
         message="Compilation target compliant",
+    )
+
+
+def _allow_failure(
+    disallowed: list[str], judged: list[str], allow, source: str, index: int
+) -> CheckResult:
+    """The allow verdict for *disallowed*; *index* is its detail's position."""
+    from ..core.target_detection import canonical_policy_target_names
+
+    return CheckResult(
+        name="compilation-target",
+        passed=False,
+        message=f"Target(s) {disallowed} not in allowed list {sorted(allow)}",
+        details=[f"targets: {judged} (source: {source}), allowed: {sorted(allow)}"],
+        rule_hits=(
+            allow_hit(
+                index,
+                "compilation.target.allow",
+                lambda listed: bool(
+                    set(disallowed) - set(canonical_policy_target_names(listed) or ())
+                ),
+            ),
+        ),
+    )
+
+
+def _merged_failures(failures: list[CheckResult]) -> CheckResult:
+    """One compilation-target verdict naming every rule the selection fails."""
+    if len(failures) == 1:
+        return failures[0]
+    first = failures[0]
+    return CheckResult(
+        name="compilation-target",
+        passed=False,
+        message="; ".join(failure.message for failure in failures),
+        details=[detail for failure in failures for detail in failure.details],
+        rule_hits=tuple(hit for failure in failures for hit in failure.rule_hits),
+        remediations=first.remediations,
+        next_step=first.next_step,
+    )
+
+
+def _enforce_failure(
+    enforce: str, missing: list[str], target_list: list[str], source: str, policy
+) -> CheckResult:
+    """The enforce verdict; a declared empty team names the add that declares it (#6968)."""
+    from ..core.remediation import TEAM_TARGETS_DECLARE
+
+    remedy = (
+        (TEAM_TARGETS_DECLARE.with_command(f"apm targets add {missing[0]}"),)
+        if not target_list
+        else ()
+    )
+    return CheckResult(
+        name="compilation-target",
+        passed=False,
+        message=f"Enforced target '{enforce}' not present in {target_list}",
+        details=[f"targets: {target_list} (source: {source}), enforced: {enforce}"],
+        rule_hits=(value_hit(0, "compilation.target.enforce", policy.target.enforce),),
+        remediations=remedy,
+        next_step=remedy[0].sentence() if remedy else "",
     )
 
 
@@ -1645,6 +1695,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     mcp_brought_in_by: Mapping[str, str] | None = None,
     effective_target: tuple[str, ...] | None = None,
     effective_target_source: str = "effective target",
+    effective_personal_targets: tuple[str, ...] = (),
     fetch_outcome: str | None = None,
     fail_fast: bool = True,
     manifest_includes=_INCLUDES_NOT_PROVIDED,
@@ -1696,6 +1747,9 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     effective_target_source:
         Where the target selection came from (``apm.yml``, ``--target flag``,
         ...), named in compilation-target violation details.
+    effective_personal_targets:
+        This run's personal harnesses, judged by ``allow`` only, never by
+        ``enforce`` (#6968).
     fetch_outcome:
         Human-readable label for diagnostic context (e.g.
         ``"cached"``, ``"fetched"``).  Currently informational only.
@@ -1843,12 +1897,13 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         mcp_checks.append(check_mcp_pinned_version(list(root_mcp_deps), policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
-    if effective_target is not None:
+    if effective_target is not None or effective_personal_targets:
         remaining_checks.append(
             _check_compilation_target(
                 effective_target,
                 policy.compilation,
                 source=effective_target_source,
+                personal=effective_personal_targets,
             )
         )
     if manifest_includes is not _INCLUDES_NOT_PROVIDED:
