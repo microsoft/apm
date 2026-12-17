@@ -682,17 +682,18 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
 def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     """Whether a workspace this invocation may read is marked, before anything is parsed or
     the marker owners are imported (#6649): the current folder, the user workspace only
-    when the command may read it (:func:`reads_user_workspace`), and any ``--root``
-    (``unpack``'s ``--output`` too),
+    when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
     resolved as Click resolves it (realpath), and the folder each one's linked apm.yml
-    names. ``lock`` and ``update`` find their project in an ancestor: the full check.
+    names. ``lock`` and ``update`` find their project in an ancestor, and ``unpack``
+    writes into its ``--output`` however Click is given it: the full check, which reads
+    the destination only from Click's parsed value (#6649 :695).
     Cost: per probed project folder, one lstat of its apm.yml (a realpath more only for
     a link) and one lstat with no ``apm_modules``, two with one: 2-3 for a project
     command, which never probes APM home, 1-2 more with the user workspace, one realpath
     more per ``--root``; bounded by the folders the command names (the cwd and each
     explicit ``--root``), never per package. ``lock`` and ``update --dry-run`` take the
-    full check instead."""
-    if verb in ("lock", "update"):
+    full check instead; so does ``unpack``, at the cost of one Click parse."""
+    if verb in ("lock", "update", "unpack"):
         return True
     import os
     from pathlib import Path
@@ -707,13 +708,11 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     roots = [Path(cwd)]
     if reads_user_workspace(verb, raw_args):
         roots.append(get_apm_home())  # the user workspace is APM home (get_apm_dir)
-    # ``unpack`` reads and writes its --output destination, not cwd (#6649).
-    flags = ("--root", "--output", "-o") if verb == "unpack" else ("--root",)
     for at, arg in enumerate(raw_args):
         given = None
-        if arg.startswith(tuple(f"{flag}=" for flag in flags)):
+        if arg.startswith("--root="):
             given = arg.partition("=")[2]
-        elif arg in flags and at + 1 < len(raw_args):
+        elif arg == "--root" and at + 1 < len(raw_args):
             given = raw_args[at + 1]
         if given:  # where the command writes: a link resolved, as Click's resolve_path does
             roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
