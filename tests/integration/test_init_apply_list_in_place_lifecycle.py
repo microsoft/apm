@@ -80,6 +80,10 @@ def test_apm_list_shows_a_skill_apply_recorded_in_place_as_managed(
     assert review["source"]["layer"] == "apm-project", review
     assert review["source"]["package"] == _REFERENCE, review
     assert [location["status"] for location in review["locations"]] == ["edits not tracked"]
+    # Negative control (#6950 link fold): a plain folder pin keeps its in-place evidence.
+    evidence = [location["evidence"] for location in review["locations"]]
+    assert [e["content"] for e in evidence] == ["not-checked"], evidence
+    assert not any("symlink" in (e.get("reason") or "") for e in evidence), evidence
     assert unrecorded["source"]["layer"] == "unrecorded", unrecorded
     assert unrecorded["state"] == "found" and unrecorded["source"].get("package") is None
 
