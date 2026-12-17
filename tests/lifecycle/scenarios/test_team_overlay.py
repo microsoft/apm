@@ -4617,6 +4617,7 @@ def _policy(world: TeamWorld, dev: Dev, name: str, allow: tuple[str, ...]) -> No
     dev.env["APM_POLICY_SOURCE"] = str(source)
 
 
+@pytest.mark.promise("P-LAW-ownership.guarded_cross_read")
 def test_a_personal_skill_the_teams_copilot_also_reads_is_written_and_named(
     tmp_path: Path,
 ) -> None:
@@ -4636,9 +4637,7 @@ def test_a_personal_skill_the_teams_copilot_also_reads_is_written_and_named(
     args = _args(bob, result)
     output = f"{result.stdout}\n{result.stderr}"
     assert result.returncode == 0, args
-    personal = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
-    assert personal.is_file(), args
-    assert bob.git("check-ignore", "-q", str(personal), check=False).returncode == 0, args
+    oracles.guarded_cross_read(bob, [".claude/skills/review/SKILL.md"], args=args)
     assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
     oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
     told = [line for line in output.splitlines() if "copilot" in line and "'review'" in line]
