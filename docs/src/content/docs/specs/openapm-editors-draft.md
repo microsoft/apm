@@ -919,7 +919,7 @@ scheduled". This entry schedules the removal:
   emitted the deprecation warning in at least two shipped minor releases
   before the removing release, as the #6299 deprecation rule requires.
   Informative: the APM CLI already warns that `target:` "will be removed
-  in v0.43.0 or later (not before 2027-02-17)".
+  in v2.0.0 or later (not before 2027-02-17)".
 - The legacy aliases in Section 4.2.1 are unchanged by this entry.
 
 Class: deprecation notice (Section 9.5). No v0.1 byte, requirement ID,
