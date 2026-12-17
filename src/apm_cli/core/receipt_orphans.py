@@ -403,12 +403,10 @@ def remove_receipt_orphans(
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)
     if orphans and not user_scope:
-        from apm_cli.install.overlay_state import tracked_or_all
-
-        # A file git tracks is the team's (a personal output since force-added, 8eXZ):
-        # never an orphan to delete; when git cannot say, nothing is deleted.
-        tracked = tracked_or_all(deploy_root, [orphan.path for orphan in orphans])
-        orphans = [orphan for orphan in orphans if orphan.path not in tracked]
+        # A personal output since force-added to git is the team's (8eXZ): never an
+        # orphan to delete. A team file no lock records is one, tracked or not (I1, J29).
+        kept = _force_added_personal(deploy_root, [orphan.path for orphan in orphans])
+        orphans = [orphan for orphan in orphans if orphan.path not in kept]
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root
@@ -432,3 +430,19 @@ def remove_receipt_orphans(
     )
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
+
+
+def _force_added_personal(project_root: Path, paths: list[str]) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims that git tracks, or might: when
+    git cannot say, every claimed path. An unreadable personal record (read past the
+    naming memo) claims every path, so then each tracked path is kept, as before."""
+    from apm_cli.install.overlay_state import load_receipt, tracked_or_all
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+
+    try:
+        unreadable = unreadable_state(project_root) is not None
+        claimed = frozenset(paths) if unreadable else frozenset(load_receipt(project_root))
+    except OverlayStateUnreadable:
+        claimed = frozenset(paths)
+    claimed = claimed.intersection(paths)
+    return tracked_or_all(project_root, claimed) if claimed else frozenset()
