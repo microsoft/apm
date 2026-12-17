@@ -128,6 +128,11 @@ class ResolvedMcpTargets:
 
     runtimes: tuple[str, ...] | None
 
+    @property
+    def skipped_by_selection(self) -> bool:
+        """The selected targets have no MCP client: a skip the run announced, not a failure."""
+        return self.runtimes == ()
+
     def runtime_list(self) -> list[str] | None:
         """Return a mutable copy of the runtimes, or ``None``."""
         return None if self.runtimes is None else list(self.runtimes)
@@ -1138,7 +1143,7 @@ def _resolve_target_runtimes(
                 "Re-run with an MCP-capable target (for example "
                 "`--target copilot`) to install MCP servers."
             )
-            return None
+            return []  # skipped by the selection (ResolvedMcpTargets.skipped_by_selection)
 
     # Exclusion narrows every selected source, including explicit CLI choices.
     # Apply it before progress output so the message names the narrowed set.
@@ -1810,24 +1815,22 @@ def run_mcp_install(  # noqa: PLR0913
         logger.progress(f"Installing MCP dependencies ({len(mcp_deps)})...")
 
     # Runtime detection, gating, and scope filtering (once per run, #4089)
-    target_runtimes = (
-        resolved_targets
-        or resolve_mcp_targets(
-            runtime=runtime,
-            exclude=exclude,
-            verbose=verbose,
-            apm_config=apm_config,
-            project_root=project_root,
-            user_scope=user_scope,
-            explicit_target=explicit_target,
-            target_decision=target_decision,
-            scope=scope,
-            logger=logger,
-            console=console,
-        )
-    ).runtime_list()
-    if target_runtimes is None:
-        if fail_on_write_error:
+    resolved = resolved_targets or resolve_mcp_targets(
+        runtime=runtime,
+        exclude=exclude,
+        verbose=verbose,
+        apm_config=apm_config,
+        project_root=project_root,
+        user_scope=user_scope,
+        explicit_target=explicit_target,
+        target_decision=target_decision,
+        scope=scope,
+        logger=logger,
+        console=console,
+    )
+    target_runtimes = resolved.runtime_list()
+    if target_runtimes is None or resolved.skipped_by_selection:
+        if fail_on_write_error and not resolved.skipped_by_selection:
             raise RequiredIntegrationError(
                 "MCP dependencies are declared, but no effective target can accept "
                 "their configuration. Choose a supported --target and retry."
