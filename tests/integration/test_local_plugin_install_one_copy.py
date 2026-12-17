@@ -312,3 +312,49 @@ def test_update_plan_indexes_the_receipt_children_of_a_root_skill_plugin(
         lines = [line.strip() for line in preview.stdout.splitlines()]
         assert "skills: +fresh" in lines, preview.stdout[-2000:]
         assert not [line for line in lines if "-child" in line], preview.stdout[-2000:]
+
+
+def test_a_root_declared_skill_link_written_against_the_mirror_resolves(
+    apm_engine_command,
+) -> None:
+    """#6828 FaR1a: with a root SKILL.md and skills: ["./"], an agent's link to
+    ../skills/plug/guide.md (written against the .apm/skills mirror the one-copy layout
+    no longer writes) lands on the root guide.md: the mirror-alias lookup reads the full
+    receipt, root entry included, and the deployed link resolves."""
+    import re
+
+    work = Path(os.path.realpath(tempfile.mkdtemp(prefix="apm-5838-rootlink-")))
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        plugin = _root_skill_plugin(isolated.package_root)
+        (plugin / ".claude-plugin" / "plugin.json").write_text(
+            '{"name": "plug", "skills": ["./"]}\n', "utf-8"
+        )
+        (plugin / "guide.md").write_text("# guide\n", "utf-8")
+        (plugin / "agents").mkdir()
+        (plugin / "agents" / "reviewer.md").write_text(
+            "---\nname: reviewer\ndescription: r\n---\nRead [guide](../skills/plug/guide.md).\n",
+            "utf-8",
+        )
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+
+        result = _install_g(apm_engine_command, isolated, env, plugin)
+
+        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+        # The deployed agent primitive; the root skill's verbatim copy of agents/ under
+        # .agents/skills/plug is skill content, not a rendered agent.
+        skills = isolated.home / ".agents" / "skills"
+        modules = isolated.config_root / "apm_modules"
+        agents = [
+            p
+            for p in isolated.home.rglob("reviewer*.md")
+            if not any(p.is_relative_to(r) for r in (modules, plugin, skills))
+        ]
+        assert agents, sorted(str(p) for p in isolated.home.rglob("reviewer*"))
+        for agent in agents:
+            text = agent.read_text("utf-8")
+            (target,) = re.findall(r"\[guide\]\(([^)]+)\)", text)
+            resolved = (agent.parent / target).resolve()
+            assert resolved.is_file(), (agent, target, text)
+            assert resolved.read_bytes() == b"# guide\n", (agent, target)

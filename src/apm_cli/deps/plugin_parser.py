@@ -399,13 +399,20 @@ def receipt_skill_children(package_path: Path) -> dict[str, Path]:
     entry for the root (``skills: ["./"]``) is not a child: its tree holds the
     generated ``apm.yml`` and receipt. Reads the receipt only when it exists.
     """
-    if not (package_path / ".apm" / _PLUGIN_SKILL_SOURCES_FILE).is_file():
-        return {}
-    sources, _ = normalized_plugin_skill_sources(package_path)
+    sources = receipt_skill_sources(package_path)
     if sources and (package_path / "SKILL.md").is_file():
         root = package_path.resolve()
         sources = {name: path for name, path in sources.items() if path != root}
     return sources
+
+
+def receipt_skill_sources(package_path: Path) -> dict[str, Path]:
+    """Every skill a normalized plugin's receipt maps, a native root (``skills: ["./"]``)
+    included; ``{}`` without a receipt. Only readers that deploy children drop the root
+    (:func:`receipt_skill_children`); a mirror alias still names it (#6828)."""
+    if not (package_path / ".apm" / _PLUGIN_SKILL_SOURCES_FILE).is_file():
+        return {}
+    return normalized_plugin_skill_sources(package_path)[0]
 
 
 def skill_mirror_source(package_path: Path) -> Callable[[Path], Path | None]:
@@ -423,7 +430,9 @@ def skill_mirror_source(package_path: Path) -> Callable[[Path], Path | None]:
             return None
         if not found:
             found["mirror"] = Path(os.path.realpath(package_path)) / ".apm" / "skills"
-            found["children"] = receipt_skill_children(package_path)
+            # The full receipt: a root-declared skill's ../skills/<root>/x lands on the
+            # root's own file, which only child deployment excludes (#6828).
+            found["children"] = receipt_skill_sources(package_path)
         try:
             name, *rest = path.relative_to(found["mirror"]).parts
         except ValueError:
