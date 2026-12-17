@@ -289,18 +289,18 @@ def held_orphan_paths(
 
 
 def _untracked(deploy_root: Path, user_scope: bool, orphans):
-    """*orphans* minus every file git tracks: the one tracked-path veto (#6608 8eXZ, FSN1l).
+    """*orphans* minus each personal output force-added to git: the one tracked-path veto
+    (#6608 8eXZ, FSN1l, J29).
 
-    A tracked file is the team's (a personal output since force-added, or a file the
-    team committed as its own), never a leftover: install keeps it, so audit --ci and
-    install --frozen never report it. When git cannot say, every path counts as tracked.
+    A tracked file this clone's personal receipt claims is the team's now, never a
+    leftover: install keeps it, so audit --ci and install --frozen never report it. A
+    team file no lock records is a leftover, tracked or not (I1). An unreadable personal
+    record, or git that cannot say, keeps every path it might cover (fail closed).
     """
     if not orphans or user_scope:
         return list(orphans)
-    from apm_cli.install.overlay_state import tracked_or_all
-
-    tracked = tracked_or_all(deploy_root, [orphan.path for orphan in orphans])
-    return [orphan for orphan in orphans if orphan.path not in tracked]
+    kept = _force_added_personal(deploy_root, [orphan.path for orphan in orphans])
+    return [orphan for orphan in orphans if orphan.path not in kept]
 
 
 def lockless_leftovers(
@@ -442,3 +442,19 @@ def remove_receipt_orphans(
     )
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
+
+
+def _force_added_personal(project_root: Path, paths: list[str]) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims that git tracks, or might: when
+    git cannot say, every claimed path. An unreadable personal record (read past the
+    naming memo) claims every path, so then each tracked path is kept, as before."""
+    from apm_cli.install.overlay_state import load_receipt, tracked_or_all
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+
+    try:
+        unreadable = unreadable_state(project_root) is not None
+        claimed = frozenset(paths) if unreadable else frozenset(load_receipt(project_root))
+    except OverlayStateUnreadable:
+        claimed = frozenset(paths)
+    claimed = claimed.intersection(paths)
+    return tracked_or_all(project_root, claimed) if claimed else frozenset()
