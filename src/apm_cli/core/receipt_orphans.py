@@ -183,8 +183,16 @@ def _select(
     *,
     held_only: bool = False,
     missing: list[Path] | None = None,
+    retires_personal: bool = True,
 ) -> tuple[ReceiptOrphan, ...]:
-    """Unclaimed receipted candidates; *missing* collects unclaimed ones already gone."""
+    """Unclaimed receipted candidates; *missing* collects unclaimed ones already gone.
+
+    Only a deploying command retires personal outputs: *retires_personal* is True
+    for an install alone, which re-derives the personal set (its *deployed* claims
+    every live one) and retires the rest. A command that deploys nothing (prune,
+    audit --ci, install --frozen) passes False and keeps this clone's proven
+    personal files, as it cannot tell a live personal output from a retired one.
+    """
     receipts = session.receipt_hashes()
     if not receipts:
         return ()
@@ -236,9 +244,24 @@ def _select(
     if not survivors:
         return ()
     claimed = _claimed_spellings(root, values, resolved=True)
+    personal = frozenset() if retires_personal else _live_personal(session)
     return tuple(
-        ReceiptOrphan(rel, held) for path, rel, held in survivors if not _is_claimed(path, claimed)
+        ReceiptOrphan(rel, held)
+        for path, rel, held in survivors
+        if rel not in personal and not _is_claimed(path, claimed)
     )
+
+
+def _live_personal(session: DeploymentMaterializationSession) -> frozenset[str]:
+    """This clone's proven personal files, which no deploy-free command retires (FdAbT).
+
+    The one live-personal exclusion audit --ci, install --frozen and prune share
+    (#5955 (c)). A personal output whose receipt, exclude line or bytes no longer
+    prove it is not excluded, so prune still cleans it.
+    """
+    from apm_cli.install.overlay_pull_risk import live_personal  # the one ownership owner
+
+    return live_personal(session.root, user_scope=session.scope.value == "user")
 
 
 def receipt_orphans(
@@ -250,6 +273,7 @@ def receipt_orphans(
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
     missing: list[Path] | None = None,
+    retires_personal: bool = True,
 ) -> tuple[ReceiptOrphan, ...]:
     """Read-only: receipted files under *deploy_root* nothing current claims.
 
@@ -265,7 +289,14 @@ def receipt_orphans(
     session = _bound_session(deploy_root, scope)
     if session is None:
         return ()
-    return _select(session, (lockfile, prior), deployed, targets, missing=missing)
+    return _select(
+        session,
+        (lockfile, prior),
+        deployed,
+        targets,
+        missing=missing,
+        retires_personal=retires_personal,
+    )
 
 
 def held_orphan_paths(
@@ -278,13 +309,11 @@ def held_orphan_paths(
     proven personal files are its own, never leftovers (#5955 (c)).
     """
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.overlay_state import excluded_personal_files
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     project = [target for target in targets if target.managed_deploy_root is None]
-    orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project)
-    personal = frozenset() if user_scope else excluded_personal_files(deploy_root)
-    held = [orphan for orphan in orphans if orphan.held and orphan.path not in personal]
+    orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project, retires_personal=False)
+    held = [orphan for orphan in orphans if orphan.held]
     return [orphan.path for orphan in _untracked(deploy_root, user_scope, held)]
 
 
@@ -394,6 +423,7 @@ def remove_receipt_orphans(
     targets: Iterable[TargetProfile],
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
+    retires_personal: bool = True,
 ) -> CleanupResult:
     """Delete receipted files nothing current claims and that hold their receipted bytes.
 
@@ -415,7 +445,14 @@ def remove_receipt_orphans(
     if session is None:
         return CleanupResult(user_scope=user_scope)
     missing: list[Path] = []
-    orphans = _select(session, (lockfile, prior), deployed, targets, missing=missing)
+    orphans = _select(
+        session,
+        (lockfile, prior),
+        deployed,
+        targets,
+        missing=missing,
+        retires_personal=retires_personal,
+    )
     if missing:
         # A receipt for a file the user moved aside is stale: identical bytes the
         # user writes there later are theirs, never APM's to delete (I1).

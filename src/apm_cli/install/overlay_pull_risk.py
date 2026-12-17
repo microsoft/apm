@@ -126,6 +126,8 @@ def warn_personal_at_risk(ctx) -> None:
         for name in present & set(recorded)
         if name not in changed and file_digest(root / name) != recorded[name]
     }
+    if tracked_if_known(root, present - changed - lost):  # adopted by a team commit
+        _after_commit(ctx, lambda: release_tracked_personal(root))
     if not changed and not lost and not recorded:
         return
     replaced = sorted(tracked_if_known(root, changed | lost)) if changed | lost else []
@@ -227,6 +229,29 @@ def warned_pending(project_root: Path, receipt, state: dict) -> bool:
     return any(key.startswith(prefix) and key[len(prefix) :] in receipt for key in every)
 
 
+def release_tracked_personal(project_root: Path) -> frozenset[str]:
+    """Drop this clone's personal claims on paths git now tracks, and APM's deployment
+    records of them: ownership passes to git and no deleter retires them (t5a, QL rule:
+    a PERSONAL record now tracked, bytes equal or not, drops its record, never deletes).
+    An unreadable record or git that cannot say drops nothing (fail closed)."""
+    from apm_cli.core.receipt_orphans import release_team_replaced
+    from apm_cli.install.overlay_state import load_receipt, save_receipt, tracked_if_known
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable:
+        return frozenset()
+    tracked = tracked_if_known(project_root, receipt) if receipt else frozenset()
+    if not tracked:
+        return frozenset()
+    # Records first; only what that freed drops its claim (an unreadable lock: none).
+    freed = release_team_replaced(project_root, sorted(tracked))
+    if freed:
+        save_receipt(project_root, {k: v for k, v in receipt.items() if k not in freed})
+    return freed
+
+
 # The paths this run's scan found replaced by a file git tracks, per project root.
 _REPLACED_MEMO = "pull-risk-replaced-by-tracked"
 
@@ -237,6 +262,29 @@ def _note_replaced(root: Path, names: list[str]) -> None:
     memo = invocation_memo(_REPLACED_MEMO)
     if memo is not None and names:
         memo.setdefault(os.path.abspath(root), set()).update(names)
+
+
+def live_personal(project_root: Path, *, user_scope: bool = False) -> frozenset[str]:
+    """This clone's proven personal files, which no deploy-free command retires (FdAbT,
+    #6916; moved here so every ownership read lives with :func:`cleanup_keeps`)."""
+    if user_scope:
+        return frozenset()
+    from apm_cli.install.overlay_state import excluded_personal_files
+
+    return excluded_personal_files(project_root)
+
+
+def proven_personal(project_root: Path) -> frozenset[str]:
+    """This clone's personal copies whose bytes are still the ones APM recorded (#6608 I7):
+    each is the developer's own, not the team deploy's to withdraw or to name. The second
+    ownership read beside :func:`cleanup_keeps` (moved from frozen_withdrawal, t5a)."""
+    from apm_cli.install.overlay_state import file_digest, load_receipt
+
+    return frozenset(
+        name
+        for name, entry in load_receipt(project_root).items()
+        if file_digest(project_root / name) == entry.sha256
+    )
 
 
 def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:

@@ -2417,3 +2417,22 @@ def test_a_records_write_that_fails_keeps_the_claim_and_the_record(
     assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
     fresh = DeploymentMaterializationSession(repo, InstallScope.PROJECT, None)
     assert any(path.endswith(rel) for path in fresh.receipt_records()), "the record was lost"
+
+
+def test_orphan_cleanup_consults_the_predicate_for_a_tracked_personal_claim(tmp_path: Path) -> None:
+    """t5a step B (per-path proof): orphan cleanup's own filter keeps a path this clone's
+    personal record claims and git tracks, whatever the deployment records say."""
+    from apm_cli.core.receipt_orphans import ReceiptOrphan, _untracked
+
+    project = _repo(tmp_path / "p")
+    rel = ".agents/skills/review/SKILL.md"
+    overlay.save_receipt(project, {rel: _written(project, rel)})
+    subprocess.run(["git", "-C", str(project), "add", "-f", rel], check=True)
+    other = ".agents/skills/other/SKILL.md"
+    _written(project, other)
+
+    kept = _untracked(project, False, [ReceiptOrphan(rel, True), ReceiptOrphan(other, True)])
+
+    assert [orphan.path for orphan in kept] == [other]
+    assert (project / rel).read_text(encoding="utf-8") == "mine\n"  # nothing deleted here
+    assert rel in overlay.load_receipt(project)

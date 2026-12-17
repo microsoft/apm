@@ -640,11 +640,13 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
             return files, hashes, ledger
         return files, hashes
 
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import remove_stale_deployed_files
 
+    keep = frozenset() if user_scope else cleanup_keeps(project_root, list(dropped))  # t5a
     cleanup = remove_stale_deployed_files(
-        dropped,
+        [rel for rel in dropped if rel not in keep],
         project_root,
         dep_key=dep_key,
         targets=None,
