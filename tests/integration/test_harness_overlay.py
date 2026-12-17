@@ -1200,6 +1200,34 @@ def test_the_pre_write_cover_after_a_folder_swap_keeps_the_other_projects_file_e
     assert "b/.cursor/x.mdc" not in status and "a/.cursor/x.mdc" not in status, status
 
 
+def test_a_displaced_projects_note_never_claims_its_moved_files_are_excluded(
+    tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#5955 (#6841 review, FXmuQ): P moves a/ -> c/ and Q takes a/. Q's save keeps P's
+    rows at their recorded a/ paths, but P's files now sit under c/, where APM does not
+    know them. The note says the recorded paths stay excluded and asks for a rerun of
+    install in the moved project before staging; it never claims the moved files are
+    excluded."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    name = ".cursor/x.mdc"
+    overlay.save_receipt(p_dir, {name: _written(p_dir, name)})
+    q_entry = _written(q_dir, name, "theirs\n")
+    overlay.save_receipt(q_dir, {name: q_entry})
+    p_dir.rename(repo / "c")
+    q_dir.rename(repo / "a")
+    capsys.readouterr()
+
+    overlay.save_receipt(repo / "a", {name: q_entry})
+
+    out = capsys.readouterr()
+    said = " ".join((out.out + out.err).split())
+    assert "run install again in the moved project before staging" in said, said
+    assert "that project's next install reclaims them" not in said, said
+
+
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
