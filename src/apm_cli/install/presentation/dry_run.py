@@ -300,3 +300,39 @@ def _name_predicted_shared_keeps(logger, lockfile, plan, apm_dir, project_root) 
         root, None, targets, user_scope=user, markers=frozenset(markers), predicted=True
     ):
         logger.warning(line)
+
+
+def preview_personal_mcp(ctx, apm_package, logger, install_mcp: bool) -> None:
+    """Name in a dry run the MCP servers its personal harnesses would not get (#6608 R9):
+    the read-only selection a real run makes (CI detects nothing), then the one emitter."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.harness_overlay import (
+        PersonalChoice,
+        _run_split,
+        personal_choice,
+        personal_targets,
+    )
+    from apm_cli.install.overlay_state import in_git_checkout
+    from apm_cli.install.overlay_withhold import name_personal_mcp
+    from apm_cli.lens.ci_scope import is_ci
+
+    view = SimpleNamespace(
+        apm_package=apm_package,
+        logger=logger,
+        install_mcp=install_mcp,
+        target_override=ctx.target or ctx.runtime,
+        scope=ctx.scope,
+    )
+    split = _run_split(view)
+    if ctx.scope is InstallScope.USER or split is None or split.mode == "legacy":
+        return
+    if not in_git_checkout(ctx.project_root):
+        return
+    choice = (
+        PersonalChoice((), "")
+        if is_ci()
+        else personal_choice(ctx.project_root, probe_untracked=False)
+    )
+    name_personal_mcp(view, personal_targets(split, choice).harnesses)

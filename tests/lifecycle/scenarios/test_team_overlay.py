@@ -11,6 +11,7 @@ known reason and turns green when the overlay lands.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -1387,6 +1388,48 @@ def test_a_personal_harness_without_mcp_to_withhold_gets_no_mcp_hint(
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+
+
+def _repo_state(dev: Dev) -> dict[str, str]:
+    """The checkout plus the overlay state git keeps: .git/info/exclude and .git/apm."""
+    state = dict(dev.snapshot())
+    git = dev.project / ".git"
+    for path in sorted([git / "info" / "exclude", *(git / "apm").rglob("*")]):
+        if path.is_file():
+            state[path.relative_to(dev.project).as_posix()] = hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
+    return state
+
+
+@pytest.mark.parametrize("first_run", [True, False], ids=["first-run", "after-install"])
+def test_a_dry_run_naming_withheld_mcp_writes_nothing(tmp_path: Path, first_run: bool) -> None:
+    # #6926 (QL): the dry run makes the personal selection only to name withheld MCP;
+    # the checkout, .git/info/exclude and every .git/apm record stay byte-identical.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness="cursor")
+    if not first_run:
+        assert bob.apm("install").returncode == 0
+    before = _repo_state(bob)
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "MCP servers are not configured for cursor:" in result.stdout + result.stderr, args
+    assert _repo_state(bob) == before, args
 
 
 def test_a_personal_mcp_only_target_never_enters_the_team_lock(tmp_path: Path) -> None:
