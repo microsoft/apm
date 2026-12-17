@@ -720,6 +720,15 @@ Clauses 1 and 2 of req-rs-001 to read:
 >    closed; checking exclusions as edges are dequeued is a possible
 >    additive loosening after 1.0.
 >
+>    **Cycles.** Cycle detection applies to the traversal, not to the
+>    final selection: when the final pass's traversal reaches, along any
+>    chain it builds (including the subtree of a node for an edge to an
+>    identity whose selection another edge's node wins), an identity
+>    already on that chain, the consumer MUST refuse the install with a
+>    diagnostic naming the cycle, even when the final resolution is
+>    acyclic. A cycle that appears only in an earlier pass does not
+>    refuse.
+>
 >    **Literal requirements.** An edge that names a tag or a commit
 >    instead of a range is a literal requirement on the identity; once
 >    seen in any pass, it stays considered like a range. It admits only
