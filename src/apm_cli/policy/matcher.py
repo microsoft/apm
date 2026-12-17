@@ -248,6 +248,25 @@ def _resolve_allow_deny(
     return False, "not in allowed sources", None
 
 
+def _policy_identities(dependency: _DependencyPolicySubject, *, deny: bool) -> tuple[str, ...]:
+    """The match subjects of one dependency (req-pl-018 (a)).
+
+    The full package path always; for a ``deny``, a package at a virtual path of a
+    repository is also matched by the repository coordinate alone, so denying a
+    repository denies every package in it. ``allow`` matches the full path only.
+    """
+    full = dependency.get_canonical_dependency_string()
+    subpath = getattr(dependency, "virtual_path", None)
+    if (
+        deny
+        and getattr(dependency, "is_virtual", False)
+        and subpath
+        and full.endswith(f"/{subpath}")
+    ):
+        return full, full[: -len(subpath) - 1]
+    return (full,)
+
+
 def _first_matching_dependency_pattern(
     dependency: _DependencyPolicySubject,
     patterns: tuple[str, ...] | None,
@@ -264,17 +283,18 @@ def _first_matching_dependency_pattern(
     tried under the identity rule and under that wider prefix, so widening
     can only add matches: a ``**`` pattern stops folding where the subject
     does not, and must still match as it does under the identity rule.
+    Each pattern is tried against every :func:`_policy_identities` subject.
     """
     identity_prefix = dependency.case_insensitive_identity_prefix_segments
     prefixes = [identity_prefix]
     if deny and dependency.deny_case_insensitive_identity_prefix_segments != identity_prefix:
         prefixes.append(dependency.deny_case_insensitive_identity_prefix_segments)
-    raw_ref = dependency.get_canonical_dependency_string()
     canonical_refs = [
         (
             prefix,
             normalize_package_policy_identity(raw_ref, case_insensitive_prefix_segments=prefix),
         )
+        for raw_ref in _policy_identities(dependency, deny=deny)
         for prefix in prefixes
     ]
     dependency_host = dependency.policy_host
