@@ -653,6 +653,59 @@ def test_a_g_link_verdict_is_about_the_exact_chain_it_judged(
     assert _tree(dotfiles) == before
 
 
+@pytest.mark.parametrize("swap", ["other-directory", "respelled"])
+def test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str
+) -> None:
+    """R-198u: while the delete judges the chain, the hop is re-pointed by unlink plus
+    symlink (the path that may reuse its inode). *other-directory* points it at another
+    dotfiles tree; *respelled* at the same tree by another spelling, with the hop's lstat
+    still answering the judged link's stat, as a reused inode within one clock tick does:
+    only the hop's readlink bytes tell the chains apart. Refused by name, nothing
+    memoized, both trees unchanged."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    other = tmp_path / "other" / "claude"
+    _skills(dotfiles, "s1")
+    _skills(other, "s1")
+    hop = tmp_path / "hop"
+    hop.symlink_to(dotfiles, target_is_directory=True)
+    claude.unlink()
+    claude.symlink_to(hop, target_is_directory=True)
+    targets = {
+        "other-directory": [str(other), str(dotfiles)],
+        "respelled": [os.path.join("dotfiles", "..", "dotfiles", "claude"), str(dotfiles)],
+    }[swap]
+    before = (_tree(dotfiles), _tree(other))
+    real_lstat = os.lstat
+    judged = []
+    deleting = []
+
+    def lstat(path, *args, **kwargs):
+        if not (deleting and os.fspath(path) == str(hop)):
+            return real_lstat(path, *args, **kwargs)
+        # Every read of the hop re-points it (unlink, then symlink: no os.replace).
+        judged.append(real_lstat(path, *args, **kwargs))
+        hop.unlink()
+        hop.symlink_to(targets[len(judged) % 2], target_is_directory=True)
+        return judged[0] if swap == "respelled" else judged[-1]
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes(), pytest.raises(PathTraversalError, match="claude"):
+            deleting.append(True)
+            write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+        deleting.clear()
+        memo = invocation_memo("path-security-followed-user-link") or {}
+        assert not [key for key in memo if key[0] == str(claude)]
+    assert judged
+    assert (_tree(dotfiles), _tree(other)) == before
+
+
 def test_a_g_batch_never_opens_a_judged_link_whose_identity_cannot_be_read(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
