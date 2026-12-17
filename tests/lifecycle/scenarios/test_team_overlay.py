@@ -3965,7 +3965,13 @@ def test_a_linked_overlay_receipt_never_aborts_apm_list(tmp_path: Path, linked: 
     assert "review skill project locked" in " ".join(team[1].split("\n\n", 1)[0].split()), args
 
 
-_CORRUPT = {"invalid-json": b"{not json", "json-list": b"[1]\n", "undecodable": b"\xff\xfe"}
+_CORRUPT = {
+    "invalid-json": b"{not json",
+    "json-list": b"[1]\n",
+    "undecodable": b"\xff\xfe",
+    # Copilot on #6616 (overlay_revisions:105): a section of the wrong shape.
+    "rendered-not-a-list": b'{"rendered": 1}\n',
+}
 
 
 def _corrupt_record(dev: Dev, data: bytes) -> Path:
