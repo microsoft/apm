@@ -80,6 +80,7 @@ POLICY_STATUS = {
     "error": _STR_OR_NULL,
     "extends_chain": [str],
     "fetch_error": _STR_OR_NULL,
+    "layers": [{"layer": str, "source": str, "state": str}],
     "outcome": str,
     "rule_counts": {},
     "rule_summary": [str],
