@@ -290,3 +290,43 @@ def test_the_entry_budget_stops_the_listing_before_a_wide_directory_is_buffered(
 
     assert raised.value.errno == errno.EFBIG
     assert len(pulled) <= 4, len(pulled)
+
+
+def _walk_tree(root: Path, *, links: bool) -> None:
+    (root / "skills" / "review" / "refs").mkdir(parents=True)
+    (root / "skills" / "review" / "SKILL.md").write_text("s", encoding="utf-8")
+    (root / "skills" / "review" / "refs" / "a.md").write_text("a", encoding="utf-8")
+    (root / ".claude-plugin").mkdir()
+    (root / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+    (root / ".hidden").write_text("h", encoding="utf-8")
+    (root / "empty").mkdir()
+    if links:
+        (root / "linked-dir").symlink_to(root / "skills", target_is_directory=True)
+        (root / "linked-file").symlink_to(root / ".hidden")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links; Windows refuses links by lstat")
+def test_the_budgeted_walk_lists_exactly_the_entries_rglob_lists(tmp_path: Path) -> None:
+    """#6342 review (QL on content_hash.py:240): the budgeted listing and the rglob
+    listing behind _package_files see the same entries (links yielded, never
+    entered), so the hash and the list never diverge on a tree within budget."""
+    from apm_cli.utils.content_hash import (
+        _entries_as_read,
+        bounded_native_reads,
+        native_plugin_files,
+    )
+
+    linked, plain = tmp_path / "linked", tmp_path / "plain"
+    _walk_tree(linked, links=True)
+    _walk_tree(plain, links=False)
+
+    assert sorted(_entries_as_read(linked)) == sorted(linked.rglob("*"))
+    with bounded_native_reads(1 << 20, max_entries=1000, max_depth=10):
+        budgeted = native_plugin_files(plain)
+    assert budgeted == native_plugin_files(plain)
+    assert [path.as_posix() for path in budgeted] == [
+        ".claude-plugin/plugin.json",
+        ".hidden",
+        "skills/review/SKILL.md",
+        "skills/review/refs/a.md",
+    ]
