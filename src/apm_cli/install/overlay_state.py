@@ -306,11 +306,14 @@ def render_exclude(existing: str, worktree: Path, files: Iterable[str]) -> str:
     return prefix + "".join(block)
 
 
-def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path | None:
+def sync_exclude(
+    project_root: Path, files: Iterable[str], located=None, rows: Mapping | None = None
+) -> Path | None:
     """Set this worktree's managed block to exactly *files*; ``None`` outside git.
 
     *files* are paths relative to *project_root*; they are written relative to
-    the worktree root. The file is rewritten only when its bytes change.
+    the worktree root. The file is rewritten only when its bytes change. Other
+    projects' lines come from *rows*, the receipt about to be saved, if given.
     """
     located = located or exclude_target(project_root)  # a run's pre-write cover keeps one
     if located is None:
@@ -322,7 +325,7 @@ def sync_exclude(project_root: Path, files: Iterable[str], located=None) -> Path
     identity = _root_identity(project_root)
     others = [
         path
-        for path, entry in _receipt_files(project_root).items()
+        for path, entry in (_receipt_files(project_root) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
     rooted = sorted({*others, *(path if offset == "." else f"{offset}/{path}" for path in files)})
@@ -796,8 +799,12 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     roots = dict(data.get("roots", {})) if isinstance(data, dict) else {}
     identity = _root_identity(project_root)
     recorded = _recorded_offset(project_root, roots, identity)
-    # Replace only this project's entries: another project's stay, even at this offset.
-    previous = _receipt_files(project_root)
+    # Replace only this project's entries; one that swapped folders with it is re-homed.
+    from apm_cli.install.overlay_rehome import rehome_displaced
+
+    previous, roots = rehome_displaced(
+        project_root, _receipt_files(project_root), roots, identity, recorded, offset
+    )
     merged = {
         path: entry
         for path, entry in previous.items()
@@ -829,7 +836,7 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     }
     # The ignore block first: a receipt is never published beside personal files git
     # could stage; if the exclude write fails, nothing is published (FERjR).
-    sync_exclude(project_root, files)
+    sync_exclude(project_root, files, rows=merged)
     return _write_state(project_root, "receipt", payload)
 
 
