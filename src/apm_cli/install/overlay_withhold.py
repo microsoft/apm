@@ -682,8 +682,10 @@ def _readable_replay_refusal(
 ) -> str | None:
     from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+    from apm_cli.install.overlay_state_file import _read_state
 
-    receipt = load_receipt(project_root)  # outside git: no receipt and no saved choice
+    state = _read_state(project_root)
+    receipt = load_receipt(project_root, state=state)  # outside git: none, no saved choice
     saved = read_saved_choice(project_root)
     # A verdict record keys the home roots, the config and the harness folders; outside
     # git the full run selects no personal harness either (legacy semantics).
@@ -712,8 +714,11 @@ def _readable_replay_refusal(
         return None
     if policy_constrains:
         return "policy judges a personal harness"
+    from apm_cli.install.overlay_pull_risk import warned_pending
     from apm_cli.install.overlay_state import _bytes_held
 
+    if warned_pending(project_root, receipt, state):
+        return "personal edit warned"  # the full run names it replaced or clears it
     for path, entry in receipt.items():  # one lstat each: missing, then the same owner
         try:  # an edit is never replayed: the full run names its pull risk (#6840)
             status = os.lstat(project_root / path)

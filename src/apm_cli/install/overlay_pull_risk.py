@@ -11,6 +11,7 @@ edit and the pull, git leaves no trace of the edit, so nothing can name it.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 PERSONAL_OVERWRITE_RISK = (
@@ -116,6 +117,9 @@ def warn_personal_at_risk(ctx) -> None:
     present = {  # a deleted file is missing, not edited: the install restores it
         name for name in receipt if contained_file(root, name) and (root / name).is_file()
     }
+    # An unreadable file is never classified: it keeps its receipt and record (C3i).
+    unreadable = {name for name in present if not os.access(root / name, os.R_OK)}
+    present -= unreadable
     changed = {name for name in present if not _bytes_held(root / name, receipt[name])}
     lost = {
         name
@@ -136,7 +140,7 @@ def warn_personal_at_risk(ctx) -> None:
         for k, v in every.items()
         if k[len(prefix) :] not in recorded or k[: len(prefix)] != prefix
     }
-    keep = {name: recorded[name] for name in replaced if name in recorded}
+    keep = {name: recorded[name] for name in (*replaced, *unreadable) if name in recorded}
     mine = {**keep, **{name: file_digest(root / name) or "" for name in at_risk}}
     named = {**others, **{prefix + k: v for k, v in mine.items()}}
     if named != every:
@@ -156,3 +160,16 @@ def warn_personal_at_risk(ctx) -> None:
                 _write_state(root, _WARNED, {"files": kept})
 
         _after_commit(ctx, forget)
+
+
+def warned_pending(project_root: Path, receipt, state: dict) -> bool:
+    """Whether a recorded warned edit sits on one of *receipt*'s paths: a replay never
+    stands in for the run that names it replaced or clears it (#6840). *state* is the
+    overlay state the caller already read; the offset walk runs only with a record."""
+    from apm_cli.install.overlay_state import _offset
+
+    every = _warned(state)
+    if not every:
+        return False
+    prefix = "" if (offset := _offset(project_root)) == "." else offset + "/"
+    return any(key.startswith(prefix) and key[len(prefix) :] in receipt for key in every)
