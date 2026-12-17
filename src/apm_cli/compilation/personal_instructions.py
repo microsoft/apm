@@ -477,14 +477,20 @@ def _store(project_root: Path, rows: dict) -> None:
         merged[key] = {**row, "root": identity}
         written.add(key)
     # Every path this project left, a deleted row's too, goes to the project now living
-    # there, wherever its row was left, so its personal file stays out of git.
-    for left in sorted(mine - set(merged)):
+    # there, wherever its row was left, so its personal file stays out of git. The path
+    # that row leaves is handed on in turn (a rotation of three or more projects); a row
+    # moves only onto the folder it lives in, so each moves at most once.
+    vacated = sorted(mine - set(merged))
+    while vacated:
+        left = vacated.pop(0)
         follows = next(
             (k for k, r in merged.items() if k not in written and _lives_at(project_root, left, r)),
             None,
         )
-        if follows is not None:
+        if left not in merged and follows is not None:
             merged[left] = merged.pop(follows)
+            written.add(left)
+            vacated.append(follows)
     # Under "files": overlay state never stores a section that holds no files.
     _write_state(project_root, _STATE_KEY, {"files": merged})
 
