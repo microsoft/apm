@@ -191,6 +191,8 @@ _HOME_STATE = (
     ".apm/verdict.key.bak",
     ".apm/verdicts.json",
     ".apm/config.json",
+    ".apm/verdict.key@dir",
+    ".apm/verdicts/x.json@mode",
 )
 
 
@@ -205,14 +207,18 @@ def test_only_the_verified_state_cache_is_left_out_of_home(tmp_path: Path) -> No
 
     state = snapshot({"home": home})
 
-    files = sorted(key for key in state if not key.endswith(("@dir", "@mode")))
-    assert files == sorted(f"home/{rel}" for rel in _HOME_STATE)
-    assert "home/.apm/verdicts@dir" not in state
+    assert [rel for rel in _HOME_STATE if f"home/{rel}" not in state] == []
+    left_out = [f"home/{rel}{suffix}" for rel in _VERDICT_CACHE for suffix in ("", "@mode")]
+    left_out += ["home/.apm/verdicts@dir", "home/.apm/verdicts@mode"]
+    assert [key for key in left_out if key in state] == []
     assert "home/.apm/verdicts/old@dir" in state
 
 
-def _next_install_cell(tmp: Path, mine: str, control: str, code: int = 0) -> Cell:
-    """A converged cell whose next install printed *mine*, the control's *control*."""
+def _next_install_cell(
+    tmp: Path, mine: str, control: str, code: int = 0, *, warned: str = ""
+) -> Cell:
+    """A converged cell whose next install printed *mine* (and *warned* on stderr), the
+    control's *control*."""
     state = _state(tmp / "state", {})
     done = SimpleNamespace(returncode=0, stdout="", stderr="")
     own, other = str(tmp / "killed"), str(tmp / "control")
@@ -228,7 +234,9 @@ def _next_install_cell(tmp: Path, mine: str, control: str, code: int = 0) -> Cel
         control=done,
         converged=state,
         roots=(own, other),
-        next_install=SimpleNamespace(returncode=code, stdout=mine.format(root=own), stderr=""),
+        next_install=SimpleNamespace(
+            returncode=code, stdout=mine.format(root=own), stderr=warned.format(root=own)
+        ),
         next_state=state,
         control_next=SimpleNamespace(returncode=0, stdout=control.format(root=other), stderr=""),
         control_next_state=state,
@@ -246,7 +254,12 @@ def test_the_next_install_must_match_the_controls(tmp_path: Path) -> None:
     other = _next_install_cell(tmp_path / "b", "[+] Installed 1\n", same)
     assert other.next_install.stdout == "[+] Installed 1\n"
     problems = law_problems(other)
-    assert any("prints otherwise than the control's" in p for p in problems), problems
+    assert any("stdout differs from the control's" in p for p in problems), problems
+    warned = _next_install_cell(tmp_path / "w", same, same, warned="[!] {root}/x was kept\n")
+    assert warned.next_install.stdout == warned.control_next.stdout.replace("control", "killed")
+    assert warned.next_install.stderr != warned.control_next.stderr == ""
+    problems = law_problems(warned)
+    assert problems and all("stderr differs from the control's" in p for p in problems), problems
     failed = _next_install_cell(tmp_path / "c", same, same, code=1)
     assert failed.next_install.returncode == 1
     problems = law_problems(failed)

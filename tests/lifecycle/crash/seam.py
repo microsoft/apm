@@ -138,7 +138,10 @@ _NOISE_DIRS = (
 # one record per verdict; the next run reads one or recomputes it, so it never
 # changes what is deployed (the next-install oracle in law_problems holds that).
 # Exact paths: the key file, the records folder and the *.json records directly in
-# it. Any other HOME write, a stray file in that folder included, is still compared.
+# it, matched on the walked path itself (never with a metadata suffix stripped, so a
+# file literally named ``verdict.key@dir`` is compared); the snapshot never keys a
+# left-out entry, so its ``@dir``/``@mode`` entries go with it. Any other HOME write,
+# a stray file in that folder included, is still compared.
 _VERDICT_KEY = "home/.apm/verdict.key"
 _VERDICT_RECORDS = "home/.apm/verdicts"
 
@@ -154,7 +157,7 @@ def is_record(key: str) -> bool:
     """Whether the snapshot key names APM bookkeeping or a cache, by exact path."""
     path = key.removesuffix(_MODE).removesuffix(_LINK).removesuffix(_DIR)
     return (
-        path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS) or _verdict_cache(path)
+        path in _RECORD_FILES or path.startswith(_RECORD_DIRS + _NOISE_DIRS) or _verdict_cache(key)
     )
 
 
@@ -420,9 +423,9 @@ def law_problems(cell: Cell) -> list[str]:
 _SECONDS = re.compile(rb"\b\d+(?:\.\d+)?s\b")
 
 
-def _shown(result: CommandResult, root: str) -> bytes:
-    """*result*'s stdout with the world root and timings neutral."""
-    text = result.stdout.encode("utf-8", "surrogateescape").replace(root.encode(), b"<ROOT>")
+def _shown(stream: str, root: str) -> bytes:
+    """One output stream with the world root and timings neutral."""
+    text = stream.encode("utf-8", "surrogateescape").replace(root.encode(), b"<ROOT>")
     return _SECONDS.sub(b"<T>s", text)
 
 
@@ -438,11 +441,13 @@ def _next_install_problems(cell: Cell) -> list[str]:
             f"the next install exits {cell.next_install.returncode}, "
             f"the control's {cell.control_next.returncode}"
         )
-    if _shown(cell.next_install, own) != _shown(cell.control_next, control):
-        problems.append(
-            "the next install prints otherwise than the control's: "
-            f"{cell.next_install.stdout[-600:]!r} vs {cell.control_next.stdout[-600:]!r}"
-        )
+    for name in ("stdout", "stderr"):  # a warning goes to stderr (console._get_stderr_console)
+        mine, theirs = getattr(cell.next_install, name), getattr(cell.control_next, name)
+        if _shown(mine, own) != _shown(theirs, control):
+            problems.append(
+                f"the next install's {name} differs from the control's: "
+                f"{mine[-600:]!r} vs {theirs[-600:]!r}"
+            )
     drift = differences(cell.control_next_state or {}, control, cell.next_state or {}, own)
     if drift:
         problems.append(f"the next install leaves other bytes than the control's: {drift[:6]}")

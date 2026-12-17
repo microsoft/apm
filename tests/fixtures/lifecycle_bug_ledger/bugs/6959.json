@@ -21,5 +21,5 @@
     "tests/lifecycle/crash/test_seam_links.py::test_the_next_install_must_match_the_controls"
   ],
   "why_missed": "the crash law compared all HOME state, and the verified-state cache (#4977) added an HOME write after the law was written.",
-  "negative_control": "tests/lifecycle/crash/test_seam_links.py::test_only_the_verified_state_cache_is_left_out_of_home (verdicts/x.json.tmp, verdicts/old/x.json, verdict.key.bak, verdicts.json and config.json stay compared); tests/lifecycle/crash/test_seam_links.py::test_the_next_install_must_match_the_controls (another output line or exit code on the next install breaks the law); tests/lifecycle/crash/test_kill_points.py::test_a_dropped_journal_phase_breaks_convergence still fails the law"
+  "negative_control": "tests/lifecycle/crash/test_seam_links.py::test_only_the_verified_state_cache_is_left_out_of_home (verdicts/x.json.tmp, verdicts/old/x.json, verdict.key.bak, verdicts.json, config.json and the suffix lookalikes verdict.key@dir and verdicts/x.json@mode stay compared); tests/lifecycle/crash/test_seam_links.py::test_the_next_install_must_match_the_controls (another stdout line, a stderr-only warning or another exit code on the next install breaks the law); tests/lifecycle/crash/test_kill_points.py::test_a_dropped_journal_phase_breaks_convergence still fails the law"
 }
