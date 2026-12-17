@@ -148,14 +148,26 @@ def _retire_windows(path: Path, expected: str) -> str:
 def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
     """Whether the name still holds the hashed file, unchanged, as on POSIX (FWc6S):
     ``"missing"``, ``"moved"`` (another file took the name) or ``"edited"`` (rewritten
-    in place after the hash), else ``None``."""
+    in place after the hash), else ``None``.
+
+    The name is re-opened and that handle's stat compared with the handle stat the
+    token came from, like with like: on NTFS a path stat can come from a lazily
+    updated directory entry and read an unchanged file as edited (#6868). Only
+    (dev, ino, size, mtime) compare; a link at the name is never followed.
+    cost: one extra open, on Windows only.
+    """
+    if path.is_symlink():
+        return _MOVED
     try:
-        named = os.lstat(path)
+        with open(path, "rb") as handle:
+            named = os.fstat(handle.fileno())
     except FileNotFoundError:
         return _MISSING
+    except OSError:
+        return _EDITED
     if (named.st_dev, named.st_ino) != token[:2]:
         return _MOVED
-    if stamp_of(named) != token:
+    if stamp_of(named)[:4] != token[:4]:
         return _EDITED
     return None
 
