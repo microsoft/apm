@@ -2560,6 +2560,44 @@ def test_widening_the_team_adopts_a_personal_harness_files_into_the_lock(
         assert "No changes" not in output, args
 
 
+def test_a_pulled_promotion_lists_the_skill_once_as_the_teams_before_install(
+    tmp_path: Path,
+) -> None:
+    # #6608 FK1wk (#5955 (4), lock wins): after Bob pulls a teammate's promotion of
+    # his personal harness and before he installs, the team lock and his stale
+    # receipt both claim the skill. apm list shows it once, as the team's, never
+    # also as a personal copy; apm list writes nothing.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write(".gitignore", "apm_modules/\n.agents/\n.cursor/\n")
+    ana.commit_push("harness outputs stay out of git")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+
+    def review(view) -> tuple[list, dict]:
+        assert view.returncode == 0, (view.stdout[-2000:], view.stderr[-2000:])
+        data = json.loads(view.stdout)
+        items = [i for i in data["items"] if i["kind"] == "skill" and i["name"] == "review"]
+        return items, data["summary"]["copies"]
+
+    items, copies = review(bob.apm("list", "-f", "json"))
+    assert copies["personal"] >= 1 and any(i.get("personal") for i in items), (items, copies)
+    widen = ana.apm("targets", "add", "cursor")
+    assert widen.returncode == 0 and ana.apm("install").returncode == 0, _args(ana, widen)
+    ana.commit_push("team adopts cursor")
+    bob.pull()
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    assert json.loads(state.read_text("utf-8"))["receipt"]["files"], "stale receipt kept"
+    state_before = state.read_bytes()
+
+    items, copies = review(bob.apm("list", "-f", "json"))
+
+    assert copies["personal"] == 0, (items, copies)
+    assert not [i for i in items if i.get("personal")], items
+    assert state.read_bytes() == state_before
+
+
 @pytest.mark.parametrize("promote", ["targets-add", "manifest-edit"])
 def test_widening_the_team_skips_an_edited_personal_file_and_names_it_once(
     tmp_path: Path, promote: str
