@@ -1108,6 +1108,106 @@ def test_a_pre_write_exclude_sync_keeps_a_returning_projects_orphans_excluded(
     assert (repo / "c" / only_p).read_text(encoding="utf-8") == "only mine\n"
 
 
+def test_a_targets_add_whose_manifest_write_fails_keeps_the_personal_instruction_section(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (harness_overlay.py:681): ``apm targets add claude`` promotes the
+    personal harness, but apm.yml is never published (its replace fails), so claude
+    stays personal: CLAUDE.local.md keeps its bytes, its record and its exclude line.
+    The section is retired only once apm.yml names claude."""
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.core.team_targets import add_team_target
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    rule = '---\napplyTo: "**"\ndescription: Team rule\n---\nTeam rule.\n'
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (project / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "CLAUDE.md", ".apm"], check=True)
+    manifest = project / "apm.yml"
+    manifest.write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(project, ("claude",))
+    written = personal.compile_personal_instructions(
+        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+    )
+    assert written == ["CLAUDE.local.md"], written
+    local = project / "CLAUDE.local.md"
+    exclude = project / ".git" / "info" / "exclude"
+    before = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    declared = manifest.read_bytes()
+    real_replace = os.replace
+
+    def manifest_never_lands(source, destination, *args, **kwargs):
+        if os.path.basename(os.fspath(destination)) == "apm.yml":
+            raise OSError(28, "No space left on device")
+        return real_replace(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", manifest_never_lands)
+    with pytest.raises(OSError):
+        add_team_target(project, ["claude"])
+    monkeypatch.setattr(os, "replace", real_replace)
+
+    assert manifest.read_bytes() == declared
+    after = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    assert after == before, "a failed targets add retired the personal instructions"
+
+
+def test_an_install_refused_after_the_team_adds_claude_keeps_its_personal_file(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (harness_overlay.py:701): the team adds claude, and this clone's
+    install is refused later (org policy allows only cursor), so its lockfile never
+    commits. CLAUDE.local.md keeps its bytes, its record and its exclude line; only
+    the commit retires them, as it retires the rest of a promoted harness."""
+    from types import SimpleNamespace
+
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    rule = '---\napplyTo: "**"\ndescription: Team rule\n---\nTeam rule.\n'
+    (project / ".apm" / "instructions").mkdir(parents=True)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (project / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "CLAUDE.md", ".apm"], check=True)
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(project, ("claude",))
+    written = personal.compile_personal_instructions(
+        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=lambda _m: None
+    )
+    assert written == ["CLAUDE.local.md"], written
+    local = project / "CLAUDE.local.md"
+    exclude = project / ".git" / "info" / "exclude"
+    before = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    (project / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ntargets: [cursor, claude]\n", "utf-8"
+    )
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override=None,
+        scope=InstallScope.PROJECT,
+        frozen=False,
+        logger=None,
+    )
+
+    overlay.select_personal_targets(ctx, user_scope=False)  # the policy refuses next
+
+    after = (local.read_bytes(), exclude.read_bytes(), personal.instruction_paths(project))
+    assert after == before, "a refused install retired the personal instructions"
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()  # the lockfile commits: the promoted harness's section goes
+    assert not local.exists()
+    assert personal.instruction_paths(project) == []
+
+
 def test_a_returning_projects_remove_keeps_its_orphaned_files_and_names_them_once(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1994,3 +2094,119 @@ def test_the_replay_reads_the_state_file_no_more_for_the_warned_edit_check(
     assert refusal is None
     assert len(opens) == 7, opens
     assert (repo / ".git" / "apm" / "harness-overlay.json").exists()
+
+
+def _personal_claude_project(root: Path, monkeypatch: pytest.MonkeyPatch, rule_body: str) -> Path:
+    """A git project whose team targets cursor while this clone's claude is personal."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    (root / ".apm" / "instructions").mkdir(parents=True)
+    rule = f'---\napplyTo: "**"\ndescription: Team rule\n---\n{rule_body}'
+    (root / ".apm" / "instructions" / "team.instructions.md").write_text(rule, "utf-8")
+    (root / "CLAUDE.md").write_text("# Team\n", "utf-8")
+    (root / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [cursor]\n", "utf-8")
+    overlay.save_choice(root, ("claude",))
+    return root
+
+
+def _compile_personal(project: Path, warned: list[str] | None = None) -> list[str]:
+    from apm_cli.compilation import personal_instructions as personal
+
+    sink = warned if warned is not None else []
+    return personal.compile_personal_instructions(
+        project, ["cursor"], None, dry_run=False, info=lambda _m: None, warn=sink.append
+    )
+
+
+def test_an_edit_saved_between_the_read_and_the_write_is_kept(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:363): your editor saves CLAUDE.local.md
+    after compile read it and before compile writes it. The publication is guarded by
+    the file as read: your edit survives, the file is named, and the section the
+    compile did not publish is not recorded."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    project = _personal_claude_project(_repo(tmp_path / "p"), monkeypatch, "Team rule.\n")
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    rows_before = personal.instruction_paths(project)
+    (project / ".apm" / "instructions" / "team.instructions.md").write_text(
+        '---\napplyTo: "**"\ndescription: Team rule\n---\nA newer team rule.\n', "utf-8"
+    )
+    saved = b"# My notes, saved while compile ran\n"
+    real_open, real_close = os.open, os.close
+    reading: set[int] = set()
+
+    def tracking_open(path, *args, **kwargs):
+        descriptor = real_open(path, *args, **kwargs)
+        if os.fspath(path) == os.fspath(local):
+            reading.add(descriptor)
+        return descriptor
+
+    def close_then_editor_saves(descriptor):
+        real_close(descriptor)
+        if descriptor in reading:  # compile has read the file; the editor saves now
+            reading.discard(descriptor)
+            monkeypatch.setattr(os, "open", real_open)
+            local.write_bytes(local.read_bytes() + saved)
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    monkeypatch.setattr(os, "close", close_then_editor_saves)
+    warned: list[str] = []
+    written = _compile_personal(project, warned)
+    monkeypatch.undo()
+
+    assert written == [], written
+    assert local.read_bytes().endswith(saved), local.read_bytes()
+    assert b"A newer team rule." not in local.read_bytes()
+    assert [line for line in warned if "CLAUDE.local.md" in line], warned
+    assert personal.instruction_paths(project) == rows_before
+
+
+def test_a_section_with_a_build_id_line_is_retired_by_targets_remove(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:346): an instruction holding a standalone
+    Build ID placeholder line is stabilized when it is written. The recorded section
+    hash is the published section's, so retiring claude removes the unedited section."""
+    from apm_cli.compilation import personal_instructions as personal
+    from apm_cli.compilation.constants import BUILD_ID_PLACEHOLDER
+
+    project = _personal_claude_project(
+        _repo(tmp_path / "p"), monkeypatch, f"Team rule.\n\n{BUILD_ID_PLACEHOLDER}\n"
+    )
+    assert _compile_personal(project) == ["CLAUDE.local.md"]
+    local = project / "CLAUDE.local.md"
+    assert "__BUILD_ID__" not in local.read_text("utf-8")
+
+    retired = personal.retire_personal_instructions(project, ["claude"])
+
+    assert retired.kept_edited == (), retired
+    assert not local.exists()
+    assert personal.instruction_paths(project) == []
+
+
+def test_a_path_recorded_for_another_project_is_never_published(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6761 review (personal_instructions.py:356): a new project sits where another
+    project recorded its CLAUDE.local.md. Its row is not stored, so nothing is
+    published: no file APM could never retire, and the reason is named."""
+    from apm_cli.compilation import personal_instructions as personal
+
+    repo = _repo(tmp_path / "r")
+    first = _personal_claude_project(repo / "a", monkeypatch, "Team rule.\n")
+    assert _compile_personal(first) == ["CLAUDE.local.md"]
+    first.rename(repo / "a-moved")
+    second = _personal_claude_project(repo / "a", monkeypatch, "Team rule.\n")
+    warned: list[str] = []
+
+    written = _compile_personal(second, warned)
+
+    assert written == [], written
+    assert not (second / "CLAUDE.local.md").exists()
+    assert [line for line in warned if "CLAUDE.local.md" in line], warned
+    assert personal.instruction_paths(second) == []
