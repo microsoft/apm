@@ -10,9 +10,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from apm_cli.deps.lockfile import LockFile
+from apm_cli.deps.lockfile import LockedDependency, LockFile
+from apm_cli.install.manifest_reconcile import declared_target_names
 from apm_cli.models.dependency import DependencyReference
-from apm_cli.utils.yaml_io import load_yaml
+from apm_cli.utils.yaml_io import dump_yaml_roundtrip, load_yaml, load_yaml_roundtrip
+from tests.lifecycle.crash.seam import KILLED
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.artifact_snapshot import (
     ArtifactSnapshot,
@@ -22,6 +25,7 @@ from tests.utils.artifact_snapshot import (
     assert_unchanged,
 )
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.lifecycle_evidence import expect_output_violation
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 from tests.utils.local_package import LocalPackageFactory
@@ -143,13 +147,18 @@ def test_discover_declare_install_rerun_state_machine(
         original,
         onboarding.artifacts(),
         {
-            "project": {"apm.yml"},
+            "project": {"apm.yml", "apm.lock.yaml"},
             "home": {".apm/.apm-lifecycle.lock", *_DEPLOYMENT_ROOT_LOCK_PATHS},
         },
     )
     assert _declared_local_paths(onboarding.root) == [_REFERENCE]
-    assert declared.lockfile_bytes is None
+    # Pinned in place through local_path, deploying nothing (#6550).
+    pinned = LockFile.read(onboarding.root / "apm.lock.yaml")
+    assert [(row.local_path, row.deployed_files) for row in pinned.dependencies.values()] == [
+        (_REFERENCE, [])
+    ]
     assert declared.deployment_records == ()
+    assert not (onboarding.root / "apm_modules").exists()
     if existing_manifest:
         assert declared.manifest_bytes.startswith(b"# Preserve this author's metadata\n")
         assert b"scripts:\n  review: echo unchanged\n" in declared.manifest_bytes
@@ -160,6 +169,8 @@ def test_discover_declare_install_rerun_state_machine(
     assert_snapshot_set_unchanged(after_declaration, onboarding.artifacts())
     assert onboarding.state().manifest_bytes == declared.manifest_bytes
 
+    # The pin is not a deployment: the next install still deploys every copy, and
+    # neither the no-op replay nor the verified-state record may skip it.
     onboarding.run(_INSTALL, "install")
     installed = onboarding.state()
     assert installed.lockfile_bytes is not None
@@ -443,3 +454,477 @@ def test_native_only_context_stays_in_place_through_init_discover_and_compile(
     )
     assert_snapshot_set_unchanged(applied, onboarding.artifacts())
     assert {relative: (root / relative).read_bytes() for relative in native} == native
+
+
+def test_a_local_that_deploys_nothing_stays_a_no_op_through_partial_and_full_installs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for #6550: a partial install re-integrates every local row that claims no
+    file, and a local package with nothing to deploy for the target yields zero files, so
+    the run writes nothing and the converged install keeps its one-liner."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    root = isolated.work_root / "project"
+    (root / "pkgs" / "empty").mkdir(parents=True)
+    (root / "pkgs" / "empty" / "apm.yml").write_text(
+        "name: empty\nversion: 1.0.0\n", encoding="ascii"
+    )
+    skill = root / "pkgs" / "b" / ".apm" / "skills" / "b"
+    skill.mkdir(parents=True)
+    (root / "pkgs" / "b" / "apm.yml").write_text("name: b\nversion: 1.0.0\n", encoding="ascii")
+    (skill / "SKILL.md").write_bytes(b"---\nname: b\ndescription: b\n---\nB\n")
+    (root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./pkgs/empty\n    - path: ./pkgs/b\n",
+        encoding="ascii",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=root, env=isolated.subprocess_env())
+        assert result.returncode == 0, f"{result.command}\n{result.stdout}\n{result.stderr}"
+        return result
+
+    apm("install", "--no-policy")
+    empty = LockFile.read(root / "apm.lock.yaml").dependencies["./pkgs/empty"]
+    assert empty.deployed_files == []
+    converged = ArtifactSnapshot.capture(root)
+
+    apm("install", "./pkgs/b", "--no-policy")
+    assert_unchanged(converged, ArtifactSnapshot.capture(root))
+    full = apm("install", "--no-policy")
+    assert_unchanged(converged, ArtifactSnapshot.capture(root))
+    assert "[i] No changes -- install state already up to date" in full.stdout, full.stdout
+
+
+def test_a_partial_force_install_keeps_a_skill_its_collision_blocked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550 thread: an installed skill folder can hold a row that claims no file, as an
+    earlier release wrote one when a collision skipped the skill. That install still
+    recorded its package type and hash, so it is no init pin: an unrelated partial
+    --force install leaves the user's skill alone."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    root = isolated.work_root / "project"
+    (root / "skills" / "a").mkdir(parents=True)
+    (root / "skills" / "a" / "SKILL.md").write_bytes(b"---\nname: a\ndescription: a\n---\nA\n")
+    skill = root / "pkgs" / "b" / ".apm" / "skills" / "b"
+    skill.mkdir(parents=True)
+    (root / "pkgs" / "b" / "apm.yml").write_text("name: b\nversion: 1.0.0\n", encoding="ascii")
+    (skill / "SKILL.md").write_bytes(b"---\nname: b\ndescription: b\n---\nB\n")
+    user_skill = root / ".claude" / "skills" / "a" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True)
+    mine = b"---\nname: a\ndescription: mine\n---\nThe user's own skill.\n"
+    user_skill.write_bytes(mine)
+    manifest = "name: consumer\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+    (root / "apm.yml").write_text(manifest + "    - path: ./pkgs/b\n", encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    env = isolated.subprocess_env()
+    first = runner.run(("install", "--no-policy"), cwd=root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    # The earlier release's row for the skipped skill: install evidence, no claim.
+    (root / "apm.yml").write_text(
+        manifest + "    - path: ./pkgs/b\n    - path: ./skills/a\n", encoding="ascii"
+    )
+    lock_path = root / "apm.lock.yaml"
+    lock = load_yaml_roundtrip(lock_path)
+    lock["dependencies"].append(
+        {
+            "repo_url": "_local/a",
+            "source": "local",
+            "local_path": "./skills/a",
+            "package_type": "claude_skill",
+            "content_hash": "sha256:" + "0" * 64,
+        }
+    )
+    dump_yaml_roundtrip(lock, lock_path)
+    assert LockFile.read(lock_path).dependencies["./skills/a"].deployed_files == []
+
+    forced = runner.run(("install", "./pkgs/b", "--force", "--no-policy"), cwd=root, env=env)
+
+    assert forced.returncode == 0, forced.stdout + forced.stderr
+    assert user_skill.read_bytes() == mine, forced.stdout
+    assert LockFile.read(lock_path).dependencies["./skills/a"].deployed_files == []
+
+
+def test_apply_keeps_every_row_of_a_legacy_apm_lock(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#6550 thread: a project still on the supported legacy apm.lock keeps every row
+    it recorded. The pin reads that lock and writes apm.lock.yaml with its rows plus
+    the pin, so no later command loses a revision or a deployment claim."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    kept = LockedDependency(
+        repo_url="owner/kept",
+        resolved_commit="a" * 40,
+        deployed_files=[".github/skills/kept/SKILL.md"],
+    )
+    legacy = LockFile()
+    legacy.add_dependency(kept)
+    legacy_text = legacy.to_yaml()
+    (onboarding.root / "apm.lock").write_text(legacy_text, encoding="utf-8")
+
+    onboarding.run(_APPLY, "apply-over-legacy-lock")
+
+    # The legacy lock is read, not rewritten; the canonical lock carries its rows.
+    assert (onboarding.root / "apm.lock").read_text(encoding="utf-8") == legacy_text
+    assert "owner/kept" in (onboarding.root / "apm.lock.yaml").read_text(encoding="utf-8")
+    rows = LockFile.read(onboarding.root / "apm.lock.yaml").dependencies
+    assert sorted(rows) == sorted(["owner/kept", _REFERENCE]), sorted(rows)
+    assert rows["owner/kept"].resolved_commit == "a" * 40
+    assert rows["owner/kept"].deployed_files == [".github/skills/kept/SKILL.md"]
+    assert rows[_REFERENCE].deployed_files == []
+
+
+def test_apply_over_a_legacy_apm_lock_keeps_its_untranslated_mcp_stamp(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550 thread: a pre-0.37 apm.lock whose ``copilot`` claims still mean
+    .github/mcp.json keeps its apm_version when the pin writes apm.lock.yaml, as a
+    plain install's carry-forward does; a fresh stamp would read them as .mcp.json."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    legacy = LockFile()
+    legacy.add_dependency(LockedDependency(repo_url="owner/kept", resolved_commit="a" * 40))
+    legacy.set_content_hash_stream(framed=False)
+    legacy.apm_version = "0.36.0"
+    legacy.mcp_servers = ["legacy-srv"]
+    legacy.mcp_target_servers = {"copilot": ["legacy-srv"]}
+    (onboarding.root / "apm.lock").write_text(legacy.to_yaml(), encoding="utf-8")
+
+    onboarding.run(_APPLY, "apply-over-pre-037-lock")
+
+    lock_path = onboarding.root / "apm.lock.yaml"
+    assert "legacy-srv" in lock_path.read_text(encoding="utf-8")
+    pinned = LockFile.read(lock_path)
+    assert pinned.apm_version == "0.36.0", lock_path.read_text(encoding="utf-8")
+    assert pinned.mcp_target_servers == {"copilot": ["legacy-srv"]}
+    assert _REFERENCE in pinned.dependencies
+
+
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("apm.lock", "apm_version"),
+        ("apm.lock", "lockfile_version"),
+        ("apm.lock.yaml", "apm_version"),
+    ],
+    ids=["legacy-apm-version", "legacy-lockfile-version", "canonical-apm-version"],
+)
+def test_apply_refuses_a_lock_that_declares_a_format_key_twice(
+    tmp_path: Path, apm_binary_path: Path, name: str, key: str
+) -> None:
+    """#6550 thread: a lock declaring apm_version or lockfile_version twice has no
+    verifiable format; a loader would silently keep one. Apply refuses it with one
+    [x] naming the key, before it writes a lock or apm.yml."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    legacy = LockFile()
+    legacy.add_dependency(LockedDependency(repo_url="owner/kept", resolved_commit="a" * 40))
+    text = legacy.to_yaml()
+    value = {"apm_version": "0.37.0", "lockfile_version": "'1'"}[key]
+    lock_text = text + f"{key}: {value}\n" * (2 - text.count(f"\n{key}:"))
+    (onboarding.root / name).write_text(lock_text, encoding="utf-8")
+    before = onboarding.artifacts()
+
+    refused = onboarding.runner.run(
+        ("init", "--discover", "--apply", "--yes"),
+        cwd=onboarding.root,
+        env=onboarding.isolated.subprocess_env(),
+    )
+
+    said = refused.stdout + refused.stderr
+    assert refused.returncode == 1, said
+    assert [line for line in said.splitlines() if line.startswith("[x]")] == [
+        line for line in said.splitlines() if key in line and line.startswith("[x]")
+    ] and said.count("[x]") == 1, said
+    assert (onboarding.root / name).read_text(encoding="utf-8") == lock_text
+    assert not (onboarding.root / "apm.yml").exists(), said
+    assert_snapshot_set_unchanged(before, onboarding.artifacts())
+
+
+def test_a_pin_turned_into_a_package_is_still_completed_by_a_partial_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550 thread: a pin whose skill becomes an APM package before its first install
+    (SKILL.md moved under .apm/skills/, apm.yml added) is still a pin: an unrelated
+    partial install completes it and deploys it, never reading it as installed."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    onboarding.run(_APPLY, "pin")
+    moved = onboarding.source / ".apm" / "skills" / "review"
+    moved.mkdir(parents=True)
+    (onboarding.source / "SKILL.md").rename(moved / "SKILL.md")
+    (onboarding.source / "apm.yml").write_text("name: review\nversion: 1.0.0\n", "ascii")
+    other = onboarding.root / "pkgs" / "other"
+    (other / ".apm" / "skills" / "other").mkdir(parents=True)
+    (other / "apm.yml").write_text("name: other\nversion: 1.0.0\n", "ascii")
+    (other / ".apm" / "skills" / "other" / "SKILL.md").write_bytes(
+        b"---\nname: other\ndescription: o\n---\nO\n"
+    )
+
+    # Copilot deploys skills outside the pinned source folder (.agents/skills/).
+    onboarding.run(
+        ("install", "./pkgs/other", "--target", "copilot", "--no-policy"), "partial-install"
+    )
+
+    lock_path = onboarding.root / "apm.lock.yaml"
+    row = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert row.deployed_files, lock_path.read_text("utf-8")
+    assert all((onboarding.root / path).exists() for path in row.deployed_files), row
+
+
+def _legacy_row(root: Path, local_path: str, **fields: str) -> str:
+    """A lockfile_version '1' row with the legacy-stream hash v0.8.6-v0.31 recorded."""
+    from apm_cli.utils.content_hash import compute_package_digests
+
+    digest = compute_package_digests(root / local_path, legacy=True).select(framed=False)
+    extra = "".join(f"  {key}: {value}\n" for key, value in fields.items())
+    name = local_path.rsplit("/", 1)[-1]
+    return (
+        f"- repo_url: _local/{name}\n  source: local\n  local_path: {local_path}\n"
+        f"{extra}  content_hash: {digest}\n"
+    )
+
+
+def test_an_old_format_lock_with_a_hash_only_local_row_replays_as_before(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550, QL (1'): v0.8.6-v0.8.11 wrote lockfile_version '1' with a local row that
+    carries content_hash but no package_type or deployed files. Init's pin rule reads
+    only a format-4 lock, so that row replays under --frozen and audit --ci as on main."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    root = isolated.work_root / "project"
+    (root / "pkgs" / "empty").mkdir(parents=True)
+    (root / "pkgs" / "empty" / "apm.yml").write_text("name: empty\nversion: 1.0.0\n", "ascii")
+    (root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - path: ./pkgs/empty\n",
+        encoding="ascii",
+    )
+    lock = "lockfile_version: '1'\napm_version: 0.8.11\ndependencies:\n"
+    (root / "apm.lock.yaml").write_text(lock + _legacy_row(root, "./pkgs/empty"), "ascii")
+    before = (root / "apm.lock.yaml").read_bytes()
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+
+    for args in (("install", "--frozen", "--no-policy"), ("audit", "--ci")):
+        replayed = runner.run(args, cwd=root, env=isolated.subprocess_env())
+        output = replayed.stdout + replayed.stderr
+        assert "pinned by apm init" not in output, output
+        assert replayed.returncode == 0, output
+    assert (root / "apm.lock.yaml").read_bytes() == before
+
+
+_LEGACY_REMEDY = (
+    "[x] apm.lock.yaml predates the format a pin needs. Run 'apm install' to upgrade "
+    "it to content-hash format 4, then apply discovery again."
+)
+
+
+def test_apply_over_a_legacy_hashed_lock_names_a_remedy_that_converges(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550, QL (1'): a pin is written only into a format-4 lock, so apply over a
+    legacy-stream lock refuses before any write and names the command that upgrades it;
+    running exactly that, then apply again, writes the pin."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    lib = onboarding.root / "pkgs" / "lib"
+    (lib / ".apm" / "skills" / "lib").mkdir(parents=True)
+    (lib / "apm.yml").write_text("name: lib\nversion: 1.0.0\n", "ascii")
+    (lib / ".apm" / "skills" / "lib" / "SKILL.md").write_bytes(
+        b"---\nname: lib\ndescription: l\n---\nL\n"
+    )
+    (onboarding.root / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./pkgs/lib\n",
+        encoding="ascii",
+    )
+    lock = "lockfile_version: '1'\napm_version: 0.31.0\ndependencies:\n"
+    lock_path = onboarding.root / "apm.lock.yaml"
+    lock_path.write_text(lock + _legacy_row(onboarding.root, "./pkgs/lib"), "ascii")
+    before = onboarding.artifacts()
+    apply = ("init", "--discover", "--apply", "--yes")
+    env = onboarding.isolated.subprocess_env()
+
+    refused = onboarding.runner.run(apply, cwd=onboarding.root, env=env)
+
+    said = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, said
+    assert _LEGACY_REMEDY in said and said.count("[x]") == 1, said
+    # Project state is untouched; HOME gains only the lifecycle locks every apply takes
+    # before it reads the lock (install/locking.py acquire_lifecycle_lock), as at :151.
+    assert_only_snapshot_paths_changed(
+        before,
+        onboarding.artifacts(),
+        {"home": {".apm/.apm-lifecycle.lock", *_DEPLOYMENT_ROOT_LOCK_PATHS}},
+    )
+    # The remedy, exactly as printed, then apply again: the pin is written.
+    onboarding.run(("install", "--no-policy"), "remedy")
+    assert load_yaml(lock_path)["lockfile_version"] == "4", lock_path.read_text("utf-8")
+    onboarding.run(apply, "apply-again")
+    row = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert row.content_hash and not row.package_type and not row.deployed_files, row
+
+
+def test_apply_moves_a_legacy_lock_without_hashes_to_format_4_itself(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550, QL: a legacy lock that records no content hash has no stream to mix, and
+    apm install would not promote it, so apply writes the pin and the lock reads '4';
+    the other row keeps every field and nothing is refused."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    kept = "- repo_url: owner/kept\n  resolved_commit: " + "a" * 40 + "\n"
+    lock_path = onboarding.root / "apm.lock.yaml"
+    lock_path.write_text("lockfile_version: '1'\napm_version: 0.31.0\ndependencies:\n" + kept)
+    (kept_row,) = load_yaml(lock_path)["dependencies"]
+
+    applied = onboarding.runner.run(
+        ("init", "--discover", "--apply", "--yes"),
+        cwd=onboarding.root,
+        env=onboarding.isolated.subprocess_env(),
+    )
+
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "[x]" not in applied.stdout + applied.stderr
+    data = load_yaml(lock_path)
+    assert data["lockfile_version"] == "4", lock_path.read_text("utf-8")
+    rows = {row["repo_url"]: row for row in data["dependencies"]}
+    assert rows["owner/kept"] == kept_row
+    pin = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert pin.content_hash and not pin.package_type and not pin.deployed_files, pin
+
+
+def test_a_pin_edited_before_install_is_never_trusted_by_its_stale_hash(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6550, req-lk-016 (a consumer verifies every content_hash): the user edits the
+    pinned skill before the first install. --frozen refuses the pin with the pin reason;
+    a plain install deploys the edited bytes and records their hash, not the pin's."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    onboarding.run(_APPLY, "pin")
+    lock_path = onboarding.root / "apm.lock.yaml"
+    pinned = LockFile.read(lock_path).dependencies[_REFERENCE].content_hash
+    edited = _SKILL.replace(b"Review", b"Reviewed", 1)
+    assert edited != _SKILL
+    (onboarding.source / "SKILL.md").write_bytes(edited)
+    env = onboarding.isolated.subprocess_env()
+
+    frozen = onboarding.runner.run(
+        ("install", "--frozen", "--no-policy"), cwd=onboarding.root, env=env
+    )
+
+    output = " ".join((frozen.stdout + frozen.stderr).split())
+    assert frozen.returncode != 0, output
+    assert "is a pin init --discover --apply wrote, not installed" in output, output
+    onboarding.run(("install", "--no-policy"), "install-edited")
+    row = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert row.content_hash and row.content_hash != pinned, (pinned, row.content_hash)
+    deployed = [onboarding.root / path for path in row.deployed_files if path.endswith("SKILL.md")]
+    assert deployed and all(path.read_bytes() == edited for path in deployed), row
+
+
+# SIGKILL right after the pin commits and before apm.yml is written (#6550, QL (A)).
+_KILL_AFTER_PIN = """
+import os
+import signal
+
+import apm_cli.adopt.lock_pin as _pin
+
+_pin_original = _pin.pin_in_place
+
+
+# Windows has no SIGKILL: os.kill there is TerminateProcess, exiting with this code.
+_KILL = getattr(signal, "SIGKILL", 128 + 9)
+
+
+def _pin_then_die(*args, **kwargs):
+    result = _pin_original(*args, **kwargs)
+    os.kill(os.getpid(), _KILL)
+    return result
+
+
+_pin.pin_in_place = _pin_then_die
+"""
+
+
+@pytest.mark.parametrize("next_command", ["apply", "install", "audit"])
+def test_an_apply_killed_between_the_pin_and_apm_yml_converges(
+    tmp_path: Path, apm_binary_path: Path, next_command: str
+) -> None:
+    """The pin commits first: a kill before apm.yml leaves an orphan pin. A rerun of
+    apply converges to declared plus pinned; a plain install drops the orphan and
+    deletes nothing; audit reports the window plainly."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    manifest = b"name: consumer\nversion: 1.0.0\ntargets: [copilot]\n"
+    (onboarding.root / "apm.yml").write_bytes(manifest)
+    env = preloaded_env(
+        onboarding.isolated.subprocess_env(), _KILL_AFTER_PIN, tmp_path / "kill-hook"
+    )
+    killer = ApmLifecycleRunner(apm_command(instrumented=True))
+    with expect_output_violation("I8", reason="the test SIGKILLs apply after the pin"):
+        killed = killer.run(_APPLY, cwd=onboarding.root, env=env, scenario_id="onboarding-kill")
+    assert killed.returncode in KILLED, killed.stdout + killed.stderr
+    assert (onboarding.root / "apm.yml").read_bytes() == manifest
+    orphan = LockFile.read(onboarding.root / "apm.lock.yaml")
+    assert [(row.local_path, row.deployed_files) for row in orphan.dependencies.values()] == [
+        (_REFERENCE, [])
+    ]
+    source = ArtifactSnapshot.capture(onboarding.source)
+    window = onboarding.artifacts()
+    lock_bytes = (onboarding.root / "apm.lock.yaml").read_bytes()
+
+    if next_command == "apply":
+        onboarding.run(_APPLY, "rerun-after-kill")
+        assert _declared_local_paths(onboarding.root) == [_REFERENCE]
+        assert (onboarding.root / "apm.lock.yaml").read_bytes() == lock_bytes
+    elif next_command == "install":
+        onboarding.run(("install", "--no-policy"), "install-after-kill")
+        assert LockFile.read(onboarding.root / "apm.lock.yaml").dependencies == {}
+        for layout in (".github", "apm_modules"):
+            assert not [p for p in (onboarding.root / layout).rglob("*") if p.is_file()]
+        # The orphan claimed nothing, so dropping it deletes nothing on disk.
+        assert_only_snapshot_paths_changed(
+            window,
+            onboarding.artifacts(),
+            {
+                # Created, never deleted: install's own empty layout directories.
+                "project": {"apm.lock.yaml", ".gitignore", ".github", "apm_modules"},
+                "home": {".apm/.apm-lifecycle.lock", *_DEPLOYMENT_ROOT_LOCK_PATHS},
+                # The install's empty git cache layout, not project or user state.
+                "cache": {"git", "git/checkouts_v1", "git/db_v1"},
+            },
+        )
+    else:
+        audit = onboarding.run(("audit",), "audit-after-kill")
+        assert "Traceback" not in audit.stdout + audit.stderr, audit.stderr
+        assert_snapshot_set_unchanged(window, onboarding.artifacts())
+    assert_unchanged(source, ArtifactSnapshot.capture(onboarding.source))
+
+
+def test_a_pin_is_declared_not_installed_until_a_plain_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """QL ruling (b) on #6550. The pin and the apm.yml written after it agree on the
+    declared targets. A pin is not an install: --frozen and audit --ci refuse it plainly,
+    naming apm install. After one plain install both pass and the lock stays still."""
+    onboarding = _onboarding(tmp_path, apm_binary_path)
+    env = onboarding.isolated.subprocess_env()
+    onboarding.run(_APPLY, "pin")
+    lock_path = onboarding.root / "apm.lock.yaml"
+    assert LockFile.read(lock_path).manifest_targets == declared_target_names(onboarding.root)
+
+    for args in (("audit", "--ci"), ("install", "--frozen", "--no-policy")):
+        refused = onboarding.runner.run(args, cwd=onboarding.root, env=env)
+        output = refused.stdout + refused.stderr
+        assert refused.returncode != 0, output
+        assert "apm install" in output and "Traceback" not in output, output
+        # The pin's fingerprint is never read as an install or integrity verdict (#6550).
+        assert "is a pin init --discover --apply wrote, not installed" in " ".join(
+            output.split()
+        ), output
+        assert "no locked content hash" not in output and "mismatch" not in output, output
+
+    onboarding.run(("install", "--no-policy"), "first-install")
+    installed = lock_path.read_bytes()
+    # The install records the row as its own: type, files and its hash together.
+    row = LockFile.read(lock_path).dependencies[_REFERENCE]
+    assert row.package_type and row.deployed_files and row.content_hash, row
+    assert all((onboarding.root / path).exists() for path in row.deployed_files), row
+    onboarding.run(("audit", "--ci"), "audit-after-install")
+    onboarding.run(("install", "--frozen", "--no-policy"), "frozen-after-install")
+    onboarding.run(("install", "--no-policy"), "converged-install")
+    assert lock_path.read_bytes() == installed

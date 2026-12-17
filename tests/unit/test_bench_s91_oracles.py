@@ -240,3 +240,18 @@ def test_setup_and_counted_runs_share_one_env_under_serial_resolve(tmp_path) -> 
 
     assert setup.returncode == 0
     assert setup.stdout.split()[0] == timed.split()[0] == "1"
+
+
+def test_a_control_with_fewer_matched_pairs_than_runners_x_pairs_voids_the_run(
+    tmp_path, capsys
+) -> None:
+    """Copilot ci_bench:744: 3 samples a side but 2 matched pairs is under-sampled."""
+    _pairs(tmp_path, "copy-14-plugins", 1.0, shards=2)
+    _cell(tmp_path, "base-00", 3, "copy-14-plugins", 1.0)
+    _cell(tmp_path, "new-01", 3, "copy-14-plugins", 1.0)
+
+    rc, out = _report(tmp_path, capsys, "--control", "copy-14-plugins")
+
+    assert rc == 1
+    assert "**Verdict: VOID (instrument)**" in out
+    assert "fewer matched pairs" in out

@@ -488,6 +488,48 @@ def test_native_plugin_seam_admits_one_whole_root_pin(tmp_path: Path) -> None:
     assert admit_native_plugin(effective.trust_context, (PKG,), plugin).allowed
 
 
+@pytest.mark.parametrize("answer", [True, False], ids=["yes", "no"])
+def test_a_trust_answer_for_a_native_plugin_with_hooks_is_its_whole_plugin_pin(
+    tmp_path: Path, monkeypatch, capsys, answer: bool
+) -> None:
+    """#6802: a yes at the install question admits a native plugin in the same run.
+
+    The declaration is built as the native gate builds it; the answer goes through
+    the real prompt, and the re-judge is the native admission the gate runs next.
+    """
+    from dataclasses import replace
+
+    from apm_cli.security.executables import prompt_executable_approval, scan_package_executables
+    from apm_cli.security.trust import admit_native_plugin, native_declaration
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint, short_fingerprint
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    scanned = scan_package_executables(plugin, PKG, "", approval_identity=PKG)
+    parked = replace(native_declaration(scanned, plugin), install_path=str(plugin))
+    assert not admit_native_plugin(materialize_exec_map(_ctx()), (PKG,), plugin).allowed
+    asked: list[str] = []
+    # A terminal session: the prompt owner's own interactivity check passes.
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("click.confirm", lambda text, **_: asked.append(text) or answer)
+
+    granted = prompt_executable_approval([parked], allow_executables={})
+
+    pin = native_plugin_fingerprint(plugin)
+    assert asked == [f"  Trust {PKG}?"]
+    assert short_fingerprint(pin) in capsys.readouterr().out
+    verdict = admit_native_plugin(materialize_exec_map(_ctx(granted)), (PKG,), plugin)
+    if answer:
+        assert granted[PKG]["plugin"] == pin
+        assert json.dumps(granted).count(pin) == 1
+        # Admitted now, so the next install's gate parks nothing and asks nothing.
+        assert verdict.allowed, verdict
+    else:
+        assert PKG not in granted
+        assert (verdict.allowed, verdict.reason) == (False, "unapproved-executables")
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -622,6 +664,42 @@ def test_plugin_pin_never_admits_a_split_install(tmp_path: Path) -> None:
     split = package_type_verdicts(ctx, (PKG,), plugin, ("hooks",))
     native = package_type_verdicts(ctx, (PKG,), plugin, ("hooks",), native=True)
     assert (split["hooks"].allowed, native["hooks"].allowed) == (False, True)
+
+
+@pytest.mark.parametrize("change", ["edited", "added", "removed"])
+def test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with(
+    tmp_path: Path, change: str
+) -> None:
+    """#6802 (#6825 FY0II): the trust checks judge the bytes the copy publishes.
+
+    The sealed hook references APM-owned '.apm/run.sh'. Editing the live tree
+    after the seal cannot make the classification pass while the sealed bytes
+    (what is published) still carry it: a live tree that no longer equals the
+    sealed snapshot parks the plugin.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint, seal_native_plugin
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    hook = plugin / "hooks" / "run-hook.cmd"
+    hook.write_text('exec "${CLAUDE_PLUGIN_ROOT}/.apm/run.sh"\n', encoding="utf-8")
+    effective = materialize_exec_map(_ctx(_plugin_grant(native_plugin_fingerprint(plugin))))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        if change == "edited":
+            hook.write_text("exec true\n", encoding="utf-8")
+        elif change == "removed":
+            hook.unlink()
+        else:
+            (plugin / "hooks" / "extra.cmd").write_text("exec true\n", encoding="utf-8")
+            hook.write_text("exec true\n", encoding="utf-8")
+        verdict = admit_native_plugin(effective, (PKG,), plugin)
+    # The live tree the classifier reads no longer references APM-owned paths ...
+    assert ".apm/run.sh" not in (hook.read_text(encoding="utf-8") if hook.exists() else "")
+    # ... yet the plugin parks: the sealed (published) bytes still do.
+    assert verdict.allowed is False, verdict
+    assert verdict.reason in {"definition-changed", "apm-owned-reference"}, verdict
 
 
 def test_native_plugin_referencing_apm_owned_paths_is_parked(tmp_path: Path) -> None:
@@ -1208,9 +1286,75 @@ def test_hook_pin_names_prompt_and_agent_handlers(
     }
     (hooks / "review.json").write_text(json.dumps(document), encoding="utf-8")
 
-    ex._echo_prompt_pins(SimpleNamespace(install_path=str(package), is_transitive=False))
+    ex._echo_prompt_pins(
+        SimpleNamespace(install_path=str(package), is_transitive=False, native_plugin=False)
+    )
 
     shown = capsys.readouterr().out
     assert "Stop: lint-run" in shown, shown
     assert "Stop: [prompt hook]" in shown, shown
     assert "PreToolUse: [agent hook]" in shown, shown
+
+
+@pytest.mark.parametrize("dropped", [None, "script", "bundle", "package-json"])
+def test_a_sealed_hook_bundle_is_every_member_its_pin_binds(tmp_path: Path, dropped) -> None:
+    """#6802: the seal a hook is written from holds exactly what its pin binds.
+
+    After the seal every file of the package is overwritten on disk: the pin,
+    computed from the seal, is unchanged. Sealing all but one member (the
+    negative control) lets the disk change through and the pin moves.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust_fingerprint import seal_hook_bundle
+    from apm_cli.utils import sealed_files
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    (plugin / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    hook = plugin / "hooks" / "hooks.json"
+    pin = hook_file_fingerprint(plugin, hook)
+    with invocation_scope():  # a command's scope: seals bind inside it, and are dropped after
+        members = seal_hook_bundle(plugin, hook)
+        names = {path.relative_to(plugin.resolve()).as_posix() for path in members}
+        assert names == {
+            "hooks/hooks.json",
+            "hooks/run-hook.cmd",
+            "hooks/session-start",
+            "package.json",
+        }
+        if dropped is not None:
+            gone = {"script": "hooks/run-hook.cmd", "bundle": "hooks/session-start"}
+            gone["package-json"] = "package.json"
+            sealed_files.reset()
+            kept = [path for path in members if not path.as_posix().endswith(gone[dropped])]
+            sealed_files.bind_files({str(path): path.read_bytes() for path in kept})
+        for path in plugin.rglob("*"):
+            if path.is_file():
+                path.write_bytes(b'{"type": "commonjs"}' if path.name == "package.json" else b"x")
+        after = hook_file_fingerprint(plugin, hook)
+    if dropped is None:
+        assert after == pin
+    else:
+        assert after != pin
+
+
+def test_sealing_a_linked_native_plugin_binds_nothing_and_leaves_the_refusal(
+    tmp_path: Path,
+) -> None:
+    """#6802: the seal never follows a link; the native admission refuses the plugin."""
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+    from apm_cli.utils import sealed_files
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    (tmp_path / "outside.sh").write_text("echo outside\n", encoding="utf-8")
+    (plugin / "linked").symlink_to(tmp_path / "outside.sh")
+    sealed_files.reset()
+    try:
+        seal_native_plugin(plugin)
+        hooks = verified_bytes(plugin / "hooks" / "hooks.json")
+    finally:
+        sealed_files.reset()
+    assert hooks is None
+    # Nothing was bound or read through the link: the plugin and its target are untouched.
+    assert (plugin / "linked").read_text(encoding="utf-8") == "echo outside\n"
+    assert (plugin / "hooks" / "hooks.json").exists()
