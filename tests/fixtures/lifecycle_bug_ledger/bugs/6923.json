@@ -1,0 +1,20 @@
+{
+  "issue": 6923,
+  "pr": [
+    6886
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "With apm.yml declaring a null legacy target (target: null, or a bare target:), apm targets remove of a harness that was not a team target exited 0 and rewrote apm.yml to targets: [], turning autodetect into an explicit empty team. ManifestTargetDeclaration.spelling names the last declared key even when its value is null, so team_targets._write's no-team guard (spelling is None) missed it and the spelling migration forced the write. The guard now treats a null-valued declaration as declaring no team, so the removal is refused and writes nothing, exactly as with no key. Fixed in t5a step E.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "team.noop_edit_keeps_declaration"
+  ],
+  "regression_tests": [
+    "tests/unit/core/test_team_targets.py::test_removing_from_an_undeclared_team_is_refused_and_writes_nothing",
+    "tests/lifecycle/scenarios/test_team_targets_cli.py::test_removing_from_an_undeclared_team_never_declares_an_empty_one"
+  ],
+  "why_missed": "the no-team refusal was pinned only with the target key omitted; a legacy target: whose value is null reads as declared (spelling 'target') with an empty team, and no cell removed an unrelated harness from it",
+  "negative_control": "tests/unit/core/test_team_targets.py::test_removing_from_an_undeclared_team_is_refused_and_writes_nothing[omitted] (no key: refused before and after); tests/unit/core/test_team_targets.py::test_add_then_remove_keeps_every_comment_and_key_in_order (an explicit list still adds and removes the name)"
+}
