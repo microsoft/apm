@@ -232,14 +232,15 @@ def test_a_first_install_names_an_uncommitted_harness_folder_once(tmp_path: Path
 
 def test_an_existing_project_with_a_lock_gets_no_new_line(tmp_path: Path) -> None:
     """INT on #6616 (T13): an existing project (a lock) never gets the new [i], even with
-    an untracked harness folder."""
+    an untracked harness folder. ``--target claude`` keeps auto-detection's ambiguity
+    refusal (two folders, #6607's scope) out of this cell."""
     world = TeamWorld(tmp_path)
     _undeclared_team_project(world)
     bob = world.dev("bob")
     bob.write(".cursor/rules/mine.mdc", "mine\n")
     lock_before = world.lock_bytes(bob)
 
-    result = bob.apm("install")
+    result = bob.apm("install", "--target", "claude")
 
     args = _args(bob, result)
     assert result.returncode == 0, args
