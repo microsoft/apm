@@ -12,8 +12,8 @@ faults:
     mutation: list-law-reflects-status-flattened
     file: apm_cli/lens/render.py
     symbol: status_cell
-    old: "    return STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
-    new: "    return STATUS_WORDS[\"ok\"]\n"
+    old: "    word = STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
+    new: "    word = STATUS_WORDS[\"ok\"]\n"
     test: tests/lifecycle/scenarios/test_list_engine.py::test_list_reflects_the_lifecycle_state
     step: assert statuses[sorted(copies)[0]] == "modified"
   - law: list.one_row_per_copy
@@ -68,8 +68,8 @@ faults:
     mutation: law-state-renamed
     file: apm_cli/lens/render.py
     symbol: status_cell
-    old: "    return STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
-    new: "    return {**STATUS_WORDS, \"ok\": \"active\"}.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
+    old: "    word = STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
+    new: "    word = {**STATUS_WORDS, \"ok\": \"active\"}.get(verdict.state(loc.evidence), NOT_CHECKED)\n"
     test: tests/lifecycle/scenarios/test_list_laws.py::test_no_list_output_uses_a_banned_word
     step: assert _words(stream) & BANNED == set(), flags
   - law: list.read_only
