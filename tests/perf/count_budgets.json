@@ -1961,10 +1961,10 @@
         "pr": "#6376"
       },
       "fs.stat_calls": {
-        "budget": 626,
-        "measured": 596,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 960; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 659,
+        "measured": 627,
+        "reason": "#6940 trust-area vehicle composed on S' ae0feb73 (main 3bea03aa + #6956 + #6926 + #6957 + t5a): S' alone 563, #6940 627 (+64 stat; +30 lstat, +4 open_reads, +4 realpath, all within their rows), measured isolated on Python 3.12 (F1b) and in CI Lifecycle Smoke Shard 4 jobs 154558092142 and 154577493005, Linux. cost: a no-op install replays each locked native plugin's whole-plugin exec classification (security.trust.native_plugin_exec_types via install.plan_admission.locked_exec_decision -> exec_gate.current_exec_decision -> plan_admission._declared_exec_types) once per locked-decision consumer (exec_gate.stale_exec_decisions and withheld_hooks.locked_withheld_hook_files), where S' ran only the split scan; stat by site: native_root_exec_types +16, scan_package_executables +12, _publisher_skill_bins +10, native_plugin_exec_types +9 per consumer (x2), plugin_parser._immediate_skill_dirs +8, component_sources +6, old split scan -6; lstat: component_sources +16, plugin_skill_dirs +14 (F1b stack diff S' ae0feb73 vs 1d6991da). Faster design, on the 1.0.x card 'no-op native admission short-circuit' (owner C2, first 1.0.x train, mandatory security review): first memoize native_plugin_exec_types per plugin root and sealed digest in the invocation memo (the second consumer is free, about half), then a no-op install short-circuits native admission on an unchanged lock and sealed-tree digest instead of re-judging the plugin; deferred because it changes when sealed trust is re-judged and needs its own security review. Was 626 (#6376 baseline, measured 596).",
+        "pr": "#6940"
       },
       "git.remote": {
         "budget": 5,
