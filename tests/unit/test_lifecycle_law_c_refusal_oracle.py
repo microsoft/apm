@@ -2,7 +2,7 @@
 
 I7 judges only commands that exit non-zero, compares against the pre-command
 snapshot and exempts failure bookkeeping (receipts, logs, .apm-local). Law C
-is a separate law: any refusal (a non-zero exit, or an ``[x]`` line at exit 0)
+is a separate law: any refusal (a non-zero exit)
 leaves every observed root byte-identical, APM_HOME and the overlay state
 under .git included. These cells plant one write per shape and keep the law
 red on it, and silent on the per-process files and git internals it exempts.
@@ -76,15 +76,14 @@ def _consent(world: _World) -> None:
         (_receipt, 1, "[x] refused", "home:.apm/deployment-receipts/r.json"),
         (_overlay, 1, "[x] refused", "project:.git/apm/harness-overlay.json"),
         (_consent, 2, "[x] refused", "apm_home:approvals.json"),
-        (_overlay, 0, "[x] could not save the record", "project:.git/apm/harness-overlay.json"),
     ],
-    ids=["failure-bookkeeping", "overlay-state", "apm-home-consent", "refusal-at-exit-0"],
+    ids=["failure-bookkeeping", "overlay-state", "apm-home-consent"],
 )
 def test_a_refusal_that_writes_is_red(
     tmp_path: Path, write, returncode: int, stdout: str, hit: str
 ) -> None:
     """Each planted write is red: I7's failure-bookkeeping exemption does not apply, the
-    APM_HOME capture sees consent outside HOME, and an [x] line at exit 0 is a refusal."""
+    APM_HOME capture sees consent outside HOME."""
     found = _law_c(_World(tmp_path), write, returncode, stdout)
 
     assert found is not None and len(found) == 1, found
@@ -101,8 +100,10 @@ def test_a_refusal_may_touch_only_git_internals_and_per_process_files(tmp_path: 
 
 
 def test_a_success_is_not_judged(tmp_path: Path) -> None:
-    """Negative control: exit 0 without an [x] line is no refusal; Law C stays silent."""
+    """Negative control: exit 0 is no refusal, even with an [x] line (QL: Law C judges by
+    exit code; an [x] line at exit 0 is an output-contract matter); Law C stays silent."""
     assert _law_c(_World(tmp_path), _overlay, 0, "[+] installed") is None
+    assert _law_c(_World(tmp_path / "x"), _overlay, 0, "[x] could not save the record") is None
 
 
 def test_a_generated_step_that_refuses_and_writes_fails_its_obligation(tmp_path: Path) -> None:
@@ -251,3 +252,51 @@ def test_the_driver_judges_the_empty_apm_roots_as_the_oracle_does(tmp_path: Path
 
     assert law_c.unexempt(before, empty) == []
     assert law_c.unexempt(before, written) == ["home:.apm-local", "home:.apm-local/state"]
+
+
+def _unexempt_after(tmp_path: Path, plant, output: str) -> list[str]:
+    """Law C's driver path over HOME and the world's APM cache root, for one planted run."""
+    roots = {"home": tmp_path / "home", "cache": tmp_path / "cache"}
+    for root in roots.values():
+        root.mkdir(parents=True)
+    before = law_c.capture(roots)
+    plant(roots)
+    result = CommandResult(("apm", "install"), 1, output, "", tmp_path)
+    return law_c.unexempt(before, law_c.capture(roots), result=result)
+
+
+def _skeletons(roots) -> None:
+    for folder in (".cache/apm/git/checkouts_v1", ".cache/apm/git/db_v1", ".apm"):
+        (roots["home"] / folder).mkdir(parents=True)
+    for folder in ("git/checkouts_v1", "git/db_v1", "http_v1"):
+        (roots["cache"] / folder).mkdir(parents=True)
+
+
+def _fetched(roots) -> None:
+    checkout = roots["home"] / ".cache/apm/git/checkouts_v1/ab/cd/full"
+    checkout.mkdir(parents=True)
+    (checkout / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (roots["cache"] / "http_v1").mkdir()
+    (roots["cache"] / "http_v1" / "entry").write_text("{}", encoding="utf-8")
+
+
+def test_empty_cache_skeletons_are_exempt_even_on_a_denial(tmp_path: Path) -> None:
+    """QL A1: a skeleton of folders with zero files is no write (the egress cells: a
+    denial leaves only APM's empty cache layout)."""
+    denied = "[x] lifecycle/p-skill is blocked by org policy"
+
+    assert _unexempt_after(tmp_path, _skeletons, denied) == []
+
+
+def test_an_allowed_source_fetched_before_an_unrelated_refusal_is_exempt(tmp_path: Path) -> None:
+    """QL A2: content-addressed git/ and http_v1/ entries, when the refusal is no denial."""
+    found = _unexempt_after(tmp_path, _fetched, "[x] refspec-shaped ref '+main' refused")
+
+    assert found == []
+
+
+def test_a_cache_entry_left_by_a_policy_or_egress_denial_is_red(tmp_path: Path) -> None:
+    found = _unexempt_after(tmp_path, _fetched, "[x] lifecycle/p-skill is blocked by org policy")
+
+    assert "home:.cache/apm/git/checkouts_v1/ab/cd/full/HEAD" in found
+    assert "cache:http_v1/entry" in found

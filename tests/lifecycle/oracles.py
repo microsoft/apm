@@ -123,7 +123,7 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     ),
     "C": OracleLaw(
         "Law C, a refusal writes nothing at any exit code: after a command that refuses "
-        "(exit code != 0, or an [x] line at exit 0) every observed root is byte-identical "
+        "(exit code != 0) every observed root is byte-identical "
         "(project incl. .git/apm and .git/info/exclude, HOME, APM_HOME: manifest, lock, "
         "receipts, records, deployed files, MCP configs, consent, overlay state). No "
         "bookkeeping exemption; exempt only per-process files (operation lock, version check, "
@@ -1776,7 +1776,10 @@ def refusal_writes(
     retirement = _i7_x1_retirement(before, after, model) if observed and model else None
     if observed and model and retirement is None and kept:
         retirement = _i7_x2_retirement(before, after, model, kept)
-    allowed = law_c.kept_contract(kept) | law_c.empty_apm_dirs(dict(_artifacts(after).snapshots))
+    captured = dict(_artifacts(after).snapshots)
+    allowed = law_c.kept_contract(kept) | law_c.empty_apm_dirs(captured)
+    if not law_c.denial(result):
+        allowed |= law_c.content_cache(captured)
     return [
         f"{root_id}:{path}"
         for root_id, path, change in _c_writes(_artifacts(before), _artifacts(after), homes)

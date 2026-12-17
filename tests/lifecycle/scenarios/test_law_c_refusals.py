@@ -2,7 +2,7 @@
 
 ``tests/lifecycle/driver.py`` judges Law C on every command a lifecycle world
 runs (``tests/lifecycle/law_c.py``): after a refusal (a non-zero exit, or an
-``[x]`` line at exit 0) the project (its ``.git/apm`` overlay record and
+exit code) the project (its ``.git/apm`` overlay record and
 ``.git/info/exclude`` included), HOME and APM_HOME are byte-identical. These
 cells only drive each refusing command; the law does the judging, so a write a
 refusal makes fails here with ``LawCViolation`` whatever the cell asserts.

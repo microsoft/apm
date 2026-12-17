@@ -1,6 +1,7 @@
 """Law C: a refusal writes nothing, at any exit code (1.0 tag hold, rock R9).
 
-A refusal is a non-zero exit, or an ``[x]`` line at exit 0. After one, every
+A refusal is a non-zero exit (QL: an ``[x]`` line at exit 0 is an output matter,
+not a refusal: a command that exits 0 succeeded). After one, every
 observed root is byte-identical: the project (its ``.git/apm`` overlay record
 and ``.git/info/exclude`` included), HOME and APM_HOME. There is no failure
 bookkeeping exemption (receipts, logs and ``.apm-local`` count). Only
@@ -24,7 +25,6 @@ from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot
 
 ENV = "APM_LIFECYCLE_LAW_C"
-_REFUSED_AT_ZERO = re.compile(r"^\s*\[x\]", re.M)
 # Per-process files any command may touch: the operation lock, the version check,
 # the device id; never user or APM state.
 PER_PROCESS_NAMES = frozenset({".apm-lifecycle.lock", "last_version_check", "device-id"})
@@ -33,10 +33,15 @@ PER_PROCESS_NAMES = frozenset({".apm-lifecycle.lock", "last_version_check", "dev
 _VERDICT_STORE = ("verdicts", "verdict.key")
 # APM's own state under .git; everything else there is git's.
 _GIT_APM_STATE = (".git/apm", ".git/info/exclude")
-# APM's home and cache roots in HOME (QL A1): a run may create them EMPTY; one file
-# under any of them is a write. ``.cache`` counts only as the parent of ``.cache/apm``.
+# APM's home and cache roots in HOME (QL A1): a run may create them, and their skeleton
+# of folders, with ZERO files; one file under any of them is a write. ``.cache`` counts
+# only as the parent of ``.cache/apm``. The world's APM cache root (``cache``) likewise.
 _APM_HOME_DIRS = (".apm", ".apm-local", ".cache/apm")
 _CACHE_PARENT = ".cache"
+# Content-addressed caches (QL A2): an allowed source fetched before an unrelated refusal
+# may leave entries; never when the refusal is a policy or egress denial.
+_CONTENT_CACHES = ("git", "http_v1")
+_DENIAL = re.compile(r"^\s*\[x\].*\b(polic(y|ies)|denied|blocked|egress)\b", re.I | re.M)
 # The I7-X2 contract (QL B): an install that kept a user edit records what it wrote in
 # the lockfile and in a deployment receipt.
 _KEPT_RECEIPTS = ".apm/deployment-receipts"
@@ -55,7 +60,7 @@ def enabled() -> bool:
 def refused(result: CommandResult | None) -> bool:
     if result is None:
         return False
-    return result.returncode != 0 or bool(_REFUSED_AT_ZERO.search(result.stdout + result.stderr))
+    return result.returncode != 0
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -82,28 +87,65 @@ def exempt(root_id: str, path: str, report: str | None = None, change: str = "ch
     return report is not None and root_id == "project" and path == report
 
 
+def _skeleton(entries: Mapping[str, str], folder: str) -> set[str]:
+    """*folder* and every folder under it, when the tree holds zero files; else nothing."""
+    if entries.get(folder) != "directory":
+        return set()
+    below = {path: kind for path, kind in entries.items() if path.startswith(folder + "/")}
+    if any(kind != "directory" for kind in below.values()):
+        return set()
+    return {folder, *below}
+
+
 def empty_apm_dirs(after: Capture) -> frozenset[str]:
-    """``home:<dir>`` for each APM home or cache root that holds no file at all."""
+    """``root:<dir>`` for each folder of an APM home or cache root whose tree has no file."""
+    found: set[str] = set()
     home = after.get("home")
-    if home is None:
-        return frozenset()
-    entries = {entry.relative_path: entry.kind for entry in home.entries}
+    if home is not None:
+        entries = {entry.relative_path: entry.kind for entry in home.entries}
+        skeleton = set().union(*(_skeleton(entries, folder) for folder in _APM_HOME_DIRS))
+        under_cache = {path for path in entries if path.startswith(_CACHE_PARENT + "/")}
+        # .cache/apm's empty skeleton and nothing else under .cache: never .cache alone.
+        if entries.get(_CACHE_PARENT) == "directory" and under_cache and under_cache <= skeleton:
+            skeleton.add(_CACHE_PARENT)
+        found |= {f"home:{path}" for path in skeleton}
+    cache = after.get("cache")
+    if cache is not None:
+        entries = {entry.relative_path: entry.kind for entry in cache.entries}
+        tops = {path for path in entries if "/" not in path}
+        found |= {f"cache:{path}" for top in tops for path in _skeleton(entries, top)}
+    return frozenset(found)
 
-    def empty(folder: str) -> bool:
-        return entries.get(folder) == "directory" and not any(
-            path.startswith(folder + "/") for path in entries
-        )
 
-    found = {folder for folder in _APM_HOME_DIRS if empty(folder)}
-    under_cache = {path for path in entries if path.startswith(_CACHE_PARENT + "/")}
-    # An empty .cache/apm and nothing else under .cache: never an empty .cache alone.
-    if (
-        entries.get(_CACHE_PARENT) == "directory"
-        and ".cache/apm" in found
-        and under_cache == {".cache/apm"}
-    ):
-        found.add(_CACHE_PARENT)
-    return frozenset(f"home:{folder}" for folder in found)
+def denial(result: CommandResult) -> bool:
+    """The refusal is a policy or egress denial (an [x] line naming one)."""
+    return bool(_DENIAL.search(result.stdout + result.stderr))
+
+
+def content_cache(after: Capture) -> frozenset[str]:
+    """``root:path`` of every content-addressed cache entry (QL A2), plus ``.cache`` and
+    ``.cache/apm`` when everything under them is such an entry or empty skeleton."""
+    found: set[str] = set()
+    home = after.get("home")
+    if home is not None:
+        paths = {entry.relative_path for entry in home.entries}
+        cached = {
+            path
+            for path in paths
+            if any(_within(path, f".cache/apm/{cache}") for cache in _CONTENT_CACHES)
+        }
+        under = {path for path in paths if path.startswith(_CACHE_PARENT + "/")}
+        if cached and under - {".cache/apm"} <= cached:
+            cached |= {_CACHE_PARENT, ".cache/apm"}
+        found |= {f"home:{path}" for path in cached}
+    cache = after.get("cache")
+    if cache is not None:
+        found |= {
+            f"cache:{entry.relative_path}"
+            for entry in cache.entries
+            if any(_within(entry.relative_path, name) for name in _CONTENT_CACHES)
+        }
+    return frozenset(found)
 
 
 def kept_contract(kept: frozenset[str] | None) -> frozenset[str]:
@@ -143,9 +185,12 @@ def unexempt(
     after: Capture,
     report: str | None = None,
     kept: frozenset[str] | None = None,
+    result: CommandResult | None = None,
 ) -> list[str]:
     """Law C's findings: ``root:path`` for every write no exemption covers."""
     allowed = kept_contract(kept) | empty_apm_dirs(after)
+    if result is not None and not denial(result):
+        allowed |= content_cache(after)
     return [
         f"{root_id}:{path}"
         for root_id, path, change in writes(before, after)
