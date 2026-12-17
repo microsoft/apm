@@ -1048,6 +1048,34 @@ def test_a_claude_config_dir_reached_through_a_linked_ancestor_never_records(
     assert capsys.readouterr().out == ""
 
 
+def test_an_escaped_native_plugin_key_is_still_a_native_row(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Copilot on 3600dffe (QL: security; red there): the YAML key "native_\\u0070lugin"
+    parses as native_plugin but escaped a byte search, so the record keyed no Claude
+    registry entry and replayed after it changed. Native rows come from the parsed lock."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    plugins = _claude_registered(project)
+    lock = project / "apm.lock.yaml"
+    text = lock.read_text(encoding="utf-8").replace(
+        "  native_plugin:\n", '  "native_\\u0070lugin":\n'
+    )
+    lock.write_text(text, encoding="utf-8")
+    assert "native_plugin" not in text
+    before = lock.read_bytes()
+    _record()
+    capsys.readouterr()
+    assert verdict_record.replay(["install"]) is True, "precondition: a recorded hit"
+    capsys.readouterr()
+
+    _edit_json(plugins / "known_marketplaces.json", lambda d: _set_key(d, ("m", "x"), 1))
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+    # QL: the record reads the lock and writes none of it; apm.lock.yaml is untouched.
+    assert lock.read_bytes() == before
+
+
 def test_claude_rewriting_an_unrelated_entry_keeps_the_hit(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

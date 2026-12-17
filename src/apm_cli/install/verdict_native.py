@@ -10,7 +10,7 @@ A native plugin row Claude may load is settled only while Claude's user-level
 registry still lists it (claude_plugins/registrar.py, #6361). A hit skips that
 check, so the record keys, per such row: this marketplace's entry in
 ``plugins/known_marketplaces.json``, this plugin's entry in
-``plugins/installed_plugins.json`` (each as canonical JSON, never the whole
+Claude's install registry file ``_INSTALLED`` (each as canonical JSON, never the whole
 file, so Claude rewriting an unrelated entry keeps the hit), and the bytes and
 modes of the entry's ``installPath`` tree. The project settings that enable it
 are keyed already (verdict_record._PROJECT_SURFACES).
@@ -34,17 +34,14 @@ _KNOWN = "known_marketplaces.json"
 _INSTALLED = "installed_plugins.json"
 
 
-def key_native_rows(digest: Any, lock_text: bytes, root: str) -> None:
-    """Key each native row's source modes, and Claude's registry for a row Claude loads."""
-    if b"native_plugin" not in lock_text:
-        return  # no native row: nothing to read (the common hit stays as light)
-    from apm_cli.install.verdict_record import load_lock
+def key_native_rows(digest: Any, rows: list[dict], root: str, *, lock: Any) -> None:
+    """Key each native row's source modes, and Claude's registry for a row Claude loads.
 
-    rows = [
-        row
-        for row in (load_lock(lock_text) or {}).get("dependencies") or []
-        if isinstance(row, dict) and row.get("native_plugin") is not None
-    ]
+    *rows* are the parsed lock's native rows (verdict_record._inputs); a lock that is
+    no mapping proves nothing (a miss).
+    """
+    if not isinstance(lock, dict):
+        raise ValueError("lock")
     for row in rows:
         _key_source_modes(digest, root, row)
     _key_claude_rows(digest, _claude_rows(rows), root)
@@ -124,7 +121,7 @@ def _installed(path: str) -> dict:
     One no-follow open decides: ENOENT only is "absent" (no Claude session yet); a
     link (ELOOP), a special file or any other errno raises, so the hit misses.
     """
-    from apm_cli.install.verdict_core import read_nofollow
+    from apm_cli.install.verdict_record import _read_nofollow as read_nofollow
 
     data = read_nofollow(path)
     if data is None:
@@ -187,7 +184,7 @@ def _plugins_dir() -> str:
 
 
 def _registry(path: str) -> dict:
-    from apm_cli.install.verdict_core import read_nofollow
+    from apm_cli.install.verdict_record import _read_nofollow as read_nofollow
 
     data = read_nofollow(path)
     if data is None:

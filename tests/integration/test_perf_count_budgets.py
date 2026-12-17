@@ -623,6 +623,29 @@ def test_native_journey_stays_within_its_count_budget(journey: str, native_runs)
     _assert_within_budget(journey, *native_runs[journey])
 
 
+def test_the_native_journey_s_next_install_is_a_verified_state_record_hit(
+    apm_engine_command,
+) -> None:
+    """#6824 (QL): native rows now record, so the counted repeat of
+    install-noop-native-plugin is the proving no-op that writes the record (as the
+    loose-plugin row's has been since #6346). The install after it is a hit within
+    the old native no-op budget (8 files written, 32 hash objects)."""
+    journey = NATIVE_JOURNEYS[0]
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        runs = _run_plugin_noop_journey(
+            work, list(apm_engine_command), journey, ("claude", "copilot"), overlays=({}, {})
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    result, _replayed, observed = runs[f"{journey}+1"]
+
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert "install fast path: no-op (verified-state record)" in result.stderr, result.stderr
+    assert observed["fs.files_written"] <= 8, observed
+    assert observed["fs.hash_objects"] <= 32, observed
+
+
 @pytest.mark.parametrize("journey", LOOSE_PLUGIN_JOURNEYS)
 def test_loose_plugin_journey_stays_within_its_count_budget(
     journey: str, loose_plugin_runs

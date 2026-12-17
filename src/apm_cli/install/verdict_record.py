@@ -409,8 +409,14 @@ def _inputs(
     deployed: frozenset[str],
     notice: str,
     policy_files: list[str],
+    *,
+    lock: Any,
 ) -> None:
-    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state."""
+    """Every verdict input, read live (QL D3-D6, O3); a writer reads the run's entry state.
+
+    *lock* is the parsed form of *lock_text* (the MAC'd bytes): what the lock holds is
+    read from it, never from a byte search a YAML escape could spell around.
+    """
     if os.path.lexists(os.path.join(root, ".apm")):
         raise ValueError("root .apm sources")  # not verdict inputs: never recorded, never a hit
     digest.put("version", str(RECORD_VERSION).encode())
@@ -493,10 +499,15 @@ def _inputs(
                     )
                 else:
                     digest.file(f"governed:{here}/{entry.name}", entry.path)
-    if b"native_plugin" in lock_text:
+    native = [
+        row
+        for row in (lock.get("dependencies") or [] if isinstance(lock, dict) else [])
+        if isinstance(row, dict) and row.get("native_plugin") is not None
+    ]
+    if native or not isinstance(lock, dict):
         from apm_cli.install import verdict_native
 
-        verdict_native.key_native_rows(digest, lock_text, str(root))  # #6332
+        verdict_native.key_native_rows(digest, native, str(root), lock=lock)  # #6332
 
 
 # native_plugins/record.PLUGINS_RELATIVE (asserted equal in the cells): importing the
@@ -682,7 +693,10 @@ def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> A
     """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
     from apm_cli.install import lock_projection
 
-    projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    try:
+        projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
+    except lock_projection.Stale:
+        raise _Miss("record version") from None
     return projected if projected is not None else load_lock(lock_text)
 
 
@@ -728,7 +742,17 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     rels = _deployed_rels(lock)
     keyed = _keyed_argv(record, argv) if attested else argv
     _inputs(
-        digest, root, keyed, lock_text, run_env, surfaces, git_system, rels, notice, policy_files
+        digest,
+        root,
+        keyed,
+        lock_text,
+        run_env,
+        surfaces,
+        git_system,
+        rels,
+        notice,
+        policy_files,
+        lock=lock,
     )
     if attested:
         digest.put("disposition", str(record.get("disposition")).encode())
