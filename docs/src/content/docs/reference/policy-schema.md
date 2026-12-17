@@ -248,7 +248,7 @@ An unknown key under `mcp:`, such as a misspelled `require_pinned_version`, is r
 | Field                  | Type                  | Default | Notes                                                                          |
 |------------------------|-----------------------|---------|--------------------------------------------------------------------------------|
 | `target.allow`         | list or null          | `null`  | Allowed targets, e.g. `copilot`, `claude`. Aliases resolve (`vscode` is `copilot`); `all` allows every target. |
-| `target.enforce`       | string or null        | `null`  | If set, the target selection must include this target.                         |
+| `target.enforce`       | string or null        | `null`  | If set, the target selection must include this target. An `apm.yml` that declares `targets: []` fails it (`apm audit --ci`, and `apm install` under `enforcement: block`; remedy `apm targets add <X>`); no `targets:` key is judged as before. Personal harnesses are judged by `target.allow` only. |
 | `strategy.enforce`     | enum or null          | `null`  | `distributed` / `single-file`. Pins the compilation strategy.                  |
 | `source_attribution`   | boolean               | `false` | Require source-attribution headers in compiled outputs.                        |
 
