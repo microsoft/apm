@@ -4898,6 +4898,36 @@ journeys:
     - O3
     - I7
   - n: 6
+    cmd: 'team [copilot] + personal claude (--local, then --target): installs not blocked; no left_team record'
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - --local
+    - - apm
+      - install
+    - - apm
+      - targets
+      - remove
+      - claude
+      - --local
+    - - apm
+      - install
+      - --target
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - I4
+    - I5
+  - n: 7
     cmd: apm targets add claude; apm install (claude deploys)
     argv:
     - - apm
@@ -4914,7 +4944,7 @@ journeys:
     oracles:
     - O3
     - I1
-  - n: 7
+  - n: 8
     cmd: 'apm targets remove copilot under enforce copilot: install refused, audit fails, both name apm targets add copilot'
     argv:
     - - apm
@@ -4936,7 +4966,7 @@ journeys:
     - O8a
     - I3
     - I7
-  - n: 8
+  - n: 9
     cmd: 'apm targets remove claude writes targets: []: enforce fails in install and audit (ruling B)'
     argv:
     - - apm
@@ -4958,8 +4988,8 @@ journeys:
     - O8a
     - I3
     - I7
-  - n: 9
-    cmd: 'empty team + personal claude only under enforce copilot: install is not blocked'
+  - n: 10
+    cmd: 'empty team + personal claude only under enforce copilot: install blocked, naming apm targets add copilot (ruling B)'
     argv:
     - - apm
       - targets
@@ -4969,14 +4999,15 @@ journeys:
     - - apm
       - install
     kind: apm
-    exit: 0
+    exit: 1
     key_lines: []
     forbidden_lines: []
     files: []
     oracles:
     - O3
     - I4
-  - n: 10
+    - I7
+  - n: 11
     cmd: apm targets add copilot; apm install; apm audit --ci --policy org -f sarif -o apm.sarif
     argv:
     - - apm
@@ -5007,7 +5038,7 @@ journeys:
     oracles:
     - O3
     - O11
-  - n: 11
+  - n: 12
     cmd: 'admin policy required: true; apm install --no-policy is refused naming the file'
     argv:
     - - apm
@@ -5021,7 +5052,7 @@ journeys:
     oracles:
     - O3
     - I7
-  - n: 12
+  - n: 13
     cmd: apm policy status; apm policy explain acme/live-kit
     argv:
     - - apm
