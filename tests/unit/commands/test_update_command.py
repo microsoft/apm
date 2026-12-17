@@ -2045,6 +2045,10 @@ _PLACEHOLDER_PREVIEW = ["apm", "update", "<packages>", "--dry-run", "--format", 
             ["apm", "update", "acme/release-kit", "acme/tools", "--dry-run", "--format", "json"],
         ),
         ([], ["apm", "update", "--dry-run", "--format", "json"]),
+        (
+            ["acme/release-kit"],
+            ["apm", "update", "acme/release-kit", "--dry-run", "--format", "json"],
+        ),
         # A word any shell would expand or split is never printed, on any OS, and is
         # never dropped either: the preview names a <packages> placeholder. The old
         # pin printed the bare form, whose "add --yes to apply" step updates EVERY
@@ -2066,6 +2070,7 @@ _PLACEHOLDER_PREVIEW = ["apm", "update", "<packages>", "--dry-run", "--format", 
     ids=[
         "two-packages",
         "no-selection",
+        "one-owner-repo",
         "dollar-names-a-placeholder",
         "backtick-names-a-placeholder",
         "space-names-a-placeholder",

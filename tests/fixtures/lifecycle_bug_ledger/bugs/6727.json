@@ -1,0 +1,18 @@
+{
+  "issue": 6727,
+  "pr": 6727,
+  "fixed_in": "Unreleased",
+  "summary": "apm update --format json outside a project printed, for a selection it could not print as typed (a space, an absolute path, a $ or a backtick), the bare 'apm update --dry-run --format json' with 'remove --dry-run and add --yes to apply', which updates every dependency when the user named one; and for an option-like operand it dropped the '--', so the printed preview failed as an unknown option. The preview now names a <packages> placeholder for an unprintable selection and keeps '--' before an option-like operand (t5a step F, #6923 review).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "why_missed": "the oracle pinned the widened form as intended; no promise says a printed remedy preserves the user's selection",
+  "regression_tests": [
+    "tests/unit/commands/test_update_command.py::test_a_json_update_outside_a_project_prints_its_own_selection",
+    "tests/integration/test_update_machine_output_lifecycle.py::test_a_no_project_json_preview_never_widens_the_user_selection"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/_update_json.py _selection_preview: return f\"{verb} <packages> --{flags}\" -> return command (the bare all-deps form) -> tests/unit/commands/test_update_command.py::test_a_json_update_outside_a_project_prints_its_own_selection[space-names-a-placeholder] fails on 'assert shown == printed'"
+}
