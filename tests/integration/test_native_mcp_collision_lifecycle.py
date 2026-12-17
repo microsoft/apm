@@ -1451,6 +1451,9 @@ def test_audit_s_verdict_on_a_pending_row_is_what_install_then_does(
         manifest = load_yaml(scenario.root / "apm.yml")
         manifest.pop("targets", None)
         dump_yaml(manifest, scenario.root / "apm.yml")
+        # One harness on disk (codex), so a plain install resolves the targets too;
+        # the two-harness world has its own cell.
+        shutil.rmtree(scenario.project / ".claude", ignore_errors=True)
     if not declared:
         scenario.declare([])
         scenario.install()
@@ -1465,13 +1468,9 @@ def test_audit_s_verdict_on_a_pending_row_is_what_install_then_does(
 
     reported = " ".join((audit.stdout + audit.stderr).split())
     output = " ".join((install.stdout + install.stderr).split())
-    # A project with .claude/ and .codex/ and no listed targets is undecided: a plain
-    # install refuses there, so audit promises no removal (this cell's install passes
-    # --target). An entry audit cannot confirm is still reported.
-    undecided = not listed and not scenario.user_scope
     if expected in ("gone", "retire"):
         assert audit.returncode == 0, reported
-        assert (_PENDING_NOTE in reported) is (expected == "retire" and not undecided), reported
+        assert (_PENDING_NOTE in reported) is (expected == "retire"), reported
         assert install.returncode == 0, output
         assert "notes" not in scenario.servers("claude"), output
     elif expected == "keep":
@@ -1547,6 +1546,41 @@ def _pin_path(scenario: _Scenario) -> None:
     if not (pinned / "git").exists():
         (pinned / "git").symlink_to(git)
     scenario.environment_overrides["PATH"] = os.pathsep.join([str(pinned), "/usr/bin", "/bin"])
+
+
+def test_a_two_harness_project_without_targets_promises_no_removal(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 (Copilot mcp_destinations.py:216): claude's proven pending ``notes`` row,
+    its declaration moved to ``targets: [codex]``, in a project whose apm.yml lists no
+    targets with .claude/ and .codex/ on disk. A plain install cannot decide and
+    refuses, so audit --ci never says "the next install removes it", and the refused
+    install leaves the entry, its bytes and the pending row as they were."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("two harnesses on disk are a project-scope ambiguity")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    scenario.edit("claude", "notes", original)
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest.pop("targets", None)
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    (scenario.project / ".claude").mkdir(exist_ok=True)
+    _pin_path(scenario)
+    before = scenario.path("claude").read_bytes()
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    assert audit.returncode == 0, reported
+    assert _PENDING_NOTE not in reported, reported
+    assert _REMOVES not in reported, reported
+    assert install.returncode != 0, output
+    assert "Multiple harnesses detected" in output, output
+    assert scenario.path("claude").read_bytes() == before, output
+    assert scenario.lock()._pending_mcp_retirements.get("claude") == {"notes"}, output
 
 
 @pytest.mark.parametrize("shape", ["proven", "edited"])
