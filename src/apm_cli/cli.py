@@ -14,6 +14,7 @@ import signal
 import sys
 import threading
 import warnings
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import click
@@ -664,7 +665,9 @@ class _Invocation(NamedTuple):
 def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) -> None:
     if ctx.invoked_subcommand in ("install", "update") and "--dry-run" not in raw_args:
         return  # as _stops: they replay the record; never import their module here (#6649)
-    if not _may_read_marked(ctx.invoked_subcommand, raw_args, cwd):
+    if not _may_read_marked(
+        ctx.invoked_subcommand, raw_args, cwd, parse=lambda: _parse_invocation(ctx, raw_args)
+    ):
         return
     invocation = _parse_invocation(ctx, raw_args) or _Invocation((ctx.invoked_subcommand,), {})
     stops = _stops(invocation)
@@ -684,7 +687,12 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
     ctx.exit(1)
 
 
-def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
+def _may_read_marked(
+    verb: str | None,
+    raw_args: list[str],
+    cwd: str,
+    parse: Callable[[], _Invocation | None] | None = None,
+) -> bool:
     """Whether a workspace this invocation may read is marked, before anything is parsed or
     the marker owners are imported (#6649): the current folder, the user workspace only
     when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
@@ -697,7 +705,9 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     command, which never probes APM home, 1-2 more with the user workspace, one realpath
     more per ``--root``; bounded by the folders the command names (the cwd and each
     explicit ``--root``), never per package. ``lock`` and ``update --dry-run`` take the
-    full check instead; so does ``unpack``, at the cost of one Click parse."""
+    full check instead; so does ``unpack``, at the cost of one Click parse. The user
+    workspace is decided from Click's parse (*parse*, else the root group's), taken only
+    when a token could name ``-g``/``--global``/``--all`` (#6342 review)."""
     if verb in ("lock", "update", "unpack"):
         return True
     import os
@@ -711,7 +721,11 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     )
 
     roots = [Path(cwd)]
-    if reads_user_workspace(verb, raw_args):
+    params: dict[str, Any] | None = {}
+    if _may_name_user_scope(raw_args):  # only a cost filter: Click decides
+        invocation = parse() if parse is not None else _parse_invocation_of(verb, raw_args)
+        params = None if invocation is None else invocation.params
+    if reads_user_workspace(verb, params):
         roots.append(get_apm_home())  # the user workspace is APM home (get_apm_dir)
     for at, arg in enumerate(raw_args):
         given = None
@@ -723,6 +737,19 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
             roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
     linked = [manifest_referent_workspace(root) for root in roots]  # the user's apm.yml too
     return any(workspace_marked(root) for root in [*roots, *filter(None, linked)])
+
+
+def _may_name_user_scope(raw_args: list[str]) -> bool:
+    """Whether any token looks like ``-g``/``--global``/``--all`` (a short cluster with ``g``)."""
+    return any(
+        arg in ("--global", "--all") or (arg[:1] == "-" and arg[1:2] != "-" and "g" in arg)
+        for arg in raw_args
+    )
+
+
+def _parse_invocation_of(verb: str | None, args: list[str]) -> _Invocation | None:
+    """:func:`_parse_invocation` for *verb* and its own *args*, from the root group."""
+    return _parse_invocation(click.Context(cli, info_name="apm"), [verb or "", *args])
 
 
 def _stops(invocation: _Invocation) -> bool | None:
@@ -803,8 +830,9 @@ def _parse_invocation(ctx: click.Context, raw_args: list[str]) -> _Invocation | 
             if opts.get("help"):
                 return _Invocation(tuple(path), {}, help=True)
             exposed = {param.name for param in command.get_params(local) if param.expose_value}
-            # The values as given: no option callback runs, no path is resolved here.
-            params.update({key: value for key, value in opts.items() if key in exposed})
+            # The values as given: no option callback runs, no path is resolved here. Only
+            # the invoked command's own: a group's -g/--root never reaches its subcommand.
+            params = {key: value for key, value in opts.items() if key in exposed}
             if not isinstance(command, click.Group) or not rest:
                 break
             name, sub, args = command.resolve_command(local, rest)

@@ -1052,8 +1052,8 @@ def test_native_typed_error_guard_retains_legacy_and_rejects_broad_handlers(
         ),
         (
             "src/apm_cli/utils/content_hash.py",
-            "path.stat().st_mode & stat.S_IXUSR",
-            "False",
+            '(b"x" if mode & stat.S_IXUSR else b"-")',
+            'b"-"',
         ),
         (
             "src/apm_cli/codex_plugins/registrar.py",
@@ -9810,6 +9810,18 @@ def test_drift_reads_bundle_hashes_through_the_deployed_hash_verifier(old: str, 
             "elif recorded_framed and dep.content_hash_framed:",
             "elif dep.content_hash_framed:",
             id="framed-flag-gate",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/content_hash.py",
+            "hasher.update(_frame_entry(relative, data, flag))",
+            "hasher.update(data)",
+            id="native-pin-unframed",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/content_hash.py",
+            "data, mode = _read_native_member(root, relative)",
+            "data, mode = (root / relative).read_bytes(), 0",
+            id="native-member-unanchored",
         ),
     ],
 )

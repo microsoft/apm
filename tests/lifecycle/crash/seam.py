@@ -11,7 +11,11 @@ Faults enter only as named phases (``module:Class.method``), never as timers:
 ``APM_TEST_KILL_PHASE`` (``<phase>:<side>``) kills, ``APM_TEST_FAIL_PHASE``
 raises ``OSError`` instead of a call (so a scenario reaches rollback), and
 ``APM_TEST_DROP_PHASE`` turns a phase into a no-op (the seeded "dropped
-journal phase"). Every hit is appended to ``APM_TEST_KILL_LOG``.
+journal phase"), and ``APM_TEST_EDIT_PHASE`` (``<phase>:<side>``) writes the
+bytes of ``APM_TEST_EDIT_FROM`` to ``APM_TEST_EDIT_PATH`` once, as a user saving
+a file while the command runs (or re-points that link to ``APM_TEST_EDIT_LINK``,
+or, with ``APM_TEST_EDIT_INPLACE``, rewrites it in place at the same size and
+mtime and records the bytes in ``APM_TEST_EDIT_FROM``) (#6664). Every hit is appended to ``APM_TEST_KILL_LOG``.
 """
 
 from __future__ import annotations
@@ -74,6 +78,52 @@ def _apm_test_arm():
             raise OSError(5, "injected failure instead of " + fail)
 
         setattr(owner, method, failing)
+    edit = os.environ.get("APM_TEST_EDIT_PHASE", "")
+    if edit:
+        edit_phase, edit_side = edit.rsplit(":", 1)
+        owner, method, edit_original = _apm_test_phase(edit_phase)
+        edited = [False]
+
+        def _apm_test_edit():
+            if edited[0]:
+                return
+            edited[0] = True
+            _apm_test_log("edit " + edit)
+            path = os.environ["APM_TEST_EDIT_PATH"]
+            relink = os.environ.get("APM_TEST_EDIT_LINK", "")
+            if os.environ.get("APM_TEST_EDIT_INPLACE"):
+                # Same inode, same size, mtime put back: a save inside the mtime
+                # granularity that only the bytes tell apart. The bytes saved are
+                # written to APM_TEST_EDIT_FROM for the test to compare.
+                before = os.stat(path)
+                with open(path, "r+b") as target:
+                    data = bytearray(target.read())
+                    at = data.index(b"name: ") + len(b"name: ")
+                    data[at : at + 1] = data[at : at + 1].swapcase()
+                    target.seek(0)
+                    target.write(data)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                with open(os.environ["APM_TEST_EDIT_FROM"], "wb") as record:
+                    record.write(bytes(data))
+                return
+            if relink:
+                os.unlink(path)
+                os.symlink(relink, path)
+                return
+            with open(os.environ["APM_TEST_EDIT_FROM"], "rb") as source:
+                data = source.read()
+            with open(path, "wb") as target:
+                target.write(data)
+
+        def editing(*args, **kwargs):
+            if edit_side == "before":
+                _apm_test_edit()
+            result = edit_original(*args, **kwargs)
+            if edit_side == "after":
+                _apm_test_edit()
+            return result
+
+        setattr(owner, method, editing)
     kill = os.environ.get("APM_TEST_KILL_PHASE", "")
     if kill:
         phase, side = kill.rsplit(":", 1)

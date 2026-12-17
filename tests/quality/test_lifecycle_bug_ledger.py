@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import re
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from scripts.lifecycle_ledger import read_ledger
+from tests.lifecycle import fault_credit
 from tests.quality.taxonomy import behavioral_marker
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -56,6 +60,24 @@ def _forward_problems(rows: list[dict]) -> list[str]:
             problems.append(
                 f"{row['id']}: a forward law outside {_FORWARD_FAMILIES} needs a ruling"
             )
+    return problems
+
+
+def _credit_problems(rows: list[dict], evidence: dict | None = None) -> list[str]:
+    """Every credited law must carry executed fault evidence (#6315), never a forward too."""
+    evidence = fault_credit.load_evidence() if evidence is None else evidence
+    faults = fault_credit.load_faults()
+    mutations = fault_credit.load_mutations()
+    problems = []
+    for row in rows:
+        if "credit" not in row:
+            continue
+        law = row["id"]
+        if "forward" in row:
+            problems.append(f"{law}: a credited law cannot stay forward")
+        problems += fault_credit.credit_problems(
+            law, row["credit"], faults.get(law), evidence["laws"].get(law), mutations
+        )
     return problems
 
 
@@ -111,7 +133,11 @@ def test_lifecycle_bug_ledger_has_valid_taxonomy_and_unique_references() -> None
     forward = {row["id"]: row["forward"] for row in property_rows if "forward" in row}
     assert _forward_problems(property_rows) == []
     assert not referenced_properties & set(forward), sorted(referenced_properties & set(forward))
-    assert referenced_properties == set(property_ids) - set(forward)
+    # A list law retires its forward on executed fault evidence instead of a bug row.
+    credited = {row["id"] for row in property_rows if "credit" in row}
+    assert _credit_problems(property_rows) == []
+    assert not referenced_properties & credited, sorted(referenced_properties & credited)
+    assert referenced_properties == set(property_ids) - set(forward) - credited
     gap_ids = [gap["id"] for gap in known_gaps]
     assert gap_ids
     assert len(gap_ids) == len(set(gap_ids))
@@ -136,6 +162,12 @@ def test_lifecycle_bug_ledger_regression_nodeids_exist() -> None:
             names = defined_by_path.setdefault(path, _defined_test_names(path))
             assert leaf_name in names, f"Missing regression test: {nodeid}"
 
+    credits = [row["credit"]["test"] for row in ledger["property_catalog"] if "credit" in row]
+    for nodeid in credits:
+        path_text, separator, test_name = nodeid.partition("::")
+        assert separator and test_name.startswith("test_"), f"Invalid credit nodeid: {nodeid}"
+        assert test_name in _defined_test_names(_REPOSITORY_ROOT / path_text), nodeid
+
     for gap in ledger["known_gaps"]:
         path_text, separator, test_name = gap["bounded_by"].partition("::")
         assert separator and test_name.startswith("test_")
@@ -159,6 +191,97 @@ def test_a_forward_law_outside_the_list_family_fails() -> None:
     assert _forward_problems([{"id": "list.x", "forward": "5745"}]) == [
         "list.x: forward must cite '#<issue>', not '5745'"
     ]
+
+
+# -- fault credits (#6315) ---------------------------------------------------------
+
+_CREDITED_LAW = "list.target_is_filter"
+
+
+def _credited_row() -> dict:
+    rows = read_ledger(_REPOSITORY_ROOT)["property_catalog"]
+    return copy.deepcopy(next(row for row in rows if row["id"] == _CREDITED_LAW))
+
+
+def _evidence_with(change) -> dict:
+    evidence = copy.deepcopy(fault_credit.load_evidence())
+    change(evidence["laws"][_CREDITED_LAW])
+    return evidence
+
+
+def test_a_credit_with_executed_fault_evidence_is_accepted() -> None:
+    row = _credited_row()
+    assert "credit" in row and "forward" not in row, "precondition: the law is credited"
+    assert _credit_problems([row]) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda law: law["result"].update(outcome="skipped"), "not red"),
+        (
+            lambda law: law["control"]["tests"].update(
+                dict.fromkeys(law["control"]["tests"], "skipped")
+            ),
+            "was skipped",
+        ),
+        (lambda law: law["result"]["tests"].update({"x[skipped-case]": "skipped"}), "was skipped"),
+        (lambda law: law["result"].update(tests={}), "recorded no test"),
+        (lambda law: law["control"].update(outcome="failed"), "clean control did not pass"),
+        (lambda law: law["result"]["red"].append("tests/x.py::test_other"), "unrelated red test"),
+        (lambda law: law["result"]["red_at"].update(line="assert True"), "not at the step"),
+        (lambda law: law["artifact"].update(kind="source", name="src/apm_cli"), "source-only"),
+        (lambda law: law["fault"].update(applied=False), "never applied"),
+        (
+            # --maxfail=1: the control ran a later case the mutant never reached.
+            lambda law: law["control"]["tests"].update({"x[later-case]": "passed"}),
+            "never ran control case",
+        ),
+    ],
+    ids=[
+        "mutant-skipped",
+        "control-skipped",
+        "mutant-case-skipped",
+        "mutant-no-tests",
+        "control-red",
+        "unrelated-test",
+        "unrelated-step",
+        "source-only",
+        "unapplied",
+        "mutant-stopped-early",
+    ],
+)
+def test_a_credit_on_weak_evidence_is_refused(change, expected: str) -> None:
+    problems = _credit_problems([_credited_row()], _evidence_with(change))
+    assert any(expected in problem for problem in problems), problems
+
+
+def test_a_credit_without_executed_evidence_is_refused() -> None:
+    evidence = copy.deepcopy(fault_credit.load_evidence())
+    del evidence["laws"][_CREDITED_LAW]
+    problems = _credit_problems([_credited_row()], evidence)
+    assert problems == [f"{_CREDITED_LAW}: no executed fault evidence (planned)"]
+
+
+def test_a_credit_on_a_planned_mutation_is_refused() -> None:
+    fault = fault_credit.load_faults()[_CREDITED_LAW]
+    mutations = copy.deepcopy(fault_credit.load_mutations())
+    mutations[fault["mutation"]]["status"] = "planned"
+    record = fault_credit.load_evidence()["laws"][_CREDITED_LAW]
+    credit = _credited_row()["credit"]
+    problems = fault_credit.credit_problems(_CREDITED_LAW, credit, fault, record, mutations)
+    assert problems == [f"{_CREDITED_LAW}: mutation {fault['mutation']} is planned, not live"]
+
+
+@pytest.mark.parametrize("law", ["list.extra_files", "cache.new_law"])
+def test_a_credit_outside_the_creditable_list_laws_is_refused(law: str) -> None:
+    row = {**_credited_row(), "id": law}
+    assert _credit_problems([row]) == [f"{law}: a fault credit cannot retire this law"]
+
+
+def test_a_credited_law_cannot_stay_forward() -> None:
+    row = {**_credited_row(), "forward": "#6315"}
+    assert _credit_problems([row]) == [f"{_CREDITED_LAW}: a credited law cannot stay forward"]
 
 
 # -- A bug fix names the promise it missed (BUG = PROMISE GAP) ---------------------
@@ -432,3 +555,23 @@ def test_a_base_with_the_gate_but_no_baseline_fails_closed() -> None:
     )
     assert bootstrap_problem(None) is None  # the rule's first landing
     assert bootstrap_problem("def test_lifecycle_bug_ledger_regression_nodeids_exist():") is None
+
+
+@pytest.mark.parametrize("call", ["passed", "failed"])
+def test_a_skipped_teardown_earns_no_fault_credit(call: str) -> None:
+    """#6342 review (fault_executor.py:144): a teardown skip follows the call report, so a
+    cell whose teardown skipped is recorded skipped, never the call's creditable outcome."""
+    import json
+
+    from tests.lifecycle.fault_executor import _outcomes
+
+    node = "tests/x.py::test_cell"
+    lines = [
+        json.dumps({"nodeid": node, "when": "setup", "outcome": "passed"}),
+        json.dumps({"nodeid": node, "when": "call", "outcome": call}),
+        json.dumps({"nodeid": node, "when": "teardown", "outcome": "skipped"}),
+    ]
+
+    outcomes, _ = _outcomes(lines)
+
+    assert outcomes == {node: "skipped"}
