@@ -69,8 +69,17 @@ def test_update_gives_identical_network_counts_on_five_fresh_worlds(apm_engine_c
 
     assert [result.returncode for result, _, _ in seen] == [0] * 5, seen[-1][0].stderr[-2000:]
     first = seen[0][1]
-    assert all(network == first for _, network, _ in seen), [n for _, n, _ in seen]
-    assert [fallbacks for _, _, fallbacks in seen] == [{}] * 5, seen
+    differing = [
+        {
+            k: (first.get(k), network.get(k))
+            for k in sorted({*first, *network})
+            if first.get(k) != network.get(k)
+        }
+        for _, network, _ in seen
+    ]
+    fallbacks = [fallbacks for _, _, fallbacks in seen]
+    assert differing == [{}] * 5, {"differing (run 1 vs run n)": differing, "fallbacks": fallbacks}
+    assert fallbacks == [{}] * 5, fallbacks
     assert first.get("git.ls-remote", 0) == 0, first
 
 

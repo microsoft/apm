@@ -24,9 +24,9 @@ of files with those basenames as ``fs["opened.<basename>"]``, for a cell's own o
 (``render_retired``, #6382) and ``Path.home()`` lookups (the ``calls`` table, #5838). They are
 engine invariants, not budget rows.
 
-Always (with the log): each in-process ref listing that falls back to ``git
-ls-remote`` is recorded by reason in ``fallbacks`` (not a budget row), so an
-over-budget ``git.ls-remote`` names its cause.
+Always (with the log): each in-process ref listing or fetch that falls back to
+git is recorded by reason in ``fallbacks`` (not a budget row), so an over-budget
+git counter names its cause.
 
 ``APM_PERF_PIN_CLOCK=1`` makes ``time.time()`` whole seconds (rule (e)). A verdict
 record hashes ``repr()`` of its timestamps, whose width follows the clock's last
@@ -177,15 +177,22 @@ if _LOG:
             head, sep, reason = message.partition(" falls back to git: ")
             if sep:
                 _bump(_fallbacks, f"{head}: {reason}"[:120])
+            elif message.startswith("in-process fetch ") and ": " in message:
+                outcome = message.split(": ", 1)[1]  # never the URL
+                if "fallback" in outcome:
+                    _bump(_fallbacks, f"in-process fetch: {outcome}"[:120])
+                elif outcome.startswith("rate limited"):
+                    _bump(_fallbacks, "in-process fetch: skipped, rate limited")
             # The command's own output is unchanged: a record the root would
             # show still reaches it; the debug lines this level adds do not.
             if record.levelno >= _logging.getLogger("apm_cli").getEffectiveLevel():
                 _logging.getLogger().handle(record)
 
-    _listing_log = _logging.getLogger("apm_cli.deps.anonymous_ref_listing")
-    _listing_log.setLevel(_logging.DEBUG)
-    _listing_log.propagate = False
-    _listing_log.addHandler(_FallbackRecorder(_logging.DEBUG))
+    for _name in ("apm_cli.deps.anonymous_ref_listing", "apm_cli.cache.inprocess_fetch"):
+        _recorded = _logging.getLogger(_name)
+        _recorded.setLevel(_logging.DEBUG)
+        _recorded.propagate = False
+        _recorded.addHandler(_FallbackRecorder(_logging.DEBUG))
 
     if os.environ.get("APM_PERF_COUNT_CALLS") == "1":
         import importlib.abc
