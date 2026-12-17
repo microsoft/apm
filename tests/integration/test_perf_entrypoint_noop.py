@@ -44,7 +44,7 @@ pytestmark = [
 _FIXED_ROOT = os.path.realpath("/tmp")
 # Like every count journey: the child's PATH and PYTHONPATH are pinned under the row
 # root, so the host's PATH (a verdict input the record MACs) never sizes a row.
-run_counted = functools.partial(_run_counted, pin=False)
+run_counted = functools.partial(_run_counted, pin=True)
 _HIT = "install fast path: no-op (verified-state record)"
 # Every counter the full path records; a record hit must not exceed any of them (QL D1).
 # Hashed bytes are bounded by the hit's own row instead: a hit MACs its inputs.
