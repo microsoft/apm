@@ -278,11 +278,15 @@ def test_denied_exec_policy_refuses_native_registration_and_records_status(tmp_p
 
 
 def test_approved_exec_policy_admits_native_registration(tmp_path: Path) -> None:
-    """The same plugin with MCP approved is queued for Copilot native activation."""
+    """The same plugin with its executables approved is queued for Copilot native activation.
+
+    An Agent Plugin's native gate set is MCP and bin (security.trust), so both are
+    granted: the queue re-judges the grant the booleans stand for (#6802).
+    """
     root = write_agent_plugin(tmp_path / "plugin", name="plugin")
     trust_ctx = build_exec_trust_context(
         policy=None,
-        project_data={"executables": {"allow": {"owner/plugin": {"mcp": True}}}},
+        project_data={"executables": {"allow": {"owner/plugin": {"mcp": True, "bin": True}}}},
     )
     ctx = SimpleNamespace(
         exec_trust_ctx=trust_ctx,

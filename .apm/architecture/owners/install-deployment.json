@@ -21,7 +21,7 @@
         "src/apm_cli/utils/sealed_files.py",
         "src/apm_cli/utils/sealed_probe.py"
       ],
-      "guards": ["install-deployment-single-file-materialization", "install-deployment-package-hash-writer", "install-deployment-sealed-registry-probe", "install-deployment-sealed-source-reader"]
+      "guards": ["install-deployment-single-file-materialization", "install-deployment-package-hash-writer", "install-deployment-sealed-registry-probe", "install-deployment-sealed-source-reader", "install-deployment-approved-bytes"]
     },
     {
       "id": "orphan-package-selection",
@@ -421,6 +421,7 @@
       "selectors": [
         "src/apm_cli/security/trust.py",
         "src/apm_cli/install/exec_gate.py",
+        "src/apm_cli/install/trust_question.py",
         "src/apm_cli/install/installed_dependencies.py",
         "src/apm_cli/install/withheld_hooks.py",
         "src/apm_cli/install/withheld_merged_hooks.py",

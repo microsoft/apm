@@ -7,6 +7,8 @@ from typing import Any
 
 import click
 
+from apm_cli.utils import interactive
+
 
 def discover_options(command: Any) -> Any:
     """Share flags between init --discover and its hidden alias."""
@@ -74,7 +76,7 @@ def run_discover(
                         "Applying discovery requires consent. Review --discover, then rerun --apply --yes."
                     )
                 logger.report(report, "text")
-                if not click.confirm(
+                if not interactive.confirm(
                     "Add the listed dependencies to consumer apm.yml?", default=False
                 ):
                     raise click.Abort()
