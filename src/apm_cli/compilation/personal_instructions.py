@@ -24,10 +24,10 @@ from apm_cli.install.overlay_state import (
     _read_state,
     _write_state,
     contained_file,
+    git_run,
     in_git_checkout,
     load_receipt,
     lock_claims,
-    stageable_reason,
     sync_exclude,
 )
 
@@ -288,6 +288,22 @@ def _withheld(project_root: Path, name: str) -> str | None:
                 "repository tracks no CLAUDE.md (Claude setting claude-md-and-agents-md)"
             )
     return None
+
+
+def stageable_reason(project_root: Path, relative: str) -> str | None:
+    """Why git would still stage *relative* after APM's exclude line, or None when
+    git ignores it (``git check-ignore``).
+
+    A repository ``.gitignore`` rule that un-ignores the path (``!<name>``) beats
+    ``info/exclude``; APM never edits the team's ``.gitignore``, so the caller
+    does not write the file.
+    """
+    done = git_run(project_root, "check-ignore", "-q", "--", relative)
+    if done is not None and done.returncode == 0:
+        return None
+    if done is not None and done.returncode == 1:
+        return "a .gitignore rule in this repository un-ignores it, so it would not stay out of git"
+    return "git could not confirm it is ignored, so it would not stay out of git"
 
 
 def _write(project_root: Path, harness: str, name: str, section: str, warn) -> bool:
