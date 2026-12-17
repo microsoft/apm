@@ -1536,6 +1536,7 @@ def test_a_literal_only_diamond_on_one_untagged_commit_installs(tmp_path: Path) 
 
     assert graph.is_valid(), graph.resolution_errors
     assert not graph.circular_dependencies
+    assert not (tmp_path / "apm.lock.yaml").exists()  # resolution alone writes no lock
 
 
 def test_a_cycle_among_root_declared_identities_refuses_the_install(tmp_path) -> None:
