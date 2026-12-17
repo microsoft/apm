@@ -173,6 +173,7 @@ def _retire_journaled(
     from apm_cli.core.target_detection import _NON_HARNESS_LEDGER_TARGETS
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.deps.lockfile_regular import read_lockfile_bytes
+    from apm_cli.deps.lockfile_write_authority import persist_retired_lockfile
     from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
@@ -230,7 +231,7 @@ def _retire_journaled(
             if _keeps_service_row(record.locator, _NON_HARNESS_LEDGER_TARGETS)
         }
     )
-    lock.write(path)
+    persist_retired_lockfile(lock, path)  # raises: the journal puts every file back
     if ownership:
         reconcile_after_uninstall(
             deploy_root=project_root,

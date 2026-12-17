@@ -50,7 +50,8 @@ COMMIT_SITES = frozenset(
     {
         ("src/apm_cli/install/bundle_admission.py", "record_unpacked_files"),
         ("src/apm_cli/commands/prune.py", "prune"),
-        ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),
+        # Uninstall and the req-mf-030 (d) empty-team migration share one site (#6613).
+        ("src/apm_cli/deps/lockfile_write_authority.py", "persist_retired_lockfile"),
         ("src/apm_cli/commands/uninstall/cli.py", "_abort_if_retained_target_cleanup_paths"),
         ("src/apm_cli/commands/update.py", "_annotate_lockfile_revision_tags"),
         ("src/apm_cli/install/manifest_reconcile.py", "reconcile_project_deployed_state"),
@@ -69,9 +70,6 @@ COMMIT_SITES = frozenset(
         ("src/apm_cli/install/local_bundle_hook_trust.py", "_drop_lock_rows"),
         ("src/apm_cli/install/mcp/integration.py", "run_owned_mcp_integration"),
         ("src/apm_cli/install/lsp/integration.py", "run_owned_lsp_integration"),
-        # apm targets remove of the last team harness: the req-mf-030 (d) migration,
-        # inside its journal (retire_team_outputs).
-        ("src/apm_cli/install/empty_team.py", "_retire_journaled"),
     }
 )
 _ROUTES = (

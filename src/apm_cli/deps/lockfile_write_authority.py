@@ -713,3 +713,13 @@ def _note_published(path: Path, data: bytes | None) -> None:
     from .previous_user_state import note_published
 
     note_published(_key(path), data)
+
+
+def persist_retired_lockfile(lockfile: object, path: Path) -> None:
+    """Commit a lockfile a retirement changed; raises when the write fails.
+
+    The one commit site uninstall and the empty-team migration share
+    (req-mf-030 (d)): uninstall catches the failure and warns, while the
+    migration lets it abort so its journal puts every file back.
+    """
+    lockfile.write(path)
