@@ -340,9 +340,9 @@ def shape_command_line(text: str) -> str:
     words = text.split()
     if len(words) == 1 and (url := shape_url(words[0])) is not None:
         return url  # a lone URL (an http hook's url) is no command: scheme and host only
-    # A Windows path word (relative, drive- or UNC-anchored) is judged by its POSIX
-    # spelling and printed as written; redact_secrets and the output's by-value mask
-    # still run after this structural keep, never instead of it.
+    # A Windows path word is judged by its POSIX spelling: a relative one prints as
+    # written, a drive- or UNC-anchored one is absolute and masks like ``/x/y``.
+    # redact_secrets and the output's by-value mask still run after this keep.
     judged = [_posix_path_spelling(word) for word in words]
     shown = _allowlisted(judged, True)
     if shown == " ".join(judged):
@@ -361,12 +361,12 @@ _WINDOWS_PATH_RE = re.compile(
 
 
 def _posix_path_spelling(word: str) -> str:
-    """*word* as the relative POSIX path the plain-operand rule judges, when it is a
-    backslash-separated Windows path; any other word unchanged (J13)."""
+    """*word* with ``/`` for ``\\`` when it is a backslash-separated Windows path, so
+    the plain-operand rule judges it as POSIX would; the anchor is kept (``C:/x``,
+    ``//srv/x``), so an absolute path stays absolute. Any other word unchanged (J13)."""
     if "\\" not in word or _WINDOWS_PATH_RE.fullmatch(word) is None:
         return word
-    rest = word[3:] if word[1:3] == ":\\" else word.lstrip("\\")
-    return rest.replace("\\", "/")
+    return word.replace("\\", "/")
 
 
 def mask_known_values(text: str, values: Iterable[str]) -> str:

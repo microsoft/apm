@@ -1004,35 +1004,51 @@ def test_a_token_shaped_basename_with_an_extension_is_masked(command: str, shown
     assert _HOST_TOKEN not in printed and "a1b2c3d4e5f6g7h8i9j0k" not in printed
 
 
-@pytest.mark.parametrize(
-    "path",
-    [r".apm\compiled\review.txt", r"C:\x\y", r"\\srv\share\x"],
-    ids=["relative", "drive", "unc"],
-)
-def test_a_windows_path_word_is_kept_like_its_posix_spelling(path: str) -> None:
+def test_a_relative_windows_path_word_is_kept_like_its_posix_spelling() -> None:
     """J13 on Windows: `apm preview` printed `cat [REDACTED]` for `cat .apm\\compiled\\...`.
-    A path-shaped word in either separator (relative, drive- or UNC-anchored) is
-    structure, not a value: it prints as written."""
-    assert display_hook_command(f"cat {path}") == f"cat {path}"
+    A relative backslash path is judged as its POSIX spelling and prints as written."""
+    command = r"cat .apm\compiled\review.txt"
+
+    assert display_hook_command(command) == command
 
 
-def test_a_masked_line_keeps_its_windows_program_word_as_written() -> None:
-    """A Windows script path as the program word shows as written when the rest masks."""
-    assert display_hook_command(rf"C:\tools\run.ps1 --key={S}") == rf"C:\tools\run.ps1 {R}"
+@pytest.mark.parametrize(
+    ("command", "posix"),
+    [
+        (r"cat C:\x\y", "cat /x/y"),
+        (r"cat \\srv\share\x", "cat /srv/share/x"),
+        (r"C:\tools\run.ps1 --x", "/tools/run.ps1 --x"),
+    ],
+    ids=["drive", "unc", "drive-program"],
+)
+def test_an_anchored_windows_path_masks_like_its_absolute_posix_spelling(
+    command: str, posix: str
+) -> None:
+    """S-1 parity: a drive- or UNC-anchored path is absolute and can carry a user or
+    host name, so it masks exactly as its absolute POSIX spelling does."""
+    assert display_hook_command(command) == display_hook_command(posix)
+    assert "srv" not in display_hook_command(command)
+
+
+def test_a_masked_line_keeps_its_relative_windows_program_word_as_written() -> None:
+    """A relative Windows script path as the program word shows as written when the
+    rest masks, as its POSIX spelling would."""
+    assert display_hook_command(rf"tools\run.ps1 --key={S}") == rf"tools\run.ps1 {R}"
+    assert display_hook_command(f"tools/run.ps1 --key={S}") == f"tools/run.ps1 {R}"
 
 
 def test_a_declared_secret_inside_a_windows_path_is_still_masked() -> None:
     """Negative control: the structural keep runs BEFORE the by-value mask, never
-    instead of it. A declared credential value inside a kept Windows path is masked
-    by the output backstop."""
+    instead of it. A declared credential value inside a kept relative Windows path
+    is masked by the output backstop."""
     from apm_cli.utils import credential_rendering as cr
 
     cr.forget_declared_values()
     cr.note_declared_source("https://alice:plainsecretvalue@example.com/repo")
     try:
-        shown = cr.mask_declared_values(display_hook_command(r"cat C:\work\plainsecretvalue\x.txt"))
+        shown = cr.mask_declared_values(display_hook_command(r"cat work\plainsecretvalue\x.txt"))
     finally:
         cr.forget_declared_values()
 
     assert "plainsecretvalue" not in shown, shown
-    assert shown.startswith("cat C:\\work\\"), shown
+    assert shown.startswith("cat work\\"), shown
