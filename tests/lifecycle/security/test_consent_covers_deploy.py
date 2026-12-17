@@ -126,7 +126,10 @@ def test_every_deployed_skill_bin_is_disclosed_and_approved(
     RowReplay(world, _row(shape)).replay()
 
     # The cell exercises the law: the bin is on disk, so I11 judged a deployment.
-    assert consent_law.deployed_bins(world.project), "the skill bin did not deploy"
+    deployed = world.project / ".agents" / "skills" / "review" / "bin" / "tool"
+    assert deployed.is_file(), "the skill bin did not deploy"
+    assert deployed.read_text(encoding="utf-8") == _TOOL
+    assert consent_law.deployed_bins(world.project) == [deployed]
 
 
 def test_the_law_names_a_planted_undisclosed_bin(lifecycle_world: World) -> None:
@@ -144,6 +147,8 @@ def test_the_law_names_a_planted_undisclosed_bin(lifecycle_world: World) -> None
     planted.write_text("#!/bin/sh\necho planted\n", encoding="utf-8")
     shipped = world.project / "apm_modules" / ORG / _NAME / ".apm" / "skills" / "review"
     (shipped / "bin" / "tool").rename(shipped / "tool")  # the package no longer discloses it
+    assert planted.is_file() and (shipped / "tool").is_file()
+    assert not (shipped / "bin" / "tool").exists()
 
     assert consent_law.problems(roots) == [
         "bin .agents/skills/review/bin/planted deployed, but no installed package ships it",
@@ -166,6 +171,7 @@ def test_the_law_names_a_store_grant_the_ledger_withdrew(lifecycle_world: World)
     config.parent.mkdir(parents=True, exist_ok=True)
     resurrected = {f"{ORG}/{_NAME}": {"bin": {"tool": "sha256:" + "0" * 64}}}
     config.write_text(json.dumps({"executables": {"allow": resurrected}}), encoding="utf-8")
+    assert json.loads(config.read_text(encoding="utf-8"))["executables"]["allow"] == resurrected
 
     assert consent_law.problems(roots) == [
         f"store grants bin to {ORG}/{_NAME}, but its consent was withdrawn"
