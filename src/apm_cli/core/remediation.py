@@ -251,6 +251,13 @@ LOCK_MIRROR_REWRITE_FROZEN = _entry(
     "rewrite the lockfile mirror",
     then="commit apm.lock.yaml",
 )
+# At user scope (an audit run in APM_HOME) the rewrite is the user installation's (#6609).
+LOCK_MIRROR_REWRITE_GLOBAL = _entry(
+    "lock-mirror-global", "apm install --global", "rewrite the lockfile mirror"
+)
+LOCK_MIRROR_REWRITE_FROZEN_GLOBAL = _entry(
+    "lock-mirror-frozen-global", "apm install --global --no-frozen", "rewrite the lockfile mirror"
+)
 # A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
