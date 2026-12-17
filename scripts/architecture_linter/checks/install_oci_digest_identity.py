@@ -33,7 +33,7 @@ _OWNER_NEEDLES = (
 )
 _CONSUMER = "src/apm_cli/models/dependency/reference.py"
 _CONSUMER_NEEDLES = (
-    "if is_oci_reference(dependency_str):",
+    'if dependency_str.lstrip()[:4].lower() == "oci:":',
     "oci = parse_oci_reference(dependency_str)",
 )
 

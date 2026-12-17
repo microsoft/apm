@@ -7,7 +7,6 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, ClassVar
 
 from ...cache.url_normalize import SCP_LIKE_RE
-from ...deps.oci.reference import format_oci_reference, is_oci_reference, parse_oci_reference
 from ...utils.github_host import (
     default_host,
     is_artifactory_path,
@@ -481,6 +480,8 @@ class DependencyReference(ProviderCoordinateMixin):
         return result
 
     def _oci_string(self) -> str:
+        from ...deps.oci.reference import format_oci_reference
+
         return format_oci_reference(
             self.host or "", self.port, self.repo_url, self.oci_tag, self.reference
         )
@@ -1728,7 +1729,10 @@ class DependencyReference(ProviderCoordinateMixin):
             raise ValueError("Dependency string contains invalid control characters")
         _support.screen_source(dependency_str)
 
-        if is_oci_reference(dependency_str):
+        # Cheap gate so non-OCI parses never import the OCI owner (startup budget).
+        if dependency_str.lstrip()[:4].lower() == "oci:":
+            from ...deps.oci.reference import parse_oci_reference
+
             oci = parse_oci_reference(dependency_str)
             return cls(
                 repo_url=oci.repository,
