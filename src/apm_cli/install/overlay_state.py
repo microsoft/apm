@@ -344,6 +344,7 @@ class RetireResult:
     unknown: str = ""
     kept_moved: tuple[str, ...] = ()  # its folder changed between the check and the delete
     lock: bool = False  # kept because apm.lock.yaml cannot be read, not because of git
+    kept_failed: tuple[str, ...] = ()  # the delete itself failed (FU-6853b): kept for a retry
 
     def unknown_lines(self) -> list[str]:
         """One kept line per file retirement kept for a reason other than an edit (#6608)."""
@@ -354,9 +355,14 @@ class RetireResult:
             if self.lock
             else f"git could not say whether it is tracked ({self.unknown})"
         )
-        return [kept_note(path, why) for path in self.kept_unknown] + [
-            kept_note(path, "its folder changed while APM checked it") for path in self.kept_moved
-        ]
+        return (
+            [kept_note(path, why) for path in self.kept_unknown]
+            + [
+                kept_note(path, "its folder changed while APM checked it")
+                for path in self.kept_moved
+            ]
+            + [kept_note(path, "APM could not delete it") for path in self.kept_failed]
+        )
 
 
 def _root_identity(project_root: Path) -> list:
@@ -834,6 +840,7 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     deleted: list[str] = []
     edited: list[str] = []
     moved: list[str] = []
+    failed: list[str] = []
     from apm_cli.install.overlay_rehome import keep_orphaned
 
     wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
@@ -849,7 +856,12 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             remaining[name] = entry
             continue
         # Hashed and deleted inside the folder held from the root down (C3e, C3f).
-        outcome = retire_file(project_root, name, entry.sha256)
+        try:
+            outcome = retire_file(project_root, name, entry.sha256)
+        except OSError:  # kept with its row for a retry, never a failed command (FU-6853b)
+            failed.append(name)
+            remaining[name] = entry
+            continue
         if outcome == "missing":
             continue
         if outcome != "deleted":
@@ -859,7 +871,9 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
     save_receipt(project_root, remaining)
-    return RetireResult(tuple(deleted), tuple(edited), kept_moved=tuple(moved))
+    return RetireResult(
+        tuple(deleted), tuple(edited), kept_moved=tuple(moved), kept_failed=tuple(failed)
+    )
 
 
 def live_owners(lockfile) -> set[str]:
