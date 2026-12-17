@@ -991,24 +991,27 @@ def test_an_approved_whole_claude_plugin_is_not_asked_again(
     assert (cwd / "apm.lock.yaml").read_bytes() == before, text
 
 
-def test_uninstall_refuses_an_invalid_targets_entry_and_changes_nothing(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("command", ["uninstall", "update"])
+def test_an_invalid_targets_entry_refuses_with_installs_error_and_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path, command: str
 ) -> None:
     """#6825 review (QL rule e): update and uninstall read the manifest's targets
     through install's one target owner, so an invalid entry refuses with install's
-    actionable error (the bad value and the valid targets) and changes nothing (I7)."""
+    actionable error (the bad value and the valid targets, including one apm.yml does
+    not name) and changes nothing (I7)."""
     cwd, env, plugin, _text = _claude_bin_world_after_a_yes(tmp_path, apm_binary_path)
     manifest = cwd / "apm.yml"
     data = load_yaml(manifest)
     data["targets"] = ["claude", "not-a-harness"]
     dump_yaml(data, manifest)
     before = {p: p.read_bytes() for p in sorted(cwd.rglob("*")) if p.is_file()}
+    args = ("uninstall", str(plugin)) if command == "uninstall" else ("update", "--yes")
 
-    run = _apm(apm_binary_path, cwd, env, "uninstall", str(plugin))
+    run = _apm(apm_binary_path, cwd, env, *args)
 
     output = " ".join((run.stdout + run.stderr).split())
     assert run.returncode != 0, output
     assert "not-a-harness" in output, output
-    assert "claude" in output, output  # the valid targets name the fix
+    assert "copilot" in output, output  # install's valid-target list, not apm.yml's
     assert "Traceback" not in output, output
     assert {p: p.read_bytes() for p in sorted(cwd.rglob("*")) if p.is_file()} == before
