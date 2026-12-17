@@ -353,24 +353,97 @@ def test_an_outside_env_root_is_read_only_through_the_harness_layout(
 
     under_opt = [path.relative_to(opt).as_posix() for path in listed if path.is_relative_to(opt)]
     assert set(under_opt) <= {"skills", "skills/demo"}, under_opt
-    found = {f["path"]: f["status"] for f in report["findings"] if str(opt) in f["path"]}
+    # By the dependency path: CI redacts an outside root's finding path (GITHUB_ACTIONS).
+    found = {
+        f["dependency"]["path"]: f["status"]
+        for f in report["findings"]
+        if f["dependency"] and str(opt) in f["dependency"]["path"]
+    }
     assert found == {str(skill): "supported"}, report["findings"]
+
+
+@pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
+def test_an_outside_env_root_admits_its_skills_only(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """#6784 (QL): an env root outside the home folder is read through its skills
+    layout only; its rules, agents, commands and hooks are never listed or recorded."""
+    outside = tmp_path / "outside"
+    skill = outside / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    for folder in ("rules", "agents", "commands", "hooks"):
+        (outside / folder).mkdir()
+        (outside / folder / "other.md").write_text("# other\n", encoding="utf-8")
+    monkeypatch.setenv(variable, str(outside))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    listed: list[Path] = []
+    real_iterdir = Path.iterdir
+
+    def recording_iterdir(self: Path):
+        listed.append(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", recording_iterdir)
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    under = {
+        path.relative_to(outside).as_posix() for path in listed if path.is_relative_to(outside)
+    }
+    assert under <= {"skills", "skills/demo"}, under
+    recorded = [f["status"] for f in report["findings"] if f["status"] == "supported"]
+    assert recorded == ["supported"], report["findings"]
+
+
+def test_an_env_root_that_is_a_junction_is_refused(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6784: a configured root that is a link of any kind is refused, including a
+    Windows junction, which ``Path.is_symlink`` does not report (simulated here)."""
+    real = tmp_path / "real-hermes"
+    skill = real / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(_SKILL_BODY)
+    link = tmp_path / "hermes"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+    monkeypatch.setenv("HERMES_HOME", str(link))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)  # a junction's answer
+
+    report = discover(home, home / "apm.yml", user_scope=True)
+
+    assert [f for f in report["findings"] if f["status"] == "supported"] == [], report
+    named = [f["reason"] for f in report["findings"] if f["reason"].startswith("hermes ")]
+    assert len(named) == 1 and named[0].endswith("is not a real directory"), named
 
 
 def test_an_env_root_inside_the_project_is_left_to_the_project_scan(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#6784 (QL): HERMES_HOME inside the project is never recorded at user scope too."""
+    """#6784 (QL): an env root inside the project is named once as left to the project
+    scan, never recorded at user scope too; the project scan records its skill once."""
     project = tmp_path / "project"
-    skill = project / ".hermes" / "skills" / "demo"
+    skill = project / ".claude" / "skills" / "demo"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_bytes(_SKILL_BODY)
-    monkeypatch.setenv("HERMES_HOME", str(project / ".hermes"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(project / ".claude"))
     monkeypatch.chdir(project)
 
     report = discover(home, home / "apm.yml", user_scope=True)
 
-    hermes = [f for f in report["findings"] if "hermes" in f["reason"] or ".hermes" in f["path"]]
-    assert [f["status"] for f in hermes] == ["unsupported"], report["findings"]
-    assert hermes[0]["reason"].endswith("the configured root is inside the project"), hermes
+    named = [f for f in report["findings"] if f["reason"].startswith("claude ")]
+    assert [f["status"] for f in named] == ["unsupported"], report["findings"]
+    assert named[0]["reason"].endswith("is inside the project, so it is left to the project scan")
+    assert "not scanned" not in named[0]["reason"], named
     assert report["additions"] == [], report["additions"]
+    project_report = discover(project, project / "apm.yml", user_scope=False)
+    recorded = [f for f in project_report["findings"] if f["path"] == ".claude/skills/demo"]
+    assert [f["status"] for f in recorded] == ["supported"], project_report["findings"]

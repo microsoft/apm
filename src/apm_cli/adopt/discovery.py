@@ -30,7 +30,7 @@ from apm_cli.integration.targets import (
 )
 from apm_cli.models.dependency import DependencyReference
 from apm_cli.models.validation import validate_apm_package
-from apm_cli.utils.path_security import PathTraversalError
+from apm_cli.utils.path_security import PathTraversalError, is_link_stat
 
 from .manifest_edit import local_directory, package_entry, read_manifest
 from .safety import MAX_DEPTH, MAX_ENTRIES, checked_file, checked_path, checked_tree
@@ -90,8 +90,8 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str, Path]]:
                 if boundary is None or not _within(directory, boundary):
                     outside.setdefault(profile.name, (configured or directory, why))
                     continue
-                if primitive is None:
-                    continue  # only the harness's known layout, never the root's listing
+                if primitive != "skills":
+                    continue  # its skills layout only: never the listing or other mappings
                 boundaries[directory] = boundary
             if primitive is None:
                 shallow.add(directory)
@@ -156,6 +156,9 @@ def _inventory(root: Path, *, user_scope: bool) -> list[tuple[Path, str, Path]]:
     )
 
 
+_LEFT_TO_PROJECT = "inside-project"
+
+
 def _source_boundary(configured: Path | None, root: Path) -> tuple[Path | None, str]:
     """A configured user root outside *root* as the boundary it is read within, or why not.
 
@@ -165,14 +168,18 @@ def _source_boundary(configured: Path | None, root: Path) -> tuple[Path | None, 
     """
     if configured is None:
         return None, "not scanned"
-    if configured.is_symlink() or not configured.is_dir():
+    try:  # a link of any kind, a Windows junction included, is refused (lstat)
+        linked = is_link_stat(os.lstat(configured))
+    except OSError:
+        linked = True
+    if linked or not configured.is_dir():
         return None, "not scanned: the configured root is not a real directory"
     real = configured.resolve()  # containment is judged on real paths, links allowed above
     if root.resolve().is_relative_to(real):
         return None, "not scanned: the configured root contains the home folder"
     if real.is_relative_to(Path.cwd().resolve()):
         # The project scan reads it; a second, user-scope record would duplicate it.
-        return None, "not scanned: the configured root is inside the project"
+        return None, _LEFT_TO_PROJECT
     return configured, ""
 
 
@@ -288,12 +295,17 @@ def discover(root: Path, manifest: Path, *, user_scope: bool = False) -> dict[st
             name, why = kind[8:].split(":", 1)
             where = "the home folder" if user_scope else "the project"
             label = local_path_field(path, mode="text")  # CI logs never name its parents
+            reason = (
+                f"{name} root {label} is inside the project, so it is left to the project scan"
+                if why == _LEFT_TO_PROJECT
+                else f"{name} files at {label} are outside {where} and were {why}"
+            )
             findings.append(
                 {
                     "path": label,
                     "kind": "native",
                     "status": "unsupported",
-                    "reason": f"{name} files at {label} are outside {where} and were {why}",
+                    "reason": reason,
                     "dependency": None,
                 }
             )

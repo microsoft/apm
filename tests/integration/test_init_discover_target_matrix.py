@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 
 from apm_cli.lens.ci_scope import CI_ENV_VARS
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
@@ -434,20 +435,24 @@ def test_a_linked_cowork_skills_dir_under_home_stays_unsafe(
 
 
 @pytest.mark.parametrize(
-    ("variable", "native"),
-    [("CODEX_HOME", "agents/reviewer.toml"), ("CLAUDE_CONFIG_DIR", "agents/reviewer.md")],
+    ("variable", "natives"),
+    [
+        ("CODEX_HOME", ("agents/reviewer.toml",)),
+        ("CLAUDE_CONFIG_DIR", ("agents/reviewer.md", "rules/style.md", "hooks/hooks.json")),
+    ],
     ids=["codex", "claude"],
 )
-def test_every_env_rooted_target_outside_home_is_named_once_not_blocking(
-    tmp_path: Path, apm_binary_path: Path, variable: str, native: str
+def test_every_env_rooted_target_outside_home_admits_its_skills_only(
+    tmp_path: Path, apm_binary_path: Path, variable: str, natives: tuple[str, ...]
 ) -> None:
-    """#6784 review: the outside-HOME rule holds for every target whose root an env
-    variable sets (USER_ROOT_VARIABLES), not just hermes: its native folders are named
-    once and never queued as unsafe, and the skills inside HOME are still discovered."""
+    """#6784 (QL): the outside-HOME boundary holds for every target whose root an env
+    variable sets (USER_ROOT_VARIABLES), not just hermes: its skills are discovered and
+    applied beside the ones inside HOME, and its other native folders are never read."""
     env = _env(tmp_path)
     external = env.work_root / f"ext-{variable.lower()}"
-    (external / native).parent.mkdir(parents=True)
-    (external / native).write_text("x\n", "utf-8")
+    for native in natives:
+        (external / native).parent.mkdir(parents=True, exist_ok=True)
+        (external / native).write_text("x\n", "utf-8")
     _skill(external, "skills", "remote")
     _skill(env.home, ".agents/skills", "kept")
     cwd = env.work_root / "cwd"
@@ -460,17 +465,21 @@ def test_every_env_rooted_target_outside_home_is_named_once_not_blocking(
     assert result.returncode == 0, result.stdout + result.stderr
     findings = json.loads(result.stdout)["findings"]
     assert [f for f in findings if f["status"] == "unsafe"] == [], findings
-    named = [f for f in findings if "outside the home folder" in f["reason"]]
-    assert [f["path"] for f in named] == [str(external)], findings
+    assert [f for f in findings if "outside the home folder" in f["reason"]] == [], findings
+    # Matched by the dependency path: CI redacts an outside root's finding path.
+    outside = [f for f in findings if f["dependency"] and str(external) in str(f["dependency"])]
+    assert [f["status"] for f in outside] == ["supported"], findings
+    assert outside[0]["dependency"]["path"] == str(external / "skills" / "remote"), outside
     assert {f["path"]: f["status"] for f in findings}.get(".agents/skills/kept") == "supported"
     applied = runner.run(
         ("init", "--discover", "--apply", "--yes", "--global"), cwd=cwd, env=run_env
     )
     said = applied.stdout + applied.stderr
     assert applied.returncode == 0, said
-    assert said.count("outside the home folder") == 1, said
-    declared = (env.config_root / "apm.yml").read_text("utf-8")
-    assert "kept" in declared and "remote" not in declared, declared
+    assert "outside the home folder" not in said, said
+    declared = yaml.safe_load((env.config_root / "apm.yml").read_text("utf-8"))
+    paths = {Path(dep["path"]).name for dep in declared["dependencies"]["apm"]}
+    assert paths == {"kept", "remote"}, declared
 
 
 def test_discover_global_keeps_install_s_experimental_gate_for_openclaw(

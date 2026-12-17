@@ -159,10 +159,11 @@ the author and target harness remain responsible for compliance.
   not search the rest of the project tree, so a file such as `sub/CLAUDE.md` is
   not listed. A target root that an environment variable places outside the
   home folder (for example `HERMES_HOME` or `CODEX_HOME`) is read within that
-  root: only the target's known skills layout, and a link out of it is
-  `unsafe`. A root that is not a real directory, holds the home folder, or is
-  inside the project is named once as `unsupported` with the reason and not
-  scanned. Copilot Cowork with more than one OneDrive
+  root: only the target's known skills layout, never its other folders, and a
+  link out of it is `unsafe`. A root that is not a real directory (a link or
+  junction) or holds the home folder is named once as `unsupported` with the
+  reason and not scanned; one inside the project is named once and left to the
+  project scan. Copilot Cowork with more than one OneDrive
   folder is named with its `APM_COPILOT_COWORK_SKILLS_DIR` remedy.
 - **Structured reports:** JSON and YAML reports include `scope`, `root`,
   `manifest`, `findings`, `additions`, and `applied`; JSON also carries
