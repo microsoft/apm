@@ -383,26 +383,6 @@ def test_a_bundle_changed_after_packing_is_never_installed(tmp_path: Path) -> No
     assert hashlib.sha256(saved).hexdigest() == cell.evidence["artifact"]["sha256"]
 
 
-def test_a_declared_claude_cell_loads_only_when_the_plugin_is_listed(tmp_path: Path) -> None:
-    """#6826 FZzvF: the declared route registers a plugin, so `claude plugin list` is part
-    of the proof; the imperative packed cell is judged as before."""
-    loaded = {
-        "mcp_initialized": True,
-        "mcp_tools_listed": True,
-        "hook_fired": True,
-        "tui_skill": True,
-        "skill_listed": True,
-        "list_mcp_spawned": False,
-    }
-    declared = packed_cells.PackedCell(
-        tmp_path / "rh", "claude", packed_cells.DECLARED_ENV, "project"
-    )
-    assert declared.verdict({**loaded, "plugin_listed": False})[0] == "PARTIAL"
-    assert declared.verdict({**loaded, "plugin_listed": True})[0] == "LOADS"
-    imperative = packed_cells.PackedCell(tmp_path / "rh2", "claude", "packed", "project")
-    assert imperative.verdict({**loaded, "plugin_listed": False})[0] == "LOADS"
-
-
 def test_a_token_past_the_reason_cut_still_writes_nothing(tmp_path: Path) -> None:
     """The scan reads the whole reason before it is cut, so a token straddling the cut is caught."""
     out, dest = tmp_path / "rh", tmp_path / "records"

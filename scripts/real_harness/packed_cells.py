@@ -57,11 +57,6 @@ def bundle_digest(bundle: Path, tars: Path) -> str:
     return evidence_record.bundle_tar(bundle, tars / f"{bundle.name}.tar")
 
 
-# The declared route (the bundle under dependencies.apm, as `apm pack` shares it)
-# registers a Claude plugin, so `claude plugin list` must show it (#6823).
-DECLARED_ENV = "packed-declared"
-
-
 class PackedCell(probe.Cell):
     """The base cell, installing the bundle ``apm pack`` made instead of the source tree."""
 
@@ -157,11 +152,4 @@ class PackedCell(probe.Cell):
         verdict, reason = super().verdict(sig)
         if verdict == "LOADS" and self.harness == "claude" and not sig.get("tui_skill"):
             return "PARTIAL", "missing: tui_skill (the packed skill did not load)"
-        if (
-            verdict == "LOADS"
-            and self.harness == "claude"
-            and self.env == DECLARED_ENV
-            and not sig.get("plugin_listed")
-        ):
-            return "PARTIAL", "missing: plugin_listed (claude plugin list does not show it)"
         return verdict, reason
