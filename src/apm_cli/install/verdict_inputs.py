@@ -108,6 +108,18 @@ def _kind(path: str) -> bytes:
     return b"dir" if stat.S_ISDIR(info.st_mode) else b"file"
 
 
+def home_root_kind(path: str) -> bytes:
+    """:func:`_kind`, plus for a link whether it reaches a directory: home-harness
+    detection follows the link, so a dangling one whose target appears changes the key.
+
+    cost: one followed stat, only when the lstat says link.
+    """
+    kind = _kind(path)
+    if kind == b"link":
+        kind += b":dir" if os.path.isdir(path) else b":none"
+    return kind
+
+
 def walk_governed(base: str) -> Iterator[tuple[str, list[os.DirEntry[str]], list[str]]]:
     """``_tree`` over one governed target root, refusing any linked directory level.
 

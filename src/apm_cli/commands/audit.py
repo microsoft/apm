@@ -1859,9 +1859,7 @@ def _warn_generated_marking_drift(project_root: Path) -> None:
     "--no-policy",
     "no_policy",
     is_flag=True,
-    help=(
-        "Skip org policy discovery and enforcement. Overridden when --policy is passed explicitly."
-    ),
+    help=("Skip org policy discovery and enforcement. Not valid with --policy."),
 )
 @click.option(
     "--no-fail-fast",
@@ -2016,11 +2014,20 @@ def audit(  # noqa: PLR0913 -- Click handler
             "(those modes do not run drift detection)"
         )
 
+    from ._helpers import exit_if_policy_bypass_refused, refuse_policy_with_no_policy
+
+    # A required admin policy file refuses every bypass, in every audit mode,
+    # whatever else is passed (#6724 R2): --policy only adds a layer. In --format json
+    # the refusal is the JSON error document too (#6724 U1).
+    with _json_error_envelope(output_format):
+        exit_if_policy_bypass_refused(bool(no_policy))
+    refuse_policy_with_no_policy(policy_source, bool(no_policy))
+
     # -- CI mode: lockfile consistency gate -------------------------
     if ci:
         from ._helpers import refuse_no_policy_with_selected_source
 
-        refuse_no_policy_with_selected_source(bool(no_policy) and not policy_source)
+        refuse_no_policy_with_selected_source(bool(no_policy))
         if verbose:
             logger.warning("--verbose has no effect in --ci mode (output is structured)")
         if strip or dry_run or file_path or package:
