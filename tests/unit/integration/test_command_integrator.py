@@ -2102,8 +2102,18 @@ class TestOpenCodeInputPlaceholderBoundaries:
         [
             ("Look up ${input:ticket}; shell $0.", "Look up $1; shell $0.", False),
             ("Look up ${input:ticket}0 now.", "Look up ${input:ticket}0 now.", True),
+            # OpenCode expands $ARGUMENTS with no word boundary: this is a native form.
+            (
+                "Look up ${input:ticket} in $ARGUMENTS_suffix.",
+                "Look up ${input:ticket} in $ARGUMENTS_suffix.",
+                True,
+            ),
         ],
-        ids=["dollar-zero-is-no-positional", "digit-after-reference-keeps-the-text"],
+        ids=[
+            "dollar-zero-is-no-positional",
+            "digit-after-reference-keeps-the-text",
+            "arguments-prefix-is-native",
+        ],
     )
     def test_opencode_positional_boundaries(
         self, tmp_path: Path, body: str, expected: str, warned: bool
