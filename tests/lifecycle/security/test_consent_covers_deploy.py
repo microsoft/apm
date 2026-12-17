@@ -150,3 +150,28 @@ def test_the_law_names_a_planted_undisclosed_bin(lifecycle_world: World) -> None
         f"bin .agents/skills/review/bin/tool deployed from apm_modules/{ORG}/{_NAME}, "
         "but its disclosure never names it",
     ]
+
+
+def test_the_law_names_a_store_grant_the_ledger_withdrew(lifecycle_world: World) -> None:
+    """Negative control of the ledger leg: a personal grant saved after the user's
+    consent was withdrawn (a resurrected approval) is reported, a deny cancels it."""
+    world = lifecycle_world
+    ledger = consent_law.ConsentLedger()
+    ledger.change(f"{ORG}/{_NAME}", ("bin",), granted=True)
+    ledger.change(f"{ORG}/{_NAME}", ("bin",), granted=False)
+    roots = consent_law.ConsentRoots(
+        world.project, world.apm_home, world.root / "cache", ledger=ledger
+    )
+    config = world.apm_home / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    resurrected = {f"{ORG}/{_NAME}": {"bin": {"tool": "sha256:" + "0" * 64}}}
+    config.write_text(json.dumps({"executables": {"allow": resurrected}}), encoding="utf-8")
+
+    assert consent_law.problems(roots) == [
+        f"store grants bin to {ORG}/{_NAME}, but its consent was withdrawn"
+    ]
+    denied = {f"{ORG}/{_NAME}#1.0.0": {"bin": True}}
+    config.write_text(
+        json.dumps({"executables": {"allow": resurrected, "deny": denied}}), encoding="utf-8"
+    )
+    assert consent_law.problems(roots) == []
