@@ -366,14 +366,13 @@ def _preview_hook_claims(
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hook-preview-") as tmp:
         scratch = Path(tmp) / "project"
         scratch.mkdir()
-        if reached is None:
-            spec_files = _seed_preview_destinations(
-                project_root, scratch, hook_targets, materialized
-            )
-            seeded = _file_hashes(scratch)
-        else:  # HOME is never copied: only the roots its writers reach exist here
-            for root in reached:
-                (scratch / root).mkdir(parents=True, exist_ok=True)
+        # The destinations the writers read are seeded (regular files only), so the
+        # writers' own adopt, collision and descriptor decisions run here as they will
+        # in the install (#6927); a user-scope run seeds only roots inside HOME.
+        spec_files = _seed_preview_destinations(project_root, scratch, hook_targets, materialized)
+        seeded = _file_hashes(scratch)
+        for root in reached or ():
+            (scratch / root).mkdir(parents=True, exist_ok=True)  # reached, maybe via a link
         try:
             package_info = _bundle_hook_package(
                 bundle_info, verified_files, Path(tmp) / "stage" / slug, slug
@@ -409,12 +408,13 @@ def _preview_hook_claims(
                 scripts.add(record)
                 if reached is not None and (
                     not _under_roots(record, reached)
+                    # A link is never seeded; the install refuses to write through it.
                     or HookIntegrator.collision_verdict(
                         project_root / record, record, managed_files, force
                     )
-                    != "write"
+                    == "refuse"
                 ):
-                    continue  # unreached under HOME, or the real install skips it
+                    continue  # unreached under HOME, or the real install refuses it
                 if record not in result.script_hashes:
                     result.scripts.append(record)
                     result.script_hashes[record] = compute_file_hash(Path(target_path))
@@ -480,14 +480,16 @@ def _target_root(target: Any) -> str:
 def _scratch_roots(planned: list[str]) -> set[str]:
     """The planned roots a scratch project can stand in for: plain paths inside HOME.
 
-    Any anchor (POSIX '/', a Windows drive or UNC share) or a '..' part leaves HOME,
-    where joining it to the scratch dir would reach the real disk (#6927 Fkvv2).
+    Any anchor (POSIX '/', a Windows drive or UNC share), a '..' part, or an empty
+    root (CLAUDE_CONFIG_DIR=/ normalizes to '') leaves HOME, where joining it to the
+    scratch dir would reach the real disk (#6927 Fkvv2, Fnd36).
     """
     roots = {config.rsplit("/", 1)[0] for config in planned}
     return {
         root
         for root in roots
-        if not PurePosixPath(root).is_absolute()
+        if root not in ("", "/")
+        and not PurePosixPath(root).is_absolute()
         and not PureWindowsPath(root).anchor
         and ".." not in PurePosixPath(root).parts
     }
