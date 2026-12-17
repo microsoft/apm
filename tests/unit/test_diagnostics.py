@@ -380,6 +380,24 @@ class TestDiagnosticCollectorThreadSafety:
         total = num_threads * items_per_thread
         assert len(dc.by_category()[CATEGORY_COLLISION]) == total
 
+    def test_a_skip_racing_a_retraction_never_outlives_it(self):
+        """#6608 FSN3o: the coverage check and the append are one step under the lock."""
+        dc = DiagnosticCollector()
+        covers = dc._covers
+        retract = threading.Thread(target=dc.retract_skips, args=(["skills/a/SKILL.md"],))
+
+        def covers_then_retract(path: str) -> bool:
+            covered = covers(path)
+            if retract.ident is None:  # first check only: retract inside the window
+                retract.start()
+                retract.join(timeout=0.5)
+            return covered
+
+        dc._covers = covers_then_retract
+        dc.skip("skills/a/SKILL.md", package="pkg")
+        retract.join()
+        assert dc.by_category().get(CATEGORY_COLLISION, []) == []
+
 
 # ── _group_by_package helper ────────────────────────────────────────
 

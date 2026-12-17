@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import verdict
-from .model import Content, CoverageCell, Evidence, Item, Location, Scope, Source
+from .model import Content, CoverageCell, Evidence, Item, Location, Present, Scope, Source
 
 # Walk bounds per folder item (report 2.3 / SEC-5).
 MAX_WALK_ENTRIES = 2000
@@ -66,6 +66,7 @@ class ApmLayer:
     lock_path: str | None = None
     roots: tuple[str, ...] = field(default_factory=tuple)
     mcp: tuple[McpClaim, ...] = ()
+    plugins: tuple[PluginClaim, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,16 @@ class McpClaim:
     runtime: str
     source: Source
     fingerprint: str | None
+    evidence_source: str
+
+
+@dataclass(frozen=True)
+class PluginClaim:
+    """A native plugin the lock records: APM enabled ``plugin_id`` for a package (#6764)."""
+
+    plugin_id: str
+    source: Source
+    present: Present
     evidence_source: str
 
 
@@ -670,7 +681,9 @@ def _location_evidence(
 def _locked(lockfile, owner: str) -> dict[str, str | None] | None:
     from ..utils.diagnostics import printable_ascii_text
 
-    dependency = lockfile.dependencies.get(owner) if owner not in {".", "local-bundle"} else None
+    if lockfile is None or owner in {".", "local-bundle"}:  # a receipt-only item (#6608)
+        return None
+    dependency = lockfile.dependencies.get(owner)
     if dependency is None:
         return None
 
@@ -786,6 +799,7 @@ def read_layer(scope_ctx: ScopeContext, *, max_walk_entries: int = MAX_WALK_ENTR
         lock_path=str(lock_path),
         roots=tuple(sorted({str(entry.base) for entry in entries})),
         mcp=_mcp_claims(mcp_rows, lockfile, scope_ctx.scope, str(lock_path), declared_in),
+        plugins=_plugin_claims(lockfile, scope_ctx, str(lock_path), declared_in),
     )
 
 
@@ -843,6 +857,43 @@ def _mcp_claims(
     return tuple(sorted(claims, key=lambda claim: (claim.name, claim.runtime)))
 
 
+def _plugin_claims(
+    lockfile, ctx: ScopeContext, lock_path: str, declared_in: str
+) -> tuple[PluginClaim, ...]:
+    """The Claude plugins the lock says APM enabled, each owned by its locked dependency.
+
+    Which harnesses APM enabled a record in is the native ownership owner's call
+    (``native_declared``, or an older row's targets): a record APM enabled only in
+    Copilot claims no Claude settings entry (#6764 review).
+    """
+    from apm_cli.claude_plugins.registrar import native_ownership
+    from apm_cli.native_plugins.scopes import CLAUDE
+
+    claims = [
+        PluginClaim(
+            plugin_id=_printable(f"{own.record.name}@{own.record.marketplace}"),
+            source=_apm_source(lockfile, key, ctx.scope, declared_in),
+            present=_root_present(ctx.deploy_root / own.record.root),
+            evidence_source=lock_path,
+        )
+        for key, own in native_ownership(lockfile).items()
+        if CLAUDE in own.activated
+    ]
+    return tuple(sorted(claims, key=lambda claim: claim.plugin_id))
+
+
+def _root_present(root: Path) -> Present:
+    """Whether a locked plugin root is deployed; ``unknown`` when it cannot be probed.
+
+    A parent without search permission raises on ``is_dir``; the claim stays,
+    unjudged, rather than aborting the whole listing (#6764 review).
+    """
+    try:
+        return "yes" if root.is_dir() else "no"
+    except OSError:
+        return "unknown"
+
+
 def recorded_paths(layers: Mapping[str, ApmLayer]) -> frozenset[str]:
     """Every absolute path the APM layers listed (for the native-item join)."""
     return frozenset(
@@ -858,6 +909,7 @@ __all__ = [
     "MAX_WALK_ENTRIES",
     "ApmLayer",
     "McpClaim",
+    "PluginClaim",
     "ScopeContext",
     "collect",
     "read_layer",

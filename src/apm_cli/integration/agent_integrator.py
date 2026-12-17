@@ -27,6 +27,7 @@ from apm_cli.install.primitive_classification import (
 )
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
+from apm_cli.integration.body_description import body_description
 from apm_cli.integration.claude_frontmatter import check_claude_tools, claude_tools_messages
 from apm_cli.integration.opencode_frontmatter import (
     validate_opencode_frontmatter,
@@ -37,6 +38,7 @@ from apm_cli.primitives.models import resolve_user_invocable
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
 from apm_cli.utils.paths import portable_relpath
+from apm_cli.utils.sealed_probe import read_package_text
 from apm_cli.utils.yaml_io import (
     frontmatter_scalar_texts,
     load_yaml_str,
@@ -275,9 +277,7 @@ class CodexAgentFieldError(ValueError):
 
 def _derived_codex_description(name: object, body: str) -> object:
     """Return the agent's leading Markdown heading, else *name*, as its description."""
-    first = next((line.strip() for line in body.splitlines() if line.strip()), "")
-    heading = first.lstrip("#").strip() if first.startswith("#") else ""
-    return heading or name
+    return body_description(body, headings_only=True) or name
 
 
 def _needs_plugin_agent_mode(mapping: PrimitiveMapping, package_info: PackageInfo) -> bool:
@@ -640,7 +640,7 @@ class AgentIntegrator(BaseIntegrator):
         """
         if source.is_symlink():
             raise ValueError(f"Refusing to read symlink source: {source}")
-        content = source.read_text(encoding="utf-8")
+        content = read_package_text(source)
         if plugin_mode:
             content = with_plugin_agent_mode(content)
         return self.resolve_links(content, source, target)
@@ -724,7 +724,7 @@ class AgentIntegrator(BaseIntegrator):
         if source.is_symlink():
             return
         try:
-            content = source.read_text(encoding="utf-8")
+            content = read_package_text(source)
         except OSError:
             return
         fm_match = AgentIntegrator._FRONTMATTER_RE.match(content)
@@ -759,7 +759,7 @@ class AgentIntegrator(BaseIntegrator):
         if diagnostics is None or source.is_symlink():
             return
         try:
-            content = source.read_text(encoding="utf-8")
+            content = read_package_text(source)
         except OSError:
             return
         fm_match = AgentIntegrator._FRONTMATTER_RE.match(content)
@@ -1044,7 +1044,7 @@ class AgentIntegrator(BaseIntegrator):
         import toml as _toml
 
         if content is None:
-            content = source.read_text(encoding="utf-8")
+            content = read_package_text(source)
 
         name = source.stem
         if name.endswith(".agent"):
@@ -1120,9 +1120,8 @@ class AgentIntegrator(BaseIntegrator):
             body, links_resolved = resolve_links(body, source, target)
 
         # A blank YAML ``description:`` loads as None: treat it as absent.
-        if strict and (
-            description is None or (isinstance(description, str) and not description.strip())
-        ):
+        # Codex rejects a blank description, so derive one on every path.
+        if description is None or (isinstance(description, str) and not description.strip()):
             description = _derived_codex_description(name, body)
         doc = {
             "name": name,
@@ -1227,7 +1226,7 @@ class AgentIntegrator(BaseIntegrator):
         if source.is_symlink():
             raise ValueError(f"Refusing to read symlink source: {source}")
 
-        content = source.read_text(encoding="utf-8")
+        content = read_package_text(source)
         body = content
         out_fm: dict = {}
 
@@ -1513,7 +1512,7 @@ class AgentIntegrator(BaseIntegrator):
         problem = None
         try:
             # The shared parser also strips a leading BOM, which Gemini accepts.
-            post = loads_frontmatter(source.read_text(encoding="utf-8"), preserve_body=True)
+            post = loads_frontmatter(read_package_text(source), preserve_body=True)
             fm, body = post.metadata, post.content
         except yaml.YAMLError:
             problem = "frontmatter is not valid YAML"

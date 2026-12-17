@@ -70,7 +70,7 @@ On a fresh clone or CI runner without local deployment receipts (for example a s
 | `--parallel-downloads N` | `4` | Max concurrent package downloads. `0` disables parallelism. |
 | `--trust-transitive-mcp` | off | Deploy unapproved transitive MCP servers for this run only, as with [`apm install`](../install/). Neither `apm.yml` nor `apm.lock.yaml` carries this consent; to keep a server, run [`apm approve`](../approve/) on its package. |
 | `--policy SOURCE` | none | Also enforce this policy, as with [`apm install --policy`](../install/#policy-and-trust). It combines with auto-discovered org policy and can only add constraints; a source that cannot be loaded fails the command before anything is written. Not valid with `--global`. |
-| `--target TARGET`, `-t TARGET` | resolution chain | Agent harness(es) to update for. Accepts the same target values and comma-separated lists as [`apm install --target`](../install/#target-selection). Resolution is `--target` > `apm.yml targets:` > `apm config set target ...` > auto-detect. |
+| `--target TARGET`, `-t TARGET` | resolution chain | Agent harness(es) to update for. Accepts the same target values and comma-separated lists as [`apm install --target`](../install/#target-selection). Resolution is `--target` > `apm.yml targets:` > `apm config set target ...` > auto-detect. In a git checkout, a `--target` outside `apm.yml targets:` deploys as a personal harness, as with `apm install --target`. |
 | `--legacy-skill-paths` | off | Keep refreshed skills in per-client paths (`.cursor/skills/`, `.github/skills/`, ...) instead of the converged `.agents/skills/`. Pass it when the project was installed with `apm install --legacy-skill-paths`. Env: `APM_LEGACY_SKILL_PATHS=1`. |
 | `--format`, `-f` | `text` | `json` writes one versioned document to stdout; see [JSON output](#json-output). It never prompts: applying still needs `--yes`. |
 
@@ -143,6 +143,24 @@ apm update
 - **One target decision covers services.** The effective target used for package deployment is reused for MCP and LSP reconciliation. Saved config targets are not re-detected or dropped after package updates. Required native config failures exit non-zero.
 - **No-op and service-only repair.** An accepted update with no dependency ref changes still reconciles missing MCP/LSP config. A manifest with only MCP/LSP dependencies also uses `apm update` as a configuration repair pass; `--dry-run` previews this without writing.
 - **Empty caches are restored.** If the lockfile expects dependencies but `apm_modules/` has no materialized packages, an otherwise unchanged update restores the cache from the same refs and reports `Restored dependency cache without changing refs.` No confirmation is required because dependency refs do not move.
+
+### Roll back a user-scope update
+
+A project rolls back through git: check out the earlier `apm.yml` and
+`apm.lock.yaml`, then run `apm install --no-frozen`. The user scope is usually
+not in git, so when `apm install -g`, `apm update -g` or `apm uninstall -g`
+commits a changed `$APM_HOME/apm.lock.yaml`, APM keeps the pair it started
+from in `$APM_HOME/previous/`. One generation is kept: the next changing
+command replaces it. A failed or unchanged run, and every project command,
+leaves it as it was.
+
+```bash
+cp ~/.apm/previous/apm.yml ~/.apm/previous/apm.lock.yaml ~/.apm/
+apm install -g
+```
+
+The reinstall deploys the earlier locked versions, from the cache when they
+are still there.
 
 ### Missing annotated revision-pin tags
 

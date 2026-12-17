@@ -107,6 +107,8 @@ STRICT_ENVS = (
 )
 # #5749 (J29): plugin upgrade and rollback at project scope; upgrade_cells.py owns it.
 UPGRADE_ENVS = ("upgrade",)
+# #5752: the probe plugin packed with apm pack, then installed (packed_cells.py).
+PACKED_ENVS = ("packed",)
 HOOK_PACKAGE = "rh-hooks"
 HOOK_GUARD_MATCHER = "bash|powershell"
 # The line Copilot prints when the guard below denies a call (1.0.106 to 1.0.122).
@@ -1562,6 +1564,13 @@ def check(
             f"{cell}: apm list compared nothing: {error}" for error in row.get("list_errors") or []
         )
         want = expected.get(cell)
+        if want is not None and want.get("reports") is not None:
+            # What apm says needs no harness auth, so a BLOCKED session never exempts it (#6411).
+            got = row.get("apm_reports")
+            if got is None:
+                problems.append(f"{cell}: expected apm reports {want['reports']}, none recorded")
+            elif {key: got.get(key) for key in want["reports"]} != want["reports"]:
+                problems.append(f"{cell}: expected apm reports {want['reports']}, got {got}")
         if verdict == "BLOCKED":
             if fail_blocked:
                 problems.append(f"{cell}: BLOCKED although a token was provided: {row['reason']}")
@@ -1593,7 +1602,13 @@ def main() -> int:
     run.add_argument("--harness", choices=HARNESSES, required=True)
     run.add_argument(
         "--env",
-        choices=ENVS + DIAG_ENVS + COLLISION_ENVS + HOOK_ENVS + STRICT_ENVS + UPGRADE_ENVS,
+        choices=ENVS
+        + DIAG_ENVS
+        + COLLISION_ENVS
+        + HOOK_ENVS
+        + STRICT_ENVS
+        + UPGRADE_ENVS
+        + PACKED_ENVS,
         action="append",
     )
     run.add_argument("--scope", choices=SCOPES, action="append")
@@ -1650,6 +1665,8 @@ def main() -> int:
         args.harness == "pi" or set(args.scope or ()) != {"project"}
     ):
         parser.error("--env upgrade runs only with --harness claude|copilot --scope project")
+    if set(args.env or ()) & set(PACKED_ENVS) and args.harness == "pi":
+        parser.error("--env packed runs only with --harness claude or copilot")
     for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
         for scope in args.scope or SCOPES:
             if args.harness == "pi":
@@ -1662,6 +1679,10 @@ def main() -> int:
                 from upgrade_cells import UpgradeCell
 
                 kind = UpgradeCell
+            elif env in PACKED_ENVS:
+                from packed_cells import PackedCell
+
+                kind = PackedCell
             else:
                 kind = (
                     HooksCell

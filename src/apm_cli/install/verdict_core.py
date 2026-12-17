@@ -46,17 +46,21 @@ def read_nofollow(path: Path | str) -> bytes | None:
 class Digest:
     """Length-prefixed HMAC over tagged inputs (QL C7)."""
 
-    def __init__(self, key: bytes) -> None:
+    def __init__(self, key: bytes, *, tagged: bool = False) -> None:
         self._key = key
         self._mac = hmac.new(key, digestmod=hashlib.sha256)
+        self._tagged = tagged
         self.tags: list[tuple[str, str]] = []
 
     def put(self, tag: str, data: bytes) -> None:
         encoded = tag.encode("utf-8", "surrogateescape")
         self._mac.update(len(encoded).to_bytes(4, "little") + encoded)
         self._mac.update(len(data).to_bytes(8, "little") + data)
-        # Keyed per-input digests (diagnostics only): a secret value never leaves unkeyed.
-        self.tags.append((tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16]))
+        if self._tagged:
+            # Keyed per-input digests (diagnostics only): a secret value never leaves
+            # unkeyed. Only a record or a miss's explanation builds them, so a hit pays
+            # one MAC and retains no input (#6578).
+            self.tags.append((tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16]))
 
     def file(self, tag: str, path: Path | str) -> None:
         data = read_nofollow(path)
@@ -189,8 +193,14 @@ class Tee:
         self.stream = stream
         self.parts: list[str] = []
 
-    def write(self, text: str) -> int:
-        self.parts.append(text)
+    def write(self, text: str | bytes) -> int:
+        # Click probes a stream with write(b"") before a prompt (#6802): what is
+        # shown is text, so bytes are recorded decoded and an empty probe not at all.
+        if isinstance(text, (bytes, bytearray)):
+            if text:
+                self.parts.append(bytes(text).decode("utf-8", errors="replace"))
+        else:
+            self.parts.append(text)
         return self.stream.write(text)
 
     def __getattr__(self, name: str) -> Any:

@@ -102,6 +102,10 @@ from scripts.architecture_linter.checks.install_gate_retirement import (
     GUARD_GATE_RETIREMENT,
     check_gate_retirement,
 )
+from scripts.architecture_linter.checks.install_harness_overlay import (
+    GUARD_HARNESS_OVERLAY,
+    check_harness_overlay_owner,
+)
 from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
     check_lifecycle_serialization_closed_world,
@@ -193,6 +197,10 @@ from scripts.architecture_linter.checks.install_policy_cache_pin import (
     check_policy_cache_pin,
 )
 from scripts.architecture_linter.checks.install_policy_intent import EXTRA_RULES
+from scripts.architecture_linter.checks.install_policy_opened_files import (
+    GUARD_POLICY_OPENED_FILES,
+    check_policy_opened_files,
+)
 from scripts.architecture_linter.checks.install_policy_outcome_routing import (
     GUARD_POLICY_FIELD_TYPES,
     GUARD_POLICY_OUTCOME_ROUTING,
@@ -238,9 +246,19 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_request_defaults,
     check_source_plan,
 )
+from scripts.architecture_linter.checks.install_same_name_precedence import (
+    GUARD_SAME_NAME_CLAIM_SEED,
+    GUARD_SAME_NAME_PRECEDENCE,
+    check_same_name_claim_seed,
+    check_same_name_precedence,
+)
 from scripts.architecture_linter.checks.install_sealed_registry_probe import (
     GUARD_SEALED_REGISTRY_PROBE,
     check_sealed_registry_probe,
+)
+from scripts.architecture_linter.checks.install_sealed_source_reader import (
+    GUARD_SEALED_SOURCE_READER,
+    check_sealed_source_reader,
 )
 from scripts.architecture_linter.checks.install_selection_merge import (
     GUARD_SELECTION_MERGE,
@@ -284,6 +302,10 @@ from scripts.architecture_linter.checks.install_skills_root_derivation import (
     _GUARD_SKILLS_ROOT,
     check_skills_root_derivation,
 )
+from scripts.architecture_linter.checks.install_stat_token_racy import (
+    GUARD_RACY_STAMP,
+    check_stat_token_racy,
+)
 from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_BUNDLE_ADMISSION,
     GUARD_BUNDLE_MARKDOWN_RECHECK_ONCE,
@@ -291,6 +313,8 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     GUARD_LOCAL_BUNDLE_HOOK_RETIREMENT,
     GUARD_LOCAL_BUNDLE_HOOK_TRUST,
     GUARD_TRUST_POLICY_OUTCOME,
+    GUARD_TRUST_POLICY_SKIP,
+    GUARD_TRUST_POLICY_SKIP_WRAPPERS,
     GUARD_UNPACK_EXECUTABLES,
     GUARD_UPDATE_CONTENT_INTEGRITY,
     GUARD_UPDATE_MARKETPLACE_PROVENANCE,
@@ -301,6 +325,8 @@ from scripts.architecture_linter.checks.install_trust_integrity import (
     check_local_bundle_hook_retirement,
     check_local_bundle_hook_trust,
     check_trust_policy_outcome,
+    check_trust_policy_skip,
+    check_trust_policy_skip_wrappers,
     check_unpack_executable_refusal,
     check_update_content_integrity,
     check_update_marketplace_provenance,
@@ -463,6 +489,11 @@ RULES: tuple[Rule, ...] = (
         check_reanchor_receipt_history,
     ),
     _rule(
+        GUARD_RACY_STAMP,
+        "The stat-token racy rule has one owner, utils/stat_token.py (#6608).",
+        check_stat_token_racy,
+    ),
+    _rule(
         GUARD_CARRY_EQUIVALENCE,
         "The unsupported-primitive warning reads carry-equivalence from its one owner.",
         check_carry_equivalence,
@@ -533,9 +564,24 @@ RULES: tuple[Rule, ...] = (
         check_policy_cache_pin,
     ),
     _rule(
+        GUARD_POLICY_OPENED_FILES,
+        "Only policy/opened_files.py records the policy files the loader opened (#6475).",
+        check_policy_opened_files,
+    ),
+    _rule(
         GUARD_TRUST_POLICY_OUTCOME,
         "Executables-trust readers route policy outcomes through resolve_trust_policy.",
         check_trust_policy_outcome,
+    ),
+    _rule(
+        GUARD_TRUST_POLICY_SKIP,
+        "Only entry readers that refused --no-policy may skip resolve_trust_policy.",
+        check_trust_policy_skip,
+    ),
+    _rule(
+        GUARD_TRUST_POLICY_SKIP_WRAPPERS,
+        "Trust-reader wrappers get only refused-at-entry flags or allowlisted literals.",
+        check_trust_policy_skip_wrappers,
     ),
     _rule(
         GUARD_UPDATE_CONTENT_INTEGRITY,
@@ -658,6 +704,11 @@ RULES: tuple[Rule, ...] = (
         check_sealed_registry_probe,
     ),
     _rule(
+        GUARD_SEALED_SOURCE_READER,
+        "Deploy-path readers read sealed members through utils/sealed_probe.py.",
+        check_sealed_source_reader,
+    ),
+    _rule(
         _GUARD_DRY_RUN_PLAN,
         "Prospective dry-run state and selection stay owned by ProspectiveInstallPlan.",
         check_prospective_dry_run_plan,
@@ -681,6 +732,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_DEPLOY_WRITE_SEAM,
         "Every integrator file write goes through the seam the install transaction journals.",
         check_deploy_write_seam,
+    ),
+    _rule(
+        GUARD_HARNESS_OVERLAY,
+        "One owner keeps personal harness files out of git and holds their receipts.",
+        check_harness_overlay_owner,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,
@@ -846,6 +902,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_SKILL_LAYOUT,
         "Skill layout routes through resolve_skill_layout; rebuilds recover the recorded layout.",
         check_skill_layout,
+    ),
+    _rule(
+        GUARD_SAME_NAME_PRECEDENCE,
+        "Same-name precedence has one authority, install/skill_winners.py PrecedenceIndex.rank.",
+        check_same_name_precedence,
+    ),
+    _rule(
+        GUARD_SAME_NAME_CLAIM_SEED,
+        "The same-name claims map has one writer that seeds it first-reporter-wins.",
+        check_same_name_claim_seed,
     ),
     *EXTRA_RULES,
     *PORTABLE_TRUST_RULES,

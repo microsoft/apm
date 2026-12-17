@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,61 @@ def destination_tree_lines(phrase: str, paths: list[str], verbose: bool) -> list
     if expansion:
         return [f"  |-- {phrase}:", *expansion]
     return [f"  |-- {phrase} -> {suffix}"]
+
+
+_HOOK_SIDECAR = "apm-hooks.json"
+
+
+def hooks_config_path(target: Any) -> str | None:
+    """Where the hook integrator merges *target*'s hooks, as the install line names it.
+
+    ``hooks_config_display`` is the project spelling; a user-scope profile's root
+    moves (``CLAUDE_CONFIG_DIR=$HOME/alt`` -> ``alt/settings.json``), as the writer's does.
+    """
+    display = getattr(target, "hooks_config_display", None)
+    if not display or getattr(target, "user_scope", False) is not True:
+        return display
+    return posixpath.normpath(posixpath.join(target.root_dir, posixpath.basename(display)))
+
+
+def _sidecar_beside(config: str) -> str:
+    """The ownership sidecar shown beside a merged hook config (``.claude/apm-hooks.json``)."""
+    return posixpath.normpath(posixpath.join(posixpath.dirname(config), _HOOK_SIDECAR))
+
+
+def _sidecar_changed(prim_name: str, config: str | None, result: Any) -> bool:
+    return (
+        prim_name == "hooks"
+        and bool(config)
+        and str(config).endswith(".json")
+        and getattr(result, "sidecar_changed", False) is True
+    )
+
+
+def written_paths(prim_name: str, deploy_dir: str, result: Any) -> list[str]:
+    """The per-kind line's paths: *deploy_dir*, plus a merged hook's changed sidecar (#6756).
+
+    The hook line prints only for integrated hooks; a sidecar that changed without
+    them is named by :func:`hook_state_paths` instead, so it is named once.
+    """
+    if result.files_integrated > 0 and _sidecar_changed(prim_name, deploy_dir, result):
+        return [deploy_dir, _sidecar_beside(deploy_dir)]
+    return [deploy_dir]
+
+
+def hook_state_paths(prim_name: str, target: Any, result: Any) -> list[str]:
+    """A merged hook's sidecar that changed while no hook was integrated (#6756)."""
+    config = hooks_config_path(target)
+    if result.files_integrated <= 0 and _sidecar_changed(prim_name, config, result):
+        return [_sidecar_beside(config)]
+    return []
+
+
+def log_hook_state(log_line: Any, paths: list[str], verbose: bool) -> None:
+    """Name the sidecars a run rewrote with no hook integrated, on the install tree."""
+    if paths:
+        for line in destination_tree_lines("hook state updated", paths, verbose):
+            log_line(line)
 
 
 def log_bundle_deployed(logger: Any, summary: str, deployed: list[str], targets: Any) -> None:
@@ -346,3 +402,46 @@ def bundle_entry_within(
         refuse_symlinked_deploy(dest, base)
         raise
     return True
+
+
+# The install tree's personal-output lines (#6608 R5). The overlay owns the decisions
+# (install/overlay_withhold); these delegators keep it out of the install verb's
+# import-time module budget.
+def personal_target(ctx: Any, target: Any) -> bool:
+    """Whether *target* is one of this run's personal harnesses (overlay_withhold)."""
+    if not getattr(ctx, "personal_targets", ()):
+        return False
+    from apm_cli.install.overlay_withhold import personal_target as decide
+
+    return decide(ctx, target)
+
+
+def no_team_line(ctx: Any, target: Any, result: Any, adopted: int) -> bool:
+    """Whether a primitive adds nothing to the team's tree line: it wrote and adopted
+    nothing, or *target* is personal (its writes go on the personal line, R5)."""
+    return (result.files_integrated <= 0 and adopted <= 0) or personal_target(ctx, target)
+
+
+def writing_as(target: Any):
+    """The deployment writer context for *target* (core.deployment_personal, F-E)."""
+    from apm_cli.core.deployment_personal import writing_for
+
+    return writing_for(target.name)
+
+
+def team_paths(ctx: Any, paths: Any, project_root: Path) -> list:
+    """*paths* without those on folders only a personal harness writes (overlay_withhold)."""
+    if not getattr(ctx, "personal_targets", ()):
+        return list(paths)
+    from apm_cli.install.overlay_withhold import team_paths as keep
+
+    return keep(ctx, paths, project_root)
+
+
+def log_package_tail(
+    ctx: Any, deployed: Any, changed: Any, log_integration: Any, targets: Any = None
+) -> None:
+    """The package's personal line or "(files unchanged)" (overlay_withhold)."""
+    from apm_cli.install.overlay_withhold import log_package_tail as log
+
+    log(ctx, deployed, changed, log_integration, targets)

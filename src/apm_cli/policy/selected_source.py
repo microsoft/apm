@@ -7,7 +7,6 @@ unusable selected source into a fail-closed result; discovery owns fetching.
 
 from __future__ import annotations
 
-import hashlib
 import os
 from dataclasses import replace
 
@@ -65,28 +64,6 @@ def bind_selected_policy_source(*, user_scope: bool = False) -> None:
     os.environ[POLICY_SOURCE_ENV] = str(_expand_policy_path(ref).absolute())
 
 
-def selected_file_fingerprint(ref: str) -> bytes | None:
-    """The selected local policy's content identity, for the install replay record.
-
-    ``None`` for a URL, which the record keys through the policy cache like a
-    discovered policy. The bytes of every local ``extends:`` ancestor follow, as
-    the loader resolves the chain (the leaf is always parsed by the loader's own
-    parser). A missing or unreadable file is its own state, so an edit or a
-    deletion never replays a past success.
-    """
-    if "://" in ref:
-        return None
-    try:
-        data = _expand_policy_path(ref).read_bytes()
-    except OSError:
-        return b"\x00absent"
-    from .discovery import local_ancestor_identity
-
-    parts = [b"\x01" + hashlib.sha256(data).hexdigest().encode()]
-    parts.extend(local_ancestor_identity(ref, data))
-    return b"\n".join(parts)
-
-
 def selected_source_label(ref: str) -> str:
     """Name the selected source in output: the variable and the redacted ref."""
     return f"{POLICY_SOURCE_ENV} {_redact_policy_ref(ref)}"
@@ -129,7 +106,9 @@ def is_usable(result: PolicyFetchResult) -> bool:
     return result.policy is not None and not result.cache_stale and result.outcome != "cached_stale"
 
 
-def selected_source_failure(result: PolicyFetchResult, ref: str) -> PolicyFetchResult:
+def selected_source_failure(
+    result: PolicyFetchResult, ref: str, *, label: str | None = None
+) -> PolicyFetchResult:
     """Project an unusable selected source into a result that always blocks.
 
     The failed source is carried as an explicit unavailable component, the
@@ -138,7 +117,7 @@ def selected_source_failure(result: PolicyFetchResult, ref: str) -> PolicyFetchR
     """
     from .explicit_source import _as_unavailable
 
-    label = selected_source_label(ref)
+    label = label or selected_source_label(ref)
     if result.policy is not None:
         stale = result.fetch_error or result.error or "the source could not be fetched"
         result = replace(

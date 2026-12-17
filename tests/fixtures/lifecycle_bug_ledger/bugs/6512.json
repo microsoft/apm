@@ -1,0 +1,19 @@
+{
+  "issue": 6512,
+  "fixed_in": "Unreleased",
+  "summary": "Journey oracle O10 (twin fidelity) ran only in the nightly live node test_twin_fidelity_o10, whose result never fed the witness, so J01 step 4 could never be credited and no PR-tier fault could turn O10 red. The upstream primitive layout of each authored content twin is now recorded in tests/lifecycle/journeys/twin_layouts.json; the journey runner's O10 compares the twin repository the world serves with that recording, the nightly node asserts the recording still equals a real clone, and J|J01|4|O10 is a required, credited obligation again.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "journey.twin_fidelity"
+  ],
+  "why_missed": "twin fidelity was only checked by a network node whose result never fed the witness, and no PR-tier fault could turn it red",
+  "regression_tests": [
+    "tests/unit/lifecycle/test_twin_layout_diff.py::test_twin_layout_diff_flags_a_seeded_layout_fault",
+    "tests/unit/lifecycle/test_twin_layout_diff.py::test_twin_layout_diff_flags_upstream_drift",
+    "tests/quality/test_twin_layout.py::test_the_runner_o10_reads_the_served_twin_and_turns_red_on_a_fault",
+    "tests/quality/test_twin_layout.py::test_every_authored_twin_matches_its_recorded_upstream_layout"
+  ],
+  "negative_control": "mutation: tests/lifecycle/journeys/twins.py SAMPLE_PACKAGE drops .apm/agents/design-reviewer.agent.md -> tests/quality/test_twin_layout.py::test_every_authored_twin_matches_its_recorded_upstream_layout fails on 'upstream has .apm/agents/design-reviewer.agent.md; the twin lacks it', and test_journey[J01] fails O10 on the served twin"
+}

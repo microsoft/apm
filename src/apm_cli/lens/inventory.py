@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import verdict
-from .apm_layers import ApmLayer, ScopeContext, read_layer
+from .apm_layers import ApmLayer, PluginClaim, ScopeContext, read_layer
 from .model import (
     APM_LAYERS,
     CoverageCell,
@@ -200,6 +200,11 @@ def join(
             items.append(replace(item, locations=locations))
     apm_mcp, claimed = mcp_items(layers, scan, (scan_ctx or {}).get("cwd"))
     items.extend(apm_mcp)
+    plugins = {
+        (layer.scope, _claude_plugin_kind(), claim.plugin_id): claim
+        for layer in layers
+        for claim in layer.plugins
+    }
     seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
@@ -214,10 +219,74 @@ def join(
         if not kept:
             continue
         item = replace(native, locations=tuple(kept), state="found")
-        if native.scope in unreadable:
-            item = _not_checked(item)
-        items.append(item)
+        items.append(_judged(item, native, plugins, unreadable))
     return items
+
+
+def _judged(item: Item, native: Item, plugins: dict, unreadable: set[str]) -> Item:
+    """The native *item* as the APM locks of its claim scopes judge it (#6764).
+
+    Each scope is tried in :func:`_claim_scopes` order: an unreadable lock there
+    leaves ownership not checked, a claim names the package, and a readable lock
+    without one hands over to the next scope.
+    """
+    source = native.source
+    for scope in _claim_scopes(native):
+        if scope in unreadable:
+            return _not_checked(item)
+        claim = plugins.get((scope, source.record_kind, source.plugin_id))
+        if claim is not None:
+            return _claimed_plugin(item, claim)
+    return item
+
+
+def _claim_scopes(native: Item) -> tuple[str, ...]:
+    """The scope that activated the plugin, then the scope that installed it.
+
+    A project settings entry folded into a user install record keeps its project
+    scope (``declared_scope``): the project lock's claim names it first, and the
+    user lock's claim still names a user-installed plugin the project overrides.
+    """
+    declared = native.source.declared_scope or native.scope
+    return (declared,) if declared == native.scope else (declared, native.scope)
+
+
+def _claude_plugin_kind() -> str:
+    """The record kind of Claude's plugin entries: the only ones a lock record claims.
+
+    The lock's native_plugin records are Claude plugins; another harness's entry for
+    the same id keeps its own row (#6764 scope). Imported here, not at module level,
+    to keep ``apm list``'s import budget (test_list_laws).
+    """
+    from ..native_plugins.scopes import CLAUDE
+
+    return f"{CLAUDE} plugin"
+
+
+def _claimed_plugin(item: Item, claim: PluginClaim) -> Item:
+    """A plugin entry the lock says APM enabled: its package, judged as APM's (#6764).
+
+    The harness reader saw the entry; the lock names the package and whether the
+    deployed plugin root is there. Its bytes are not compared here.
+    """
+    native = item.source
+    source = replace(
+        claim.source, plugin_id=native.plugin_id, record_kind=native.record_kind, where=native.where
+    )
+    locations = tuple(
+        replace(
+            location,
+            evidence=replace(
+                location.evidence,
+                declared="yes",
+                present=claim.present,
+                evidence_source=claim.evidence_source,
+            ),
+        )
+        for location in item.locations
+    )
+    state = verdict.item_state(verdict.state(location.evidence) for location in locations)
+    return replace(item, source=source, locations=locations, state=state)
 
 
 # -- MCP entries APM recorded --------------------------------------------------
@@ -874,11 +943,17 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
         and not ctx.get("ci")
         and _has_manifest(ctx.get("cwd"))
     ):
+        from .overlay_layer import read_overlay_layer
         from .personal_layer import read_personal_layer
 
         personal, profiles_applied = read_personal_layer(ctx["cwd"])
         if personal is not None:
             layers.append(personal)
+        # A personal harness's files come from this clone's overlay receipt,
+        # never from the lock (#6608).
+        overlay = read_overlay_layer(ctx["cwd"])
+        if overlay is not None:
+            layers.append(overlay)
     detected = detect(ctx, layers, readers)
     chosen = list(ctx.get("harnesses") or ()) or None
     scan_ctx = {**ctx, "harnesses": chosen or list(detected), "detected": list(detected)}
