@@ -332,7 +332,7 @@ def tracked_personal_refusal(
     writers = memo.get("writers", set()) if memo is not None else set()
     if memo is not None and memo.get("refused") and set(_WRITER.get() or {""}) <= writers:
         return ""  # no exclude block: the run named it once (FN7M0, FPpIu)
-    if managed and (memo is None or memo.get("unknown") is not None):
+    if managed and memo is None:
         return None  # APM's own record: only a path git now tracks is refused (8eXZ)
     if memo is None:  # an absent path is probed too: a pending deletion is git's (FN7Lz)
         if not force or target_path is None or not _git_tracks(target_path):
@@ -340,12 +340,14 @@ def tracked_personal_refusal(
     elif not (writer := _WRITER.get()) or not set(writer) <= memo.get("writers", set()):
         return None
     elif (reason := memo.get("unknown")) is not None:
-        # Not APM's own record; an absent one may be a pending deletion, or a new file git
-        # cannot be asked to ignore: every such destination is withheld (QL, FN7Lz).
+        # An absent path may be a pending deletion, or a new file git cannot be asked to
+        # ignore; APM's own record may have been force-added since: unknown tracking
+        # withholds every such destination, records included (QL, FN7Lz, FT9Y9).
         held = "leaves existing files alone" if present else "writes no file git cannot vouch for"
         return (
             f"Not writing {key}: git could not report which files it tracks ({reason}), "
-            f"so a personal harness {held}."
+            f"so a personal harness {held}. Repair the git index (run `git status` to see "
+            "the error), then re-run."
         )
     elif not _marked(memo["paths"], key):
         return None

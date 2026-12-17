@@ -1291,13 +1291,15 @@ def _location_json(loc: Location) -> dict:
 
 def _copy_json(cp) -> dict:
     """The v25 per-copy fields (additive to schema 1; never a content digest)."""
-    targets = [t for t in cp.loc.targets if t != "legacy"]
+    # A personal copy is this clone's receipt, never apm.lock.yaml (#6608 C3i).
+    locked = cp.apm and not cp.item.source.personal
+    targets = [t for t in cp.loc.targets if t != "legacy"] if locked else []
     return {
         "status": cp.status,
         "package": None if cp.package == _NO_PACKAGE else cp.package,
         "files": cp.files,
         "lock_target": targets or None,
-        "origin": "apm-lock-record" if cp.apm else "unknown",
+        "origin": "apm-lock-record" if locked else "unknown",
     }
 
 
