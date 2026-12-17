@@ -616,3 +616,46 @@ def test_the_verdict_git_key_never_reads_outside_the_git_dir(tmp_path: Path, hea
 
     assert b"outside-bytes" not in key
     assert outside.read_text(encoding="utf-8") == "outside-bytes\n"
+
+
+@pytest.mark.parametrize("widened", [False, True], ids=["settled", "team-widened"])
+def test_a_personal_aware_target_line_settles_the_verdict_record(
+    tmp_path: Path, monkeypatch, widened: bool
+) -> None:
+    """#6616 parity[subdirectory] (QL, probe #6893): the record writer's A1 check compares
+    the run's announced line with the line a replay announces now, through the same owner
+    (fast_output.announced_line). A run naming a personal harness therefore settles and
+    gets its record, so the next install can be a no-op. Negative control: the team set
+    widening during the install (here, the lock gaining a harness) still declines it."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.fast_output import install_targets
+    from apm_cli.install.harness_overlay import SOURCE_SAVED, save_choice, selection_line
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.install.verdict_write import _targets_settled
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in CI_ENV_VARS:  # a replay announces the overlay line only outside CI
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.yml", "name: p\nversion: 1.0.0\n")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.yml", "apm.lock.yaml")
+    save_choice(project, ["cursor"])
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+    split = manifest_split(project, manifest)
+    run = SimpleNamespace(
+        target_split=split, personal_targets=("cursor",), personal_source=SOURCE_SAVED
+    )
+    announced = selection_line(install_targets(project, manifest), run)
+    assert "cursor yours" in announced, announced
+    if widened:
+        _write(project, "apm.lock.yaml", _lock_text("claude", "copilot"))
+        _commit(project, "apm.lock.yaml")
+    monkeypatch.chdir(project)
+
+    settled = _targets_settled(announced)
+
+    assert settled is not widened
+    assert (project / "apm.lock.yaml").exists()
