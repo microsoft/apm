@@ -2694,3 +2694,53 @@ def test_a_nested_directory_link_present_before_recording_is_never_recorded(
     _record()
 
     assert not (_home(project) / "verdicts").exists()
+
+
+def test_a_matching_hit_keys_no_per_input_digest(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6824 follow-up (QL; red at 49cd74ea): a hit built one keyed digest per input
+    (hundreds on a native row) only to name a miss; a matching hit builds none."""
+    import hmac
+
+    _record()
+    capsys.readouterr()
+    calls: list[int] = []
+    real = hmac.new
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hmac, "new", counting)
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    assert len(calls) <= 8, len(calls)
+
+
+@pytest.mark.parametrize("change", ["env", "lock", "package file"])
+def test_a_mismatch_miss_still_names_the_changed_input(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, change: str
+) -> None:
+    """#6824 follow-up (QL): with no per-input digests on the first pass, a miss keys
+    its inputs once more to name the one that changed."""
+    _record()
+    capsys.readouterr()
+    if change == "env":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg"))
+        expected = "env:XDG_CONFIG_HOME"
+    elif change == "lock":
+        lock = project / "apm.lock.yaml"
+        lock.write_text(lock.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+        expected = "lock"
+    else:
+        (project / "apm_modules" / "o" / "p" / "apm.yml").write_text("name: q\n", encoding="utf-8")
+        expected = "apm_modules/o/p/apm.yml"
+    monkeypatch.setenv("APM_INSTALL_FAST_PATH", "verdict")
+
+    assert verdict_record.replay(["install"]) is False
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    reason = next(line for line in captured.err.splitlines() if "inputs changed: " in line)
+    assert expected in reason, captured.err

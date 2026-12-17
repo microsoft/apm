@@ -106,3 +106,27 @@ def test_the_output_tee_records_text_and_forwards_every_write() -> None:
     assert stream.writes == [b"", b"x", "y"]
     assert tee.parts == ["x", "y"]
     assert "".join(tee.parts) == "xy"
+
+
+_RECORDED_MAC_INPUTS = (
+    ("lock", b"lockfile_version: '4'\n"),
+    ("env:HOME", b"\x01/home/u"),
+    ("governed:.github/prompts/a.md", b"\x01body\n"),
+)
+# The MAC of _RECORDED_MAC_INPUTS under b"k" * 32, recorded before per-input digests
+# became lazy (#6824 follow-up): the record's MAC must not move.
+_RECORDED_MAC = "e9c948551be8fec1038ec8c648835a04d363a55179e2cecec2acd44e31e883c7"
+
+
+@pytest.mark.parametrize("tagged", [True, False])
+def test_the_record_mac_is_byte_identical_with_or_without_input_digests(tagged: bool) -> None:
+    """#6824 follow-up (QL): a replay keys no per-input digests, and its MAC over the
+    same inputs, in the same order, is the one a writer records."""
+    digest = verdict_core.Digest(b"k" * 32, tagged=tagged)
+    for tag, data in _RECORDED_MAC_INPUTS:
+        digest.put(tag, data)
+
+    assert digest.hexdigest() == _RECORDED_MAC
+    assert [tag for tag, _ in digest.tags] == (
+        [t for t, _ in _RECORDED_MAC_INPUTS] if tagged else []
+    )
