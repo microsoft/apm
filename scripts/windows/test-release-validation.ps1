@@ -669,5 +669,7 @@ function Main {
     }
 }
 
-# Run main function
-Main
+# Run main function (a test dot-sources this file to call one step)
+if ($MyInvocation.InvocationName -ne '.') {
+    Main
+}

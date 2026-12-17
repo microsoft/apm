@@ -614,7 +614,9 @@ cleanup() {
         rm -rf "$test_dir" 2>/dev/null || true
     fi
 }
-trap cleanup EXIT
 
-# Run main function
-main "$@"
+# Run main function (a test sources this file to call one step)
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    trap cleanup EXIT
+    main "$@"
+fi
