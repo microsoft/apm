@@ -204,11 +204,17 @@ def evidence_status(record: dict, *, now: datetime, pinned: set[tuple[str, str]]
     if record.get("schema") != SCHEMA or status not in STATUSES:
         return "error"
     harness = record.get("harness") or {}
+    artifact = record.get("artifact") or {}
+    if not isinstance(harness, dict) or not isinstance(artifact, dict):
+        return "error"  # malformed: never raised on, never a load (#5752)
     if _recorded(record) is None:
         return "error"
     if status == "missing":
         # Missing evidence stays missing, never an old load, pinned or not (#5752).
         return status
+    if status == LOADS and not _SHA256.match(str(artifact.get("sha256") or "")):
+        # A load names the bytes it loaded; without a digest it proves nothing.
+        return "error"
     pin = str(harness.get("pin", ""))
     if not _EXACT.match(pin) or _version(harness.get("version")) != pin:
         # A floating pin ('latest', a range) proves only the run that saw it (QL).
@@ -480,6 +486,20 @@ def merge_bundles(sources: list[Path], dest: Path) -> int:
 RECORDS_SUBJECT = "records.json"
 
 
+def record_sources(root: Path) -> list[Path]:
+    """The job record directories the attest job downloaded under *root* (#5752).
+
+    download-artifact extracts a pattern's only match straight into its path and
+    several matches into one directory each, so the root is a source when it holds
+    ``records.json`` itself. Every subdirectory stays a source: one without its
+    records file fails the merge rather than drop a job's evidence.
+    """
+    if not root.is_dir():
+        return []
+    found = [root] if (root / "records.json").is_file() else []
+    return found + sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.name)
+
+
 def _write_lf(path: Path, text: str) -> None:
     """Write *text* as UTF-8 bytes with LF only: an attested digest is the same on every OS."""
     path.write_bytes(text.encode("utf-8"))
@@ -518,6 +538,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     rfl.add_argument("predicate", type=Path)
     rfl.add_argument("--out", type=Path, required=True)
+    src = sub.add_parser("sources", help="list the job record directories under a download root")
+    src.add_argument("root", type=Path)
     mrg = sub.add_parser("merge", help="merge job records into one predicate to attest")
     mrg.add_argument("sources", type=Path, nargs="+")
     mrg.add_argument("--dest", type=Path, required=True)
@@ -527,6 +549,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "records-file":
         print(records_file(json.loads(args.predicate.read_text(encoding="utf-8")), args.out))
+        return 0
+    if args.command == "sources":
+        for source in record_sources(args.root):
+            print(source)
         return 0
     if args.command == "merge":
         try:

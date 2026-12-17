@@ -54,6 +54,7 @@ from urllib.parse import quote
 import click
 
 from apm_cli.core.remediation import AUTH_TOKEN_UNEXPORTED
+from apm_cli.utils import interactive
 
 from ..core.command_logger import CommandLogger
 from ..utils.console import emit_intentional_stdout
@@ -420,7 +421,7 @@ def run_auth(
         return 1
 
     open_token_page(logger, host, host_kind)
-    pasted = click.prompt("    Paste the token (input hidden)", hide_input=True, default="")
+    pasted = interactive.prompt("    Paste the token (input hidden)", hide_input=True, default="")
     pasted = (pasted or "").strip()
     if not pasted:
         logger.error("No token entered.")

@@ -165,6 +165,46 @@ def test_a_short_credential_value_never_prints_on_the_skip_line(
     assert short not in line, line
 
 
+def test_a_credential_in_a_label_never_prints_on_the_skip_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 FfdD: the file name and bundle label are not command text, so the whole
+    skip line is masked by value, not only the command."""
+    short = "pw42x"
+    monkeypatch.setenv("API_PASSWORD", short)
+    stage = tmp_path / "stage"
+    _write(
+        stage / "hooks" / f"{short}.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/bin/absent.sh"}]}},
+    )
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, short, "Declare the bundle folder natively.", logger)
+
+    (line,) = logger.lines
+    assert line.startswith("Skipped hook command '"), line
+    assert short not in line, line
+
+
+def test_the_same_handler_in_two_hook_files_is_named_for_each_file(tmp_path: Path) -> None:
+    """#6826 FfeDg: two separate hook files that declare the same event and command
+    both lose the handler, and each file is named (only a normalization copy is
+    named once)."""
+    stage = tmp_path / "stage"
+    document = {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/bin/absent.sh"}]}}
+    first = _write(stage / "hooks" / "first.json", document)
+    second = _write(stage / "hooks" / "second.json", document)
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "fix", logger)
+
+    assert len(logger.lines) == 2, logger.lines
+    assert any("(Stop in first.json)" in line for line in logger.lines), logger.lines
+    assert any("(Stop in second.json)" in line for line in logger.lines), logger.lines
+    for config in (first, second):
+        assert "absent.sh" not in config.read_text(encoding="utf-8")
+
+
 def test_a_root_reference_without_a_shipped_script_keeps_the_native_route(
     tmp_path: Path,
 ) -> None:

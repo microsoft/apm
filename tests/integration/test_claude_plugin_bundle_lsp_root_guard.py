@@ -117,6 +117,9 @@ def test_a_bundle_mcp_server_the_route_cannot_read_is_named(
         "url-only": {"url": "https://example.com/mcp"},
         "frag": {"type": "sse", "url": "http://example.com/#frag"},
         "no-url": {"type": "http"},
+        # #6826 FfeCK, FfeDC: a declaration that is no object, and a url urlparse rejects.
+        "not-object": ["node", "server.js"],
+        "bad-url": {"type": "http", "url": "http://[bad"},
     }
     (source / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), "utf-8")
     for args in (("install", "--no-policy"), ("pack", "--format", "claude-plugin", "-o", "dist")):
@@ -135,6 +138,8 @@ def test_a_bundle_mcp_server_the_route_cannot_read_is_named(
         "url-only": 'it declares a url without a type; add "type": "http" to it',
         "frag": "its url carries credentials or a fragment",
         "no-url": "its http url is missing or not an http(s) URL",
+        "not-object": "its declaration must be an object",
+        "bad-url": "its http url is missing or not an http(s) URL",
     }
     for name, why in reasons.items():
         named = [ln for ln in result.stdout.splitlines() if f"Skipped MCP server '{name}'" in ln]

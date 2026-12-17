@@ -550,15 +550,21 @@ def _parse_legacy_bundle_mcp_servers(
         return []
 
     out: list[MCPDependency] = []
+    drop = dropped or (lambda _name, _why: None)
     for name, cfg in servers.items():
-        if not isinstance(name, str) or not isinstance(cfg, dict):
+        if not isinstance(name, str):
+            continue
+        if not isinstance(cfg, dict):
+            drop(name, "its declaration must be an object")
             continue
         spec = dict(cfg)
-        drop = dropped or (lambda _name, _why: None)
         transport = str(spec.get("type") or spec.get("transport") or "").strip().lower()
         if transport in {"http", "sse", "streamable-http"}:
             url = spec.get("url")
-            parsed = urlparse(url) if isinstance(url, str) and url else None
+            try:
+                parsed = urlparse(url) if isinstance(url, str) and url else None
+            except ValueError:  # a malformed URL names this server, not the install
+                parsed = None
             if parsed is None or parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 drop(name, f"its {transport} url is missing or not an http(s) URL")
                 continue

@@ -14,6 +14,7 @@ Workstream B (#1116) -- exercises ``apm_cli.utils.install_tui``:
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -309,3 +310,146 @@ class TestConcurrentAccess:
         # The deferred-start callback must have observed the sentinel
         # and bailed out without leaving an unowned Live region.
         assert tui._live is None
+
+
+# ---------------------------------------------------------------------------
+# A question's suspend() racing the deferred start (#6802)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingLive:
+    """Stand-in for rich.live.Live that logs start/paint/stop in order."""
+
+    log: list[tuple[str, int]]
+    mid_start: Any = None
+
+    def __init__(self, *_a: Any, **_k: Any) -> None:
+        pass
+
+    def start(self, refresh: bool = False) -> None:
+        self.log.append(("start", id(self)))
+        hook, type(self).mid_start = type(self).mid_start, None
+        if hook is not None:
+            hook()
+        self.log.append(("paint", id(self)))
+
+    def stop(self) -> None:
+        self.log.append(("stop", id(self)))
+
+    def update(self, *_a: Any, **_k: Any) -> None:
+        pass
+
+
+class _ObservedLock:
+    """A lock that reports when a named thread has to wait for it."""
+
+    def __init__(self, waiter: str, waiting: threading.Event) -> None:
+        self._inner = threading.Lock()
+        self._waiter = waiter
+        self._waiting = waiting
+        self.after_release: Any = None
+
+    def __enter__(self) -> _ObservedLock:
+        if not self._inner.acquire(blocking=False):
+            if threading.current_thread().name == self._waiter:
+                self._waiting.set()
+            self._inner.acquire()
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self._inner.release()
+        hook = self.after_release
+        if hook is not None:
+            hook()
+
+
+class TestSuspendDuringStart:
+    """A suspend() that lands while the deferred start runs must win (#6802)."""
+
+    def _tui(self, monkeypatch: pytest.MonkeyPatch, landed: threading.Event) -> InstallTui:
+        import rich.live
+
+        _RecordingLive.log = []
+        monkeypatch.setattr(rich.live, "Live", _RecordingLive)
+        tui = InstallTui()
+        tui._enabled = True
+        tui._aggregate = object()
+        tui._lifecycle = _ObservedLock("suspend", landed)
+        return tui
+
+    @staticmethod
+    def _ask(tui: InstallTui, landed: threading.Event) -> threading.Thread:
+        """Run the question's suspend on its own thread, as interactive.py does."""
+
+        def ask() -> None:
+            tui.suspend()
+            _RecordingLive.log.append(("question", 0))
+            landed.set()
+
+        asker = threading.Thread(target=ask, name="suspend", daemon=True)
+        asker.start()
+        return asker
+
+    def test_suspend_mid_start_leaves_no_repaint_after_the_question(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        landed, in_start, go = threading.Event(), threading.Event(), threading.Event()
+        tui = self._tui(monkeypatch, landed)
+
+        def hold_start() -> None:
+            in_start.set()
+            go.wait()
+
+        _RecordingLive.mid_start = hold_start
+        starter = threading.Thread(target=tui._defer_start, name="start", daemon=True)
+        starter.start()
+        asker = None
+        try:
+            assert in_start.wait(10)
+            asker = self._ask(tui, landed)
+            assert landed.wait(10)
+        finally:
+            # A failed synchronization step never leaves a worker blocked.
+            go.set()
+            starter.join(10)
+            if asker is not None:
+                asker.join(10)
+
+        log = [event for event, _ in _RecordingLive.log]
+        assert log[-1] == "question", log
+        assert log.count("paint") == log.count("stop") == 1, log
+        assert not tui.is_animating()
+
+    def test_suspend_before_start_reads_live_keeps_progress_for_after_the_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        landed, published, go = threading.Event(), threading.Event(), threading.Event()
+        tui = self._tui(monkeypatch, landed)
+        render_lock = _ObservedLock("suspend", landed)
+
+        def hold_after_publish() -> None:
+            if threading.current_thread().name == "start" and tui._live is not None:
+                render_lock.after_release = None
+                published.set()
+                go.wait()
+
+        render_lock.after_release = hold_after_publish
+        tui._lock = render_lock
+        starter = threading.Thread(target=tui._defer_start, name="start", daemon=True)
+        starter.start()
+        asker = None
+        try:
+            assert published.wait(10)
+            asker = self._ask(tui, landed)
+            assert landed.wait(10)
+        finally:
+            go.set()
+            starter.join(10)
+            if asker is not None:
+                asker.join(10)
+
+        assert tui._enabled, "a suspend during start disabled progress for the run"
+        tui.resume()
+        log = [event for event, _ in _RecordingLive.log]
+        assert log[log.index("question") + 1 :] == ["start", "paint"], log
+        assert tui.is_animating()

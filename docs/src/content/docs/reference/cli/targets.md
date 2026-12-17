@@ -89,6 +89,12 @@ apm targets remove cursor --local   # removes its deployed files
   home folder, or an untracked harness folder in the project.
 - `remove --local` deletes the files APM deployed for that harness. A file
   you edited is kept and named.
+- Git treats excluded files as expendable: a teammate commit at the same
+  path overwrites your copy on pull. So each install names a personal file
+  you edited with one `[!]` line, telling you to edit its source package
+  instead, and names once a personal copy a pull already replaced. Run an
+  install after editing: when no install runs between your edit and the
+  pull, git leaves no trace of the edit, so APM cannot name it.
 - A personal harness never fails the team install. If its copy would replace
   a team file at the same path (for example in `.agents/skills/`), that
   harness is not deployed and one `[!]` line names the path and

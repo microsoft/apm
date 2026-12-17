@@ -42,6 +42,7 @@ WRITER_ENTRY_POINTS = (
     ("src/apm_cli/commands/prune.py", "prune", "PRUNE"),
     ("src/apm_cli/commands/compile/cli.py", "_run_compilation", "COMPILE"),
     ("src/apm_cli/commands/pack.py", "unpack_cmd", "UNPACK"),
+    ("src/apm_cli/adopt/materialize.py", "apply_report", "INIT"),
 )
 
 # Every function that hands a lockfile to LockFile.write/save (innermost def).
@@ -52,6 +53,8 @@ COMMIT_SITES = frozenset(
         ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),
         ("src/apm_cli/commands/uninstall/cli.py", "_abort_if_retained_target_cleanup_paths"),
         ("src/apm_cli/commands/update.py", "_annotate_lockfile_revision_tags"),
+        # apm init --discover --apply pins consented skills in place (#6550).
+        ("src/apm_cli/deps/lockfile_pins.py", "pin_local_skills"),
         ("src/apm_cli/install/manifest_reconcile.py", "reconcile_project_deployed_state"),
         ("src/apm_cli/install/phases/claude_plugins.py", "run"),
         ("src/apm_cli/install/phases/lockfile.py", "_write_if_changed"),
@@ -90,6 +93,8 @@ FLUSH_SITES = frozenset(
         ("src/apm_cli/commands/uninstall/cli.py", "_abort_if_retained_target_cleanup_paths"),
         ("src/apm_cli/commands/uninstall/cli.py", "_persist_uninstall_lockfile"),
         ("src/apm_cli/core/lifecycle_scripts.py", "fire"),
+        # init --discover --apply commits its pin before apm.yml (#6550).
+        ("src/apm_cli/deps/lockfile_pins.py", "pin_local_skills"),
         ("src/apm_cli/install/phases/claude_plugins.py", "run"),
     }
 )

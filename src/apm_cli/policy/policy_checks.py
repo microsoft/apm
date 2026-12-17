@@ -1294,8 +1294,13 @@ def _check_unmanaged_files(
 
     details: list[str] = []
     flagged: set[str] = set(scan.exempt)
+    from .unmanaged_scan import absolute_claims
+
+    absolute = absolute_claims(project_root, deployed, dir_prefix_tuple, scan.files)
     for rel, file_path in scan.files:
-        if (rel in deployed or rel.startswith(dir_prefix_tuple)) and file_path.is_file():
+        if (
+            rel in deployed or rel.startswith(dir_prefix_tuple) or rel in absolute
+        ) and file_path.is_file():
             continue
         if first_matching_pattern(rel, exclude) is not None:
             continue
