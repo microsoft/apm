@@ -26,6 +26,9 @@ on:
       published:
         description: "'true' when this run attached its own asset files."
         value: ${{ jobs.upload.outputs.published }}
+      attached:
+        description: "'true' when the upload finished: the tag carries this run's validated files."
+        value: ${{ jobs.upload.outputs.attached }}
 
 permissions: {}
 
@@ -49,6 +52,7 @@ jobs:
       contents: write
     outputs:
       published: ${{ steps.upload.outputs.published }}
+      attached: ${{ steps.upload.outputs.attached }}
     steps:
     # Only the validator, from this run's trusted ref; no bench runs here.
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,6 +86,8 @@ jobs:
           --published "$published" "${files[@]}")
         todo=()
         [ -z "$todo_text" ] || mapfile -t todo <<< "$todo_text"
+        # The caller's notify reads this, not the job result, which carries the verdict.
+        trap '[ $? -ne 0 ] || echo "attached=true" >> "$GITHUB_OUTPUT"' EXIT
         # Only a run that uploaded its own files may write the scorecard row. A retry
         # of this job in the same run finds its files attached: their run id says so.
         if [ "${#todo[@]}" -eq 0 ]; then

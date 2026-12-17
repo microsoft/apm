@@ -1643,11 +1643,13 @@ jobs:
     # A red budget with numbers shows in the scorecard row; this fires when no row
     # could be written (no asset, or the upload or the row update failed) or a
     # population has no judged result (VOID in the row, and reported here too).
+    # perf-budget's result also carries a measured FAIL or INCONCLUSIVE verdict, so the
+    # upload is judged by the chain's attached output, never by that result.
     needs: [perf-budget, perf-budget-scorecard]
     if: >-
       ${{ !cancelled() && needs.perf-budget.result != 'skipped' &&
       (needs.perf-budget.outputs.asset != 'true' || needs.perf-budget.outputs.complete != 'true' ||
-      needs.perf-budget.result == 'failure' ||
+      needs.perf-budget.outputs.attached != 'true' ||
       needs.perf-budget-scorecard.result == 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
