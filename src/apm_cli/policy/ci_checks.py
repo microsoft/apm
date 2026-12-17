@@ -1931,6 +1931,7 @@ def run_baseline_checks(
             user_scope=user_scope,
             prepared_replay=prepared_replay,
             no_policy=no_policy,
+            selected_runtimes=[target.name for target in resolved_targets],
         )
     )
     if (

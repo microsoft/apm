@@ -962,14 +962,17 @@ def test_a_pending_row_keeps_its_original_native_key_across_a_declaration_change
     }
 
 
+@pytest.mark.parametrize("listed", [True, False], ids=["targets-listed", "targets-none"])
 def test_a_pending_row_never_removes_an_entry_a_new_claim_owns_at_its_native_key(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
+    listed: bool,
 ) -> None:
     """#6655 (data loss): claude's pending ``io.example/registered`` write sits at the
     registry key ``registered``. A newly declared self-defined ``registered`` server for
     claude, rendering the same entry, claims that native key: the install settles the
-    obsolete pending row and keeps the entry the new declaration selects."""
+    obsolete pending row and keeps the entry the new declaration selects, also when
+    neither apm.yml nor the server lists targets and the run resolves them."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     with _registry(scenario) as registry:
         scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
@@ -988,9 +991,13 @@ def test_a_pending_row_never_removes_an_entry_a_new_claim_owns_at_its_native_key
     assert scenario.install().returncode == 1
     assert scenario.lock()._pending_mcp_retirements.get("claude") == {"io.example/registered"}
     scenario.edit("claude", "registered", original)
-    scenario.declare(
-        [moved, {**_http(original["url"]), "name": "registered", "targets": ["claude"]}]
-    )
+    replacement = {**_http(original["url"]), "name": "registered", "targets": ["claude"]}
+    if not listed:
+        manifest = load_yaml(scenario.root / "apm.yml")
+        manifest.pop("targets", None)
+        dump_yaml(manifest, scenario.root / "apm.yml")
+        del replacement["targets"]
+    scenario.declare([moved, replacement])
 
     result = scenario.install()
 

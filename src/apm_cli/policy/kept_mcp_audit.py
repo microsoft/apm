@@ -32,6 +32,7 @@ def audit_claims(
     user_scope: bool,
     prepared_replay: Any = None,
     no_policy: bool = False,
+    selected_runtimes: Any = None,
 ) -> ClaimVerdict:
     """The claim verdict for the declarations audit judges (the same view config-consistency reads)."""
     from ..install.mcp.kept_verdict import ClaimVerdict, claim_verdict, undecided_servers
@@ -40,7 +41,13 @@ def audit_claims(
 
     # A pending row's config that cannot be read is reported, never read as absence.
     unreadable: list[tuple[str, str, str, str]] = []
-    pending = pending_mcp_verdicts(lock, project_root, user_scope=user_scope, unreadable=unreadable)
+    pending = pending_mcp_verdicts(
+        lock,
+        project_root,
+        user_scope=user_scope,
+        unreadable=unreadable,
+        selected_runtimes=selected_runtimes,
+    )
     if not lock.mcp_target_servers:
         return ClaimVerdict(user_scope=user_scope, pending=pending, unreadable=unreadable)
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None

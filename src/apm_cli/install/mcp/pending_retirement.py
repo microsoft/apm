@@ -73,6 +73,7 @@ def retire_pending_mcp_rows(
     user_scope: bool,
     exclude: str | None,
     logger: Any,
+    selected_runtimes: Iterable[str] | None = None,
 ) -> dict[str, builtins.set]:
     """Retire each pending row's entry its fingerprint proves; keep and report the rest.
 
@@ -93,6 +94,7 @@ def retire_pending_mcp_rows(
         project_root,
         user_scope=user_scope,
         declared_on=pending,
+        selected_runtimes=selected_runtimes,
         manifest_targets=written.manifest_targets,
     )
     settled: dict[str, builtins.set] = {}
@@ -122,6 +124,7 @@ def pending_mcp_verdicts(
     *,
     user_scope: bool,
     unreadable: list[tuple[str, str, str, str]] | None = None,
+    selected_runtimes: Iterable[str] | None = None,
 ) -> list[tuple[str, str, str, bool]]:
     """Read-only: ``(runtime, name, config, proven)`` of each pending row whose entry is present.
 
@@ -143,6 +146,7 @@ def pending_mcp_verdicts(
         project_root,
         user_scope=user_scope,
         declared_on=lock._pending_mcp_retirements,
+        selected_runtimes=selected_runtimes,
         manifest_targets=lock.manifest_targets,
     )
     verdicts: list[tuple[str, str, str, bool]] = []

@@ -25,6 +25,7 @@ def active_mcp_destinations(
     *,
     user_scope: bool,
     declared_on: Iterable[str] = (),
+    selected_runtimes: Iterable[str] | None = None,
     manifest_targets: Iterable[str] | None = None,
 ) -> set[tuple[str, str]]:
     """``(config file, native key)`` of every active MCP claim, on every runtime.
@@ -34,11 +35,13 @@ def active_mcp_destinations(
     retirement there is settled, never removed (#6655). A declaration that
     selects a runtime in *declared_on* counts as a claim there too, before the
     install records it (an identical entry it found is up to date, not new). A
-    declaration without ``targets:`` selects the manifest's targets
-    (*manifest_targets*), never every runtime: after a harness switch it no
-    longer selects the runtime its pending row was written for.
+    declaration without ``targets:`` selects the runtimes this run resolved
+    (*selected_runtimes*: install's target decision, audit's resolved targets),
+    else apm.yml's listed targets (*manifest_targets*), else every runtime: after
+    a harness switch it no longer selects the runtime its pending row was written
+    for, and an auto-detected or user-scope run never loses a declared entry.
     """
-    selected = None if manifest_targets is None else set(manifest_targets)
+    selected = target_less_selection(selected_runtimes, manifest_targets)
     claims = {runtime: set(names) for runtime, names in target_servers.items()}
     for runtime in declared_on:
         claims.setdefault(runtime, set()).update(
@@ -49,14 +52,28 @@ def active_mcp_destinations(
     return _destinations(claims, configs, project_root, user_scope=user_scope)
 
 
-def _selects(declaration: Any, runtime: str, manifest_targets: set[str] | None) -> bool:
-    """Whether *declaration* deploys to *runtime*: its ``targets:``, else the manifest's."""
+def target_less_selection(
+    selected_runtimes: Iterable[str] | None, manifest_targets: Iterable[str] | None
+) -> set[str] | None:
+    """The runtimes a declaration without ``targets:`` selects; None means every runtime.
+
+    The one rule install and audit share (#6655): the run's resolved runtimes,
+    else apm.yml's listed targets, else every runtime.
+    """
+    if selected_runtimes is not None:
+        return set(selected_runtimes)
+    listed = set(manifest_targets or ())
+    return listed or None
+
+
+def _selects(declaration: Any, runtime: str, selected: set[str] | None) -> bool:
+    """Whether *declaration* deploys to *runtime*: its ``targets:``, else *selected*."""
     if not isinstance(declaration, Mapping):
         return False
     targets = declaration.get("targets")  # architecture-authority-exempt: dependency-target-subset
     if isinstance(targets, list):
         return runtime in targets
-    return manifest_targets is not None and runtime in manifest_targets
+    return selected is None or runtime in selected
 
 
 def _destinations(

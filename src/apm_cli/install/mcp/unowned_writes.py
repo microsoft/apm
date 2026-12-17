@@ -197,8 +197,18 @@ def retire_unowned_mcp_writes(
     user_scope: bool,
     exclude: str | None,
     logger: Any,
+    target_decision: Any = None,
 ) -> None:
-    """After a complete install, retire on the claims of the lockfile it just wrote."""
+    """After a complete install, retire on the claims of the lockfile it just wrote.
+
+    The runtimes *target_decision* resolved for this install are where a declaration
+    without ``targets:`` holds its entry (mcp_destinations.target_less_selection).
+    """
+    selected_runtimes = (
+        None
+        if target_decision is None
+        else target_decision.runtime_targets_for_scope(user_scope=user_scope)
+    )
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.deps.lockfile_write_authority import lockfile_exists
     from apm_cli.install.mcp.pending_retirement import retire_pending_mcp_rows
@@ -209,7 +219,15 @@ def retire_unowned_mcp_writes(
     claimed = {target: set(names) for target, names in written.mcp_target_servers.items()}
     # The lock's own pending rows are judged first, on their fingerprint; this
     # machine's records never judge those entries a second time.
-    pending = retire_pending_mcp_rows(written, lock_path, project_root, user_scope, exclude, logger)
+    pending = retire_pending_mcp_rows(
+        written,
+        lock_path,
+        project_root,
+        user_scope,
+        exclude,
+        logger,
+        selected_runtimes=selected_runtimes,
+    )
     for runtime, names in pending.items():
         claimed.setdefault(runtime, set()).update(names)
     from apm_cli.install.mcp.mcp_destinations import active_mcp_destinations
@@ -220,7 +238,10 @@ def retire_unowned_mcp_writes(
         configs or written.mcp_configs,
         project_root,
         user_scope=user_scope,
-        declared_on=set(written.manifest_targets or ()) | set(claimed),
+        declared_on=set(selected_runtimes or ())
+        | set(written.manifest_targets or ())
+        | set(claimed),
+        selected_runtimes=selected_runtimes,
         manifest_targets=written.manifest_targets,
     )
     retire_unclaimed_mcp_writes(
