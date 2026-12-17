@@ -38,7 +38,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 | 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
-| 0.1.102 | #6989 ([scope record](https://github.com/microsoft/apm/issues/879#issuecomment-7822270249)) | Normative addition, non-breaking (Section 9.2: a new reference kind, a new `source` value, and new optional policy blocks) | Section 1.1 non-goal on signature verification (narrowed for OCI); Sections 4.3.1 and 7.1 (sixth reference kind); [req-lk-003](/apm/specs/openapm-v01/#req-lk-003) and [req-lk-013](/apm/specs/openapm-v01/#req-lk-013) (OCI meaning of `resolved_url` and `resolved_hash`); Section 5.4 (lockfile version); new consumer MUST statements, IDs allocated at adoption | Proposed, not adopted; amendment-ahead in APM after the 1.0 tag |
+| 0.1.106 | #6989 ([scope record](https://github.com/microsoft/apm/issues/879#issuecomment-7822270249)) | Normative addition, non-breaking (Section 9.2: a new reference kind, a new `source` value, and new optional policy blocks) | Section 1.1 non-goal on signature verification (narrowed for OCI); Sections 4.3.1 and 7.1 (sixth reference kind); [req-lk-003](/apm/specs/openapm-v01/#req-lk-003) and [req-lk-013](/apm/specs/openapm-v01/#req-lk-013) (OCI meaning of `resolved_url` and `resolved_hash`); Section 5.4 (lockfile version); new consumer MUST statements, IDs allocated at adoption | Proposed, not adopted; amendment-ahead in APM after the 1.0 tag |
 
 ## Amendment text
 
@@ -1431,7 +1431,7 @@ clause (1) Replay defines, and a difference that clause permits in
 `resolved_by`, `constraint` or `depth` MUST NOT trigger re-resolution."
 The rest of each requirement is unchanged.
 
-### 0.1.102 (proposed): read-only OCI source
+### 0.1.106 (proposed): read-only OCI source
 
 Scope record:
 https://github.com/microsoft/apm/issues/879#issuecomment-7822270249;
