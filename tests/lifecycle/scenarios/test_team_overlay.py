@@ -2956,12 +2956,23 @@ _PERSONAL_TARGET_POLICIES = {
     "compilation:\n  target:\n    allow:\n      - claude\n",
     "allowed-control": 'name: claude-cursor\nversion: "1.0"\nenforcement: block\n'
     "compilation:\n  target:\n    allow:\n      - claude\n      - cursor\n",
+    "receipted-by-flag-with-allowed-other": 'name: claude-opencode\nversion: "1.0"\n'
+    "enforcement: block\ncompilation:\n  target:\n    allow:\n      - claude\n      - opencode\n",
 }
 
 
 @pytest.mark.parametrize(
     "case",
-    ["detected", "stated", "runtime", "warn-control", "allowed-control", "receipted"],
+    [
+        "detected",
+        "stated",
+        "runtime",
+        "warn-control",
+        "allowed-control",
+        "receipted",
+        "receipted-by-flag",
+        "receipted-by-flag-with-allowed-other",
+    ],
 )
 def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_installs(
     tmp_path: Path, case: str
@@ -2974,14 +2985,20 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     # today: an explicit request never becomes a quiet withheld success. A previously
     # receipted harness that is now withheld keeps its files and receipt byte for byte.
     # Controls: a warn-only rule warns and deploys; a rule admitting cursor deploys it.
+    # Copilot review (overlay_policy.py:40): a receipt an earlier --target cursor made,
+    # with no saved choice, is withheld too, never retired, even while another personal
+    # harness the policy allows deploys.
+    other = case == "receipted-by-flag-with-allowed-other"
     world = TeamWorld(tmp_path)
     _team_project(world)
-    bob = world.dev("bob", harness="cursor")
-    if case == "receipted":
-        first = bob.apm("install")
+    bob = world.dev("bob", harness=("cursor", "opencode") if other else "cursor")
+    if case.startswith("receipted"):
+        flag = ("--target", "cursor") if case.startswith("receipted-by-flag") else ()
+        first = bob.apm("install", *flag)
         assert first.returncode == 0, _args(bob, first)
         assert _receipted(bob, "cursor"), _args(bob, first)
-    kept = {p: p.read_bytes() for p in _receipted(bob, "cursor")} if case == "receipted" else {}
+    receipted = case.startswith("receipted")
+    kept = {p: p.read_bytes() for p in _receipted(bob, "cursor")} if receipted else {}
     receipt_before, exclude_before = _receipt_digests(bob), _exclude_block(bob)
     policy = tmp_path / "org-policy.yml"
     policy.write_text(
@@ -3025,6 +3042,12 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
         assert cursor_files == [] and not agents_copy.exists(), args
         assert _receipt_digests(bob) == receipt_before == {}, args
         assert _exclude_block(bob) == exclude_before, args
+    elif other:
+        assert kept and {p: p.read_bytes() for p in kept if p.is_file()} == kept, args
+        assert _receipted(bob, "opencode"), args
+        after = _receipt_digests(bob)
+        assert {k: after.get(k) for k in receipt_before} == receipt_before, args
+        assert set(exclude_before or ()) <= set(_exclude_block(bob) or ()), args
     else:
         assert kept and {p: p.read_bytes() for p in kept if p.is_file()} == kept, args
         assert _receipt_digests(bob) == receipt_before, args
