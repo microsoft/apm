@@ -242,7 +242,7 @@
       "functions": [
         "build_update_plan"
       ],
-      "kill_rate_floor": 0.9476,
+      "kill_rate_floor": 0.9541,
       "source": "src/apm_cli/install/plan.py",
       "test_seams": [
         "tests/unit/install/test_plan.py"
