@@ -133,55 +133,55 @@ steps:
     env: {CI: "true", CLAUDE_CONFIG_DIR: no-harness-home}
     files: [apm_modules/]
     key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
-# Strict until fixed (QL 22:00, R2 seed): with ~/.claude present, CI=true routes no
+# Strict until fixed (#6977, QL R2 seed): with ~/.claude present, CI=true routes no
 # personal harness, yet empty_team.lock_only (install/empty_team.py:128) reads home
 # detection without that CI gate, so the run is neither lock-only nor deploying: it
 # prints a blank team line and "Updated 1 APM dependency." while the lock stays put.
 known_cells:
   - id: ci-runner-with-a-home-harness-prints-a-blank-team-line
     law: KEY
-    tracking: "#0"
+    tracking: "#6977"
     step: 4
     match: "Targets: none, the team commits no harness files"
   - id: ci-runner-with-a-home-harness-names-no-target
     law: FORBID
-    tracking: "#0"
+    tracking: "#6977"
     step: 4
     match: "Targets:   \\("
   - id: ci-runner-with-a-home-harness-reports-an-update-it-never-locks
     law: O9
-    tracking: "#0"
+    tracking: "#6977"
     step: 4
     match: 'expected change (apm\.lock\.yaml|apm_modules/) did not happen'
-# Strict until fixed (J2 SUSPECT 4): with another dependency left, retiring a dropped
+# Strict until fixed (J2 SUSPECT 4, #6972): with another dependency left, retiring a dropped
 # dependency's personal outputs deletes the unedited one unnamed ("Updated 1 personal
 # file") and names the kept edited one twice, once with a false reason.
   - id: personal-retirement-deletes-an-unnamed-file
     law: O6
-    tracking: "#0"
+    tracking: "#6972"
     step: 12
     match: '\.claude/rules/live\.md changed but no output line announces it'
   - id: personal-retirement-names-a-kept-edit-twice-with-a-false-reason
     law: FORBID
-    tracking: "#0"
+    tracking: "#6972"
     step: 12
     match: APM did not write its bytes
-# Strict until fixed (J2 SUSPECT 6): a CI clone of an empty team installs nothing under
+# Strict until fixed (J2 SUSPECT 6, #6976): a CI clone of an empty team installs nothing under
 # --frozen (right), but audit --ci replays into an auto-detected skills root and fails
 # drift on files the team never deploys, so the pair disagrees (I3) and its remedy
 # 'apm install' cannot converge.
   - id: audit-ci-replays-an-empty-team-into-a-detected-target
     law: I3
-    tracking: "#0"
+    tracking: "#6976"
     step: 14
     match: audit --ci exited 1 but install --frozen exited 0
   - id: audit-ci-fails-the-empty-team-ci-clone
     law: O5
-    tracking: "#0"
+    tracking: "#6976"
     step: 14
     match: "'apm audit --ci' exited 1, step expects 0"
   - id: audit-ci-red-step-counts-the-frozen-download-as-partial-state
     law: O6
-    tracking: "#0"
+    tracking: "#6976"
     step: 14
     match: "failing step changed \\['apm_modules/'\\]"

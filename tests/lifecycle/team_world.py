@@ -204,10 +204,11 @@ class TeamWorld:
         self.devs[name] = Dev(self, name, _harnesses(harness))
         return self.devs[name]
 
-    def ci(self, name: str = "ci") -> Dev:
-        """The CI runner: ``CI=true``, an empty HOME, no harness."""
+    def ci(self, name: str = "ci", harness: str | Iterable[str] | None = None) -> Dev:
+        """The CI runner: ``CI=true``, an empty HOME, no harness. *harness* models a
+        self-hosted runner whose HOME has that harness installed."""
         assert name not in self.devs, f"developer {name!r} exists"
-        self.devs[name] = Dev(self, name, (), ci=True)
+        self.devs[name] = Dev(self, name, _harnesses(harness), ci=True)
         return self.devs[name]
 
     def lock_bytes(self, dev: Dev) -> bytes | None:
