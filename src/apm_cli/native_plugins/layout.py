@@ -339,7 +339,7 @@ def deploy_plugin(
         # bin/ (OpenAPM req-sc-014), so a copy changed since planning refuses (#6825).
         raise NativeLayoutError(
             f"The deployed copy of {name} changed after it was checked; nothing was "
-            "restaged. Run 'apm install --trust-bin' to restore it."
+            "restaged. Run 'apm install --trust-bin' (with -g at user scope) to restore it."
         )
     root.mkdir(parents=True, exist_ok=True)
     staging = _checked(root, root / f"{_STAGING}{name}-{uuid.uuid4().hex}")
