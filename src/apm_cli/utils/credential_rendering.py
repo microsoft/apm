@@ -1023,7 +1023,7 @@ def _matches_credential(name: str) -> bool:
 _CREDENTIAL_SEGMENT_SUFFIX = re.compile(r"(?:^|_)(?:TOKEN|PAT|PASS|PASSWORD|SECRET)_[A-Z0-9_]+$")
 
 
-def credential_env_values(environ: Any) -> list[str]:
+def credential_env_values(environ: Any, *, min_len: int = _MIN_WORD_REDACT_LEN) -> list[str]:
     """Values of the credential env vars in *environ* that output must never show.
 
     The one collector for script logs and the process-output backstop: a name
@@ -1031,17 +1031,18 @@ def credential_env_values(environ: Any) -> list[str]:
     a value of at least ``_MIN_WORD_REDACT_LEN`` characters (one shorter than
     ``_MIN_REDACT_LEN`` is masked as a whole word only, see :func:`mask_known_values`),
     and its newline-normalised form when that differs (captured output rewrites
-    CRLF and CR to LF).
+    CRLF and CR to LF). A stream that may carry structured output passes
+    ``min_len=_MIN_REDACT_LEN``: a short value (``true``) is a JSON token there.
     """
     values: list[str] = []
     for name, value in environ.items():
-        if not value or len(value) < _MIN_WORD_REDACT_LEN:
+        if not value or len(value) < min_len:
             continue
         if not (_matches_credential(name) or _CREDENTIAL_SEGMENT_SUFFIX.search(name.upper())):
             continue
         values.append(value)
         normalized = value.replace("\r\n", "\n").replace("\r", "\n")
-        if normalized != value and len(normalized) >= _MIN_REDACT_LEN:
+        if normalized != value and len(normalized) >= min_len:
             values.append(normalized)
     return values
 
@@ -1083,7 +1084,7 @@ def mask_process_output() -> None:
     import os
 
     # The values of APM's own credential env vars, read once (#5990).
-    known = tuple(credential_env_values(os.environ))
+    known = tuple(credential_env_values(os.environ, min_len=_MIN_REDACT_LEN))
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name, None)
         if stream is not None and not isinstance(stream, _MaskingStream):
