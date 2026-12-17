@@ -64,6 +64,8 @@ from .discovery_support import (
     _redact_policy_ref,
     _strip_source_prefix,
     _unsupported_schema,
+    merged_outcome,
+    with_admin_layer,
 )
 from .explicit_source import audit_policy_is_required, compose_explicit_policy
 from .outcome_routing import keep_policy_answer
@@ -232,16 +234,22 @@ MAX_STALE_TTL = 7 * 24 * 3600  # 7 days -- stale cache usable on refresh failure
 CACHE_SCHEMA_VERSION = "9"  # Bump when cache format changes to auto-invalidate
 
 
-def policy_disabled_by_env() -> bool:
+def policy_disabled_by_env(*, requested: bool = False) -> bool:
     """Return True when ``APM_POLICY_DISABLE`` disables org policy for this process.
 
     The documented switch value is ``1``; other values leave policy on. Every
-    command that honours the switch reads it through this function.
+    command that honours the switch reads it through this function. A required admin
+    file refuses it (#3703 slice 2); *requested* reports the switch for that refusal.
     """
-    return os.environ.get("APM_POLICY_DISABLE", "").strip() == "1"
+    if os.environ.get("APM_POLICY_DISABLE", "").strip() != "1":
+        return False
+    from .admin_source import required_admin_file  # only when the switch is set
+
+    return requested or required_admin_file() is None
 
 
 @memoized_per_invocation("policy-chain", keep=keep_policy_answer)
+@with_admin_layer
 def discover_policy_with_chain(
     project_root: Path,
     *,
@@ -277,10 +285,8 @@ def discover_policy_with_chain(
 
     Notes
     -----
-    The escape hatch (``--no-policy``, ``APM_POLICY_DISABLE=1``) is enforced by
-    the **callers** (the pipeline gate and ``install_preflight``) **before** this
-    function is invoked, so neither needs a ``no_policy`` parameter here. The
-    env-var check below stays as defence-in-depth for third-party callers.
+    Callers enforce ``--no-policy`` first; ``APM_POLICY_DISABLE=1`` is honoured here
+    too, and refused (always blocking) under a required admin file (with_admin_layer).
 
     Returns
     -------
@@ -288,10 +294,7 @@ def discover_policy_with_chain(
         With merged effective policy and real chain_refs when inheritance
         is present.  Outcome is one of ``POLICY_DISCOVERY_OUTCOMES``.
     """
-    # -- Escape hatch (defence-in-depth) -------------------------------
-    # The CLI's --no-policy flag is handled by callers; this env-var
-    # check stays so third-party use of the API still respects the
-    # global disable switch.
+    # Escape hatch, defence-in-depth for API callers (the CLI refuses or honours it first).
     if policy_disabled_by_env():
         return PolicyFetchResult(outcome="disabled")
 
@@ -894,7 +897,7 @@ def _resolve_and_persist_chain(
         fetch_result.cache_stale = True
         fetch_result.cache_age_seconds = stale_ancestor.cache_age_seconds
         return
-    fetch_result.outcome = "empty" if _is_policy_empty(merged) else "found"
+    fetch_result.outcome = merged_outcome(merged, ())
 
 
 def _level_origins(result: PolicyFetchResult, policy: ApmPolicy):

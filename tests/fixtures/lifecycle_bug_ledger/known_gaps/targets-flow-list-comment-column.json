@@ -1,0 +1,7 @@
+{
+  "id": "targets-flow-list-comment-column",
+  "summary": "apm targets add or remove on a flow-style list (targets: [claude] # note) keeps every key, item and comment, but the YAML round-trip may move the inline comment's column, so the user-requested edit is not byte-stable. Block-style lists are byte-identical.",
+  "properties": [],
+  "bounded_by": "tests/unit/core/test_team_targets.py::test_add_then_remove_keeps_every_comment_and_key_in_order",
+  "next_decision": "Byte-exact flow-list edits need a text-level splice of the flow sequence instead of the ruamel round-trip; decide if a user report asks for it."
+}

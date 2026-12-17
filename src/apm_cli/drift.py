@@ -425,7 +425,7 @@ def catalog_metadata_refusal(
         if locked_dep is not None
         else "another selection"
     )
-    current = f"{resolved.get_unique_key()}#{resolved.reference or 'HEAD'}"
+    current = f"{resolved.get_unique_key()}#{display_ref(resolved.reference) or 'HEAD'}"
     return ValueError(
         f"the catalog now selects {current}, but apm.lock.yaml pins {locked}. "
         "Catalog edits do not change what installs; "

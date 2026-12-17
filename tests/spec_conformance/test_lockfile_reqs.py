@@ -1623,7 +1623,8 @@ class TestFrozenInstallNeverWritesLockfile:
             "(not written by it). Delete or move it aside if it is not yours to keep, then "
             "run 'apm install --frozen' to retry the frozen install.",
         ]
-        assert "the other unrecorded files were removed again" in exc.value.tip
+        # Nothing was removed (the one unrecorded file was kept), so the tip says so (R15).
+        assert "no file was removed" in exc.value.tip and "removed again" not in exc.value.tip
         assert adopted.read_bytes() == b"user content\n"
         assert lockfile_path.read_bytes() == committed_bytes
 
