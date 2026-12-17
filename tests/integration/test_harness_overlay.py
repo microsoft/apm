@@ -1458,6 +1458,42 @@ def test_a_checkout_moved_to_its_parent_whose_projects_then_swap_keeps_each_row(
     assert {k: v.sha256 for k, v in overlay.load_receipt(alpha).items()} == {name: a_entry.sha256}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need privileges on Windows")
+def test_a_directory_link_left_at_the_old_folder_never_proves_a_swap(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYZ0mf): after the checkout moves, beta moves b/ -> c/, alpha
+    a/ -> b/, and a link a -> c is left behind. Following that link would find beta's
+    folder at alpha's old offset and prove a swap that never happened, re-keying beta's
+    row under a/; a link is never swap proof, so no row of beta's lands under a/."""
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "a", old / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "b").rename(repo / "c")
+    (repo / "a").rename(repo / "b")
+    (repo / "a").symlink_to(repo / "c", target_is_directory=True)
+    alpha = repo / "b"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at b/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert not any(
+        key.startswith("a/") and row.get("sha256") == b_entry.sha256 for key, row in rows.items()
+    ), sorted(rows)
+    assert (repo / "c" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
+
+
 def test_projects_moved_into_a_folder_named_like_the_checkout_keep_their_own_rows(
     tmp_path: Path, home: Path
 ) -> None:
