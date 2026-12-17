@@ -208,6 +208,10 @@ class _Entry:
     def is_file(self, follow_symlinks: bool = True) -> bool:
         return True
 
+    def stat(self, follow_symlinks: bool = True) -> os.stat_result:
+        # A plain file: Windows asks every entry whether it is a junction.
+        return os.stat_result((0o100644, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+
 
 def test_a_huge_directory_is_read_only_up_to_the_entry_allowance() -> None:
     """The cap bounds the work: at most allowance + 1 entries are drained (#6342 :444)."""

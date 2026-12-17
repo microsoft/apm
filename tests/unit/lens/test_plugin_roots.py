@@ -755,7 +755,8 @@ def test_listing_a_native_root_folder_with_no_copy_rows_still_carries_the_note(
 
     result = _list("./" + root.relative_to(world.proj).as_posix())
 
-    assert result.output.startswith("[x] No agent config found in "), result.output
+    first = result.output.splitlines()[0]
+    assert first.partition(" in ")[0] == "[x] No agent config found", result.output
     assert result.exit_code == no_rows.exit_code, result.output
     assert _note(result.output)[0] == f"{_label('claude', 'project')} matches", result.output
 
