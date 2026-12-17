@@ -65,11 +65,12 @@ steps:
     run:
       - apm targets add copilot
       - apm targets remove copilot
+      - git diff --quiet --ignore-cr-at-eol -- apm.yml
     exit: 0
-    git_clean: true
     note: >-
       catalog step 4, a legacy singular target folds into a list; adding and removing
-      copilot leaves apm.yml byte-identical to the committed list
+      copilot leaves apm.yml equal to the committed list (line endings aside: on
+      Windows the edit writes CRLF and APM keeps the file's line endings)
     file_lines: {apm.yml: ["targets:", "  - claude"]}
   - n: 6
     files: [apm.yml, apm.lock.yaml, .claude/*, CLAUDE.md]
