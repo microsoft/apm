@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -135,14 +136,13 @@ _ON_WINDOWS_RELEASED_0_40 = (
 # The seeded-fault control on Windows: the producer baseline refuses its recreated
 # root too (#6332), so exit parity hides the fault's U3 'install' finding. Keyed on
 # the baseline's own exit, which the assertion names, not on a later finding.
+WINDOWS_FAULT_BASELINE = KnownFailure(
+    "#6332",
+    "on Windows the producer baseline refuses on a recreated root, so exit parity hides U3",
+    r"producer baseline 'install' by \S+ exit 1",
+)
 _ON_WINDOWS_FAULT_AS_U2 = (
-    KnownFailure(
-        "#6332",
-        "on Windows the producer baseline refuses on a recreated root, so exit parity hides U3",
-        r"producer baseline 'install' by \S+ exit 1",
-    ).mark()
-    if sys.platform == "win32"
-    else (lambda test: test)
+    WINDOWS_FAULT_BASELINE.mark() if sys.platform == "win32" else (lambda test: test)
 )
 
 
@@ -285,11 +285,37 @@ def test_a_candidate_that_needs_git_from_home_turns_the_home_cell_red(tmp_path: 
     assert upgraded.returncode == 1
     assert "git executable not found" in upgraded.stderr
     problems = findings(cell)
-    baseline = cell.baseline.step("install")
     assert any(problem.startswith("U3 'install' exit 1") for problem in problems), (
-        f"producer baseline 'install' by {cell.producer.label} exit {baseline.returncode}",
-        problems,
+        _fault_control_message(cell, problems)
     )
+
+
+def _fault_control_message(cell: Cell, problems: list[str]) -> str:
+    """Why the fault's U3 'install' finding is missing: the producer baseline's exit."""
+    baseline = cell.baseline.step("install")
+    head = f"producer baseline 'install' by {cell.producer.label} exit {baseline.returncode}"
+    return "\n".join([head, *problems])
+
+
+@pytest.mark.parametrize(
+    ("refusal", "oracle_error", "counts"),
+    [(True, None, True), (False, None, False), (True, "I6: invalid JSON", False)],
+    ids=["recreated-root-refusal", "other-exit-1", "baseline-oracle-error"],
+)
+def test_only_a_recreated_root_refusal_matches_the_windows_fault_cell(
+    refusal: bool, oracle_error: str | None, counts: bool
+) -> None:
+    """Negative control (#6332, VL on #6881): the Windows fault cell matches only the
+    baseline's recreated-root refusal; any other baseline exit 1, or a baseline step
+    the output oracle refused, turns the cell red."""
+    cell = _phases(producer=1)
+    step = cell.baseline.step("install")
+    stdout = step.stdout if refusal else "[x] another refusal\n"
+    cell.baseline.steps[("install",)] = replace(step, stdout=stdout, oracle_error=oracle_error)
+    item = SimpleNamespace(get_closest_marker=lambda name: WINDOWS_FAULT_BASELINE.mark().mark)
+    failed = AssertionError(_fault_control_message(cell, ["U2 added: home/x"]))
+
+    assert (signature_mismatch(item, failed) is None) is counts, str(failed)
 
 
 @pytest.mark.parametrize("marked", [True, False], ids=["fault-fired", "unmarked-crash"])
