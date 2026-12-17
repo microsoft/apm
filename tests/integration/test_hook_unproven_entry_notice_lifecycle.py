@@ -142,14 +142,14 @@ class _Scoped:
             return self.world.apm(*args[:1], "-g", *args[1:], cwd=self.world.isolated.home)
         return self.world.apm(*args)
 
-    def edit_entry(self) -> None:
+    def edit_entry(self, suffix: str = " strict") -> None:
         """Edit the deployed entry's command, as a user tuning the hook would (R94 S2)."""
         doc = json.loads(self.config.read_text(encoding="utf-8"))
 
         def walk(node) -> bool:
             if isinstance(node, dict):
                 if isinstance(node.get("command"), str) and "p.sh" in node["command"]:
-                    node["command"] += " --strict"
+                    node["command"] += suffix
                     return True
                 return any(walk(value) for value in node.values())
             return isinstance(node, list) and any(walk(value) for value in node)
@@ -172,6 +172,19 @@ def _assert_named_once(result, subject: str, remedy: str = _REMEDY) -> str:
     tail = text[start:]
     assert remedy in tail.split(" Kept ", 1)[0], text
     return tail
+
+
+def _assert_command_shown(cell: _Scoped, tail: str) -> None:
+    """Project cells show the edited command as written; user-scope commands carry an
+    absolute script path, so #6280 masks them and no home or path fragment shows."""
+    notice = tail.split("): ", 1)[0] + ")"
+    if not cell.user:
+        assert notice.endswith(" strict)"), tail
+        return
+    assert notice.endswith("(command: bash [REDACTED])"), tail
+    assert " strict" not in notice, tail
+    assert str(cell.world.isolated.home) not in notice, tail
+    assert "/p.sh" not in notice, tail
 
 
 def _assert_rerun_settled(cell: _Scoped, before: bytes, subject: str, named: int) -> None:
@@ -250,6 +263,24 @@ def _file_line(cell: _Scoped, state: str) -> str:
     )
 
 
+def test_an_option_shaped_edit_is_kept_and_named_masked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6280: an option-shaped edit still keeps and names the entry once, masked."""
+    cell = _Scoped.create(tmp_path, apm_binary_path, "claude", "project")
+    cell.edit_entry(" --strict")
+    before = cell.config.read_bytes()
+
+    _drop_hooks(cell.package)
+    result = cell.apm("install")
+
+    assert cell.config.read_bytes() == before
+    tail = _assert_named_once(result, f"Kept a hook entry in {cell.shown} that matches p's former ")
+    _assert_no_dangling(cell)
+    assert tail.split(": it differs", 1)[0].endswith("(command: bash [REDACTED])"), tail
+    assert "--strict" not in _text(result), _text(result)
+
+
 @pytest.mark.parametrize(("target", "scope"), _CELLS)
 def test_install_names_an_edited_entry_it_keeps(
     tmp_path: Path, apm_binary_path: Path, target: str, scope: str
@@ -265,7 +296,7 @@ def test_install_names_an_edited_entry_it_keeps(
     assert cell.config.read_bytes() == before
     tail = _assert_named_once(result, f"Kept a hook entry in {cell.shown} that matches p's former ")
     _assert_no_dangling(cell)  # R94d: the edited entry still runs p's script
-    assert "--strict)" in tail.split(":", 1)[0] + tail, _text(result)
+    _assert_command_shown(cell, tail)
     # R134: the claim stays, so the next install names it again until resolved.
     assert "p.sh" in cell.sidecar.read_text(encoding="utf-8")
     again = cell.apm("install")
@@ -464,7 +495,7 @@ def _edited_entry(cell: _Scoped) -> str:
         json.dumps(entry, sort_keys=True)
         for entries in doc[container].values()
         for entry in entries
-        if "--strict" in json.dumps(entry)
+        if " strict" in json.dumps(entry)
     ]
     assert len(found) == 1, doc
     return found[0]
@@ -477,14 +508,14 @@ def _assert_merge_keep(cell: _Scoped, result, edited: str, fresh: str = "") -> N
     """
     subject = f"Kept an edited hook entry in {cell.shown} that matches p's "
     tail = _assert_named_once(result, subject, _MERGE_REMEDY)
-    assert "--strict)" in tail.split(": it differs", 1)[0], _text(result)
+    _assert_command_shown(cell, tail)
     assert _edited_entry(cell) == edited
     rendered = cell.config.read_text(encoding="utf-8")
-    assert rendered.count("p.sh") == 2 and rendered.count("--strict") == 1, rendered
+    assert rendered.count("p.sh") == 2 and rendered.count(" strict") == 1, rendered
     assert not fresh or rendered.count(fresh) == 1, rendered
     # R134: the edited entry's record stays beside the fresh entry's.
     record = cell.sidecar.read_text(encoding="utf-8")
-    assert record.count("p.sh") == 2 and "--strict" not in record, record
+    assert record.count("p.sh") == 2 and " strict" not in record, record
     # Same version: the kept record equals the fresh one, so it only names (#5681).
     assert record.count('"_apm_kept": true') == (0 if fresh else 1), record
     _assert_no_dangling(cell)
@@ -814,7 +845,7 @@ def _commands(config: Path) -> list[str]:
 
 
 def _edited_p(config: Path) -> list[str]:
-    return [command for command in _commands(config) if command.endswith('p.sh" --strict')]
+    return [command for command in _commands(config) if command.endswith('p.sh" strict')]
 
 
 def _forget_package(project: Path, key: str) -> None:
@@ -974,7 +1005,7 @@ def test_a_shared_interpreter_word_never_narrows_an_unrecorded_owner(
     for row in doc["hooks"]["PreToolUse"]:
         for handler in row["hooks"]:
             if "k.sh" in handler["command"]:
-                handler["command"] += " --strict"
+                handler["command"] += " strict"
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     _drop_records(cell.config.parent / "apm-hooks.json", "k.sh")
     scripts = sorted(cell.config.parent.rglob("k.sh"))
@@ -986,7 +1017,7 @@ def test_a_shared_interpreter_word_never_narrows_an_unrecorded_owner(
     text = _text(result)
     assert result.returncode == 1, text
     assert text.count("Cannot remove") == 1, text
-    assert "k.sh" in text and "p.sh" not in text, text
+    assert "runs k's former script" in text and "p's" not in text and "p.sh" not in text, text
     assert cell.config.read_bytes() == before
     assert all(path.is_file() for path in scripts), "a script a kept entry runs was deleted"
 
@@ -1023,7 +1054,7 @@ def test_a_siblings_orphan_retirement_keeps_the_tagged_record(
 
     text = _text(result)
     assert result.returncode == 1, text
-    assert text.count("Cannot remove") == 1 and text.count("--strict") == 1, text
+    assert text.count("Cannot remove") == 1 and text.count(" strict") == 1, text
     assert cell.config.read_bytes() == before
 
 

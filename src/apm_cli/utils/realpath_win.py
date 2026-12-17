@@ -309,6 +309,16 @@ def _hold(directory: str) -> tuple[str, int] | None:
     return final, handle
 
 
+def final_directory_path(directory: str) -> str | None:
+    """The final path of *directory* when it is a plain directory (no reparse point)."""
+    held = _hold(directory)
+    if held is None:
+        return None
+    final, handle = held
+    _close(handle)
+    return final
+
+
 def _holds_allowed() -> bool:
     from apm_cli.core.invocation_memo import invocation_active
 

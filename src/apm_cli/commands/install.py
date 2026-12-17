@@ -181,9 +181,8 @@ from ..install.mcp.args import parse_header_pairs as _parse_mcp_header_pairs
 
 # MCP --mcp helpers (module-level re-exports for test patches); must stay at
 # import time per comments in the original mid-file block.
-from ..install.mcp.command import (
-    run_mcp_install as _run_mcp_install,
-)
+from ..install.mcp.command import refuse_out_of_team_target as _refuse_out_of_team_mcp_target
+from ..install.mcp.command import run_mcp_install as _run_mcp_install
 from ..install.mcp.command import (
     run_mcp_policy_preflight as _run_mcp_policy_preflight,
 )
@@ -714,9 +713,8 @@ def _handle_mcp_install(  # noqa: PLR0913
         announce=logger.dry_run,
         create_config=not logger.dry_run,
     )
-    integration_registry_url = resolved_registry_url
-    mcp_manifest_path = get_manifest_path(scope)
-    mcp_apm_dir = get_apm_dir(scope)
+    mcp_manifest_path, mcp_apm_dir = get_manifest_path(scope), get_apm_dir(scope)
+    _refuse_out_of_team_mcp_target(mcp_manifest_path, target or runtime, scope)
     from ..core.target_detection import resolve_manifest_target_decision
 
     target_decision = resolve_manifest_target_decision(
@@ -828,7 +826,7 @@ def _handle_mcp_install(  # noqa: PLR0913
         logger=logger,
         apm_dir=mcp_apm_dir,
         scope=scope,
-        registry_url=integration_registry_url,
+        registry_url=resolved_registry_url,
         registry_allow_http=registry_source == "flag",
         registry_source=registry_source,
         initial_manifest_config=initial_manifest_config,
@@ -1194,6 +1192,9 @@ def install(  # noqa: PLR0913
     transaction: InstallTransaction | None = None
     from ..install.service import InstallService, resolve_frozen
 
+    # One CLI selection whatever its spelling (--runtime is the single-value --target):
+    # every preflight and the team/personal split judge it; only --target bootstraps apm.yml.
+    selection = target or runtime
     frozen = resolve_frozen(frozen, update or refresh or packages or mcp_name, global_, root)
     ctx.with_resource(InstallService.frozen_writes(frozen))
     ctx.with_resource(
@@ -1273,14 +1274,14 @@ def install(  # noqa: PLR0913
         create_user_config = not dry_run
         from apm_cli.install.commit_gate import refuse_denied_install_entry
 
-        # Before any entry (local bundle, --mcp, dependency pipeline) writes.
         _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
-        refuse_denied_install_entry(
+        refuse_denied_install_entry(  # before any entry (bundle, --mcp, pipeline) writes
             _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
             logger=logger,
-            cli_target=None if mcp_name else target,  # --mcp keeps its own errors
+            cli_target=None if mcp_name else selection,  # --mcp keeps its own errors
+            packages=bool(packages),
         )
         # Every entry, before it writes: replay what a killed install left (#4863).
         replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
@@ -1593,7 +1594,7 @@ def install(  # noqa: PLR0913
                 dev=dev,
                 runtime=runtime,
                 exclude=exclude,
-                target=target,
+                target=selection,
                 parallel_downloads=parallel_downloads,
                 allow_insecure=allow_insecure,
                 allow_insecure_hosts=allow_insecure_hosts,
@@ -1896,11 +1897,13 @@ def _install_apm_packages(ctx, outcome):
     )
     from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
 
-    enforce_explicit_policy_without_deps(ctx.project_root, apm_package, logger)
+    enforce_explicit_policy_without_deps(
+        ctx.project_root, apm_package, logger, no_policy=ctx.no_policy
+    )
     apm_count = 0
 
     reject_manifest_before_write(  # before hooks, scripts or the lock
-        apm_package, logger, cli_target=ctx.target, create_config=ctx.create_config
+        apm_package, logger, cli_target=ctx.target, create_config=ctx.create_config, scope=ctx.scope
     )
     from apm_cli.install.local_bundle_hook_trust import reconcile_scope_bundle_hooks
 

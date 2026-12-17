@@ -296,6 +296,10 @@ def make_twin(template: World, tmp_path: Path) -> Twin:
     """Two clones of *template*: the fast world and the full-pipeline world."""
     pair = Twin(clone(template, tmp_path / "f"), clone(template, tmp_path / "r"))
     pair.fast.services.reset()  # one service set per worker: both worlds share it
+    from tests.lifecycle.world.builder import unseed_home_harnesses
+
+    # A project-scope twin models a developer with no harness at home (R5 opt-in).
+    pair.each(lambda w: unseed_home_harnesses(w.home))
     pair.each(lambda w: use_policy(w, "allow"))
     return pair
 

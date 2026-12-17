@@ -57,7 +57,7 @@ def _withheld(
         scope_manifest_path(source_root, user_scope=is_user_scope(scope)),
         policy_provider=lambda: resolve_trust_policy(
             manifest_root(deploy_root, user_scope=is_user_scope(scope)),
-            no_policy=no_policy,
+            consult_policy=not no_policy,
             announce=False,
             raise_blocking_errors=False,
         ),
