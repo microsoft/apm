@@ -535,8 +535,11 @@ def _written_path(manifest_path: Path) -> Path:
 
 
 def read_manifest_text(manifest_path: Path) -> str:
-    """apm.yml exactly as on disk (no newline translation: a CRLF file stays CRLF)."""
-    return Path(manifest_path).read_bytes().decode("utf-8")
+    """apm.yml exactly as this command serves it, staged or on disk; CRLF stays CRLF (#6383)."""
+    from apm_cli.utils.yaml_io import sealed_bytes
+
+    served = sealed_bytes(manifest_path)
+    return (served if served is not None else Path(manifest_path).read_bytes()).decode("utf-8")
 
 
 def _write(manifest_path: Path, text: str) -> None:
@@ -586,7 +589,10 @@ def restore_manifest(
     the lock holds (C1). Returns whether apm.yml was restored.
     """
     from ..deps.lockfile import LockFile
+    from ..install.manifest_journal import restore_overwrites_user
 
+    if restore_overwrites_user(manifest_path):
+        return False  # the commit point kept the user's edit of apm.yml (#6467)
     if lock_bytes(lock_path) != lock_before:
         try:
             lock = LockFile.read(lock_path)

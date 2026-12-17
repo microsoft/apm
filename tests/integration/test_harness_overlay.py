@@ -1928,6 +1928,13 @@ def _no_ci(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def _committed(warn, ctx) -> None:
+    """Run *warn*, then the personal steps a committed install publishes (#6840 I7)."""
+    warn(ctx)
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()
+
+
 def _warn_ctx(root: Path, lines: list[str]):
     from types import SimpleNamespace
 
@@ -1994,11 +2001,11 @@ def test_a_sibling_projects_install_keeps_the_warned_edit_of_another(
     overlay.save_receipt(b, {rel: _written(b, rel)})
     (a / rel).write_text("mine, edited\n", encoding="utf-8")
     state = repo / ".git" / "apm" / "harness-overlay.json"
-    warn_personal_at_risk(_warn_ctx(a, []))
+    _committed(warn_personal_at_risk, _warn_ctx(a, []))  # the record lands at commit (I7)
     recorded = json.loads(state.read_text(encoding="utf-8")).get("at_risk", {}).get("files", {})
     assert list(recorded) == [f"a/{rel}"], recorded
 
-    warn_personal_at_risk(_warn_ctx(b, []))
+    _committed(warn_personal_at_risk, _warn_ctx(b, []))
 
     after = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
     assert after == recorded
@@ -2235,3 +2242,178 @@ def test_the_threaded_state_never_spans_a_state_write(tmp_path: Path) -> None:
 
     assert personal_replay_refusal(repo, None, policy_constrains=False, probe_home=False) is None
     assert state.read_bytes() == before
+
+
+@pytest.mark.parametrize("lock", ["team-lock-claims-it", "no-lock-claim"])
+def test_the_lock_wins_over_a_tracked_personal_claim_in_the_cleanup_predicate(
+    tmp_path: Path, lock: str
+) -> None:
+    """t5a (QL): cleanup_keeps keeps a path only when this clone's personal record claims
+    it, git tracks it AND the team lock does not claim it. A dual-claimed path is a team
+    record: the lock wins, so an unedited team leftover still retires (J29). Control:
+    with no lock claim the tracked personal path is kept."""
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps
+
+    project = _repo(tmp_path / "p")
+    rel = ".agents/skills/review/SKILL.md"
+    overlay.save_receipt(project, {rel: _written(project, rel)})
+    subprocess.run(["git", "-C", str(project), "add", "-f", rel], check=True)
+    if lock == "team-lock-claims-it":
+        _lock_claiming(project, rel)
+
+    kept = cleanup_keeps(project, [rel])
+
+    assert kept == (frozenset() if lock == "team-lock-claims-it" else frozenset({rel}))
+
+
+@pytest.mark.parametrize("lock", ["team-lock-claims-it", "no-lock-claim", "unreadable-lock"])
+def test_releasing_a_replaced_path_never_retires_a_team_record(
+    tmp_path: Path, monkeypatch, lock: str
+) -> None:
+    """t5a (QL gating): the forget step releases APM's deployment records of a path a
+    teammate commit replaced, but never a path the team lock claims (the lock wins, so
+    J29 still retires that leftover later). An unreadable lock releases nothing (fail
+    closed). Control: with no lock claim the personal record is released."""
+    from apm_cli.core import receipt_orphans
+
+    project = _repo(tmp_path / "p")
+    rel = ".agents/skills/review/SKILL.md"
+    _written(project, rel)
+    if lock == "team-lock-claims-it":
+        _lock_claiming(project, rel)
+    elif lock == "unreadable-lock":
+        (project / "apm.lock.yaml").write_text("\x00\xff not yaml", encoding="latin-1")
+    retired: list = []
+
+    class _Session:
+        def retire(self, deleted):
+            retired.extend(deleted)
+
+    monkeypatch.setattr(receipt_orphans, "_bound_session", lambda *a, **k: _Session())
+
+    freed = receipt_orphans.release_team_replaced(project, [rel])
+
+    assert retired == ([project / rel] if lock == "no-lock-claim" else []), retired
+    # The claim may drop only for a path released or the lock claims; never after an
+    # unreadable lock (the t5a setup: a claim gone while its record stays).
+    assert freed == (frozenset() if lock == "unreadable-lock" else frozenset({rel})), freed
+
+
+def test_an_unreadable_lock_keeps_the_personal_claim_so_the_next_run_keeps_the_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """t5a (PGM review of f2c700c8): the forget step under an unreadable lock releases no
+    record, so it drops no claim either. The next run, with a readable lock that does not
+    claim the path, still finds the claim and keeps the team's tracked file."""
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps, warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    (repo / "apm.lock.yaml").write_text("\x00\xff not yaml", encoding="latin-1")
+    for action in ctx.personal_publish:
+        action()
+
+    assert rel in overlay.load_receipt(repo), lines
+    _lock_claiming(repo, ".github/other.md")  # the next run: readable, not claiming it
+    assert cleanup_keeps(repo, [rel]) == frozenset({rel})
+
+
+def test_a_failed_record_release_keeps_the_personal_claim(tmp_path: Path, monkeypatch) -> None:
+    """t5a (QL gating): the forget step releases the records BEFORE it drops the claim, so
+    a release that fails leaves the claim in place and cleanup_keeps still keeps the
+    team's tracked file: never a claim gone with its record left (the t5a deletion)."""
+    from apm_cli.core import receipt_orphans
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
+
+    class _FailingSession:  # the retire boundary itself fails
+        def retire(self, deleted):
+            raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(receipt_orphans, "_bound_session", lambda *a, **k: _FailingSession())
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    with pytest.raises(OSError):
+        for action in ctx.personal_publish:
+            action()
+
+    assert rel in overlay.load_receipt(repo), lines
+    assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
+
+
+def test_unreadable_deployment_records_keep_the_personal_claim(tmp_path: Path, monkeypatch) -> None:
+    """t5a (PGM review of 4cfd79e7): when APM's deployment records cannot be loaded
+    (_bound_session is None: EACCES, an unbound or invalid records file), the forget step
+    releases nothing, so it drops no claim either: the claim and the file survive."""
+    from apm_cli.core import receipt_orphans
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
+    monkeypatch.setattr(receipt_orphans, "_bound_session", lambda *a, **k: None)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    for action in ctx.personal_publish:
+        action()
+
+    assert rel in overlay.load_receipt(repo), lines
+    assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
+
+
+def test_a_records_write_that_fails_keeps_the_claim_and_the_record(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """t5a (L1c on (a)): the REAL deployment-records write fails mid-release (the
+    session's _persist raises). Nothing was released, so the personal claim, the file and
+    APM's record of it all survive: never a claim gone with its record left."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    _no_ci(monkeypatch)
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    seeded = DeploymentMaterializationSession(repo, InstallScope.PROJECT, None)
+    seeded.record({repo / rel: compute_file_hash(repo / rel)}, [KNOWN_TARGETS["cursor"]], "./p")
+    seeded.flush()
+    (repo / rel).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
+
+    def failing(self, records, destinations):
+        raise OSError(13, "Permission denied")
+
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    with monkeypatch.context() as patched, pytest.raises(OSError):
+        patched.setattr(DeploymentMaterializationSession, "_persist", failing)
+        for action in ctx.personal_publish:
+            action()
+
+    assert rel in overlay.load_receipt(repo), lines
+    assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
+    fresh = DeploymentMaterializationSession(repo, InstallScope.PROJECT, None)
+    assert any(path.endswith(rel) for path in fresh.receipt_records()), "the record was lost"
