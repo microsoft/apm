@@ -8038,7 +8038,10 @@ def test_frozen_mcp_verification_cannot_bypass_owners(
         ),
         pytest.param(
             "src/apm_cli/install/phases/cleanup.py",
+            # Anchored on _run_cleanup's own signature: _cleanup_stale_files ends alike.
+            "    receipt_retirements: list[Path],\n    *,\n"
             "    frozen_disposition: FrozenDisposition,\n) -> None:",
+            "    receipt_retirements: list[Path],\n    *,\n"
             "    frozen_disposition: FrozenDisposition,\n    frozen: bool = False,\n) -> None:",
             id="new-bare-frozen-parameter",
         ),
