@@ -15,10 +15,13 @@ SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "seed_replay.py"
 _ROW = {
     "id": "s1",
     "summary": "a defect",
+    "seed_class": "data-loss",
+    "law": "A",
+    "status": "blocking",
     "pre_fix": "a" * 40,
-    "post_fix": "b" * 40,
+    "fix": "b" * 40,
     "oracle_ref": "c" * 40,
-    "cell": "tests/x.py::test_y",
+    "cells": ["tests/x.py::test_y"],
 }
 
 
@@ -47,7 +50,10 @@ def test_the_committed_seed_rows_load() -> None:
     ("row", "problem"),
     [
         ({**_ROW, "pre_fix": ""}, "misses pre_fix"),
-        ({**_ROW, "cell": "tests/x.py"}, "pytest node id"),
+        ({**_ROW, "cells": ["tests/x.py"]}, "pytest node ids"),
+        ({**_ROW, "cells": []}, "needs its law/oracle cells"),
+        ({**_ROW, "status": "maybe"}, "is not blocking"),
+        ({**_ROW, "status": "dry-run"}, "carrier: legacy"),
     ],
 )
 def test_a_malformed_row_is_refused(tmp_path: Path, row: dict, problem: str) -> None:

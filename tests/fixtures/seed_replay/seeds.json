@@ -1,4 +1,320 @@
 {
-  "schema": "seed rows: id, summary, pre_fix, post_fix, oracle_ref (tests tree holding the NEW law/oracle cell), cell (its pytest node id)",
-  "seeds": []
+  "schema": "see scripts/seed_replay.py: id, summary, seed_class, law, status (blocking | dry-run | pending-law:<law>), pre_fix, fix, oracle_ref, cells (the NEW law/oracle cells), reference_cells (the seed's original cell, read-only), carrier, notes",
+  "seeds": [
+    {
+      "id": "01-mcp-other-key",
+      "summary": "MCP pending row deletes a separately added entry at its other key",
+      "seed_class": "data-loss",
+      "law": "A",
+      "pre_fix": "a48d656e8287f5904b78252b2fad27d359ab2354",
+      "fix": "52bccb910c0897bb3931a5517a4f1ea105e32a35",
+      "reference_cells": [
+        "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key"
+      ],
+      "notes": "#6655; alternate fix 8d11ddce; params [project|user]",
+      "status": "pending-law:A",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "02-mcp-other-key-edited",
+      "summary": "the same, edited original plus a matching copy",
+      "seed_class": "data-loss",
+      "law": "A",
+      "pre_fix": "89f994a7eb90769228f297ae0a05f8bf5f4f35f6",
+      "fix": "6868d9ec465e32f4499d4eff375db06169100116",
+      "reference_cells": [
+        "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_pending_row_never_removes_a_separately_added_entry_at_its_other_key"
+      ],
+      "notes": "#6655; alternate fix df0eb4d2; params [project-edited|user-edited]",
+      "status": "pending-law:A",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "03-orphan-cleanup-team-file",
+      "summary": "t5a orphan cleanup deletes a team-tracked file after pull [edited-same-bytes]",
+      "seed_class": "data-loss",
+      "law": "A",
+      "pre_fix": "531c813d",
+      "fix": "98d5bbce3922d8ae0b36a7ecd8ccfc05182eff23",
+      "reference_cells": [
+        "tests/unit/install/test_cleanup_keeps_owner.py::test_every_deleter_consults_the_one_ownership_predicate"
+      ],
+      "notes": "introduced f4718462 (#6886 J29); src also red at 4cfd79e7; fix step A 77ed86b6 + step B grid 98d5bbce (9 red at 00a64609); bugs/6886.json; 531c813d is not on origin yet",
+      "status": "pending-law:A",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "04-team-record-erased",
+      "summary": "F2 fix erased the team ownership record on shared files",
+      "seed_class": "data-loss",
+      "law": "A",
+      "pre_fix": "531c813d",
+      "fix": "77ed86b6da4daf0d4c2333cd4484ed60a7eec39a",
+      "reference_cells": [
+        "tests/integration/test_harness_overlay.py::test_releasing_a_replaced_path_never_retires_a_team_record"
+      ],
+      "notes": "531c813d is not on origin yet",
+      "status": "pending-law:A",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "05-targets-remove-concurrent-save",
+      "summary": "targets remove overwrites a concurrent apm.yml save when the lock commit fails",
+      "seed_class": "data-loss",
+      "law": "B",
+      "pre_fix": "98d5bbce3922d8ae0b36a7ecd8ccfc05182eff23",
+      "fix": "fdf56d2553b8789e13743de4c207e66826eb68de",
+      "reference_cells": [
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile[lockfile]",
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile[migration]"
+      ],
+      "notes": "bugs/6613.json",
+      "status": "pending-law:B",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "06-success-before-failed-commit",
+      "summary": "removal success lines printed before a failed lock commit",
+      "seed_class": "false-report",
+      "law": "R2",
+      "pre_fix": "fdf56d2553b8789e13743de4c207e66826eb68de",
+      "fix": "afdc01fb1d2bf6987e204cf8c3dcdab1a4514d2f",
+      "reference_cells": [
+        "tests/lifecycle/scenarios/test_team_empty.py::test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile[lockfile]"
+      ],
+      "notes": "stdout 'Removed .claude/'; R2 = TEAM_SHAPE (H2 d42679dd, ver/team-shape-axis)",
+      "status": "pending-law:R2",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "07-null-target-to-empty",
+      "summary": "legacy target: null plus targets remove rewrites apm.yml to targets: []",
+      "seed_class": "wrong-outcome",
+      "law": "R2",
+      "pre_fix": "afdc01fb1d2bf6987e204cf8c3dcdab1a4514d2f",
+      "fix": "1dec629943bcc35c5e0b4d969ec7040cc3fc2137",
+      "reference_cells": [
+        "tests/unit/core/test_team_targets.py::test_removing_from_an_undeclared_team_is_refused_and_writes_nothing",
+        "tests/lifecycle/scenarios/test_team_targets_cli.py::test_removing_from_an_undeclared_team_never_declares_an_empty_one"
+      ],
+      "notes": "red e95ae175; bugs/6923.json; R2 = TEAM_SHAPE",
+      "status": "pending-law:R2",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "08-update-preview-widens",
+      "summary": "apm update JSON no-project preview widens to all deps and drops --",
+      "seed_class": "false-remedy",
+      "law": "remedy",
+      "pre_fix": "afdc01fb1d2bf6987e204cf8c3dcdab1a4514d2f",
+      "fix": "d8397ea0e8d6e9fb1d7d85bb5d6a32e058aa4af3",
+      "reference_cells": [
+        "tests/unit/commands/test_update_command.py::test_a_json_update_outside_a_project_prints_its_own_selection",
+        "tests/integration/test_update_machine_output_lifecycle.py::test_a_no_project_json_preview_never_widens_the_user_selection"
+      ],
+      "notes": "alternate fix b09f107e; bugs/6727.json",
+      "status": "pending-law:remedy",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "09-failed-install-mid-run-save",
+      "summary": "a failed install overwrites the apm.yml save made mid-run",
+      "seed_class": "data-loss",
+      "law": "B",
+      "pre_fix": "54cb47f1dedaa4a78515245954db72844d5da1d0",
+      "fix": "e908749ec0d78a3cccd1d886feb0df0d1bce124a",
+      "reference_cells": [
+        "tests/lifecycle/crash/test_failed_command_keeps_user_manifest_edit.py::test_a_failed_command_keeps_the_apm_yml_edit_the_user_saved_while_it_ran"
+      ],
+      "notes": "#6664 (bugs/6664.json via #6467); pre-fix = red-cells commit 54cb47f1; later fix e9875178",
+      "status": "pending-law:B",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "10-refused-install-writes-state",
+      "summary": "state written on a refused install",
+      "seed_class": "wrong-outcome",
+      "law": "C",
+      "pre_fix": "a574bc132675439b76be536b524f1e72ffe0b84f",
+      "fix": "3bea03aac3e88bc3984ece12d7ac03001d73cab6",
+      "reference_cells": [],
+      "notes": "#6840 / #6920 (merge 3bea03aa, pre = its first parent a574bc13); reference cell to resolve with Law C's owner",
+      "status": "pending-law:C",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "11-consent-alias-resurrection",
+      "summary": "consent alias resurrection / deny under a versioned alias",
+      "seed_class": "security",
+      "law": "R4",
+      "pre_fix": "b167a548634c59140af5866e3cbb6d233233be66",
+      "fix": "c0fdd707230507d7179a1dc881ceeb2ac0e1189d",
+      "reference_cells": [
+        "tests/unit/install/test_frozen_trust_question.py::test_consent_changed_under_a_versioned_alias_refuses_its_replacement"
+      ],
+      "notes": "#6940; params [versioned-alias-revoked|deny-under-versioned-alias]; R4 = H1 3edaade3 ver/consent-covers-deploy",
+      "status": "pending-law:R4",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "12-forged-receipt-hides-bin",
+      "summary": "a forged .plugin-skill-sources.json hides a skill bin/",
+      "seed_class": "security",
+      "law": "R4",
+      "pre_fix": "8b718432c1ec2cc6f958c313c5d0ddaf70867222",
+      "fix": "b3816b69a0a03f9978f38dcabb812c6a9ed01259",
+      "reference_cells": [
+        "tests/unit/security/test_exec_vocab_unification.py::test_a_skill_sources_receipt_never_hides_a_deployable_skill_bin"
+      ],
+      "notes": "#6940 (cells moved c48a5763); param [forged-receipt]; bugs/6802.json",
+      "status": "pending-law:R4",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "13-symlinked-skills-bin",
+      "summary": "symlinked .apm/skills bin not disclosed",
+      "seed_class": "security",
+      "law": "R4",
+      "pre_fix": "b3816b69a0a03f9978f38dcabb812c6a9ed01259",
+      "fix": "57dff0b0f507457afbb40066f2b1f60a038252a8",
+      "reference_cells": [
+        "tests/unit/security/test_exec_vocab_unification.py::test_a_symlinked_apm_skills_folder_discloses_the_bin_it_deploys"
+      ],
+      "status": "pending-law:R4",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "14-malformed-receipt-root",
+      "summary": "a malformed receipt row reads as none, so the claim is dropped",
+      "seed_class": "data-loss",
+      "law": "A",
+      "pre_fix": "6d522d9412d62174c4fb5f1945bc2536a5777d7e",
+      "fix": "cbb7ccf8497eff045bc0fdd3c2dcb4901204e5a7",
+      "reference_cells": [
+        "tests/integration/test_personal_receipt_malformed_row.py::test_a_malformed_receipt_row_keeps_every_force_added_claim"
+      ],
+      "notes": "#6934; params [null-root|text-root|no-roots]; bugs/6934.json",
+      "status": "pending-law:A",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "15-claim-spelling",
+      "summary": "personal compile misses ./ and case-variant lock claims",
+      "seed_class": "data-loss",
+      "law": "A",
+      "pre_fix": "aaa43e6db3880722ef0b69be162bc749ac33ebff",
+      "fix": "f2575dd541985580d49712a7f681e7057d467787",
+      "reference_cells": [
+        "tests/integration/test_harness_overlay.py::test_a_lock_claim_in_any_spelling_keeps_the_personal_compile_off_the_teams_file",
+        "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_lock_claim_in_another_spelling_keeps_compile_off_the_teams_file"
+      ],
+      "notes": "#6761; bugs/6761.json",
+      "status": "pending-law:A",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "16a-pull-risk-unsaveable",
+      "summary": "an unsaveable pull-risk record fails the team install",
+      "seed_class": "wrong-outcome",
+      "law": "C",
+      "pre_fix": "621ee7a85df94643ef8d3bd36011975b2948a747",
+      "fix": "0637bbe00236fb6320028d122cb4020d1a072384",
+      "reference_cells": [
+        "tests/lifecycle/scenarios/test_team_overlay.py::test_a_pull_risk_record_that_cannot_be_saved_never_fails_the_team_install"
+      ],
+      "notes": "#6938; bugs/6938.json; also pre 3631d6d0",
+      "status": "pending-law:C",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "16b-exclude-block-cleared",
+      "summary": "save_receipt clears the exclude block",
+      "seed_class": "data-loss",
+      "law": "A",
+      "pre_fix": "06228bd1a1db67cd5afa86c6ae9e3483c45b0465",
+      "fix": "cbf8891b1593acd678a6dedc6a41d0b4910976af",
+      "reference_cells": [
+        "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps"
+      ],
+      "notes": "#6938; fix also 0637bbe0",
+      "status": "pending-law:A",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "17-commit-oracle-virtual-path",
+      "summary": "the commit oracle ignores virtual_path (oracle false credit)",
+      "seed_class": "oracle-false-credit",
+      "law": "oracle",
+      "pre_fix": "1c7ee4be39378676569cfc6fa96e231a76c8f5f1",
+      "fix": "af088361bcf2134f1dabb2614568b384ab4a1435",
+      "reference_cells": [
+        "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_reads_a_virtual_package_below_its_locked_path[plugins/g-vdemo]"
+      ],
+      "notes": "#6901; bugs/6797.json",
+      "status": "pending-law:oracle",
+      "cells": [],
+      "oracle_ref": "TBD"
+    },
+    {
+      "id": "dry-17-legacy",
+      "summary": "runner proof: #17 via its existing hand-written cell",
+      "seed_class": "oracle-false-credit",
+      "law": "oracle",
+      "status": "dry-run",
+      "carrier": "legacy",
+      "pre_fix": "1c7ee4be39378676569cfc6fa96e231a76c8f5f1",
+      "fix": "af088361bcf2134f1dabb2614568b384ab4a1435",
+      "oracle_ref": "af088361bcf2134f1dabb2614568b384ab4a1435",
+      "cells": [
+        "tests/lifecycle/scenarios/test_graph_zero_step.py::test_the_commit_oracle_reads_a_virtual_package_below_its_locked_path[plugins/g-vdemo]"
+      ]
+    },
+    {
+      "id": "dry-08-legacy",
+      "summary": "runner proof: #8 via its existing hand-written cells",
+      "seed_class": "false-remedy",
+      "law": "remedy",
+      "status": "dry-run",
+      "carrier": "legacy",
+      "pre_fix": "afdc01fb1d2bf6987e204cf8c3dcdab1a4514d2f",
+      "fix": "d8397ea0e8d6e9fb1d7d85bb5d6a32e058aa4af3",
+      "oracle_ref": "d8397ea0e8d6e9fb1d7d85bb5d6a32e058aa4af3",
+      "cells": [
+        "tests/unit/commands/test_update_command.py::test_a_json_update_outside_a_project_prints_its_own_selection",
+        "tests/integration/test_update_machine_output_lifecycle.py::test_a_no_project_json_preview_never_widens_the_user_selection"
+      ]
+    },
+    {
+      "id": "dry-07-legacy",
+      "summary": "runner proof: #7 via its existing hand-written cells",
+      "seed_class": "wrong-outcome",
+      "law": "R2",
+      "status": "dry-run",
+      "carrier": "legacy",
+      "pre_fix": "afdc01fb1d2bf6987e204cf8c3dcdab1a4514d2f",
+      "fix": "1dec629943bcc35c5e0b4d969ec7040cc3fc2137",
+      "oracle_ref": "1dec629943bcc35c5e0b4d969ec7040cc3fc2137",
+      "cells": [
+        "tests/unit/core/test_team_targets.py::test_removing_from_an_undeclared_team_is_refused_and_writes_nothing",
+        "tests/lifecycle/scenarios/test_team_targets_cli.py::test_removing_from_an_undeclared_team_never_declares_an_empty_one"
+      ]
+    }
+  ]
 }
