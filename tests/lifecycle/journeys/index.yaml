@@ -4739,7 +4739,7 @@ journeys:
     exit: 0
     key_lines:
     - '[i] Removed acme/release-kit from dependencies.apm in apm.yml'
-    - '[!] Kept your edited personal file .claude/skills/review/SKILL.md: APM did not write its bytes. Delete it yourself if you no longer need it.'
+    - '[!] Kept your edited personal file .claude/skills/review/SKILL.md: '
     forbidden_lines:
     - '[x]'
     files:

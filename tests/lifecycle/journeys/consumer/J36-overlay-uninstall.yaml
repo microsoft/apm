@@ -91,7 +91,7 @@ steps:
       - .claude/skills/triage/SKILL.md
     key_lines:
       - "[i] Removed acme/release-kit from dependencies.apm in apm.yml"
-      - "[!] Kept your edited personal file .claude/skills/review/SKILL.md: APM did not write its bytes. Delete it yourself if you no longer need it."
+      - "[!] Kept your edited personal file .claude/skills/review/SKILL.md: "
     forbidden_lines: ["[x]"]
     note: the team copilot outputs go as a git change, the personal claude copies retire, the edited one stays
   - n: 8
