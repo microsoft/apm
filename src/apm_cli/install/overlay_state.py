@@ -835,18 +835,17 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
 
     A missing file just leaves the receipt. An edited file is kept, named once
     and stays excluded from git. Folders emptied by a removal are pruned up to
-    the project root. A git-tracked or lock-recorded path is the team's: it
-    leaves the receipt and is never deleted. A path reached through a linked folder is never read
-    or deleted, so nothing outside the project is touched.
+    the project root. A lock-recorded path is the team's: it leaves the receipt; a
+    git-tracked one (force-added) keeps its claim (#6886). Neither is deleted. A path
+    reached through a linked folder is never read or deleted: nothing outside is touched.
     """
     # Resolved once, before every check: the pinned open then refuses only a later swap.
     project_root = Path(os.path.realpath(project_root))
     receipt = load_receipt(project_root)
     wanted = set(keep)
     try:
-        tracked = tracked_paths(project_root, receipt) | lock_claimed(
-            project_root, receipt, strict=True
-        )
+        locked = lock_claimed(project_root, receipt, strict=True)
+        tracked = tracked_paths(project_root, receipt) | locked
     except (TrackingUnknownError, LockUnreadableError) as unknown:  # unknown: delete nothing
         held = tuple(sorted(name for name in receipt if name not in wanted))
         return RetireResult(
@@ -861,6 +860,8 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     wanted |= keep_orphaned(project_root, set(receipt) - wanted - tracked)
     for name, entry in sorted(receipt.items()):
         if name in tracked:
+            if name not in locked:  # force-added: the claim stays, so it is never an orphan
+                remaining[name] = entry
             continue
         if name in wanted:
             remaining[name] = entry
