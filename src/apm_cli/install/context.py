@@ -87,6 +87,8 @@ class InstallContext:
     # The run's one team split and the team it inferred (install/team_split.py).
     target_split: Any = None  # TargetSplit
     inferred_team: Any = None  # InferredTeam
+    # Detected personal harnesses a blocking org target rule withheld (install/overlay_policy.py).
+    policy_withheld: tuple[str, ...] = ()
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     trust_bin: bool | None = None

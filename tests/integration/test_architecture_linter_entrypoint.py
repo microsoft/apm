@@ -61,10 +61,11 @@ SHELL_SCRIPT = ROOT / "scripts" / "lint-architecture-boundaries.sh"
 # hang by CPU seconds, not wall seconds: a saturated shard starves the child of cores,
 # which stretches its wall time but not its CPU time. Single runs still hit the old
 # 360 s wall timeout on saturated shards (#6620, #6590, #6556, #6564, #6679). One full
-# lint costs ~140 s of CPU (2026-12-15), so the CPU cap keeps ~3.4x headroom and still
-# kills a spinning linter; the wall cap only bounds a blocked one, well inside the
-# shard step's 25 minutes.
-_FULL_RUN_CPU_SECONDS = 480
+# lint cost ~140 s of CPU on 2026-12-15 and ~260 s on 2026-12-17 as the owner rules
+# grew; slower CI cores then crossed the old 480 s cap (SIGXCPU, no metrics.json). The
+# CPU cap keeps ~3x headroom over today's cost and still kills a spinning linter; the
+# wall cap only bounds a blocked one, well inside the shard step's 25 minutes.
+_FULL_RUN_CPU_SECONDS = 780
 _FULL_RUN_WALL_CAP = 900
 
 

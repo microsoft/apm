@@ -424,6 +424,7 @@ def remove_receipt_orphans(
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
     retires_personal: bool = True,
+    withheld: Iterable[str] = (),
 ) -> CleanupResult:
     """Delete receipted files nothing current claims and that hold their receipted bytes.
 
@@ -433,6 +434,7 @@ def remove_receipt_orphans(
     deleted files retire their receipt rows, and only directories left
     empty are removed.
     """
+    from apm_cli.install.overlay_pull_risk import withheld_personal  # the ownership owner
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import (
         CleanupResult,
@@ -458,6 +460,11 @@ def remove_receipt_orphans(
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)
     orphans = _untracked(deploy_root, user_scope, orphans)
+    if orphans and not user_scope:
+        # A *withheld* (policy-refused) harness's receipted personal file is the overlay
+        # owner's to keep, never a team orphan (#5955 clause 8); any other is cleaned.
+        kept = withheld_personal(deploy_root, [o.path for o in orphans], withheld)
+        orphans = [orphan for orphan in orphans if orphan.path not in kept]
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root
@@ -481,6 +488,17 @@ def remove_receipt_orphans(
     )
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
+
+
+def _shared_root_paths(paths: list[str]) -> frozenset[str]:
+    """The *paths* under a root more than one harness deploys into: only there can a
+    personal file sit among the team's. A root one harness owns is the team's (QL)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS, get_integration_prefixes
+
+    owners = [get_integration_prefixes([profile]) for profile in KNOWN_TARGETS.values()]
+    return frozenset(
+        path for path in paths if sum(path.startswith(prefixes) for prefixes in owners) > 1
+    )
 
 
 def release_team_replaced(project_root: Path, paths: list[str]) -> frozenset[str]:
