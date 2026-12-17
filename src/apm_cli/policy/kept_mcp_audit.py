@@ -32,7 +32,7 @@ def audit_claims(
     user_scope: bool,
     prepared_replay: Any = None,
     no_policy: bool = False,
-    selected_runtimes: Any = None,
+    selected_runtimes: Any = None,  # the run's mcp_runtime_selection; None: every runtime
 ) -> ClaimVerdict:
     """The claim verdict for the declarations audit judges (the same view config-consistency reads)."""
     from ..install.mcp.kept_verdict import ClaimVerdict, claim_verdict, undecided_servers

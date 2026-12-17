@@ -20,6 +20,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from apm_cli.install.mcp.mcp_destinations import UNKNOWN_RUNTIMES
+
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
 
@@ -73,7 +75,7 @@ def retire_pending_mcp_rows(
     user_scope: bool,
     exclude: str | None,
     logger: Any,
-    selected_runtimes: Iterable[str] | None = None,
+    selected_runtimes: Any = UNKNOWN_RUNTIMES,
 ) -> dict[str, builtins.set]:
     """Retire each pending row's entry its fingerprint proves; keep and report the rest.
 
@@ -124,7 +126,7 @@ def pending_mcp_verdicts(
     *,
     user_scope: bool,
     unreadable: list[tuple[str, str, str, str]] | None = None,
-    selected_runtimes: Iterable[str] | None = None,
+    selected_runtimes: Any = UNKNOWN_RUNTIMES,
 ) -> list[tuple[str, str, str, bool]]:
     """Read-only: ``(runtime, name, config, proven)`` of each pending row whose entry is present.
 

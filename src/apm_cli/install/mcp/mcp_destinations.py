@@ -25,7 +25,7 @@ def active_mcp_destinations(
     *,
     user_scope: bool,
     declared_on: Iterable[str] = (),
-    selected_runtimes: Iterable[str] | None = None,
+    selected_runtimes: Any = UNKNOWN_RUNTIMES,
     manifest_targets: Iterable[str] | None = None,
 ) -> set[tuple[str, str]]:
     """``(config file, native key)`` of every active MCP claim, on every runtime.
@@ -52,16 +52,50 @@ def active_mcp_destinations(
     return _destinations(claims, configs, project_root, user_scope=user_scope)
 
 
-def target_less_selection(
-    selected_runtimes: Iterable[str] | None, manifest_targets: Iterable[str] | None
-) -> set[str] | None:
+# A caller with no run decision at all (not "every runtime", which is None).
+UNKNOWN_RUNTIMES: Any = object()
+
+
+def mcp_runtime_selection(
+    project_root: Path,
+    *,
+    user_scope: bool,
+    decision: Any = None,
+    manifest: Any = None,
+) -> tuple[str, ...] | None:
+    """The MCP runtimes a run selects: the one source install and audit both read (#6655).
+
+    Install passes the target *decision* it resolved. Audit passes none, and the same
+    chain install runs without a ``--target`` flag decides here: apm.yml's targets,
+    then ``apm config target``, then project auto-detection; at user scope with
+    neither, every runtime. Either way the runtimes come from the decision's
+    ``runtime_targets_for_scope``, never from target profile names. None means every
+    runtime.
+    """
+    if decision is None:
+        from apm_cli.core.target_detection import resolve_effective_target_decision
+        from apm_cli.models.apm_package import package_target_selection
+
+        decision = resolve_effective_target_decision(
+            project_root,
+            explicit_target=None,
+            manifest_target=None if manifest is None else package_target_selection(manifest),
+            user_scope=user_scope,
+            create_config=False,
+        )
+    return decision.runtime_targets_for_scope(user_scope=user_scope)
+
+
+def target_less_selection(selected_runtimes: Any, manifest_targets: Any) -> set[str] | None:
     """The runtimes a declaration without ``targets:`` selects; None means every runtime.
 
-    The one rule install and audit share (#6655): the run's resolved runtimes,
-    else apm.yml's listed targets, else every runtime.
+    The one rule install and audit share (#6655): the run's runtime selection
+    (:func:`mcp_runtime_selection`; its None is every runtime, as at user scope with
+    no targets). Only a caller with no run decision (:data:`UNKNOWN_RUNTIMES`) falls
+    back to apm.yml's recorded targets, else every runtime.
     """
-    if selected_runtimes is not None:
-        return set(selected_runtimes)
+    if selected_runtimes is not UNKNOWN_RUNTIMES:
+        return None if selected_runtimes is None else set(selected_runtimes)
     listed = set(manifest_targets or ())
     return listed or None
 

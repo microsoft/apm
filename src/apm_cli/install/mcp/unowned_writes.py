@@ -204,10 +204,12 @@ def retire_unowned_mcp_writes(
     The runtimes *target_decision* resolved for this install are where a declaration
     without ``targets:`` holds its entry (mcp_destinations.target_less_selection).
     """
+    from apm_cli.install.mcp.mcp_destinations import UNKNOWN_RUNTIMES, mcp_runtime_selection
+
     selected_runtimes = (
-        None
+        UNKNOWN_RUNTIMES
         if target_decision is None
-        else target_decision.runtime_targets_for_scope(user_scope=user_scope)
+        else mcp_runtime_selection(project_root, user_scope=user_scope, decision=target_decision)
     )
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.deps.lockfile_write_authority import lockfile_exists
@@ -238,9 +240,9 @@ def retire_unowned_mcp_writes(
         configs or written.mcp_configs,
         project_root,
         user_scope=user_scope,
-        declared_on=set(selected_runtimes or ())
-        | set(written.manifest_targets or ())
-        | set(claimed),
+        declared_on=set(written.manifest_targets or ())
+        | set(claimed)
+        | (set() if selected_runtimes in (None, UNKNOWN_RUNTIMES) else set(selected_runtimes)),
         selected_runtimes=selected_runtimes,
         manifest_targets=written.manifest_targets,
     )
