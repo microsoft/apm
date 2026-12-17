@@ -93,3 +93,19 @@ def stdout_is_interactive(environ: Mapping[str, str] | None = None) -> bool:
     if _STDOUT_TTY_PINS:
         return _STDOUT_TTY_PINS[0]
     return _is_tty(sys.stdout)
+
+
+def trust_prompt_allowed(
+    environ: Mapping[str, str] | None = None, stdin: IO[str] | None = None
+) -> bool:
+    """The one verdict every trust prompt reads: the question must reach a user.
+
+    Both stdin and stdout are terminals (a piped stdout would hide the question
+    while the run waits on stdin, OpenAPM req-sc-014), and neither
+    ``APM_NON_INTERACTIVE`` nor ``CI`` is set. Each trust prompt site once kept its
+    own copy of this rule and they disagreed (#6825 review).
+    """
+    env = os.environ if environ is None else environ
+    if env.get("CI"):
+        return False
+    return stdout_is_interactive(env) and _is_tty(sys.stdin if stdin is None else stdin)

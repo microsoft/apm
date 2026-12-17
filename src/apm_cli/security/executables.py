@@ -18,7 +18,6 @@ See also: ``apm approve`` / ``apm deny`` CLI commands.
 from __future__ import annotations
 
 import contextlib
-import os
 import sys
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, replace
@@ -818,10 +817,10 @@ def scan_package_executables(
 
 
 def _is_interactive() -> bool:
-    """Return True when stdin is a TTY and not suppressed by env vars."""
-    if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI"):
-        return False
-    return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
+    """Whether the approval prompt can reach a user (the one trust-prompt owner)."""
+    from apm_cli.utils.env_prompt import trust_prompt_allowed
+
+    return trust_prompt_allowed()
 
 
 def prompt_executable_approval(

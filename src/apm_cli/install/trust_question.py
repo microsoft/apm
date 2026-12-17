@@ -12,8 +12,6 @@ asks: it cannot record a new decision.
 
 from __future__ import annotations
 
-import os
-import sys
 from typing import Any
 
 
@@ -26,9 +24,9 @@ def asks_trust(ctx: Any) -> bool:
 
     if InstallService.frozen_disposition(ctx).replay:
         return False
-    if os.environ.get("APM_NON_INTERACTIVE") or os.environ.get("CI"):
-        return False
-    return hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
+    from apm_cli.utils.env_prompt import trust_prompt_allowed
+
+    return trust_prompt_allowed()
 
 
 def not_yet_asked(ctx: Any) -> list[Any]:
