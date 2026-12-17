@@ -254,10 +254,12 @@ def _check_legacy_skill_membership(provider: FactsProvider) -> tuple[Violation, 
             (
                 ("re", r"^def normalized_plugin_skill_sources\(", 1, "eq"),
                 ("re", r"^def _map_plugin_artifacts\(", 1, "eq"),
+                ("re", r"^def _skill_members\(", 1, "eq"),
             ),
             "plugin_parser must own skill membership and artifact mapping",
         )
     )
+    findings.extend(_skill_member_delegations(provider, inv))
 
     integrator_facts, failures = _load(provider, inv, _RID_SKILL, _SKILL_INTEGRATOR, parse=True)
     if failures:
@@ -293,6 +295,36 @@ def _check_legacy_skill_membership(provider: FactsProvider) -> tuple[Violation, 
         )
     )
     return tuple(findings)
+
+
+# Callers of the one skill-membership decision (#6940 review): each must ask
+# plugin_parser._skill_members (directly or through plugin_skill_dirs) and none
+# may enumerate skill members itself (install's copy layout still reads the
+# declared-leaf/container shape to place files; membership comes from the owner).
+_SKILL_MEMBER_DELEGATIONS = (
+    (_PLUGIN_PARSER, "_map_plugin_skills", "_skill_members(skill_dirs, declared=declared_skills)"),
+    (_PLUGIN_PARSER, "plugin_skill_dirs", "return _skill_members(sources, declared=declared)"),
+    ("src/apm_cli/security/trust.py", "_publisher_skill_bins", "plugin_skill_dirs(root, manifest)"),
+)
+
+
+def _skill_member_delegations(provider: FactsProvider, inv: frozenset) -> list[Violation]:
+    findings: list[Violation] = []
+    for path, function, needle in _SKILL_MEMBER_DELEGATIONS:
+        facts, failures = _load(provider, inv, _RID_SKILL, path, parse=True)
+        if failures:
+            findings.extend(failures)
+            continue
+        body = _def_body_text(facts, function)
+        if needle not in body or "_immediate_skill_dirs(" in body:
+            findings.append(
+                violation(
+                    _RID_SKILL,
+                    path,
+                    f"{function} must take skill membership from plugin_parser._skill_members",
+                )
+            )
+    return findings
 
 
 _RID_BUNDLE_LAYOUT = "install-deployment-bundle-native-layout"

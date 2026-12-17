@@ -308,8 +308,18 @@ def plugin_skill_dirs(plugin_path: Path, manifest: dict[str, Any]) -> list[Path]
     mapping and the native trust classifier read the same set.
     """
     declared = isinstance(manifest.get("skills"), (list, str))
-    found: list[Path] = []
     sources = component_sources(Path(plugin_path).resolve(), manifest, "skills", "skills")
+    return _skill_members(sources, declared=declared)
+
+
+def _skill_members(sources: list[Path], *, declared: bool) -> list[Path]:
+    """The one skill-membership decision over resolved skill *sources* (#6940 review).
+
+    A *declared* entry carrying its own ``SKILL.md`` is one skill, however deep; any
+    other directory (the default ``skills/`` or a declared container) contributes its
+    immediate skill children. Install's mapping and ``plugin_skill_dirs`` both ask it.
+    """
+    found: list[Path] = []
     for directory in (source for source in sources if source.is_dir()):
         if declared and not _holds_skill_dirs(directory):
             skill = directory / "SKILL.md"
@@ -350,13 +360,8 @@ def _map_plugin_skills(
     skill_dirs = [source for source in skill_sources if source.is_dir()]
     skill_files = [source for source in skill_sources if source.is_file()]
 
-    for directory in skill_dirs:
-        if declared_skills and not _holds_skill_dirs(directory):
-            if (directory / "SKILL.md").is_file() and not (directory / "SKILL.md").is_symlink():
-                add_normalized_skill_source(directory.name, directory)
-            continue
-        for child in _immediate_skill_dirs(directory):
-            add_normalized_skill_source(child.name, child)
+    for skill in _skill_members(skill_dirs, declared=declared_skills):
+        add_normalized_skill_source(skill.name, skill)
 
     # A declaration may change from a container to a file-only entry. Remove
     # the parser-owned former entries before handling either source shape.

@@ -773,9 +773,9 @@ def _publisher_skill_bins(root: Path) -> bool:
 
     The package scan reads skill binaries under APM's ``.apm/skills/*/bin/``,
     which a native plugin's sealed view excludes; the plugin's own skill roots
-    (the default ``skills/<skill>/`` or the manifest's declared ones, nested or
-    custom) are resolved by the parser's owner, ``plugin_skill_dirs``, so the
-    classifier and install read the same set.
+    (the default ``skills/<skill>/`` or each supported manifest's declared ones,
+    nested or custom, unioned) are resolved by the parser's owner,
+    ``plugin_skill_dirs``, so the classifier and install read the same set.
 
     cost: one manifest read plus one listing per skill root and per ``bin/``.
     """
@@ -783,7 +783,8 @@ def _publisher_skill_bins(root: Path) -> bool:
 
     from apm_cli.deps.plugin_parser import plugin_skill_dirs
 
-    manifest: dict = {}
+    # Every supported manifest's skill roots count: one never shadows another.
+    manifests: list[dict] = []
     for name in _PLUGIN_MANIFESTS:
         path = root / name
         if path.is_file() and not path.is_symlink():
@@ -792,9 +793,11 @@ def _publisher_skill_bins(root: Path) -> bool:
             except (OSError, ValueError):
                 continue
             if isinstance(data, dict):
-                manifest = data
-                break
-    for skill in plugin_skill_dirs(root, manifest):
+                manifests.append(data)
+    skills = {
+        skill for manifest in manifests or [{}] for skill in plugin_skill_dirs(root, manifest)
+    }
+    for skill in sorted(skills):
         folder = skill / "bin"
         if not folder.is_dir() or folder.is_symlink():
             continue
