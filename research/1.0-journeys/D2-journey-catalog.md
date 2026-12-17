@@ -411,8 +411,11 @@ figures are (inferred) estimates for the step-4 SHA to replace with measured `--
 **Gaps the subset leaves open (stated, not hidden):**
 - The admin machine policy needs root-owned files on the CI runner. (inferred) It may need a
   `platform_sensitive` cell and not Y on hosted Windows. W-SPEC to check before step 3.
-- The `target.enforce` x `targets: []` outcome is undocumented (G7 steps 6 and 7). W-SPEC should rule
-  it before the journey pins it.
+- RESOLVED 21:59 (QL ruling B): a declared `[]` FAILS `enforce` in `audit --ci` and in install
+  under `block`, naming `apm targets add <enforced>`. An undeclared selection passes. A personal
+  harness is judged by `allow` only. G7 steps 6 and 7 pin outcome B under a strict KnownFailure until
+  the fix (policy_checks.py:946, overlay_services.py:99) lands. W-SPEC adds one sentence at
+  policy-schema.md:251.
 - A yaml journey cannot give each actor its own HOME (section 1), so every multi-HOME assertion lives
   in the S companions.
 
