@@ -710,6 +710,60 @@ def test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode(
     assert (_tree(dotfiles), _tree(other)) == before
 
 
+def test_a_g_delete_opens_only_the_directory_its_memoized_verdict_judged(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-198u: the verdict on ~/.claude's chain is memoized, then, after it is judged and
+    before the delete opens the link, the hop is re-pointed at ANOTHER dotfiles tree.
+    The open binds to the judged directory (the fstat check against the verdict's key,
+    or the preflight's pinned descriptor): the delete is refused, or lands only in the
+    judged tree, and the other tree's bytes never change."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.integration import write_seam
+
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude"
+    dotfiles = tmp_path / "dotfiles" / "claude"
+    other = tmp_path / "other" / "claude"
+    _skills(dotfiles, "s1")
+    _skills(other, "s1")
+    hop = tmp_path / "hop"
+    hop.symlink_to(dotfiles, target_is_directory=True)
+    claude.unlink()
+    claude.symlink_to(hop, target_is_directory=True)
+    other_before = _tree(other)
+    real_open = os.open
+    swapped = []
+    deleting = []
+
+    def open_(path, flags, *args, **kwargs):
+        name = os.fspath(path)
+        follows = not flags & os.O_NOFOLLOW
+        if deleting and not swapped and follows and name in (claude.name, str(claude)):
+            # Judged, not yet opened: the hop now names the other tree (the old link
+            # moves aside, so its inode is never handed back).
+            os.rename(hop, tmp_path / "judged-hop")
+            hop.symlink_to(other, target_is_directory=True)
+            swapped.append(name)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_)
+    with invocation_scope(), following_user_links([claude]):
+        with write_seam.pinned_deletes():
+            deleting.append(True)
+            try:
+                write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
+                refused = False
+            except PathTraversalError:
+                refused = True
+        memo = invocation_memo("path-security-followed-user-link") or {}
+
+    assert swapped, "the delete never opened the judged link"
+    assert any(key[0] == str(claude) for key in memo) or refused, memo
+    assert _tree(other) == other_before
+    assert refused or not (dotfiles / "skills" / "s1" / "SKILL.md").exists()
+
+
 def test_a_g_batch_never_opens_a_judged_link_whose_identity_cannot_be_read(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

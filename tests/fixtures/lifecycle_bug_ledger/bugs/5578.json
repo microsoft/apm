@@ -42,7 +42,8 @@
     "tests/unit/utils/test_user_link_policy.py::test_a_nested_dotfiles_chain_is_followed_from_its_outer_link",
     "tests/unit/utils/test_user_link_policy.py::test_the_foreign_owner_seam_never_grants_ownership",
     "tests/unit/utils/test_user_link_policy.py::test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode[respelled]",
-    "tests/unit/utils/test_user_link_policy.py::test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode[other-directory]"
+    "tests/unit/utils/test_user_link_policy.py::test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode[other-directory]",
+    "tests/unit/utils/test_user_link_policy.py::test_a_g_delete_opens_only_the_directory_its_memoized_verdict_judged"
   ],
-  "negative_control": "mutation: dropping the readlink bytes (pointed) from _hop_identities' tuple -> test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode[respelled] DID NOT RAISE ([other-directory] stays green: the final target's identity also changes)"
+  "negative_control": "mutation: dropping the readlink bytes (pointed) from _hop_identities' tuple -> test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode[respelled] DID NOT RAISE ([other-directory] stays green: the final target's identity also changes); mutation: _opened_is returning True -> test_a_g_delete_opens_only_the_directory_its_memoized_verdict_judged deletes the other tree's SKILL.md (red)"
 }
