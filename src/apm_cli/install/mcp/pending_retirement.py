@@ -199,8 +199,8 @@ class _Reading:
 class _Row:
     """A pending row's declaration form, and the (config file, native key) it sits at.
 
-    *ambiguous*: more than one of its keys holds the fingerprint's content, so the
-    content cannot say which entry APM wrote; it is kept and reported (#6655).
+    *ambiguous*: more than one of its keys holds an entry, so content cannot say
+    which one APM wrote; it is kept and reported (#6655).
     """
 
     def __init__(self, declaration: dict, destination: tuple[str, str], ambiguous: bool) -> None:
@@ -263,8 +263,8 @@ def _pending_declaration(
     a registry and a self-defined key on *client*: the pending write is the
     present entry its fingerprint proves, else the first present one (any value,
     an object or not), which the removal then keeps and reports. The flag says
-    more than one key proves it (ambiguous: kept and reported). None when no
-    form's key is present.
+    more than one of its keys is present (ambiguous: kept and reported). None
+    when no form's key is present.
     """
     from apm_cli.install.mcp.fingerprint import (
         is_masked_fingerprint,
@@ -288,9 +288,10 @@ def _pending_declaration(
         and not is_masked_fingerprint(content_hash)
         and proves_managed_fingerprint(client, client.managed_server_config(native), content_hash)
     ]
+    # Two present keys cannot say which one APM wrote, whichever of them matches.
     if proving:
-        return proving[0], len(proving) > 1
-    return (present[0][0], False) if present else None
+        return proving[0], len(present) > 1
+    return (present[0][0], len(present) > 1) if present else None
 
 
 def _retire(
