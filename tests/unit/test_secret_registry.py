@@ -628,7 +628,8 @@ def test_click_echo_over_an_ascii_stream_never_writes_a_secret(monkeypatch):
 
     written = raw.getvalue()
     assert secret.encode() not in written, written
-    assert written == (_sentence("[REDACTED]") + "\n").encode() * 2
+    # Windows' text layer may end a line with CRLF; the content is what is checked.
+    assert written.replace(b"\r\n", b"\n") == (_sentence("[REDACTED]") + "\n").encode() * 2
 
 
 def test_click_never_hands_a_masked_stream_to_its_windows_console_writer(monkeypatch):
