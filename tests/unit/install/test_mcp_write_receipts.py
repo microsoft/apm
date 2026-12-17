@@ -12,6 +12,7 @@ import pytest
 
 from apm_cli.core.null_logger import NullCommandLogger
 from apm_cli.install.mcp.adopted_entries import note_mcp_adoption
+from apm_cli.install.mcp.cleanup_evidence import forget_removed_mcp_writes
 from apm_cli.install.mcp.ownership import mcp_native_hash
 from apm_cli.install.mcp.unowned_writes import (
     mark_unowned_mcp_writes,
@@ -21,7 +22,6 @@ from apm_cli.install.mcp.unowned_writes import (
 from apm_cli.install.mcp.write_receipts import (
     McpWriteReceipts,
     _parses,
-    forget_removed_mcp_writes,
     journal_mcp_writes,
     kept_mcp_writes,
     note_mcp_write,
