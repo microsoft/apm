@@ -23,6 +23,7 @@ from tests.lifecycle.crash.edit_points import (
     SIDES,
 )
 from tests.lifecycle.crash.edit_seam import edit_law_problems, run_edit_cell
+from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -56,18 +57,17 @@ SMOKE = frozenset(
 )
 
 # Cells red on a bug outside Law B (no concurrent actor needed). Strict: the fix flips them.
+_S1 = KnownFailure(
+    "#6966", "apm targets remove drops a trailing apm.yml comment", r"overwritten or lost"
+)
+_S2 = KnownFailure(
+    "#6966", "a failed uninstall keeps its edits and prints success", r"left paths changed"
+)
 KNOWN_RED = {
-    "apm_cli.core.team_targets:_write:before:targets-remove:succeeds": pytest.mark.xfail(
-        strict=True, reason="#6966 S1: apm targets remove drops a trailing apm.yml comment"
-    ),
-    "apm_cli.core.team_targets:_write:before:targets-remove:faults": pytest.mark.xfail(
-        strict=True, reason="#6966 S1: apm targets remove drops a trailing apm.yml comment"
-    ),
-    "apm_cli.deps.lockfile_write_authority:_commit:before:uninstall:faults": pytest.mark.xfail(
-        strict=True, reason="#6966 S2: a failed uninstall keeps its edits and prints success"
-    ),
+    "apm_cli.core.team_targets:_write:before:targets-remove:succeeds": _S1,
+    "apm_cli.core.team_targets:_write:before:targets-remove:faults": _S1,
+    "apm_cli.deps.lockfile_write_authority:_commit:before:uninstall:faults": _S2,
 }
-
 
 def _cells() -> list:
     cells = []
@@ -79,7 +79,7 @@ def _cells() -> list:
                 cell = f"{key[0]}:{side}:{key[1]}:{outcome}"
                 marks = [pytest.mark.lifecycle_smoke] if cell in SMOKE else []
                 if cell in KNOWN_RED:
-                    marks.append(KNOWN_RED[cell])
+                    marks.append(KNOWN_RED[cell].mark())
                 cells.append(pytest.param(key, side, outcome, id=cell, marks=marks))
     return cells
 
