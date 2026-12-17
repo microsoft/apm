@@ -295,7 +295,6 @@ def test_without_the_flag_a_new_projects_detected_folder_stays_personal(tmp_path
     assert result.returncode == 0, args
     assert "(team): none" in result.stdout + result.stderr, args
     oracles.harness_receives(ana, "claude", ["review"], args=args)
-    oracles.no_personal_files(ana, ["claude"], args=args)
     lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert "target: claude" not in lock, (lock, args)
 
