@@ -22,11 +22,6 @@ from apm_cli.install.manifest_journal import (
     rollback_manifest as _maybe_rollback_manifest,
 )
 from apm_cli.install.resolution_staging import ResolutionStagingSession
-from apm_cli.install.transaction_journal import (
-    _defer_to_lockfile_commit,
-    _deploy_root_of,
-    _receipts_directory,
-)
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
 
@@ -90,6 +85,8 @@ def journaled_apply(
             raise ApplyRestoreIncomplete(issues) from exc
         raise
     write_seam.stop_listening(seam)
+    from apm_cli.install.transaction_journal import _defer_to_lockfile_commit
+
     if until_lockfile_commits and _defer_to_lockfile_commit(journal):
         return
     journal.discard()
@@ -121,6 +118,7 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
     from apm_cli.deps import lockfile_write_authority as authority
     from apm_cli.install.deploy_snapshot import DeployJournal
+    from apm_cli.install.transaction_journal import _deploy_root_of
     from apm_cli.integration import write_seam
 
     apm_modules_dir = get_modules_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
@@ -178,6 +176,7 @@ def replay_abandoned_deploys(apm_modules_dir: Path, logger: Any, manifest_path: 
     from apm_cli.install.deploy_snapshot import JournalReplayError, replay_abandoned_journals
     from apm_cli.install.errors import InstallFailureAlreadyRendered
     from apm_cli.install.manifest_journal import replay_abandoned_manifest
+    from apm_cli.install.transaction_journal import _deploy_root_of, _receipts_directory
 
     apm_dir = Path(os.path.abspath(apm_modules_dir)).parent
     store_parent = get_apm_home() / "install-snapshots"
@@ -603,6 +602,7 @@ class InstallTransaction:
         from apm_cli.cache.deploy_store import discard_staged
         from apm_cli.core.scope import get_apm_home
         from apm_cli.install.deploy_snapshot import DeployJournal
+        from apm_cli.install.transaction_journal import _deploy_root_of
         from apm_cli.integration import write_seam
 
         with self._lock:
