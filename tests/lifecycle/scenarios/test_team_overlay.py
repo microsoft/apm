@@ -3015,6 +3015,13 @@ def test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_inst
     assert len(named) == 1 and "compilation.target" in named[0], args
     assert "[compilation-target]" not in result.stdout, args
     if case == "detected":
+        # QL: the [!] corrects the earlier Targets line that named cursor as this
+        # developer's, and no harness root this run made is left behind.
+        lines = result.stdout.splitlines()
+        picked = [i for i, ln in enumerate(lines) if "Targets:" in ln and "cursor" in ln]
+        withheld = [i for i, ln in enumerate(lines) if ln in named]
+        assert picked and withheld and picked[0] < withheld[0], args
+        assert not (bob.project / ".cursor").exists(), args
         assert cursor_files == [] and not agents_copy.exists(), args
         assert _receipt_digests(bob) == receipt_before == {}, args
         assert _exclude_block(bob) == exclude_before, args
