@@ -83,28 +83,36 @@ steps:
     note: step 6 printed 'Delete it, or keep it as yours'; the team deletes it from the repository
     git_clean: true
   - n: 8
+    files: []
+    run: [apm install --frozen, apm audit --ci]
+    exit: 0
+    note: >-
+      I3 right after the migration: install --frozen and audit --ci agree that the
+      committed state is good (the retired team files must not replay as drift)
+  - n: 9
     run:
       - git clone -q . ../bob
       - git -C ../bob remote set-url origin https://github.com/policy-explicit-targets/consumer.git
     exit: 0
     chdir: ../bob
     note: teammate B clones the team repository
-  - n: 9
+  - n: 10
     files: [.claude/*, apm_modules/]
     run: [apm install]
     exit: 0
     git_clean: true
+    key_lines: ["claude yours, installed in your home folder, not in apm.lock.yaml"]
+    forbidden_lines: ["Run 'apm compile' to update"]
     note: catalog step 6, a teammate's first install deploys their own harness only
-  - n: 10
-    files: [AGENTS.md]
-    run: [apm compile]
-    exit: 0
-    note: >-
-      catalog step 7 (ii): step 9 printed "Run 'apm compile' to update AGENTS.md";
-      run as printed under targets [] it must compile a committable AGENTS.md
-      (#3115 problem 1). The O5 cell is that printed hint failing (O8a cannot hold a
-      strict cell, so the hint runs as a plain step)
   - n: 11
+    files: []
+    run: [apm compile]
+    exit: 2
+    key_lines: ["Pass --target <harness> to compile for your own harness."]
+    note: >-
+      catalog step 7 (ii): plain compile under targets [] is refused by design
+      (req-mf-030 (f), QL ruling S4); a hint that names it is the defect (step 9)
+  - n: 12
     files: [AGENTS.md]
     run:
       - apm compile --target codex
@@ -115,12 +123,12 @@ steps:
     note: >-
       the team commits a harness-agnostic AGENTS.md (and the .gitattributes deletion
       step 9 left, see its known cell)
-  - n: 12
+  - n: 13
     run: [git -C ../project pull -q ../bob main]
     exit: 0
     chdir: ../project
     note: A pulls B's commit
-  - n: 13
+  - n: 14
     files: [.claude/*]
     run:
       - apm install
@@ -133,21 +141,22 @@ steps:
     note: >-
       catalog step 7 (i), A recompiles with each target; the team's AGENTS.md bytes never
       move (O9: AGENTS.md is not in files) and it is never called orphaned
-  - n: 14
+  - n: 15
     files: []
     run: [apm compile --clean]
-    exit: 0
+    exit: 2
+    key_lines: ["Pass --target <harness> to compile for your own harness."]
     note: >-
       step 13 printed "run 'apm compile --clean' to remove the orphaned AGENTS.md files";
-      run as printed under targets [] it must run
-  - n: 15
+      run as printed under targets [] it is refused (the S1 cell on step 13 covers the hint)
+  - n: 16
     files: [CLAUDE.md]
     run: [apm compile --clean --target claude]
     exit: 0
     note: >-
       the printed clean with A's own harness: it may retire A's stale personal CLAUDE.md,
       and the team's committed AGENTS.md survives (Law A)
-  - n: 16
+  - n: 17
     run:
       - git clone -q . ../bot
       - git -C ../bot remote set-url origin https://github.com/policy-explicit-targets/consumer.git
@@ -156,7 +165,7 @@ steps:
     fresh_home: true
     cold_cache: true
     note: the update bot checks the repository out on a fresh runner
-  - n: 17
+  - n: 18
     files: [apm.lock.yaml, apm_modules/]
     key_lines: ["[i] Targets: none, the team commits no harness files"]
     forbidden_lines: ["Targets:   "]
@@ -169,21 +178,21 @@ steps:
     env: {CI: "true"}
     git_clean: true
     note: catalog step 8, the bot bumps the dependency and commits no harness file
-  - n: 18
+  - n: 19
     run:
       - git clone -q . ../ci
       - git -C ../ci remote set-url origin https://github.com/policy-explicit-targets/consumer.git
     exit: 0
     chdir: ../ci
     note: CI checks out the bot's commit
-  - n: 19
+  - n: 20
     files: [apm_modules/]
     run: [apm install --frozen]
     exit: 0
     env: {CI: "true"}
     key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
     note: catalog step 10, CI replays the bot's commit
-  - n: 20
+  - n: 21
     files: []
     run: [apm audit --ci]
     exit: 1
@@ -194,12 +203,12 @@ steps:
       catalog step 10 with (iii): the bump left the committed AGENTS.md stale (no one
       recompiled), so CI fails and names it (#6609 T12); a policy that requires
       explicit targets accepts targets [], so nothing else fails
-  - n: 21
+  - n: 22
     run: [git -C ../project pull -q ../bot main]
     exit: 0
     chdir: ../project
     note: A pulls the bot's commit
-  - n: 22
+  - n: 23
     files: [.claude/rules/style.md, apm_modules/]
     edit:
       - {append: .claude/skills/review/SKILL.md, text: "\nA personal note.\n"}
@@ -209,155 +218,186 @@ steps:
     forbidden_lines: ["Not deploying your claude"]
     file_lines: {.claude/rules/style.md: [v2.0.0], .claude/skills/review/SKILL.md: [A personal note.]}
     note: catalog step 9, the personal copies move to v2; the file A edited is kept and named
-  - n: 23
+  - n: 24
     files: [AGENTS.md]
     run:
       - apm compile --target codex
       - git -c maintenance.auto=false -c gc.auto=0 commit -qam "recompile AGENTS.md"
     exit: 0
     note: the remedy for a stale AGENTS.md
-  - n: 24
+  - n: 25
     run: [git -C ../ci pull -q ../project main]
     exit: 0
     chdir: ../ci
-  - n: 25
+  - n: 26
     files: []
     run: [apm audit --ci]
     exit: 0
     env: {CI: "true"}
     note: the remedy converges, CI is green with require_explicit_targets and targets []
-  - n: 26
+  - n: 27
     run: [mkdir ../scratch]
     exit: 0
     chdir: ../scratch
-  - n: 27
+  - n: 28
     files: []
     edit:
       - {append: apm.yml, text: "name: scratch\nversion: 1.0.0\ntarget: null\n"}
     run: [apm targets remove claude]
     exit: 2
     note: catalog step 11, a legacy null target refuses and leaves apm.yml byte-identical
-  - n: 28
+  - n: 29
     run: [git -C ../project status --porcelain]
     exit: 0
     chdir: ../project
-  - n: 29
+  - n: 30
     files: [apm.yml, apm.lock.yaml, apm_modules/, .claude/*]
     run:
       - apm uninstall acme/team-kit
       - git -c maintenance.auto=false -c gc.auto=0 commit -qam "drop acme/team-kit"
     exit: 0
     key_lines: ["Kept your edited personal file .claude/skills/review/SKILL.md"]
+    forbidden_lines: ["Run 'apm compile' to update"]
     note: catalog step 12, the personal outputs and the lock entry go
-  - n: 30
+  - n: 31
     run: [git -C ../bob pull -q ../project main]
     exit: 0
     chdir: ../bob
-  - n: 31
-    files: [.claude/*, apm_modules/]
+  - n: 32
+    files: [.claude/*]
     run: [apm install]
     exit: 0
     git_clean: true
-    note: catalog step 12, B's next install retires B's copies
-  - n: 32
+    note: catalog step 12, B's next install retires B's personal copies
+  - n: 33
+    files: [apm_modules/]
+    run: [apm prune]
+    exit: 0
+    git_clean: true
+    note: install never prunes apm_modules; prune removes the uninstalled package (QL ruling S10)
+  - n: 34
     files: []
     run: [apm audit --ci]
     exit: 0
     env: {CI: "true"}
     note: catalog step 13
 known_cells:
+  # S7, I9 cosmetic, 1.0.x card
+  - id: migration-names-the-kept-skill-twice
+    law: FORBID
+    tracking: "#6976"
+    step: 6
+    match: 'Kept'
+  # S2: declared [] replays the recorded targets as drift (None-vs-[] sweep, F3)
+  - id: frozen-and-audit-ci-disagree-after-the-migration
+    law: O5
+    tracking: "#6968"
+    step: 8
+    match: '''apm audit --ci'' exited 1'
+  # S5, owner L3207
   - id: personal-install-deletes-team-gitattributes
     law: O9
-    tracking: "#0"
-    step: 9
-    match: \.gitattributes
-  - id: plain-compile-refused-under-empty-team
-    law: O5
-    tracking: "#0"
+    tracking: "#6976"
     step: 10
-    match: "'apm compile' exited 2"
-  - id: plain-compile-writes-no-agents-md
-    law: O9
-    tracking: "#0"
+    match: '\.gitattributes'
+  # S4
+  - id: install-hint-names-a-refused-compile
+    law: FORBID
+    tracking: "#6976"
     step: 10
-    match: AGENTS\.md
+    match: 'Run ''apm compile'''
   - id: personal-claude-compile-leaves-stageable-claude-md
     law: O9
     tracking: "#6885"
-    step: 13
-    match: CLAUDE\.md
+    step: 14
+    match: 'CLAUDE\.md'
+  # S1, Law A data loss (TAG-HOLD)
   - id: team-agents-md-called-orphaned
     law: FORBID
-    tracking: "#0"
-    step: 13
-    match: Orphaned AGENTS\.md
-  - id: printed-clean-hint-refused-under-empty-team
-    law: O5
-    tracking: "#0"
+    tracking: "#6975"
     step: 14
-    match: "'apm compile --clean' exited 2"
+    match: 'Orphaned AGENTS\.md'
+  # S1, Law A data loss (TAG-HOLD)
   - id: personal-clean-deletes-team-agents-md
     law: O9
-    tracking: "#0"
-    step: 15
-    match: AGENTS\.md
+    tracking: "#6975"
+    step: 16
+    match: 'AGENTS\.md'
+  # stopgap #6609: owner F2 (J35 PR); re-point to the fix PR when it opens
   - id: bot-targets-line-names-nothing
     law: KEY
-    tracking: "#0"
-    step: 17
-    match: Targets
+    tracking: "#6609"
+    step: 18
+    match: 'Targets'
+  # stopgap #6609: owner F2 (J35 PR); re-point to the fix PR when it opens
   - id: bot-targets-line-is-blank
     law: FORBID
-    tracking: "#0"
-    step: 17
-    match: Targets
+    tracking: "#6609"
+    step: 18
+    match: 'Targets'
+  # S3, T12 scope decision pending (Daniel)
   - id: stale-agents-md-not-detected-by-audit-ci
     law: KEY
-    tracking: "#0"
-    step: 20
-    match: AGENTS\.md
+    tracking: "#6609"
+    step: 21
+    match: 'AGENTS\.md'
+  # S2
   - id: audit-ci-replays-the-default-target-under-empty-team
     law: FORBID
-    tracking: "#0"
-    step: 20
-    match: unintegrated
-  - id: migration-names-the-kept-skill-twice
-    law: FORBID
-    tracking: "#0"
-    step: 6
-    match: Kept
+    tracking: "#6968"
+    step: 21
+    match: 'unintegrated'
+  # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: one-edited-personal-file-blocks-the-whole-personal-update
     law: FORBID
-    tracking: "#0"
-    step: 22
-    match: Not deploying
+    tracking: "#6609"
+    step: 23
+    match: 'Not deploying'
+  # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: personal-rule-stays-at-v1
     law: O9
-    tracking: "#0"
-    step: 22
-    match: style\.md
+    tracking: "#6609"
+    step: 23
+    match: 'style\.md'
+  # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: personal-rule-content-stays-at-v1
     law: KEY
-    tracking: "#0"
-    step: 22
-    match: style\.md
+    tracking: "#6609"
+    step: 23
+    match: 'style\.md'
+  # S2
   - id: audit-ci-drift-red-after-the-remedy
     law: O5
-    tracking: "#0"
-    step: 25
-    match: "'apm audit --ci' exited 1"
+    tracking: "#6968"
+    step: 26
+    match: '''apm audit --ci'' exited 1'
+  # S9
   - id: legacy-null-refusal-prints-no-error-line
     law: O5
-    tracking: "#0"
-    step: 27
-    match: without an \[x\] or error line
+    tracking: "#6976"
+    step: 28
+    match: 'without an \[x\] or error line'
+  # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: uninstall-removes-a-personal-rule-unannounced
     law: O6
-    tracking: "#0"
-    step: 29
-    match: style\.md
+    tracking: "#6609"
+    step: 30
+    match: 'style\.md'
+  # S4
+  - id: uninstall-hint-names-a-refused-compile
+    law: FORBID
+    tracking: "#6976"
+    step: 30
+    match: 'Run ''apm compile'''
+  # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: teammate-install-never-retires-personal-copies-after-uninstall
     law: O9
-    tracking: "#0"
-    step: 31
-    match: expected change (\.claude/\*|apm_modules/) did not happen
+    tracking: "#6609"
+    step: 32
+    match: 'expected change \.claude/\* did not happen'
+  # S11: prune deletes the tracked empty team lockfile that uninstall kept
+  - id: teammate-prune-deletes-the-team-lockfile
+    law: O9
+    tracking: "#6976"
+    step: 33
+    match: 'apm\.lock\.yaml'

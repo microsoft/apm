@@ -4781,6 +4781,26 @@ journeys:
     - O5
     - O9
   - n: 8
+    cmd: apm install --frozen && apm audit --ci
+    argv:
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 9
     cmd: git clone -q . ../bob && git -C ../bob remote set-url origin https://github.com/policy-explicit-targets/consumer.git
     kind: shell
     exit: 0
@@ -4789,15 +4809,17 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 9
+  - n: 10
     cmd: apm install
     argv:
     - - apm
       - install
     kind: apm
     exit: 0
-    key_lines: []
-    forbidden_lines: []
+    key_lines:
+    - claude yours, installed in your home folder, not in apm.lock.yaml
+    forbidden_lines:
+    - Run 'apm compile' to update
     files:
     - .claude/*
     - apm_modules/
@@ -4807,24 +4829,24 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 10
+  - n: 11
     cmd: apm compile
     argv:
     - - apm
       - compile
     kind: apm
-    exit: 0
-    key_lines: []
+    exit: 2
+    key_lines:
+    - Pass --target <harness> to compile for your own harness.
     forbidden_lines: []
-    files:
-    - AGENTS.md
+    files: []
     oracles:
     - O3
     - O4
     - O5
     - O6
     - O9
-  - n: 11
+  - n: 12
     cmd: apm compile --target codex && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "team AGENTS.md"
     argv:
     - - apm
@@ -4843,7 +4865,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 12
+  - n: 13
     cmd: git -C ../project pull -q ../bob main
     kind: shell
     exit: 0
@@ -4852,7 +4874,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 13
+  - n: 14
     cmd: apm install && apm compile --target codex && apm compile --target copilot && apm compile --target claude
     argv:
     - - apm
@@ -4882,15 +4904,16 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 14
+  - n: 15
     cmd: apm compile --clean
     argv:
     - - apm
       - compile
       - --clean
     kind: apm
-    exit: 0
-    key_lines: []
+    exit: 2
+    key_lines:
+    - Pass --target <harness> to compile for your own harness.
     forbidden_lines: []
     files: []
     oracles:
@@ -4899,7 +4922,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 15
+  - n: 16
     cmd: apm compile --clean --target claude
     argv:
     - - apm
@@ -4919,7 +4942,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 16
+  - n: 17
     cmd: git clone -q . ../bot && git -C ../bot remote set-url origin https://github.com/policy-explicit-targets/consumer.git
     kind: shell
     exit: 0
@@ -4928,7 +4951,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 17
+  - n: 18
     cmd: apm install --no-frozen && git -c maintenance.auto=false -c gc.auto=0 commit -qam "bump acme/team-kit to v2.0.0"
     argv:
     - - apm
@@ -4949,7 +4972,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 18
+  - n: 19
     cmd: git clone -q . ../ci && git -C ../ci remote set-url origin https://github.com/policy-explicit-targets/consumer.git
     kind: shell
     exit: 0
@@ -4958,7 +4981,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 19
+  - n: 20
     cmd: apm install --frozen
     argv:
     - - apm
@@ -4977,7 +5000,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 20
+  - n: 21
     cmd: apm audit --ci
     argv:
     - - apm
@@ -4996,7 +5019,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 21
+  - n: 22
     cmd: git -C ../project pull -q ../bot main
     kind: shell
     exit: 0
@@ -5005,7 +5028,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 22
+  - n: 23
     cmd: apm install
     argv:
     - - apm
@@ -5025,7 +5048,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 23
+  - n: 24
     cmd: apm compile --target codex && git -c maintenance.auto=false -c gc.auto=0 commit -qam "recompile AGENTS.md"
     argv:
     - - apm
@@ -5044,7 +5067,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 24
+  - n: 25
     cmd: git -C ../ci pull -q ../project main
     kind: shell
     exit: 0
@@ -5053,7 +5076,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 25
+  - n: 26
     cmd: apm audit --ci
     argv:
     - - apm
@@ -5070,7 +5093,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 26
+  - n: 27
     cmd: mkdir ../scratch
     kind: shell
     exit: 0
@@ -5079,7 +5102,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 27
+  - n: 28
     cmd: apm targets remove claude
     argv:
     - - apm
@@ -5097,7 +5120,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 28
+  - n: 29
     cmd: git -C ../project status --porcelain
     kind: shell
     exit: 0
@@ -5106,7 +5129,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 29
+  - n: 30
     cmd: apm uninstall acme/team-kit && git -c maintenance.auto=false -c gc.auto=0 commit -qam "drop acme/team-kit"
     argv:
     - - apm
@@ -5116,7 +5139,8 @@ journeys:
     exit: 0
     key_lines:
     - Kept your edited personal file .claude/skills/review/SKILL.md
-    forbidden_lines: []
+    forbidden_lines:
+    - Run 'apm compile' to update
     files:
     - apm.yml
     - apm.lock.yaml
@@ -5128,7 +5152,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 30
+  - n: 31
     cmd: git -C ../bob pull -q ../project main
     kind: shell
     exit: 0
@@ -5137,7 +5161,7 @@ journeys:
     files: []
     oracles:
     - O5
-  - n: 31
+  - n: 32
     cmd: apm install
     argv:
     - - apm
@@ -5148,6 +5172,22 @@ journeys:
     forbidden_lines: []
     files:
     - .claude/*
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 33
+    cmd: apm prune
+    argv:
+    - - apm
+      - prune
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
     - apm_modules/
     oracles:
     - O3
@@ -5155,7 +5195,7 @@ journeys:
     - O5
     - O6
     - O9
-  - n: 32
+  - n: 34
     cmd: apm audit --ci
     argv:
     - - apm
