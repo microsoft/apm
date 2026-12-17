@@ -275,6 +275,8 @@ class APMDependencyResolver:
         # copied later via ``_copy_local_package``, defeating the
         # fail-closed posture this guard is meant to enforce.
         self._rejected_remote_local_keys: set[str] = set()
+        # Their notices, printed only for the pass that settles (Copilot range_selection:99).
+        self._remote_local_refusals: list[str] = []
         # Protects mutations of ``_downloaded_packages`` and
         # ``_rejected_remote_local_keys`` when the parallel BFS
         # dispatches ``_try_load_dependency_package`` calls onto a
@@ -573,19 +575,30 @@ class APMDependencyResolver:
         """Record and report a rejected ``path:`` dep declared by a remote package."""
         local_str = str(dep_ref.local_path or "")
         package_name = parent_pkg.name if parent_pkg else "?"
-        try:
-            from apm_cli.utils.console import _rich_error
-
-            _rich_error(
-                f"Refusing to install local_path dependency '{local_str}' "
-                f"declared by remote package '{package_name}': {detail} "
-                "Use a relative path that stays inside the same remote repo, "
-                "or publish/reference the dependency as a standalone package."
-            )
-        except Exception:
-            _logger.debug("Could not emit remote-parent rejection notice", exc_info=True)
+        notice = (
+            f"Refusing to install local_path dependency '{local_str}' "
+            f"declared by remote package '{package_name}': {detail} "
+            "Use a relative path that stays inside the same remote repo, "
+            "or publish/reference the dependency as a standalone package."
+        )
         with self._download_lock:
             self._rejected_remote_local_keys.add(dep_ref.get_unique_key())
+            self._remote_local_refusals.append(notice)
+        if not getattr(self, "_buffering_refusals", False):
+            self._report_remote_local_refusals()  # outside a resolution pass: print now
+
+    def _report_remote_local_refusals(self) -> None:
+        """Print the settled pass's remote-parent refusals; a restart discarded the rest."""
+        self._buffering_refusals = False
+        with self._download_lock:
+            notices, self._remote_local_refusals = self._remote_local_refusals, []
+        for notice in notices:
+            try:
+                from apm_cli.utils.console import _rich_error
+
+                _rich_error(notice)
+            except Exception:
+                _logger.debug("Could not emit remote-parent rejection notice", exc_info=True)
 
     def expand_transitive_declaration(
         self,
@@ -871,6 +884,8 @@ class APMDependencyResolver:
 
         # Initialize the tree
         tree = DependencyTree(root_package=root_package)
+        # Refusal notices wait for the pass to settle (Copilot range_selection:99).
+        self._buffering_refusals = True
         self._edge_selections = {}
         self._edge_parents = {}
         self._edge_refs = {}
@@ -1240,6 +1255,8 @@ class APMDependencyResolver:
         settled = ranges_hold(
             self, tree, requirements, winner_ids, (root_apm_yml, root_package, _reselect)
         )
+        # A restart cleared its pass's notices, so only the settled pass prints any.
+        self._report_remote_local_refusals()
         if settled is not None:
             return settled
         self._propagate_production(tree)
