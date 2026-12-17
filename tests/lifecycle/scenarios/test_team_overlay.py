@@ -197,6 +197,42 @@ def test_a_package_install_with_a_personal_target_never_claims_the_files_unchang
     assert text.count(flag) == 1, args
 
 
+def _saved_choice(dev: Dev) -> list[str] | None:
+    state = dev.project / ".git" / "apm" / "harness-overlay.json"
+    return json.loads(state.read_text("utf-8")).get("choice") if state.is_file() else None
+
+
+def test_an_enabled_experimental_harness_can_be_a_personal_target(tmp_path: Path) -> None:
+    # #6607 Copilot thread 4 (red at ebc140b8: exit 2): `targets add --local` checked the
+    # stable-only target set, so an experimental harness the user enabled, which
+    # `install --target` and the team editor accept, could not be saved for one clone.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    enabled = bob.apm("experimental", "enable", "openclaw")
+    assert enabled.returncode == 0, _args(bob, enabled)
+
+    added = bob.apm("targets", "add", "openclaw", "--local")
+
+    assert added.returncode == 0, _args(bob, added)
+    assert _saved_choice(bob) == ["openclaw"], _args(bob, added)
+
+
+def test_a_disabled_experimental_harness_is_still_refused_as_a_personal_target(
+    tmp_path: Path,
+) -> None:
+    # Negative control for the cell above: with its flag off, openclaw stays an
+    # unknown target for --local too, exits 2 and saves nothing.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+
+    added = bob.apm("targets", "add", "openclaw", "--local")
+
+    assert added.returncode == 2, _args(bob, added)
+    assert "openclaw" not in (_saved_choice(bob) or []), _args(bob, added)
+
+
 def test_a_ci_install_leaves_a_saved_personal_target_untouched(tmp_path: Path) -> None:
     # #6608 QL R2c/R13 pin: CI=true never writes personal files and never touches a
     # SAVED personal target: its files, receipt and exclude block keep their bytes.
