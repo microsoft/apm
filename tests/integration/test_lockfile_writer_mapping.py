@@ -161,6 +161,8 @@ def _writer_steps(
         ),
         (("unpack", str(apm_bundle), "--force"), world.consumer.root, LockfileWriter.UNPACK),
         (("init", "--discover", "--apply", "--yes"), adopt, LockfileWriter.INIT),
+        # Removing the last team target migrates to the empty team (req-mf-030 (d)).
+        (("targets", "remove", "copilot"), world.consumer.root, LockfileWriter.TARGETS),
     ]
 
 
