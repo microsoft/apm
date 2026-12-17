@@ -52,6 +52,18 @@ def _git_credential_fill(monkeypatch, secret: str) -> None:
     token_manager.GitHubTokenManager.resolve_git_helper_credential("git.example.com")
 
 
+def _git_credential_fill_token_username(monkeypatch, secret: str) -> None:
+    """Copilot token_manager:373: a helper returns the token as the username beside a
+    dummy password, as Git sends it in a Basic header."""
+    from apm_cli.core import token_manager
+
+    def fake_run(*args, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=f"username={secret}\npassword=x-oauth-basic\n")
+
+    monkeypatch.setattr(token_manager.subprocess, "run", fake_run)
+    token_manager.GitHubTokenManager.resolve_git_helper_credential("git.example.com")
+
+
 def _gh_auth_token(monkeypatch, secret: str) -> None:
     from apm_cli.core import token_manager
 
@@ -177,6 +189,9 @@ def _catalog_username_token(monkeypatch, secret: str) -> None:
 _RESOLUTION_POINTS = {
     "token_manager env precedence": _env_precedence,
     "git credential fill": _git_credential_fill,
+    "git credential fill token username with a dummy password": (
+        _git_credential_fill_token_username
+    ),
     "gh auth token": _gh_auth_token,
     "AuthResolver per-org env": _resolver_per_org_env,
     "AuthResolver ADO_APM_PAT": _resolver_ado_pat,
