@@ -303,14 +303,6 @@ def _refuse_binding(change: SettingsChange, settings_path: Path, marketplace: st
         )
 
 
-def _keep_remedy(user_scope: bool) -> str:
-    """The next step when a plugin kept without --trust-bin changed before its write."""
-    from apm_cli.core.remediation import CLAUDE_PLUGIN_BIN_UNTRUSTED
-
-    remedy = CLAUDE_PLUGIN_BIN_UNTRUSTED
-    return (remedy if user_scope else remedy.with_command("apm install --trust-bin")).sentence()
-
-
 def reconcile_native_plugins(
     *,
     modules_dir: Path,
@@ -437,7 +429,7 @@ def reconcile_native_plugins(
                 _machine_hash,
                 approved_pin=None if plan is None else plan.approved_pin,
                 pin_of=pin_native_claude_source,
-                keep_only=_keep_remedy(user_scope) if plan is not None and plan.keep_only else None,
+                keep_only=None if plan is None else plan.keep_only,
             )
             if deployment.changed:
                 changed += 1

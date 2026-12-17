@@ -84,8 +84,9 @@ class ClaudeNativePlugin:
     parked_status: str | None = None
     # Parked, but its previously deployed copy stays as the lock records it (#6825).
     held: bool = False
-    # Kept without --trust-bin: the registrar writes nothing, bin/ included (#6825).
-    keep_only: bool = False
+    # Kept without --trust-bin: the registrar writes nothing, bin/ included, and a
+    # copy changed before its write refuses with this remedy (#6825).
+    keep_only: str | None = None
 
 
 def has_loose_route(plugin: ClaudeNativePlugin, *, user_scope: bool) -> bool:
@@ -756,7 +757,7 @@ def plan_native_claude_plugin(
         approved_pin=getattr(verdict, "pin", None) if parked is None else None,
         harnesses=harnesses,
         parked_status=None if parked is None else verdict.exec_status,
-        keep_only=parked is None and ships_bin and skip_bin,
+        keep_only=bin_step if parked is None and ships_bin and skip_bin else None,
     )
 
 
