@@ -2740,13 +2740,15 @@ _ORG_TARGET_POLICIES = {
     "compilation:\n  target:\n    allow:\n      - copilot\n",
     "unrestricted": 'name: open\nversion: "1.0"\nenforcement: block\n'
     "dependencies:\n  deny:\n    - evil/*\n",
+    "allow-all": 'name: any-target\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - all\n",
 }
 
 
 @pytest.mark.parametrize(
     "policy_kind",
-    ["block", None, "warn", "unrestricted"],
-    ids=["policy", "no-policy", "warn-only", "unrestricted"],
+    ["block", None, "warn", "unrestricted", "allow-all"],
+    ids=["policy", "no-policy", "warn-only", "unrestricted", "allow-all"],
 )
 def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
     tmp_path: Path, policy_kind: str | None
@@ -2757,6 +2759,7 @@ def test_a_target_policy_never_lets_an_unjudged_dependency_lsp_server_land(
     # Control (QL): with no org target policy the server is written as before.
     # QL (#6608 :121): only a blocking target rule withholds it; a warn-only policy
     # (still printing its warning) or one without a target rule writes it as before.
+    # `allow: [all]` is unrestricted (the policy target owner reads it as no limit).
     from tests.lifecycle.world.packages import INERT_COMMAND
 
     world = TeamWorld(tmp_path)
