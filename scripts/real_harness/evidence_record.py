@@ -204,11 +204,17 @@ def evidence_status(record: dict, *, now: datetime, pinned: set[tuple[str, str]]
     if record.get("schema") != SCHEMA or status not in STATUSES:
         return "error"
     harness = record.get("harness") or {}
+    artifact = record.get("artifact") or {}
+    if not isinstance(harness, dict) or not isinstance(artifact, dict):
+        return "error"  # malformed: never raised on, never a load (#5752)
     if _recorded(record) is None:
         return "error"
     if status == "missing":
         # Missing evidence stays missing, never an old load, pinned or not (#5752).
         return status
+    if status == LOADS and not _SHA256.match(str(artifact.get("sha256") or "")):
+        # A load names the bytes it loaded; without a digest it proves nothing.
+        return "error"
     pin = str(harness.get("pin", ""))
     if not _EXACT.match(pin) or _version(harness.get("version")) != pin:
         # A floating pin ('latest', a range) proves only the run that saw it (QL).

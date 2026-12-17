@@ -127,6 +127,19 @@ def test_a_pin_that_disagrees_with_the_reported_version_is_never_a_full_load() -
     assert not er.is_full_load(record, now=NOW, pinned=PINNED)
 
 
+def test_a_load_without_a_digest_is_never_a_full_load() -> None:
+    """#6826 FZzuH: a loads record proves the bytes it names; without a valid sha256 it is
+    an error, while a digestless missing record still reads as missing."""
+    for artifact in ({**ARTIFACT, "sha256": None}, {**ARTIFACT, "sha256": "abc"}, {}):
+        record = {**_record("LOADS"), "artifact": artifact}
+        assert er.evidence_status(record, now=NOW, pinned=PINNED) == "error"
+        assert not er.is_full_load(record, now=NOW, pinned=PINNED)
+    missing = er.missing_record(
+        "claude-packed-user", artifact={**ARTIFACT, "sha256": None}, run=RUN, pin="2.1.326", now=NOW
+    )
+    assert er.evidence_status(missing, now=NOW, pinned=PINNED) == "missing"
+
+
 def test_an_old_load_of_a_pinned_harness_shows_its_age_and_keeps_its_status() -> None:
     """INT (record 7714752697): no time-based expiry; the age is shown only."""
     record = _record("LOADS")
@@ -138,7 +151,14 @@ def test_an_old_load_of_a_pinned_harness_shows_its_age_and_keeps_its_status() ->
 
 def test_a_malformed_record_is_an_error_never_a_load() -> None:
     naive = {**_record(), "recorded_at": "2026-12-16T22:00:00"}
-    for broken in ({**_record(), "schema": 2}, {**_record(), "status": "LOADS"}, {}, naive):
+    for broken in (
+        {**_record(), "schema": 2},
+        {**_record(), "status": "LOADS"},
+        {},
+        naive,
+        {**_record(), "harness": "claude"},  # not an object: an error, never raised on
+        {**_record(), "artifact": ["a" * 64]},
+    ):
         assert er.evidence_status(broken, now=NOW, pinned=PINNED) == "error"
         assert not er.is_full_load(broken, now=NOW, pinned=PINNED)
 
@@ -361,6 +381,26 @@ def test_a_bundle_changed_after_packing_is_never_installed(tmp_path: Path) -> No
     assert sorted(p.name for p in cell.tars.iterdir()) == ["bundle.tar"]
     saved = (cell.tars / "bundle.tar").read_bytes()
     assert hashlib.sha256(saved).hexdigest() == cell.evidence["artifact"]["sha256"]
+
+
+def test_a_declared_claude_cell_loads_only_when_the_plugin_is_listed(tmp_path: Path) -> None:
+    """#6826 FZzvF: the declared route registers a plugin, so `claude plugin list` is part
+    of the proof; the imperative packed cell is judged as before."""
+    loaded = {
+        "mcp_initialized": True,
+        "mcp_tools_listed": True,
+        "hook_fired": True,
+        "tui_skill": True,
+        "skill_listed": True,
+        "list_mcp_spawned": False,
+    }
+    declared = packed_cells.PackedCell(
+        tmp_path / "rh", "claude", packed_cells.DECLARED_ENV, "project"
+    )
+    assert declared.verdict({**loaded, "plugin_listed": False})[0] == "PARTIAL"
+    assert declared.verdict({**loaded, "plugin_listed": True})[0] == "LOADS"
+    imperative = packed_cells.PackedCell(tmp_path / "rh2", "claude", "packed", "project")
+    assert imperative.verdict({**loaded, "plugin_listed": False})[0] == "LOADS"
 
 
 def test_a_token_past_the_reason_cut_still_writes_nothing(tmp_path: Path) -> None:
