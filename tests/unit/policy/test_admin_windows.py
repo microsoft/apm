@@ -26,13 +26,18 @@ pytestmark = [
 
 
 def test_the_windows_system_path_ignores_the_programdata_variable(monkeypatch, tmp_path) -> None:
+    from apm_cli.policy import admin_windows
+
+    machine = tmp_path / "machine" / "ProgramData"
+    # The known-folder call is the OS boundary: it answers on any host this test runs on.
+    monkeypatch.setattr(admin_windows, "known_program_data", lambda: str(machine))
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "user-controlled"))
 
     path = admin_source.system_admin_policy_path()
 
-    assert str(tmp_path) not in str(path), path
-    assert path.parts[-2:] == ("apm", "policy.yml"), path
+    assert path == machine / "apm" / "policy.yml", path
+    assert "user-controlled" not in str(path), path
 
 
 SYSTEM = "S-1-5-18"
