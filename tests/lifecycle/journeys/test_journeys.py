@@ -2335,10 +2335,31 @@ def _matches(path: str, pattern: str) -> bool:
 
 
 def _announced(path: str, text: str) -> bool:
-    """An output line names *path* or one of its parent directories."""
+    """An output line names *path* or one of its parent directories, or (for a harness's
+    MCP config file) names it as "<Harness> MCP config", the product's uniform MCP label
+    (mcp_integrator.py; QL triage, J09 step 9)."""
     parts = path.split("/")
     names = [path] + ["/".join(parts[:k]) + "/" for k in range(2, len(parts))]
-    return any(name in text for name in names)
+    return any(name in text for name in names) or any(
+        label in text for label in _mcp_config_labels(path)
+    )
+
+
+def _mcp_config_labels(path: str) -> list[str]:
+    """The "<Harness> MCP config" labels of the harnesses whose project root holds the
+    MCP config file *path*; none for any other file."""
+    from apm_cli.adapters.client._remote_shapes import harness_label
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    root, _, name = path.rpartition("/")
+    if not (name.startswith("mcp") and name.endswith(".json")):
+        return []
+    top = root.split("/", 1)[0]
+    return [
+        f"{harness_label(target)} MCP config"
+        for target, profile in KNOWN_TARGETS.items()
+        if profile.root_dir == top
+    ]
 
 
 def _declared(path: str, step: dict) -> bool:
@@ -2643,6 +2664,24 @@ def test_o8a_on_a_warning_step_requires_the_advice_to_clear_the_warning(
     assert len(problems) == expected, problems
     assert all("still warns" in problem for problem in problems), problems
     assert live_trust.read_bytes() == b'{"projects": {}}\n', "the probe is restored"
+
+
+@pytest.mark.parametrize(
+    ("path", "line", "announced"),
+    [
+        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Cursor MCP config", True),
+        (".cursor/mcp.json", "[+] Removed stale MCP server 'x' from Claude Code MCP config", False),
+        (".cursor/rules/x.mdc", "[+] Removed stale MCP server 'x' from Cursor MCP config", False),
+        (".cursor/mcp.json", "[+] wrote .cursor/mcp.json", True),
+    ],
+    ids=["harness-label", "other-harness-label", "not-an-mcp-config", "path"],
+)
+def test_o6_reads_the_harness_mcp_label_only_for_that_harness_config(
+    path: str, line: str, announced: bool
+) -> None:
+    """QL triage (J09 step 9): "<Harness> MCP config" is the product's uniform MCP
+    label, so it announces that harness's MCP config file and nothing else."""
+    assert _announced(path, line) is announced
 
 
 def test_a_hint_runs_the_printed_path_not_the_normalized_transcript(tmp_path: Path) -> None:
