@@ -394,7 +394,9 @@ def preflight_skill_materializations(
         check(local, local_plan)
         local_plan = veto.narrow(".", local_plan, local)
     from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
+    from apm_cli.install.overlay_pull_risk import keep_edited_personal
 
+    conflicts = keep_edited_personal(ctx, conflicts)  # an edited own file is never foreign
     if withhold_conflicting_personal(ctx, conflicts):
         return preflight_skill_materializations(ctx, prepared)
     veto.name(ctx)

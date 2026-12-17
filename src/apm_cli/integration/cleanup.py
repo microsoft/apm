@@ -1377,7 +1377,9 @@ def _keep_without_evidence(
         result.unproven.append(stale_path)
     else:
         result.skipped_user_edit.append(stale_path)
-    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
+    named = getattr(diagnostics, "named_elsewhere", None)
+    if not (named and named(stale_path)):  # one line per kept edit (#6972)
+        diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
 @write_seam.pinning_deletes
