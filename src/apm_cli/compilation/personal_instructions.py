@@ -433,7 +433,8 @@ def _store(project_root: Path, rows: dict) -> None:
     project's; a moved project's old keys go, so its old exclude line goes too.
     Another project's row at a path this project moved to takes the path this one
     left only when that project now lives there (two projects swapped folders);
-    otherwise both rows stay where they are and the collision is named (#6761 review)."""
+    otherwise both rows stay where they are and the collision is named. A path this
+    project leaves goes to the row of the project now living there (#6761 review)."""
     from apm_cli.install.overlay_state import _root_identity
 
     prefix = _prefix(project_root)
@@ -455,6 +456,15 @@ def _store(project_root: Path, rows: dict) -> None:
         if other is not None:
             merged[left] = merged.pop(key)  # the project now in the folder this one left
         merged[key] = {**row, "root": identity}
+        if left is not None and left != key and left not in merged:
+            # The project now living where this one was takes that path, wherever its
+            # row was left, so its personal file there stays out of git.
+            follows = next(
+                (k for k, r in merged.items() if k != key and _lives_at(project_root, left, r)),
+                None,
+            )
+            if follows is not None:
+                merged[left] = merged.pop(follows)
     # Under "files": overlay state never stores a section that holds no files.
     _write_state(project_root, _STATE_KEY, {"files": merged})
 
