@@ -1,0 +1,140 @@
+"""The local-bundle unresolved-root filter reads every hook shape the integrator does (#6823)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.install.local_bundle_hook_roots import skip_unrewritable_hooks
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-local-bundle-hook-trust")]
+
+ROOT = "${CLAUDE_PLUGIN_ROOT}"
+
+
+def _write(path: Path, data: object) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_every_hook_shape_with_an_unresolved_root_is_dropped(tmp_path: Path) -> None:
+    """Flat handlers, shell-specific keys and a normalized naked event map are read
+    through the canonical walker, so none is written with ${CLAUDE_PLUGIN_ROOT}."""
+    stage = tmp_path / "stage"
+    _write(stage / "bin" / "start.sh", "")  # a script the bundle ships
+    wrapped = _write(
+        stage / "hooks" / "hooks.json",
+        {
+            "hooks": {
+                "SessionStart": [
+                    {"type": "command", "command": f"{ROOT}/bin/absent.sh"},  # flat
+                    {
+                        "hooks": [
+                            {"type": "command", "bash": f"{ROOT}/bin/absent.sh"},  # shell key
+                            {"type": "command", "command": f"{ROOT}/bin/start.sh"},  # rewritable
+                        ]
+                    },
+                ]
+            }
+        },
+    )
+    naked = _write(
+        stage / ".apm" / "hooks" / "extra.json",  # what normalization materializes
+        {"Stop": [{"hooks": [{"type": "command", "command": f"{ROOT}/bin/absent.sh"}]}]},
+    )
+
+    skip_unrewritable_hooks(stage, "bundle", "fix", False)
+
+    kept = json.loads(wrapped.read_text(encoding="utf-8"))
+    assert kept == {
+        "hooks": {
+            "SessionStart": [
+                {"hooks": [{"type": "command", "command": f"{ROOT}/bin/start.sh"}]},
+            ]
+        }
+    }
+    assert "absent.sh" not in naked.read_text(encoding="utf-8")
+
+
+def test_a_hook_with_only_rewritable_roots_is_left_byte_identical(tmp_path: Path) -> None:
+    stage = tmp_path / "stage"
+    _write(stage / "bin" / "start.sh", "")
+    config = _write(
+        stage / "hooks" / "hooks.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/bin/start.sh"}]}},
+    )
+    before = config.read_bytes()
+
+    skip_unrewritable_hooks(stage, "bundle", "fix", False)
+
+    assert config.read_bytes() == before
+
+
+class _Warnings:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def warning(self, message: str) -> None:
+        self.lines.append(message)
+
+
+def test_a_script_the_bundle_does_not_ship_names_a_repack_not_the_native_route(
+    tmp_path: Path,
+) -> None:
+    """#6826 FZz1K: declaring the bundle natively cannot supply a missing script, so the
+    skip names the missing path and the get-or-repack remedy instead."""
+    stage = tmp_path / "stage"
+    _write(
+        stage / "hooks" / "hooks.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/bin/absent.sh"}]}},
+    )
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
+
+    (line,) = logger.lines
+    assert (
+        "it runs bin/absent.sh from ${CLAUDE_PLUGIN_ROOT}, which the bundle does not ship" in line
+    )
+    assert "Get a bundle that includes it, or ask its publisher to repack it." in line
+    assert "Declare the bundle folder natively." not in line
+
+
+def test_a_root_reference_without_a_shipped_script_keeps_the_native_route(
+    tmp_path: Path,
+) -> None:
+    """A reference that needs only the plugin root (no script path) is still told to
+    declare the bundle natively."""
+    stage = tmp_path / "stage"
+    _write(
+        stage / "hooks" / "hooks.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"cd {ROOT} && ./run"}]}},
+    )
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
+
+    (line,) = logger.lines
+    assert line.endswith("Declare the bundle folder natively.")
+    assert "does not ship" not in line
+
+
+def test_a_handler_normalization_copied_is_dropped_everywhere_and_named_once(
+    tmp_path: Path,
+) -> None:
+    """The source hooks.json and its normalized copy under .apm/hooks/ hold the same
+    handler: both lose it, and the skip is named once."""
+    stage = tmp_path / "stage"
+    document = {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/bin/absent.sh"}]}}
+    source = _write(stage / "hooks.json", document)
+    copy = _write(stage / ".apm" / "hooks" / "hooks.json", document)
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "fix", logger)
+
+    assert len(logger.lines) == 1, logger.lines
+    for config in (source, copy):
+        assert "absent.sh" not in config.read_text(encoding="utf-8")

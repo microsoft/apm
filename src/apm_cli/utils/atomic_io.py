@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -311,6 +312,23 @@ def write_text_lf(path: Path, data: str) -> None:
     bytes (and therefore their content hash) are identical on every OS.
     """
     path.write_text(normalize_crlf_to_lf(data), encoding="utf-8", newline="")
+    forget_manifest_parse(path)
+
+
+def forget_manifest_parse(path: Path) -> None:
+    """Drop the parse cache's entry for an apm.yml this process just rewrote.
+
+    The cache (``APMPackage.from_apm_yml``) holds a manifest for the process
+    lifetime and requires every rewrite to invalidate it; the writers do it here,
+    so a read after any write sees the new file (#6823). Keyed by the resolved
+    path, never the name: a symlinked apm.yml is written through its referent,
+    whose name may differ (#6826). Nothing is cached before the parser loads.
+    """
+    parser = sys.modules.get("apm_cli.models.apm_package")
+    # Only a file a cached parse was read from pays the resolve and the
+    # invalidation; an install writes many unrelated files.
+    if parser is not None and parser.caches_manifest_named(Path(path).name):
+        parser.invalidate_apm_yml_cache_entry(Path(path))
 
 
 def _validate_temp_name_fragment(fragment: str, parameter: str) -> None:
@@ -404,4 +422,5 @@ def atomic_write_text(
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+    forget_manifest_parse(path)
     return True

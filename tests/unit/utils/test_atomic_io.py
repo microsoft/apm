@@ -498,3 +498,22 @@ def test_publish_target_refuses_a_root_link_to_a_non_regular_file(tmp_path, kind
     with following_user_links([root]), pytest.raises(OSError, match="Refusing to replace"):
         atomic_write_text(link, "{}\n")
     assert link.is_symlink() and os.readlink(link) == str(target)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink")
+def test_a_rewrite_through_a_symlinked_apm_yml_drops_its_cached_parse(tmp_path: Path) -> None:
+    """#6826 FZzzz: dump_yaml_roundtrip writes a linked apm.yml through its referent,
+    whose name is not apm.yml; the next read reparses, never the stale cached parse."""
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.utils.yaml_io import dump_yaml_roundtrip
+
+    referent = tmp_path / "team-manifest.yml"
+    referent.write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    manifest = tmp_path / "apm.yml"
+    manifest.symlink_to(referent)
+    assert APMPackage.from_apm_yml(manifest).version == "1.0.0"
+
+    dump_yaml_roundtrip({"name": "demo", "version": "2.0.0"}, manifest)
+
+    assert manifest.is_symlink()
+    assert APMPackage.from_apm_yml(manifest).version == "2.0.0"

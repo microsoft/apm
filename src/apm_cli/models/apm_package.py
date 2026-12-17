@@ -70,6 +70,7 @@ __all__ = [  # noqa: RUF022
     "APMPackage",
     "PackageInfo",
     "build_installed_package_info",
+    "caches_manifest_named",
     "clear_apm_yml_cache",
     "invalidate_apm_yml_cache_entry",
     "surviving_dependency_refs_for_reintegration",
@@ -105,6 +106,9 @@ _apm_yml_cache_lock = threading.Lock()
 # read paths), and a per-path map would reintroduce the
 # iteration/mutation problem the lock exists to solve.
 _apm_yml_cache_generation = 0
+# Resolved file names of parses in flight, so a rewrite that lands while one
+# parses still bumps the generation (caches_manifest_named) before it caches.
+_apm_yml_in_flight: dict[str, int] = {}
 
 
 def clear_apm_yml_cache() -> None:
@@ -113,6 +117,16 @@ def clear_apm_yml_cache() -> None:
     with _apm_yml_cache_lock:
         _apm_yml_cache_generation += 1
         _apm_yml_cache.clear()
+
+
+def caches_manifest_named(name: str) -> bool:
+    """Whether a cached parse's resolved path has this file *name* (cheap, no I/O).
+
+    Cache keys are resolved paths, so a write through a symlinked apm.yml lands
+    on a referent whose name the key carries; any other write skips the resolve.
+    """
+    with _apm_yml_cache_lock:
+        return name in _apm_yml_in_flight or any(key[0].name == name for key in _apm_yml_cache)
 
 
 def invalidate_apm_yml_cache_entry(apm_yml_path: Path) -> None:
@@ -1024,32 +1038,41 @@ class APMPackage:
         # Snapshot BEFORE reading the file: if an invalidation lands while
         # this thread parses (a concurrent rewrite of the manifest), the
         # insert below is skipped so pre-rewrite bytes cannot re-poison
-        # the cache. Plain int read is GIL-atomic; writers bump under the
-        # lock.
-        generation_snapshot = _apm_yml_cache_generation
-
-        from .manifest_io import load_manifest
-
-        # A DuplicateManifestKeyError (ValueError) propagates as-is: its
-        # message already names the file, key and lines.
-        try:
-            data = load_manifest(apm_yml_path)
-        except yaml.YAMLError as e:
-            raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
-
-        if not isinstance(data, dict):
-            raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
-
-        result = cls.from_mapping(
-            data,
-            package_path=apm_yml_path.parent,
-            source_path=resolved_source,
-            manifest_path=apm_yml_path,
-            create_config=create_config,
-        )
+        # the cache. The name is registered as in flight under the same lock,
+        # so a writer of this file bumps the generation (#6826).
         with _apm_yml_cache_lock:
-            if _apm_yml_cache_generation == generation_snapshot:
-                _apm_yml_cache[cache_key] = result
+            generation_snapshot = _apm_yml_cache_generation
+            _apm_yml_in_flight[resolved.name] = _apm_yml_in_flight.get(resolved.name, 0) + 1
+        try:
+            from .manifest_io import load_manifest
+
+            # A DuplicateManifestKeyError (ValueError) propagates as-is: its
+            # message already names the file, key and lines.
+            try:
+                data = load_manifest(apm_yml_path)
+            except yaml.YAMLError as e:
+                raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
+
+            if not isinstance(data, dict):
+                raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
+
+            result = cls.from_mapping(
+                data,
+                package_path=apm_yml_path.parent,
+                source_path=resolved_source,
+                manifest_path=apm_yml_path,
+                create_config=create_config,
+            )
+            with _apm_yml_cache_lock:
+                if _apm_yml_cache_generation == generation_snapshot:
+                    _apm_yml_cache[cache_key] = result
+        finally:
+            with _apm_yml_cache_lock:
+                left = _apm_yml_in_flight[resolved.name] - 1
+                if left:
+                    _apm_yml_in_flight[resolved.name] = left
+                else:
+                    del _apm_yml_in_flight[resolved.name]
         return result
 
     def get_apm_dependencies(self) -> list[DependencyReference]:

@@ -183,7 +183,9 @@ def integrate_local_bundle_hooks(
     user_scope = scope == InstallScope.USER
     managed_files = _prior_bundle_claims(project_root, user_scope=user_scope)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hooks-") as tmp:
-        package_info = _bundle_hook_package(bundle_info, verified_files, Path(tmp) / slug, slug)
+        package_info = _bundle_hook_package(
+            bundle_info, verified_files, Path(tmp) / slug, slug, logger
+        )
         package_info.local_bundle_approval = approval_key
         integrator = HookIntegrator()
         # Refuse hooks no target can render before retiring the installed ones (#5551).
@@ -550,7 +552,9 @@ def _verified_configs(scratch: Path, project_root: Path, configs: list[str]) -> 
     return [rel for rel in configs if rel in verified]
 
 
-def _bundle_hook_package(bundle_info: Any, verified_files: dict[str, str], stage: Path, slug: str):
+def _bundle_hook_package(
+    bundle_info: Any, verified_files: dict[str, str], stage: Path, slug: str, logger: Any = False
+):
     """Stage integrity-listed bundle bytes and load them as the Claude plugin they are.
 
     Only files in ``pack.bundle_files`` are staged, and the staged copy is
@@ -574,11 +578,19 @@ def _bundle_hook_package(bundle_info: Any, verified_files: dict[str, str], stage
         shutil.copy2(src, dest, follow_symlinks=False)
     if errors := verify_bundle_integrity(stage, bundle_info.lockfile):
         raise ValueError(f"Bundle hooks from {slug!r} changed after verification: {errors[0]}")
+    from .bundle_route import folder_route_fix
+    from .local_bundle_hook_roots import skip_unrewritable_hooks
+
+    # A command left with ${CLAUDE_PLUGIN_ROOT} would be written broken (#6823);
+    # logger=False filters silently (the claims preview), None prints.
+    fix = folder_route_fix(archive=bundle_info.is_archive)
     validation = validate_legacy_marketplace_plugin(stage, find_plugin_json(stage))
     if validation.errors or validation.package is None:
         raise ValueError(
             f"Bundle hooks from {slug!r} could not be read: {'; '.join(validation.errors)}"
         )
+    # After normalization: a descriptor it materialized is filtered too.
+    skip_unrewritable_hooks(stage, slug, fix, logger)
     return PackageInfo(
         package=validation.package,
         install_path=stage,
