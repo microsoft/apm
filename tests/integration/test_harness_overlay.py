@@ -932,6 +932,39 @@ def test_a_real_move_keeps_the_receipt_under_the_full_identity(tmp_path: Path, h
     assert result.deleted == (".cursor/a.mdc",) and not (moved / ".cursor/a.mdc").exists()
 
 
+def test_a_pre_write_exclude_sync_keeps_a_returning_projects_orphans_excluded(
+    tmp_path: Path, home: Path
+) -> None:
+    """QL on #6841 (:280, privacy): a run's pre-write exclude sync (no rows given) reads
+    the orphans too, so a returning project's kept files never become committable if the
+    run stops before it publishes its receipt."""
+    repo = _repo(tmp_path / "repo")
+    p_dir, q_dir = repo / "a", repo / "b"
+    p_dir.mkdir()
+    q_dir.mkdir()
+    shared, only_p = ".cursor/x.mdc", ".cursor/only-p.mdc"
+    p_shared, p_only = _written(p_dir, shared), _written(p_dir, only_p, "only mine\n")
+    q_shared = _written(q_dir, shared, "theirs\n")
+    overlay.save_receipt(p_dir, {shared: p_shared, only_p: p_only})
+    overlay.save_receipt(q_dir, {shared: q_shared})
+    away = tmp_path / "away"
+    p_dir.rename(away)
+    q_dir.rename(repo / "a")
+    overlay.save_receipt(repo / "a", {shared: q_shared})  # Q orphans P's rows
+    away.rename(repo / "c")
+
+    overlay.sync_exclude(repo / "c", [])  # the pre-write cover of a run that then stops
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "c/.cursor" not in status, status
+    assert (repo / "c" / only_p).read_text(encoding="utf-8") == "only mine\n"
+
+
 def test_a_returning_projects_remove_keeps_its_orphaned_files_and_names_them_once(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
