@@ -65,7 +65,9 @@
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_targeted_update_replays_an_unselected_diamond_offline",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_failed_fetch_leaves_no_metadata_for_the_restarted_release",
     "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_failed_refetch_never_serves_the_earlier_passes_bytes",
-    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_an_over_depth_chain_discarded_by_a_restart_refuses_nothing"
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_an_over_depth_chain_discarded_by_a_restart_refuses_nothing",
+    "tests/unit/deps/test_range_restart_differential.py::test_a_restart_drops_the_discarded_passes_pick_annotations",
+    "tests/lifecycle/scenarios/test_graph_zero_step.py::test_a_discarded_diamond_pick_never_survives_on_a_cached_manifest"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve: a diamond whose selected release already satisfies every range keeps its versions and a byte-identical lockfile"
 }

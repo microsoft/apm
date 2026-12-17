@@ -255,3 +255,25 @@ def test_the_oracle_sees_a_dropped_carried_constraint(tmp_path) -> None:
     assert actual[0] == "clause2"
     assert not _same(actual, mutant), mutant
     assert (tmp_path / "apm_modules").is_dir()
+
+
+def test_a_restart_drops_the_discarded_passes_pick_annotations() -> None:
+    """#6797 (Copilot immutable_requirements:533): a cached parent manifest keeps its
+    dependency objects across restarts. Restoring the declared ranges also drops the
+    pass's diamond pick (release, tag, commit, constraint, parent), so a final single
+    range never materializes or records a discarded diamond's pick."""
+    from apm_cli.deps.immutable_requirements import ImmutableRequirements
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    requirements = ImmutableRequirements("consumer")
+    edge = DependencyReference.parse("org/b#>=1.0.0")
+    edge.range_pick, edge.range_tag, edge.range_sha = "1.0.0", "v1.0.0", "a" * 40
+    edge.range_constraint = "<2.0.0"
+    edge.range_parent = DependencyReference.parse("org/a#v2.0.0")
+    requirements.pinned("org/b", (edge,), False)
+
+    requirements.restore_declared()
+
+    picked = (edge.range_pick, edge.range_tag, edge.range_sha)
+    assert (*picked, edge.range_constraint, edge.range_parent) == (None,) * 5
+    assert edge.reference == ">=1.0.0"

@@ -112,6 +112,12 @@ def _locked_ref_matches(dep: Any, locked: Any) -> bool:
     return dep.reference == locked.resolved_ref
 
 
+def _drop_pick(dep: DependencyReference) -> None:
+    """Forget a pass's diamond pick; the next pass reapplies any pick it forces."""
+    dep.range_pick = dep.range_tag = dep.range_sha = None
+    dep.range_constraint = dep.range_parent = None
+
+
 class ImmutableRequirements:
     """Preserve immutable obligations independently of materialization winners.
 
@@ -528,9 +534,15 @@ class ImmutableRequirements:
         )
 
     def restore_declared(self) -> None:
-        """Put back every range a download rewrote to its tag (before a re-selection)."""
+        """Put back every range a download rewrote to its tag, and drop the pass's pick
+        annotations (before a re-selection): a cached manifest keeps its dependency
+        objects, so a discarded diamond's pick would otherwise survive (Copilot :533)."""
         for dep, reference in self._declared:
             dep.reference = reference
+            _drop_pick(dep)
+        for targets, _root_row in self._pinned.values():
+            for target in targets:
+                _drop_pick(target)
 
     def root_range(self, key: str) -> str | None:
         """A root entry's recorded range: its FIRST root edge's, in queue order."""

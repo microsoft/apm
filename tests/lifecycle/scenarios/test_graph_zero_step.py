@@ -592,6 +592,53 @@ def test_an_over_depth_chain_discarded_by_a_restart_refuses_nothing(lifecycle_wo
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
 
 
+def test_a_discarded_diamond_pick_never_survives_on_a_cached_manifest(lifecycle_world) -> None:
+    """#6797 (Copilot immutable_requirements:533), three passes. g-c (first root)
+    requires g-x ``<2.0.0`` then g-a ``<2.0.0``. Pass 1 restarts on g-x. Pass 2 re-fetches
+    g-q and picks the g-b diamond (g-q's ``>=1.0.0``, g-a@2's ``<2.0.0``) at v1.0.0 on
+    g-q's edge, then restarts on g-a. Pass 3 reuses g-q's cached manifest with one g-b
+    range left, so no pick: g-b installs v2.0.0 and locks ``>=1.0.0``, never the
+    discarded pick, its version or its constraint."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-b", {"v1.0.0": (), "v2.0.0": ()}, labels)
+    _repo(lifecycle_world, "g-x", {"v1.0.0": (), "v2.0.0": ()}, labels)
+    _repo(
+        lifecycle_world,
+        "g-a",
+        {"v1.0.0": (), "v2.0.0": ("lifecycle/g-b#<2.0.0",)},
+        labels,
+    )
+    _repo(lifecycle_world, "g-q", {"v1.0.0": ("lifecycle/g-b#>=1.0.0",)}, labels)
+    _repo(
+        lifecycle_world,
+        "g-c",
+        {"v1.0.0": ("lifecycle/g-x#<2.0.0", "lifecycle/g-a#<2.0.0")},
+        labels,
+    )
+    use_policy(lifecycle_world, "allow")
+    install = (
+        "install",
+        "lifecycle/g-c#v1.0.0",
+        "lifecycle/g-q#v1.0.0",
+        "lifecycle/g-a#>=1.0.0",
+        "lifecycle/g-x#>=1.0.0",
+    )
+
+    result = driver.run(lifecycle_world, install)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    row = _lock_row(
+        (lifecycle_world.project / "apm.lock.yaml").read_text(encoding="utf-8"), "lifecycle/g-b"
+    )
+    v2 = next(sha for sha, label in labels.items() if label == "g-b:v2.0.0")
+    assert f"resolved_commit: {v2}" in row, row
+    assert "constraint: '>=1.0.0'" in row and "<2.0.0" not in row, row
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-b" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-b v2.0.0.\n"), output
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
 def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
     """#6797 class B (Copilot range_selection:82): roots g-p then g-x ``^1.2.0``; g-p
     needs g-x ``<1.5``; g-x@1.9 requires g-tags, which org policy denies; g-x@1.4 has no
