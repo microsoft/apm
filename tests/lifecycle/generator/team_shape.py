@@ -1,0 +1,330 @@
+"""Family TS: the team-shape axis as a mixed-strength covering array (#5955, R2).
+
+apm.yml declares the team set four ways, and the declaration owner branches on
+each (``BRANCHES`` cites the line; ``test_team_shape_array.py`` re-reads it):
+
+- ``explicit``    ``targets: [<member>]``, a non-empty team set;
+- ``empty``       ``targets: []``, a team that commits no harness files;
+- ``omitted``     no target key: nothing declared, targets autodetect;
+- ``legacy-null`` ``target: null``: the legacy key, declared with no value.
+
+Requirements are every t=2 pair over ``TS_FACTORS`` (TEAM x OP pairwise, as
+the R2 criterion asks) plus two named triples on split authorities:
+
+- TS1 TEAM x OP x FAULT: the team-set writer (``core/team_targets.py``) and
+  the lockfile commit that can fail after it (``deps/lockfile.py``) are two
+  owners; a failed commit must put back exactly the declaration the op wrote;
+- TS2 OP x NAMED x FAULT: a removal that retires a member's files announces
+  them (``commands/targets.py``) separately from the commit that lands them.
+
+A requirement no full row can satisfy is excluded by a named constraint. The
+array is deterministic (fixed factor and value order, greedy, ties by order)
+and a row id is content-addressed, as in ``axes.py``. Harness names are
+derived from ``KNOWN_TARGETS`` through ``factors.row_targets``.
+
+``python -m tests.lifecycle.generator.team_shape`` prints the counts and the
+coverage proof.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from functools import cache
+from itertools import combinations, product
+
+from tests.lifecycle.generator.factors import row_targets
+
+FAMILY = "TS"
+TEAM_SHAPES = ("explicit", "empty", "omitted", "legacy-null")
+TARGETS_OPS = ("targets-add", "targets-remove")
+TS_OPS = ("install", "update", "uninstall", *TARGETS_OPS, "prune")
+TS_FACTORS: Mapping[str, tuple[str, ...]] = {
+    "TEAM": TEAM_SHAPES,
+    "OP": TS_OPS,
+    # The harness a targets op names: a team member (the edit is a no-op for add,
+    # a removal for remove) or an outsider (an addition, or a no-op removal).
+    "NAMED": ("none", "member", "outsider"),
+    # lock-write: the lockfile commit fails (ENOSPC on its atomic rename).
+    "FAULT": ("none", "lock-write"),
+}
+TS_ORDER = tuple(TS_FACTORS)
+TS_TRIPLES: Mapping[str, tuple[str, str, str]] = {
+    "TS1": ("TEAM", "OP", "FAULT"),
+    "TS2": ("OP", "NAMED", "FAULT"),
+}
+
+
+@dataclass(frozen=True)
+class Branch:
+    """Where the product branches on a factor value: a file and the line's text."""
+
+    path: str
+    text: str
+
+
+# The source lines that partition each value (main db36bd5b line numbers in the
+# docstring of each entry's use; the self-test re-finds the text, not the number).
+BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
+    # manifest_targets.py:295 -- no key at all: spelling None.
+    ("TEAM", "omitted"): (
+        Branch("src/apm_cli/models/manifest_targets.py", "return keys[-1] if keys else None"),
+    ),
+    # manifest_targets.py:303 -- a plural list; an empty one folds to no selection.
+    ("TEAM", "empty"): (
+        Branch(
+            "src/apm_cli/models/manifest_targets.py",
+            "return (list(parsed) or None), list(parsed)",
+        ),
+    ),
+    # manifest_targets.py:304 + team_targets.py:39, :80 -- the legacy singular key is
+    # read by its own parser, spelled by the rewrite owner and always migrated on edit.
+    ("TEAM", "legacy-null"): (
+        Branch(
+            "src/apm_cli/models/manifest_targets.py",
+            'value = parse_target_field(data.get("target")',
+        ),
+        Branch("src/apm_cli/core/team_targets.py", 'if declaration.spelling == "target":'),
+        Branch(
+            "src/apm_cli/core/team_targets.py",
+            'if targets != current or declaration.spelling != "targets":',
+        ),
+    ),
+    # team_targets.py:76 -- an edit that leaves no harness (main: refused).
+    ("TEAM", "explicit"): (Branch("src/apm_cli/core/team_targets.py", "if not targets"),),
+    # team_targets.py:122 -- a named harness is kept or dropped, and reported unchanged.
+    ("NAMED", "member"): (
+        Branch("src/apm_cli/core/team_targets.py", "[n for n in current if n not in removed]"),
+    ),
+    ("NAMED", "outsider"): (
+        Branch("src/apm_cli/core/team_targets.py", "[n for n in removed if n not in current]"),
+    ),
+    # deps/lockfile.py:1757 -- the lockfile lands by one atomic rename.
+    ("FAULT", "lock-write"): (
+        Branch("src/apm_cli/deps/lockfile.py", "atomic_write_text(path, serialized"),
+    ),
+}
+
+
+def team_harnesses() -> tuple[str, str]:
+    """(member, outsider): the two richest hook-and-skill profiles of ``KNOWN_TARGETS``."""
+    member, outsider = row_targets()[1][:2]
+    return member, outsider
+
+
+@dataclass(frozen=True)
+class Constraint:
+    name: str
+    factors: tuple[str, ...]
+    holds: Callable[[Mapping[str, str]], bool]
+    reason: str
+
+
+CONSTRAINTS: tuple[Constraint, ...] = (
+    Constraint(
+        "TSC1-only-a-targets-op-names-a-harness",
+        ("OP", "NAMED"),
+        lambda c: (c["OP"] in TARGETS_OPS) == (c["NAMED"] != "none"),
+        "install, update, uninstall and prune take no harness argument; targets add and "
+        "remove always name one",
+    ),
+    Constraint(
+        "TSC2-no-member-without-a-team-set",
+        ("TEAM", "NAMED"),
+        lambda c: c["TEAM"] == "explicit" or c["NAMED"] != "member",
+        "an empty list, an omitted key and a null legacy key declare no harness, so no "
+        "named harness can be a member",
+    ),
+)
+
+
+def violated(cell: Mapping[str, str]) -> str | None:
+    """The first constraint whose factors are all assigned in *cell* and fails."""
+    for constraint in CONSTRAINTS:
+        if all(name in cell for name in constraint.factors) and not constraint.holds(cell):
+            return constraint.name
+    return None
+
+
+def _extendable(cell: Mapping[str, str]) -> bool:
+    if violated(cell):
+        return False
+    free = [name for name in TS_ORDER if name not in cell]
+    if not free:
+        return True
+    return any(_extendable({**cell, free[0]: value}) for value in TS_FACTORS[free[0]])
+
+
+Requirement = tuple[str, tuple[tuple[str, str], ...]]
+
+
+def requirements() -> Iterator[Requirement]:
+    """Every t=2 pair, then every named triple, in a fixed order."""
+    for first, second in combinations(TS_ORDER, 2):
+        for a, b in product(TS_FACTORS[first], TS_FACTORS[second]):
+            yield "t2", ((first, a), (second, b))
+    for kind, names in TS_TRIPLES.items():
+        for values in product(*(TS_FACTORS[name] for name in names)):
+            yield kind, tuple(zip(names, values, strict=True))
+
+
+def _exclusion(requirement: Requirement) -> str | None:
+    cell = dict(requirement[1])
+    name = violated(cell)
+    if name is None and not _extendable(cell):
+        raise AssertionError(f"requirement {requirement} is unreachable without a named constraint")
+    return name
+
+
+def row_key(cell: Mapping[str, str]) -> str:
+    return "|".join((FAMILY, *(f"{name}={cell[name]}" for name in TS_ORDER)))
+
+
+def row_id(cell: Mapping[str, str]) -> str:
+    return "ts-" + hashlib.sha256(row_key(cell).encode("ascii")).hexdigest()[:10]
+
+
+@dataclass(frozen=True)
+class TsRow:
+    id: str
+    cell: Mapping[str, str]
+
+    @property
+    def key(self) -> str:
+        return row_key(self.cell)
+
+
+@dataclass(frozen=True)
+class Array:
+    rows: tuple[TsRow, ...]
+    total: Mapping[str, int]
+    excluded: Mapping[str, Mapping[str, int]]
+    covered: Mapping[str, int]
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256("\n".join(row.key for row in self.rows).encode("ascii")).hexdigest()
+
+
+def _matches(cell: Mapping[str, str], requirement: Requirement) -> bool:
+    return all(cell.get(factor) == value for factor, value in requirement[1])
+
+
+def _complete(seed: Requirement, uncovered: set[Requirement], usage: Mapping) -> dict[str, str]:
+    """Greedy completion: most new requirements, then the least used value, then order."""
+    cell = dict(seed[1])
+    for name in TS_ORDER:
+        if name in cell:
+            continue
+        best, best_score = None, (-1, 0)
+        for value in TS_FACTORS[name]:
+            trial = {**cell, name: value}
+            if not _extendable(trial):
+                continue
+            hits = sum(1 for req in uncovered if name in dict(req[1]) and _matches(trial, req))
+            score = (hits, -usage.get((name, value), 0))
+            if score > best_score:
+                best, best_score = value, score
+        assert best is not None, (seed, cell, name)
+        cell[name] = best
+    return cell
+
+
+@cache
+def build() -> Array:
+    total: dict[str, int] = {}
+    excluded: dict[str, dict[str, int]] = {}
+    pending: list[Requirement] = []
+    for requirement in requirements():
+        kind = requirement[0]
+        total[kind] = total.get(kind, 0) + 1
+        name = _exclusion(requirement)
+        if name is None:
+            pending.append(requirement)
+        else:
+            excluded.setdefault(kind, {})[name] = excluded.get(kind, {}).get(name, 0) + 1
+    remaining = set(pending)
+    usage: dict[tuple[str, str], int] = {}
+    cells: list[dict[str, str]] = []
+    # Triples seed rows first: they are the binding strength.
+    for seed in sorted(pending, key=lambda req: (req[0] == "t2", req)):
+        if seed not in remaining:
+            continue
+        cell = _complete(seed, remaining, usage)
+        cells.append(cell)
+        for item in cell.items():
+            usage[item] = usage.get(item, 0) + 1
+        remaining = {req for req in remaining if not _matches(cell, req)}
+    assert not remaining
+    rows = tuple(
+        sorted(
+            (TsRow(row_id(cell), {name: cell[name] for name in TS_ORDER}) for cell in cells),
+            key=lambda row: (TEAM_SHAPES.index(row.cell["TEAM"]), row.id),
+        )
+    )
+    assert len({row.id for row in rows}) == len(rows), "duplicate TS row"
+    covered = {kind: total[kind] - sum(excluded.get(kind, {}).values()) for kind in total}
+    return Array(rows, total, excluded, covered)
+
+
+def rows() -> tuple[TsRow, ...]:
+    """Every TS row, sorted by TEAM then id."""
+    return build().rows
+
+
+def verify_coverage(array: Array) -> list[str]:
+    """Problems with the coverage proof (empty: every requirement covered or excluded)."""
+    return [
+        f"uncovered {requirement}"
+        for requirement in requirements()
+        if not violated(dict(requirement[1]))
+        and not any(_matches(row.cell, requirement) for row in array.rows)
+    ]
+
+
+def report() -> dict[str, object]:
+    array = build()
+    per_team: dict[str, int] = {}
+    for row in array.rows:
+        per_team[row.cell["TEAM"]] = per_team.get(row.cell["TEAM"], 0) + 1
+    return {
+        "family": FAMILY,
+        "rows": len(array.rows),
+        "digest": array.digest,
+        "factors": {name: list(values) for name, values in TS_FACTORS.items()},
+        "triples": {name: list(names) for name, names in TS_TRIPLES.items()},
+        "requirements": {
+            kind: {
+                "total": array.total[kind],
+                "covered": array.covered[kind],
+                "excluded": dict(sorted(array.excluded.get(kind, {}).items())),
+            }
+            for kind in ("t2", *TS_TRIPLES)
+        },
+        "constraints": {c.name: c.reason for c in CONSTRAINTS},
+        "rows_by_team": per_team,
+        "harnesses": dict(zip(("member", "outsider"), team_harnesses(), strict=True)),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m tests.lifecycle.generator.team_shape")
+    parser.add_argument("--verify", action="store_true", help="re-check the coverage proof")
+    args = parser.parse_args(argv)
+    print(json.dumps(report(), indent=1))
+    if args.verify:
+        problems = verify_coverage(build())
+        for problem in problems:
+            print(f"[x] {problem}")
+        if problems:
+            return 1
+        print("[+] every TS requirement is covered or excluded by a named constraint")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
