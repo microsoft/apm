@@ -37,7 +37,10 @@ The law, judged after every lifecycle command (``tests/lifecycle/driver.py``):
   (#6934). The row format is the law's own copy of the record's schema;
 - A8: a personal file that stays with its bytes keeps its line in APM's exclude
   block while its record still claims it or cannot be read (#6938): a cleared
-  block would let the user stage a personal file.
+  block would let the user stage a personal file;
+- A9: a deployment record (this machine's deployment receipt or the lock's
+  ledger) of a path the lock still claims, whose file stays with its bytes, is
+  never retired: the team's ownership evidence outlives a personal step (t5a).
 
 Other shared merged configs (hooks, settings) are not judged by file here.
 """
@@ -112,6 +115,7 @@ class Ownership:
     mcp_writes: frozenset[tuple[str, str]] = frozenset()
     mcp_names: frozenset[str] = frozenset()
     record: bytes | None = None
+    ledger: frozenset[str] = frozenset()
     extra: Mapping[str, object] = field(default_factory=dict)
 
 
@@ -195,6 +199,23 @@ def _lock_claims(project: Path) -> tuple[dict[str, str | None], tuple[str, ...]]
         if isinstance(value, str) and not os.path.isabs(value):
             claims[value.rstrip("/")] = getattr(record, "content_hash", None)
     return claims, tuple(dirs)
+
+
+def _ledger(project: Path) -> frozenset[str]:
+    """The project-relative paths the lock's deployment ledger holds a record for."""
+    from apm_cli.deps.lockfile import LockFile
+
+    try:
+        lock = LockFile.read(project / "apm.lock.yaml")
+        records = lock.deployment_ledger.records.values() if lock is not None else ()
+    except Exception:  # an unreadable lock proves no record
+        return frozenset()
+    found = set()
+    for record in records:
+        value = getattr(getattr(record, "locator", None), "value", None)
+        if isinstance(value, str) and not os.path.isabs(value):
+            found.add(value.rstrip("/"))
+    return frozenset(found)
 
 
 def _applied(project: Path, apm_home: Path | None) -> dict[str, str]:
@@ -404,6 +425,7 @@ def observe(world) -> Ownership | None:
         mcp_writes=mcp_writes,
         mcp_names=_mcp_names(project),
         record=_read(project / ".git" / "apm" / "harness-overlay.json"),
+        ledger=_ledger(project),
     )
 
 
@@ -530,6 +552,15 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
         data = before.files.get(path)
         if _spelled(path) in lost and path in still and after.files.get(path) == data:
             found.append(f"A8 dropped the exclude line of personal {path}")
+    claimed = {_spelled(p) for p in before.team} & {_spelled(p) for p in after.team}
+    for kind, was, now in (
+        ("deployment receipt", set(before.applied), set(after.applied)),
+        ("lock ledger", set(before.ledger), set(after.ledger)),
+    ):
+        for path in sorted(was - now):
+            kept = path in before.files and after.files.get(path) == before.files[path]
+            if kept and _spelled(path) in claimed:
+                found.append(f"A9 retired the {kind} record of team {path}")
     if malformed(before.record) and after.record != before.record:
         found.append("A7 rewrote a personal receipt record holding a malformed row")
     if before.manifest is not None and after.manifest is not None:
