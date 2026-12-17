@@ -200,8 +200,12 @@ def _phases(
     audit: int = 0,
     oracle_error: str | None = None,
     candidate_label: str = "candidate",
+    later: tuple[tuple[str, ...], int, str, bytes] | None = None,
 ) -> Cell:
-    """A cell whose phases exit as given (a refusal prints the #6332 line), run in memory."""
+    """A cell whose phases exit as given (a refusal prints the #6332 line), run in memory.
+
+    *later* is one more candidate step (args, exit, output, apm.yml after it); the
+    producer's own run of it refuses whenever its baseline install does."""
     state = {"project/apm.yml": b"same"}
     old, new = Engine("0.41.0", ("apm",)), Engine(candidate_label, ("apm",))
 
@@ -211,11 +215,17 @@ def _phases(
 
     upgraded = install(new, candidate, state, oracle_error)
     upgraded.steps[("audit", "--ci")] = Step(("audit", "--ci"), audit, "", "", state)
+    baseline = install(old, producer, state)
+    if later is not None:
+        args, code, out, manifest = later
+        upgraded.steps[args] = Step(args, code, out, "", {"project/apm.yml": manifest})
+        refused = _RECREATED if producer else ""
+        baseline.steps[args] = Step(args, producer, refused, "", state)
     return Cell(
         "home",
         old,
         new,
-        baseline=install(old, producer, state),
+        baseline=baseline,
         upgraded=upgraded,
         control=install(new, 0, {"project/apm.yml": control_state}),
         roots=("/w/upgraded", "/w/control"),
@@ -232,6 +242,11 @@ def _phases(
         (_phases(producer=1, control_state=b"other"), False),
         (_phases(producer=1, audit=1), False),
         (_phases(producer=1, oracle_error="non-ASCII output"), False),
+        (_phases(producer=1, later=(("install", "--frozen"), 0, "", b"same")), True),
+        (_phases(producer=1, later=(("install", "--frozen"), 0, "", b"rewritten")), False),
+        (_phases(producer=1, later=(("install", "--frozen"), 1, "[x] boom\n", b"same")), False),
+        (_phases(producer=1, later=(("list", "--format", "json"), 1, _RECREATED, b"same")), False),
+        (_phases(producer=1, later=(("update", "--yes"), 0, "", b"pinned")), True),
     ],
     ids=[
         "producer-refusal-only",
@@ -239,6 +254,11 @@ def _phases(
         "candidate-finding-behind-it",
         "candidate-audit-fails",
         "upgraded-oracle-error",
+        "frozen-clean-behind-producer-refusal",
+        "frozen-rewrites-apm-yml",
+        "frozen-fails-unrelated",
+        "later-step-refuses",
+        "update-rewrites-its-pins",
     ],
 )
 def test_only_the_producer_baseline_refusal_matches_the_windows_xfail(

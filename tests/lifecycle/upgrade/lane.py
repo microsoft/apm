@@ -304,7 +304,7 @@ def candidate_findings(cell: Cell) -> list[str]:
 
     U1 compares with the state the producer wrote before its baseline run, so
     none of them depends on that run: a known producer refusal (#6332) never
-    hides them.
+    hides them, nor a later candidate step the producer refused to run.
     """
     from tests.lifecycle.upgrade import oracles
 
@@ -312,6 +312,7 @@ def candidate_findings(cell: Cell) -> list[str]:
     control = cell.control.step("install")
     out = oracles.u1_no_churn(cell.producer_state, upgraded)
     out += oracles.u3_candidate(cell.upgraded)
+    out += oracles.unreferenced_candidate(cell.baseline, cell.upgraded, cell.producer_state)
     if control.returncode != 0:
         # No reference without a successful fresh install: an error, never a pass.
         out.append(
