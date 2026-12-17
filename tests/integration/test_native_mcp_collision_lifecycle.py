@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -1553,6 +1554,58 @@ def test_audit_fails_an_mcp_row_no_claim_or_pending_retirement_covers(
     _success(scenario.install())
     _success(scenario.audit())
     assert scenario.path("claude").read_bytes() == claude_before
+
+
+def test_the_printed_stray_row_remedy_converges_when_run_verbatim(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 Copilot kept_mcp_audit:171: the config-consistency remedy for a stray MCP
+    row names the command for this scope. Run verbatim where the audit ran (the user
+    lockfile's root is APM_HOME), it rewrites the lockfile without the row, deploys
+    no project MCP config there, leaves the claude entry untouched, and the rerun
+    audit passes. A user-scope remedy without -g would treat APM_HOME as a project."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    lock_path = scenario.root / "apm.lock.yaml"
+    document = load_yaml(lock_path)
+    for row in document["deployments"]:
+        if row.get("runtime") == "claude":
+            row.pop("content_hash")
+    dump_yaml(document, lock_path)
+    claude_before = scenario.path("claude").read_bytes()
+    codex_before = scenario.path("codex").read_bytes()
+
+    rc, report = _audit_json(scenario)
+
+    assert rc == 1, report
+    message = _failed(report)["config-consistency"]["message"]
+    printed = re.findall(r"run '(apm [^']+)'", message)
+    assert len(printed) == 1, message
+    expected = "apm install -g" if scenario.user_scope else "apm install"
+    assert printed[0] == expected, message
+    environment = scenario.isolated.subprocess_env(
+        overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(scenario.isolated.home / ".codex")}
+    )
+    remedy = scenario.runner.run(
+        tuple(shlex.split(printed[0])[1:]),
+        cwd=scenario.root,
+        env=environment,
+        scenario_id="native-mcp-collision-lifecycle",
+    )
+    _success(remedy)
+    if scenario.user_scope:
+        # No project-scope MCP config deployed into APM_HOME.
+        assert not (scenario.root / ".mcp.json").exists(), remedy.stdout
+        assert not (scenario.root / ".codex").exists(), remedy.stdout
+    assert scenario.path("claude").read_bytes() == claude_before
+    assert scenario.path("codex").read_bytes() == codex_before
+    assert "claude" not in {
+        row.get("runtime") for row in load_yaml(lock_path).get("deployments", [])
+    }
+    _success(scenario.audit())
 
 
 def _switch_harness(scenario: _Scenario, edit: dict[str, Any]) -> dict:
