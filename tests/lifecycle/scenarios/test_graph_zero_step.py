@@ -505,6 +505,32 @@ def test_a_targeted_update_replays_an_unselected_diamond_offline(lifecycle_world
     assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
 
 
+def test_a_targeted_update_drops_the_update_scope_a_restart_discards(lifecycle_world) -> None:
+    """F-6803 (Copilot range_selection:90): roots g-a ``>=1.0.0``, g-p and g-c. g-a@2
+    requires g-c, so ``apm update lifecycle/g-a`` adds g-c to the update scope while
+    expanding g-a@2; g-p's ``<2.0.0`` then restarts to g-a@1, which needs no g-c. The
+    surviving pass's scope is g-a's own subtree: g-c, a root the update did not name,
+    replays its lock row although its repository is unreachable."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-c", {"v1.0.0": ()}, labels)
+    _repo(lifecycle_world, "g-a", {"v1.0.0": (), "v2.0.0": ("lifecycle/g-c#v1.0.0",)}, labels)
+    _repo(lifecycle_world, "g-p", {"v1.0.0": ("lifecycle/g-a#<2.0.0",)}, labels)
+    use_policy(lifecycle_world, "allow")
+    install = ("install", "lifecycle/g-a#>=1.0.0", "lifecycle/g-p#v1.0.0", "lifecycle/g-c#v1.0.0")
+    first = driver.run(lifecycle_world, install)
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    before = _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-c")
+    lifecycle_world.services.unserve("lifecycle/g-c")
+
+    result = driver.run(lifecycle_world, ("update", "lifecycle/g-a", "--yes"))
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _lock_row(lock_path.read_text(encoding="utf-8"), "lifecycle/g-c") == before
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
 def test_a_failed_fetch_leaves_no_metadata_for_the_restarted_release(lifecycle_world) -> None:
     """#6797 (Copilot range_selection:94): g-a@2 requires g-b ``^2.0.0``, whose v2.0.0
     fails to fetch; g-c, the first root, requires g-a ``<2.0.0``, so the restart selects
