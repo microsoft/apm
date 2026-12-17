@@ -1449,6 +1449,232 @@ def test_a_displaced_projects_note_never_claims_its_moved_files_are_excluded(
     assert "that project's next install reclaims them" not in said, said
 
 
+def test_a_moved_checkout_whose_projects_then_swap_keeps_each_projects_row_and_exclusion(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6853 review, FXrBz): the whole checkout moves, then alpha (a/) and beta
+    (b/) swap folders before either saves. The roots still name the old checkout, so the
+    swap is found by offset under that old root and verified by identity: alpha's first
+    save at b/ re-homes beta's row to a/ instead of overwriting it, and both personal
+    files stay excluded right after that save."""
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "a", old / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    alpha, beta = repo / "b", repo / "a"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at b/
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/x.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+    assert {k: v.sha256 for k, v in overlay.load_receipt(beta).items()} == {name: b_entry.sha256}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(alpha).items()} == {name: a_entry.sha256}
+
+
+def test_a_checkout_moved_to_its_parent_whose_projects_then_swap_keeps_each_row(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYJ1c): the checkout moves up into its parent folder
+    (wrapper/repo -> wrapper, by a temporary rename), so its recorded roots now sit
+    under the new checkout. alpha (a/) and beta (b/) then swap folders before either
+    saves: alpha's first save at b/ re-homes beta's row to a/ instead of overwriting it,
+    and both personal files stay excluded right after that save."""
+    old = _repo(tmp_path / "wrapper" / "repo")
+    a_dir, b_dir = old / "a", old / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    old.rename(tmp_path / "stage")
+    (tmp_path / "wrapper").rmdir()
+    (tmp_path / "stage").rename(tmp_path / "wrapper")
+    repo = tmp_path / "wrapper"
+    (repo / "a").rename(repo / "swap")
+    (repo / "b").rename(repo / "a")
+    (repo / "swap").rename(repo / "b")
+    alpha, beta = repo / "b", repo / "a"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at b/
+
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "a/.cursor/x.mdc" not in status and "b/.cursor/x.mdc" not in status, status
+    assert {k: v.sha256 for k, v in overlay.load_receipt(beta).items()} == {name: b_entry.sha256}
+    assert {k: v.sha256 for k, v in overlay.load_receipt(alpha).items()} == {name: a_entry.sha256}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need privileges on Windows")
+def test_a_directory_link_left_at_the_old_folder_never_proves_a_swap(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYZ0mf): after the checkout moves, beta moves b/ -> c/, alpha
+    a/ -> b/, and a link a -> c is left behind. Following that link would find beta's
+    folder at alpha's old offset and prove a swap that never happened, re-keying beta's
+    row under a/; a link is never swap proof, so no row of beta's lands under a/."""
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "a", old / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "b").rename(repo / "c")
+    (repo / "a").rename(repo / "b")
+    (repo / "a").symlink_to(repo / "c", target_is_directory=True)
+    alpha = repo / "b"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at b/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert not any(
+        key.startswith("a/") and row.get("sha256") == b_entry.sha256 for key, row in rows.items()
+    ), sorted(rows)
+    assert (repo / "c" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need privileges on Windows")
+def test_a_linked_parent_folder_never_proves_a_swap(tmp_path: Path, home: Path) -> None:
+    """#5955 (#6863 review, QL on :164): after the checkout moves, beta moves c/x -> e/x,
+    alpha d/x -> c/x, and d is replaced by a link to e. alpha's old offset d/x then
+    reaches beta's folder through the linked PARENT (the leaf x is a real folder), so
+    no folder reached through a link anywhere below the checkout proves a swap: no row
+    of beta's lands under d/x/."""
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "d" / "x", old / "c" / "x"
+    a_dir.mkdir(parents=True)
+    b_dir.mkdir(parents=True)
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "e").mkdir()
+    (repo / "c" / "x").rename(repo / "e" / "x")
+    (repo / "d" / "x").rename(repo / "c" / "x")
+    (repo / "d").rmdir()
+    (repo / "d").symlink_to(repo / "e", target_is_directory=True)
+    alpha = repo / "c" / "x"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at c/x/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert not any(
+        key.startswith("d/x/") and row.get("sha256") == b_entry.sha256 for key, row in rows.items()
+    ), sorted(rows)
+    assert (repo / "e" / "x" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
+
+
+@pytest.mark.windows_compat
+@pytest.mark.skipif(os.name != "nt", reason="directory junctions exist only on Windows")
+def test_a_junctioned_parent_folder_never_proves_a_swap(tmp_path: Path, home: Path) -> None:
+    """#5955 (#6863 review, FaPdv): as the linked-parent cell, with d a Windows directory
+    junction to e. A junction has directory mode (S_ISLNK misses it), so it is caught as a
+    name-surrogate reparse point: no row of beta's lands under d/x/."""
+    import _winapi
+
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "d" / "x", old / "c" / "x"
+    a_dir.mkdir(parents=True)
+    b_dir.mkdir(parents=True)
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "e").mkdir()
+    (repo / "c" / "x").rename(repo / "e" / "x")
+    (repo / "d" / "x").rename(repo / "c" / "x")
+    (repo / "d").rmdir()
+    _winapi.CreateJunction(str(repo / "e"), str(repo / "d"))
+    alpha = repo / "c" / "x"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at c/x/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert not any(
+        key.startswith("d/x/") and row.get("sha256") == b_entry.sha256 for key, row in rows.items()
+    ), sorted(rows)
+    assert (repo / "e" / "x" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
+
+
+def test_projects_moved_into_a_folder_named_like_the_checkout_keep_their_own_rows(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYsTb): the checkout stays at work/project; alpha moves
+    a/ -> project/b/ and beta b/ -> project/a/. Under work/ (an ancestor that is not the
+    old checkout) the offsets look like a swap, but each project's old checkout is its
+    root minus its recorded offset, so no swap is proven: alpha's save never re-keys
+    beta's row under a path beta never had, and beta still loads its own row."""
+    repo = _repo(tmp_path / "work" / "project")
+    a_dir, b_dir = repo / "a", repo / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (repo / "project").mkdir()
+    a_dir.rename(repo / "project" / "b")
+    b_dir.rename(repo / "project" / "a")
+    alpha = repo / "project" / "b"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at project/b/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert "project/a/b/.cursor/x.mdc" not in rows, sorted(rows)
+    assert rows["b/.cursor/x.mdc"]["sha256"] == b_entry.sha256, sorted(rows)
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "project/b/.cursor/x.mdc" not in status, status  # alpha's own file stays excluded
+
+
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
