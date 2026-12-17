@@ -55,10 +55,9 @@ def _update_counts(apm: list[str], runs: int, env_extra: dict[str, str] | None =
                     env={**env, **(env_extra or {})},
                     log=work / "u.jsonl",
                 )
-                assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
                 flat = flatten(counts, world.traffic().as_dict())
                 network = {k: v for k, v in flat.items() if k.startswith(("git.", "http."))}
-                seen.append((network, counts.get("fallbacks", {})))
+                seen.append((result, network, counts.get("fallbacks", {})))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return seen
@@ -68,19 +67,21 @@ def test_update_gives_identical_network_counts_on_five_fresh_worlds(apm_engine_c
     """QL cell: [update] five times in a row, identical git.* and http.* counts, no fallback."""
     seen = _update_counts(list(apm_engine_command), runs=5)
 
-    first = seen[0][0]
-    assert all(network == first for network, _ in seen), [n for n, _ in seen]
-    assert [fallbacks for _, fallbacks in seen] == [{}] * 5, seen
+    assert [result.returncode for result, _, _ in seen] == [0] * 5, seen[-1][0].stderr[-2000:]
+    first = seen[0][1]
+    assert all(network == first for _, network, _ in seen), [n for _, n, _ in seen]
+    assert [fallbacks for _, _, fallbacks in seen] == [{}] * 5, seen
     assert first.get("git.ls-remote", 0) == 0, first
 
 
 def test_a_forced_ref_listing_fallback_is_recorded_with_its_reason(apm_engine_command) -> None:
     """Negative control: the recorder is live. A variable that changes git's request
     sends each listing to git, and the run names that reason."""
-    [(network, fallbacks)] = _update_counts(
+    [(result, network, fallbacks)] = _update_counts(
         list(apm_engine_command), runs=1, env_extra={"GIT_HTTP_USER_AGENT": "apm-perf-probe"}
     )
 
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
     assert network.get("git.ls-remote", 0) > 0, network
     reasons = {reason.split(": ", 1)[1] for reason in fallbacks}
     assert reasons == {"GIT_HTTP_USER_AGENT is set"}, fallbacks
