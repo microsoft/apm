@@ -60,13 +60,15 @@ steps:
     files: [apm.yml]
     key_lines: ["Team targets in apm.yml: copilot"]
     forbidden_lines: ["[x]", .cursor]
-  # Step 4: a personal harness outside allow is refused by the install like a team
-  # one, before any write; no personal choice deploys.
+  # Step 4: a personal harness outside allow never fails the team install
+  # (reference/cli/targets.md): it is withheld, named once with the allow rule
+  # that excludes it (ruling B: allow only), and nothing of it is written.
   - n: 4
     run: [apm targets add cursor --local, apm install, apm targets remove cursor --local]
-    exit: [0, 1, 0]
+    exit: 0
     files: []
-    key_lines: ["[x] Install blocked by org policy (compilation target)"]
+    key_lines: ["[!] Not deploying personal harness cursor: org policy compilation.target"]
+    forbidden_lines: ["[x]", "enforces copilot", .cursor/]
   # Step 5: --target outside allow is refused before any write.
   - n: 5
     run: [apm install --target cursor]
@@ -120,7 +122,7 @@ steps:
     run: [apm targets remove claude, apm install, apm audit --ci]
     exit: [0, 1, 1]
     # Step 8's refused install left copilot's files recorded: the removal retires them too.
-    files: [apm.yml, apm.lock.yaml, .claude/*, .agents/*, .github/*, .gitattributes]
+    files: [apm.yml, apm.lock.yaml, .claude/*, .agents/*, .github/*]
     key_lines:
       - "Team targets in apm.yml: none (the team commits no harness files)"
       - "apm targets add copilot"
@@ -143,7 +145,7 @@ steps:
   - n: 11
     run: [apm targets remove claude --local, apm targets add copilot, apm install, apm audit --ci --policy org -f sarif -o apm.sarif]
     exit: 0
-    files: [apm.yml, apm.lock.yaml, apm.sarif, ".github/*", .agents/*]
+    files: [apm.yml, apm.lock.yaml, apm.sarif, ".github/*", .agents/*, .gitattributes]
     file_lines:
       apm.sarif: ['"version": "2.1.0"']
     forbidden_lines: ["[x]"]
@@ -177,42 +179,26 @@ known_cells:
   # Fix groups: #6994 = G-EMPTY-TEAM (F3, fixes #6968), #6980 = G-OVERLAY-STATE-WRITES (P).
   # #6968: with compilation.target.enforce set, compilation.target.allow is never
   # judged, so a team target outside allow installs and audit --ci passes.
-  - {id: allow-skipped-install-key, law: KEY, tracking: "#6994", step: 2, match: "Install blocked by org policy"}
-  - {id: allow-skipped-audit-key, law: KEY, tracking: "#6994", step: 2, match: "not in allowed list"}
-  - {id: allow-skipped-install-exit, law: O5, tracking: "#6994", step: 2, match: "'apm install' exited 0, step expects 1"}
-  - {id: allow-skipped-audit-exit, law: O5, tracking: "#6994", step: 2, match: "'apm audit --ci' exited 0, step expects 1"}
-  - {id: allow-skipped-writes, law: O9, tracking: "#6994", step: 2, match: "unexpected change (\\.cursor/rules/live\\.mdc|\\.gitattributes|apm\\.lock\\.yaml)$"}
   # Step 3 then cleans the cursor file step 2 should never have written.
-  - {id: allow-skipped-cleanup-printed, law: FORBID, tracking: "#6994", step: 3, match: "forbidden '\\.cursor' printed"}
-  - {id: allow-skipped-cleanup-writes, law: O9, tracking: "#6994", step: 3, match: "unexpected change (\\.cursor/rules/live\\.mdc|\\.gitattributes|apm\\.lock\\.yaml)$"}
   # A personal harness outside allow deploys too (allow is skipped).
-  - {id: allow-skipped-personal-key, law: KEY, tracking: "#6994", step: 4, match: "Install blocked by org policy"}
-  - {id: allow-skipped-personal-exit, law: O5, tracking: "#6994", step: 4, match: "'apm install' exited 0, step expects 1"}
   # A refused --target install still records the team harness as left
   # (harness_overlay.py _remember_left_team before the gate; #6980).
   - {id: refused-install-writes-left-team, law: I7, tracking: "#6980", step: 5, match: "harness-overlay\\.json"}
   # Ruling B: a team that drops the enforced harness is told to add it back; today
   # the refusal says to contact the policy admin.
-  - {id: enforce-remedy-not-named, law: KEY, tracking: "#6994", step: 8, match: "key line not printed: 'apm targets add copilot'"}
-  - {id: enforce-remedy-not-runnable, law: O8a, tracking: "#6994", step: 8, match: "advice 'apm targets add copilot' is not printed"}
   # A declared empty team: audit --ci replays the lock's recorded targets and reports
   # the files 'targets remove' deleted as unintegrated; install --frozen passes (resolve_audit_targets; #6968 commit c3).
-  - {id: empty-team-audit-replays-recorded-targets, law: I3, tracking: "#6994", step: 9, match: "audit --ci exited 1 but install --frozen exited 0"}
   # Ruling B: a declared empty team fails enforce (install under block, audit) and
   # names the add; today the install passes enforce silently.
-  - {id: empty-team-enforce-key, law: KEY, tracking: "#6994", step: 9, match: "key line not printed: 'apm targets add copilot'"}
-  - {id: empty-team-enforce-install-exit, law: O5, tracking: "#6994", step: 9, match: "'apm install' exited 0, step expects 1"}
-  - {id: empty-team-enforce-remedy, law: O8a, tracking: "#6994", step: 9, match: "advice 'apm targets add copilot' is not printed"}
   # The blocked empty-team install names no team remedy (ruling B).
-  - {id: empty-team-personal-remedy-not-named, law: KEY, tracking: "#6994", step: 10, match: "key line not printed: 'apm targets add copilot'"}
   # Pretag d317a1e9 withholds the personal claude for enforce and exits 0 instead.
-  - {id: empty-team-personal-not-blocked-exit, law: O5, tracking: "#6994", step: 10, match: "'apm install' exited 0, step expects 1"}
-  - {id: empty-team-personal-not-blocked-key, law: KEY, tracking: "#6994", step: 10, match: "key line not printed: '\\[x\\] Install blocked by org policy|key line not printed: 'claude yours, saved for this clone'"}
-  - {id: empty-team-personal-forced-by-enforce, law: FORBID, tracking: "#6994", step: 10, match: "forbidden 'Not deploying personal harness claude' printed"}
   # Ruling B: enforce judges the team; a --target run is judged on its own set today,
   # so the team's copilot does not count and the personal claude is blocked.
-  - {id: target-run-judged-without-team-exit, law: O5, tracking: "#6994", step: 6, match: "'apm install --target claude' exited 1, step expects 0"}
-  - {id: target-run-judged-without-team-line, law: FORBID, tracking: "#6994", step: 6, match: "Enforced target 'copilot' not present in \\['claude'\\]"}
   # A --target run records the declared copilot as left_team (QL SUSPECT 4 (b)); step 5
   # already wrote it on the refusal (a).
   - {id: target-run-records-team-as-left, law: KEY, tracking: "#6980", step: 6, match: "harness-overlay\\.json lacks|harness-overlay\\.json.*left_team"}
+  - {id: scratch-personal-withheld-for-enforce, law: FORBID, tracking: "#6994", step: 4, match: "forbidden 'enforces copilot' printed"}
+  - {id: scratch-target-run-judged-without-team-exit, law: O5, tracking: "#6994", step: 6, match: "'apm install --target claude' exited 1, step expects 0"}
+  - {id: scratch-target-run-judged-without-team-line, law: FORBID, tracking: "#6994", step: 6, match: "Enforced target 'copilot' not present in \\['claude'\\]"}
+  - {id: scratch-enforce-remedy-not-named, law: KEY, tracking: "#6994", step: 8, match: "key line not printed: 'apm targets add copilot'"}
+  - {id: scratch-enforce-remedy-not-runnable, law: O8a, tracking: "#6994", step: 8, match: "advice 'apm targets add copilot' is not printed"}
