@@ -1205,12 +1205,63 @@ def credential_env_values(environ: Any) -> list[str]:
     return values
 
 
+def _trailing_secret_prefix(text: str, forms: Iterable[str]) -> int:
+    """Length of the longest suffix of *text* that is a proper prefix of a form."""
+    best = 0
+    for form in forms:
+        for k in range(min(len(text), len(form) - 1), best, -1):
+            if text.endswith(form[:k]):
+                best = k
+                break
+    return best
+
+
+def mask_json_leaves(value: Any) -> Any:
+    """*value* (a JSON document) with every string and number leaf, and every key,
+    masked before serialization, so masking never rewrites JSON syntax (#6768).
+
+    A number whose digits are a resolved value becomes the string ``[REDACTED]``.
+    Cost: one walk of the leaves; the document is serialized once.
+    """
+    if isinstance(value, dict):
+        return {mask_resolved_values(str(k)): mask_json_leaves(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [mask_json_leaves(v) for v in value]
+    if isinstance(value, str):
+        return mask_resolved_values(value)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return REDACTED if mask_resolved_values(str(value)) != str(value) else value
+    return value
+
+
+def unmasked_stream(stream: Any) -> Any:
+    """The stream under the process masking backstop, for a document already masked
+    leaf by leaf (the backstop must not rewrite its syntax)."""
+    return stream._stream if isinstance(stream, _MaskingStream) else stream
+
+
 class _MaskingStream:
-    """A text stream that masks recorded credential components on write."""
+    """A text stream that masks recorded credential components on write.
+
+    A credential split across writes is still masked: the longest suffix that
+    could begin a registered form (at most the longest form minus one
+    character) is held back and masked with the next write; it is drained at
+    close and at exit. A write that cannot end inside a secret is forwarded at
+    once. Cost: an O(k) suffix check per write.
+    """
 
     def __init__(self, stream: Any, known: tuple[str, ...] = ()) -> None:
+        import threading
+
         self._stream = stream
         self._known = known
+        self._pending = ""
+        self._lock = threading.Lock()
+
+    def _forms(self) -> tuple[str, ...]:
+        registry = sys.modules.get("apm_cli.utils.secret_registry")
+        forms = getattr(registry, "registered_forms", lambda: ())()
+        return (*forms, *self._known)
 
     def _mask(self, text: Any) -> Any:
         text = mask_declared_values(mask_resolved_values(text))
@@ -1219,10 +1270,34 @@ class _MaskingStream:
         return text
 
     def write(self, text: Any) -> Any:
-        return self._stream.write(self._mask(text))
+        if not isinstance(text, str):
+            return self._stream.write(self._mask(text))
+        with self._lock:
+            combined = self._pending + text
+            hold = _trailing_secret_prefix(combined, self._forms())
+            ready, self._pending = (
+                combined[: len(combined) - hold],
+                combined[len(combined) - hold :],
+            )
+            if ready:
+                self._stream.write(self._mask(ready))
+        return len(text)
 
     def writelines(self, lines: Iterable[Any]) -> None:
-        self._stream.writelines(self._mask(line) for line in lines)
+        for line in lines:
+            self.write(line)
+
+    def drain(self) -> None:
+        """Write the held suffix (masked): at close and at exit."""
+        with self._lock:
+            pending, self._pending = self._pending, ""
+        if pending:
+            self._stream.write(self._mask(pending))
+            self._stream.flush()
+
+    def close(self) -> None:
+        self.drain()
+        self._stream.close()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
@@ -1239,6 +1314,7 @@ def mask_process_output() -> None:
     underlying buffer (an ASCII stream encoding, the Windows console). Costs
     one check per write while nothing is recorded.
     """
+    import atexit
     import os
 
     # The values of APM's own credential env vars, read once (#5990).
@@ -1246,7 +1322,9 @@ def mask_process_output() -> None:
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name, None)
         if stream is not None and not isinstance(stream, _MaskingStream):
-            setattr(sys, name, _MaskingStream(stream, known))
+            masking = _MaskingStream(stream, known)
+            setattr(sys, name, masking)
+            atexit.register(masking.drain)
 
 
 def is_credential_key(key: str) -> bool:

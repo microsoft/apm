@@ -325,3 +325,86 @@ def test_a_registry_still_being_imported_masks_nothing_and_never_raises(monkeypa
     monkeypatch.setitem(sys.modules, "apm_cli.utils.secret_registry", types.ModuleType("partial"))
     text = _sentence("q-plain-word")
     assert redact_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["12345678", 'q7f3a91c",":z+9/=', "q7f3a91c\\n\\t}{"],
+    ids=["numeric", "json-punctuation", "escapes"],
+)
+def test_the_json_document_stays_valid_json_when_a_secret_collides(monkeypatch, secret):
+    """Copilot json_envelope:267: masking is JSON-aware, so a numeric field equal to a
+    secret or a secret holding JSON punctuation never breaks the document."""
+    import io
+    import json
+
+    from apm_cli.core import json_envelope
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    _git_credential_fill(monkeypatch, secret)
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdout", _MaskingStream(out))
+    doc = {"count": int(secret) if secret.isdigit() else 3, "message": f"x {secret} y", secret: 1}
+
+    json_envelope.emit(doc)
+
+    shown = out.getvalue()
+    parsed = json.loads(shown)
+    assert secret not in shown, shown
+    assert parsed["message"] == "x [REDACTED] y"
+    assert "[REDACTED]" in parsed
+
+
+def _split_writes(secret: str, at: int, prefix: str = "token: ") -> str:
+    import io
+
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    out = io.StringIO()
+    stream = _MaskingStream(out)
+    text = f"{prefix}{secret} done\n"
+    stream.write(text[: len(prefix) + at])
+    stream.write(text[len(prefix) + at :])
+    stream.drain()
+    return out.getvalue()
+
+
+def test_a_secret_split_across_two_writes_is_masked_at_every_offset(monkeypatch):
+    """Copilot credential_rendering:1216: a resolved value split at any byte between two
+    write() calls never reaches the underlying stream."""
+    secret = _random_secret()
+    _git_credential_fill(monkeypatch, secret)
+
+    shown = [_split_writes(secret, at) for at in range(1, len(secret))]
+
+    assert all(secret not in s and s == "token: [REDACTED] done\n" for s in shown), shown
+
+
+def test_writelines_masks_a_secret_split_across_lines_items(monkeypatch):
+    import io
+
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    secret = _random_secret()
+    _git_credential_fill(monkeypatch, secret)
+    out = io.StringIO()
+    stream = _MaskingStream(out)
+
+    stream.writelines(["a ", secret[:5], secret[5:], " b\n"])
+    stream.drain()
+
+    assert out.getvalue() == "a [REDACTED] b\n"
+
+
+def test_a_write_that_cannot_end_inside_a_secret_is_forwarded_at_once(monkeypatch):
+    import io
+
+    from apm_cli.utils.credential_rendering import _MaskingStream
+
+    _git_credential_fill(monkeypatch, "q7f3a91c0e+5d2b8e44/zc19a0b=")
+    out = io.StringIO()
+    stream = _MaskingStream(out)
+
+    stream.write("plain progress line\n")
+
+    assert out.getvalue() == "plain progress line\n"

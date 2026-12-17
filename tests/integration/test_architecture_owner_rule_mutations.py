@@ -5801,8 +5801,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-resolved-value-sinks",
         rule_id="transport-platform-resolved-value-sinks",
         path="src/apm_cli/core/json_envelope.py",
-        old="    click.echo(mask_resolved_values(json.dumps(doc, indent=2, ensure_ascii=True)))\n",
-        new="    click.echo(json.dumps(doc, indent=2, ensure_ascii=True))\n",
+        old="    text = json.dumps(mask_json_leaves(doc), indent=2, ensure_ascii=True)\n",
+        new="    text = json.dumps(doc, indent=2, ensure_ascii=True)\n",
         intent="The JSON document is written around the sink owner, unmasked.",
     ),
     MutationCase(

@@ -79,6 +79,11 @@ def mask_registered(text: str, mask: str) -> str:
     return text
 
 
+def registered_forms() -> tuple[str, ...]:
+    """Every registered form, longest first (the masking stream's holdback bound)."""
+    return _longest_first
+
+
 def registered_secret_count() -> int:
     """How many distinct forms are registered (never the values)."""
     return len(_forms)
