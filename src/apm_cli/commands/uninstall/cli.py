@@ -533,6 +533,15 @@ def _refuse_unusable_user_policy_source(deploy_root, logger) -> None:
         sys.exit(1)
 
 
+def _user_policy_preflight(scope, deploy_root, logger):
+    """The -g policy-source preflight a plain uninstall runs, for the local-bundle path."""
+    from ...core.scope import is_user_scope
+
+    if not is_user_scope(scope):
+        return None
+    return lambda: _refuse_unusable_user_policy_source(deploy_root, logger)
+
+
 def _refuse_unvalidated_paths(
     lockfile, dependency_keys, deploy_root, scope, logger, kept_paths=frozenset()
 ) -> None:
@@ -1219,6 +1228,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             manifest_path=manifest_path,
             logger=logger,
             dry_run=dry_run,
+            preflight=_user_policy_preflight(scope, deploy_root, logger),
         ):
             return
 

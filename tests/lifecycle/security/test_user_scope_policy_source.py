@@ -14,6 +14,7 @@ runs assert APM_HOME is byte-unchanged (I4, I7).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -216,3 +217,103 @@ def test_update_g_without_dependencies_fails_closed_on_a_missing_user_source(
 
     assert result.returncode == 1, _output(result)
     assert "missing-policy.yml" in _output(result), _output(result)
+
+
+def _home_bytes(world: World) -> dict[str, bytes]:
+    """Every regular file under HOME (APM_HOME and the harness hook configs), caches aside."""
+    root = world.home
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink() and "cache" not in path.parts
+    }
+
+
+def _bundle_hooks_g(world: World) -> str:
+    """Install the p-exec local bundle at user scope with its hooks deployed; its spec."""
+    spec = world.packages["p-exec:bundle"].spec
+    first = driver.run(world, ["install", spec], scope="user")
+    assert first.returncode == 0, _output(first)
+    if "Skipped 1 bundle hook file(s)" in _output(first):
+        # The bundle's approval key binds its content; the CLI prints it.
+        named = driver.run(world, ["approve", "p-exec"], scope="user")
+        key = re.search(r"'(p-exec#[^']+)'", _output(named))
+        assert key, _output(named)
+        approved = driver.run(world, ["approve", key.group(1)], scope="user")
+        assert approved.returncode == 0, _output(approved)
+        again = driver.run(world, ["install", spec], scope="user")
+        assert again.returncode == 0, _output(again)
+    return spec
+
+
+@pytest.mark.parametrize("source", ["missing-file", "unreachable-https"])
+def test_uninstall_g_of_a_local_bundle_refuses_like_the_plain_uninstall(
+    lifecycle_world: World, source: str
+) -> None:
+    """#6659 review: the local-bundle path runs the same -g policy-source preflight
+    as a plain uninstall, so an unusable source removes no hook and changes no byte."""
+    world = lifecycle_world
+    spec = _bundle_hooks_g(world)
+    if source == "missing-file":
+        ref = str(world.root / "missing-policy.yml")
+        named = "missing-policy.yml"
+    else:
+        ref, named = _serve(world, "gone.yml", b"unavailable", status=503), SOURCE_HOST
+    _set_source(world, ref)
+    before = _home_bytes(world)
+
+    result = driver.run(world, ["uninstall", spec], scope="user")
+
+    assert result.returncode == 1, _output(result)
+    assert named in _output(result), _output(result)
+    assert "Resolve the org policy issue above and retry" in _output(result), _output(result)
+    assert "Removed hooks from local bundle" not in _output(result), _output(result)
+    assert _home_bytes(world) == before
+
+
+def test_uninstall_g_of_a_local_bundle_still_runs_with_no_user_source(
+    lifecycle_world: World,
+) -> None:
+    """Negative control: with no policy-source key the bundle's hooks are removed."""
+    world = lifecycle_world
+    spec = _bundle_hooks_g(world)
+
+    result = driver.run(world, ["uninstall", spec], scope="user")
+
+    assert result.returncode == 0, _output(result)
+    assert "Removed hooks from local bundle" in _output(result), _output(result)
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink() and "cache" not in path.parts
+    }
+
+
+@pytest.mark.parametrize("source", ["missing", "unset"])
+def test_a_dependency_free_install_g_with_apm_home_apart_reads_the_user_source(
+    lifecycle_world: World, source: str
+) -> None:
+    """#6659 review: -g roots its policy check at APM_HOME (the manifest_root owner), not
+    HOME, so with APM_HOME apart a missing source refuses before any write; unset, the
+    same install runs (negative control). HOME itself is never written."""
+    world = lifecycle_world
+    apart = world.root / "apart-apm-home"
+    apart.mkdir()
+    (apart / "apm.yml").write_text("name: me\nversion: 1.0.0\n", encoding="utf-8")
+    world.env["APM_HOME"] = str(apart)
+    if source == "missing":
+        _set_source(world, str(world.root / "missing-policy.yml"))
+    home_before, apart_before = _tree_bytes(world.home), _tree_bytes(apart)
+
+    result = driver.run(world, ["install", "--only=mcp"], scope="user")
+
+    assert _tree_bytes(world.home) == home_before, _output(result)
+    if source == "unset":
+        assert result.returncode == 0, _output(result)
+        return
+    assert result.returncode == 1, _output(result)
+    assert "missing-policy.yml" in _output(result), _output(result)
+    assert _tree_bytes(apart) == apart_before, _output(result)
