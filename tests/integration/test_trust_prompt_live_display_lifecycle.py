@@ -394,6 +394,37 @@ def test_a_yes_admits_a_native_claude_plugin_in_the_same_run(
         assert "Parked native plugin" in text
 
 
+def test_a_yes_to_a_claude_only_plugin_with_bin_records_it_deployed_not_parked(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6825 review: a Claude-only plugin that ships bin/ is enabled whole by the yes.
+
+    The split gate cannot see the whole-plugin pin, so it recorded
+    ``gated_pending_approval`` and the summary said the executables were parked while
+    Claude had them enabled. The final native verdict owns the lock row and summary.
+    """
+    cwd, env, plugin = _claude_plugin_world(tmp_path, "project")
+    tool = plugin / "bin" / "clawd-tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho clawd\n", encoding="ascii")
+    tool.chmod(0o755)
+
+    run = _answering(apm_binary_path, ("install",), cwd, env, b"y\n", (_QUESTION,), _HOLD_S)
+
+    text = " ".join(_ANSI.sub(b"", run.output).decode("utf-8", "replace").split())
+    assert run.code == 0, text
+    declared = json.loads((cwd / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    enabled = {
+        key: value
+        for key, value in (declared.get("enabledPlugins") or {}).items()
+        if key.split("@", 1)[0] == "clawd"
+    }
+    assert list(enabled.values()) == [True], text
+    (row,) = load_yaml(cwd / "apm.lock.yaml")["dependencies"]
+    assert row.get("exec_status") == "deployed", row
+    assert "parked" not in text.lower(), text
+
+
 def test_a_hook_parked_at_the_write_never_downgrades_a_deny_in_the_lock(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
