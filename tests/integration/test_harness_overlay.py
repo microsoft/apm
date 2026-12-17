@@ -1494,6 +1494,43 @@ def test_a_directory_link_left_at_the_old_folder_never_proves_a_swap(
     assert (repo / "c" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
 
 
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need privileges on Windows")
+def test_a_linked_parent_folder_never_proves_a_swap(tmp_path: Path, home: Path) -> None:
+    """#5955 (#6863 review, QL on :164): after the checkout moves, beta moves c/x -> e/x,
+    alpha d/x -> c/x, and d is replaced by a link to e. alpha's old offset d/x then
+    reaches beta's folder through the linked PARENT (the leaf x is a real folder), so
+    no folder reached through a link anywhere below the checkout proves a swap: no row
+    of beta's lands under d/x/."""
+    old = _repo(tmp_path / "old" / "repo")
+    a_dir, b_dir = old / "d" / "x", old / "c" / "x"
+    a_dir.mkdir(parents=True)
+    b_dir.mkdir(parents=True)
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (tmp_path / "new").mkdir()
+    old.rename(tmp_path / "new" / "repo")
+    repo = tmp_path / "new" / "repo"
+    (repo / "e").mkdir()
+    (repo / "c" / "x").rename(repo / "e" / "x")
+    (repo / "d" / "x").rename(repo / "c" / "x")
+    (repo / "d").rmdir()
+    (repo / "d").symlink_to(repo / "e", target_is_directory=True)
+    alpha = repo / "c" / "x"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at c/x/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert not any(
+        key.startswith("d/x/") and row.get("sha256") == b_entry.sha256 for key, row in rows.items()
+    ), sorted(rows)
+    assert (repo / "e" / "x" / name).read_text(encoding="utf-8") == "theirs\n"  # beta's bytes kept
+
+
 def test_projects_moved_into_a_folder_named_like_the_checkout_keep_their_own_rows(
     tmp_path: Path, home: Path
 ) -> None:
