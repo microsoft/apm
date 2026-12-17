@@ -178,8 +178,9 @@ def _unfailing(ctx, root: Path, write):
         except OSError as exc:
             folder = _state_folder(root, exc)
             logger = getattr(ctx, "logger", None)
-            if logger is not None:
-                logger.warning(
+            if logger is not None:  # both deferred steps may fail alike: named once a run
+                warn = getattr(logger, "warning_once", None) or logger.warning
+                warn(
                     f"Could not save the edits APM warned about in {folder} "
                     f"({exc.strerror or exc}); the warning may repeat. Make {folder} "
                     "writable (for example `chmod u+rwx` on it), then rerun."

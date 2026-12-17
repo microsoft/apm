@@ -14,7 +14,8 @@
   "regression_tests": [
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_pull_risk_record_that_cannot_be_saved_never_fails_the_team_install",
     "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_never_fails_the_publish",
-    "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps"
+    "tests/integration/test_harness_overlay.py::test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps",
+    "tests/integration/test_harness_overlay.py::test_an_unwritable_state_folder_is_named_once_for_both_deferred_steps"
   ],
   "negative_control": "the writable cases test_an_edited_personal_file_is_warned_before_a_teammate_commit_can_overwrite_it[edited|unedited-control] pass before and after; the new cell exited 1 at 621ee7a8 as a non-root user with .git/apm at 0500"
 }

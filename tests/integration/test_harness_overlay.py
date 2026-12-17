@@ -1805,6 +1805,45 @@ def test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_st
     assert len(named) == 1, lines
 
 
+def test_an_unwritable_state_folder_is_named_once_for_both_deferred_steps(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:182: the scan queues the warned-edit record and
+    the forget step, and the state folder is readable but not writable. Both steps fail
+    alike; the repair is named exactly once (the once-per-run diagnostic)."""
+    import errno
+
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+    from apm_cli.utils import atomic_io
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    kept, tracked = ".cursor/rules/a.mdc", ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {kept: _written(repo, kept), tracked: _written(repo, tracked)})
+    (repo / kept).write_text("mine, edited\n", encoding="utf-8")
+    (repo / tracked).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", tracked], check=True)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    assert len(ctx.personal_publish) == 2, lines
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    real = atomic_io.atomic_write_text
+
+    def refused(path, *args, **kwargs):  # the state folder is readable, not writable
+        if Path(path).parent == state.parent:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_io, "atomic_write_text", refused)
+
+    for action in ctx.personal_publish:
+        action()
+
+    repair = [line for line in lines if "Could not save the edits APM warned about" in line]
+    assert len(repair) == 1, lines
+
+
 def _committed(warn, ctx) -> None:
     """Run *warn*, then the personal steps a committed install publishes (#6840 I7)."""
     warn(ctx)
@@ -1813,9 +1852,15 @@ def _committed(warn, ctx) -> None:
 
 
 def _warn_ctx(root: Path, lines: list[str]):
+    """A context whose logger, like CommandLogger, names a warning_once line once."""
     from types import SimpleNamespace
 
-    return SimpleNamespace(project_root=root, logger=SimpleNamespace(warning=lines.append))
+    def once(message: str, symbol: str = "warning") -> None:
+        if message not in lines:
+            lines.append(message)
+
+    logger = SimpleNamespace(warning=lines.append, warning_once=once)
+    return SimpleNamespace(project_root=root, logger=logger)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
