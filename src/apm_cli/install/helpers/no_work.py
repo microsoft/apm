@@ -62,9 +62,9 @@ def local_rows_need_reconciling(
 
     Rows outlive their deleted ``.apm/`` sources until stale cleanup runs;
     imperative bundle rows are not install-owned. *target* is the CLI
-    selection the pipeline receives. When no single target set resolves
-    (none detected, or several), the install stays a no-op instead of
-    failing target resolution (#3179). Targets recalled from apm.lock.yaml
+    selection the pipeline receives. When no target set resolves (no harness
+    detected), the install stays a no-op instead of failing target resolution
+    (#3179); several root harnesses resolve to their union (#5955 T3). Targets recalled from apm.lock.yaml
     itself (#5549) never authorize that cleanup: the no-op stays byte-identical.
     A receipted leftover waiting for cleanup is work too (#3188), and so is a
     merged hook entry no lock row accounts for (#6260).
