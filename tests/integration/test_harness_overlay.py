@@ -1458,6 +1458,37 @@ def test_a_checkout_moved_to_its_parent_whose_projects_then_swap_keeps_each_row(
     assert {k: v.sha256 for k, v in overlay.load_receipt(alpha).items()} == {name: a_entry.sha256}
 
 
+def test_projects_moved_into_a_folder_named_like_the_checkout_keep_their_own_rows(
+    tmp_path: Path, home: Path
+) -> None:
+    """#5955 (#6863 review, FYsTb): the checkout stays at work/project; alpha moves
+    a/ -> project/b/ and beta b/ -> project/a/. Under work/ (an ancestor that is not the
+    old checkout) the offsets look like a swap, but each project's old checkout is its
+    root minus its recorded offset, so no swap is proven: alpha's save never re-keys
+    beta's row under a path beta never had, and beta still loads its own row."""
+    repo = _repo(tmp_path / "work" / "project")
+    a_dir, b_dir = repo / "a", repo / "b"
+    a_dir.mkdir()
+    b_dir.mkdir()
+    name = ".cursor/x.mdc"
+    a_entry = _written(a_dir, name)
+    b_entry = _written(b_dir, name, "theirs\n")
+    overlay.save_receipt(a_dir, {name: a_entry})
+    overlay.save_receipt(b_dir, {name: b_entry})
+    (repo / "project").mkdir()
+    a_dir.rename(repo / "project" / "b")
+    b_dir.rename(repo / "project" / "a")
+    alpha = repo / "project" / "b"
+
+    overlay.save_receipt(alpha, {name: a_entry})  # alpha saves first, now at project/b/
+
+    from apm_cli.install.overlay_state import _receipt_files
+
+    rows = _receipt_files(alpha)
+    assert "project/a/b/.cursor/x.mdc" not in rows, sorted(rows)
+    assert rows["b/.cursor/x.mdc"]["sha256"] == b_entry.sha256, sorted(rows)
+
+
 def test_a_displaced_project_not_found_at_the_vacated_folder_keeps_its_rows_as_an_orphan(
     tmp_path: Path, home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
