@@ -1801,6 +1801,124 @@ def _no_ci(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.mark.parametrize("swap", [True, False], ids=["unreadable-after-scan", "readable"])
+def test_a_record_unreadable_after_the_scan_never_fails_the_publish(
+    tmp_path: Path, monkeypatch, swap: bool
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:172 (QL FOLD): the state becomes unreadable
+    between the pull-risk scan and its deferred record write (after the lockfile
+    commits). The publish step names the record once with its remedy and keeps its bytes,
+    never raising into the team install. Control: a readable state records the edit."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    rel = ".cursor/rules/a.mdc"
+    overlay.save_receipt(repo, {rel: _written(repo, rel)})
+    (repo / rel).write_text("mine, edited\n", encoding="utf-8")
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)  # the scan: names the edit and queues its record
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    if swap:
+        state.write_text("{not json", encoding="utf-8")
+    before = state.read_bytes()
+
+    for action in ctx.personal_publish:  # the lockfile committed: publish runs
+        action()
+
+    if swap:
+        assert state.read_bytes() == before
+        named = [line for line in lines if str(state) in line or "harness record" in line]
+        assert len(named) == 1 and "move it aside" in named[0], lines
+    else:
+        recorded = json.loads(state.read_text(encoding="utf-8"))["at_risk"]["files"]
+        assert list(recorded) == [rel], recorded
+
+
+def test_a_record_unreadable_after_the_scan_leaves_the_exclude_block_for_both_steps(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:156: the scan queues both the warned-edit record
+    and the forget step for a teammate-tracked file, then the state turns unreadable.
+    Neither step changes anything: the forget step reads the state strictly before it
+    touches the receipt, so the exclude block still covers the kept personal file."""
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    kept, tracked = ".cursor/rules/a.mdc", ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {kept: _written(repo, kept), tracked: _written(repo, tracked)})
+    (repo / kept).write_text("mine, edited\n", encoding="utf-8")
+    (repo / tracked).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", tracked], check=True)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    exclude = _exclude(repo).read_bytes()
+    with invocation_scope():  # one command: a named record is read as no state after
+        warn_personal_at_risk(ctx)  # queues the record (kept) and the forget step (tracked)
+        assert len(ctx.personal_publish) == 2, lines
+        state.write_text("{not json", encoding="utf-8")
+        for action in ctx.personal_publish:
+            action()
+
+    assert state.read_bytes() == b"{not json"
+    assert _exclude(repo).read_bytes() == exclude, "the exclude block changed"
+    assert f"/{kept}".encode() in exclude
+    # Control: the TEAM's tracked file stays stageable; the kept personal file does not.
+    status = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert f"A  {tracked}" in status and kept not in status, status
+    named = [line for line in lines if str(state) in line or "harness record" in line]
+    assert len(named) == 1, lines
+
+
+def test_an_unwritable_state_folder_is_named_once_for_both_deferred_steps(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6938 Copilot overlay_pull_risk.py:182: the scan queues the warned-edit record and
+    the forget step, and the state folder is readable but not writable. Both steps fail
+    alike; the repair is named exactly once (the once-per-run diagnostic)."""
+    import tempfile
+
+    from apm_cli.install.overlay_pull_risk import warn_personal_at_risk
+
+    _no_ci(monkeypatch)
+    repo = _repo(tmp_path / "repo")
+    kept, tracked = ".cursor/rules/a.mdc", ".cursor/rules/b.mdc"
+    overlay.save_receipt(repo, {kept: _written(repo, kept), tracked: _written(repo, tracked)})
+    (repo / kept).write_text("mine, edited\n", encoding="utf-8")
+    (repo / tracked).write_text("theirs\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", tracked], check=True)
+    lines: list[str] = []
+    ctx = _warn_ctx(repo, lines)
+    warn_personal_at_risk(ctx)
+    assert len(ctx.personal_publish) == 2, lines
+    state = repo / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes()
+    real = tempfile.mkstemp
+
+    def refused(*args, **kwargs):  # the state folder is readable, not writable (I/O)
+        if str(kwargs.get("dir", args[2] if len(args) > 2 else "")) == str(state.parent):
+            raise PermissionError(13, "Permission denied", str(state.parent))
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(tempfile, "mkstemp", refused)
+        for action in ctx.personal_publish:
+            action()
+
+    repair = [line for line in lines if "Could not save the edits APM warned about" in line]
+    assert len(repair) == 1, lines
+    assert state.read_bytes() == before  # nothing saved, nothing torn
+    assert (repo / kept).read_text(encoding="utf-8") == "mine, edited\n"
+
+
 def _committed(warn, ctx) -> None:
     """Run *warn*, then the personal steps a committed install publishes (#6840 I7)."""
     warn(ctx)
@@ -1809,9 +1927,15 @@ def _committed(warn, ctx) -> None:
 
 
 def _warn_ctx(root: Path, lines: list[str]):
+    """A context whose logger, like CommandLogger, names a warning_once line once."""
     from types import SimpleNamespace
 
-    return SimpleNamespace(project_root=root, logger=SimpleNamespace(warning=lines.append))
+    def once(message: str, symbol: str = "warning") -> None:
+        if message not in lines:
+            lines.append(message)
+
+    logger = SimpleNamespace(warning=lines.append, warning_once=once)
+    return SimpleNamespace(project_root=root, logger=logger)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
@@ -2139,7 +2263,14 @@ def _records_name(repo: Path, rel: str) -> bool:
     return records.is_file() and rel in records.read_text(encoding="utf-8")
 
 
-def _fault_records_writes(monkeypatch, repo: Path, call: str) -> None:
+def _records_folder(repo: Path) -> Path:
+    from apm_cli.core.deployment_ledger import materialization_evidence_paths
+    from apm_cli.core.scope import InstallScope
+
+    return materialization_evidence_paths(repo, InstallScope.PROJECT)[0].parent
+
+
+def _fault_records_writes(monkeypatch, repo: Path, call: str) -> list[str]:
     """Fail the I/O boundary *call* (``os.replace``/``os.link`` or ``tempfile.mkstemp``)
     only for this clone's deployment-records folder; every other write goes through."""
     import tempfile
@@ -2150,14 +2281,17 @@ def _fault_records_writes(monkeypatch, repo: Path, call: str) -> None:
     folder = str(materialization_evidence_paths(repo, InstallScope.PROJECT)[0].parent)
     module, name = (tempfile, "mkstemp") if call == "mkstemp" else (os, call)
     real = getattr(module, name)
+    hits: list[str] = []  # the fault fired: a cell can never pass without it
 
     def faulted(*args, **kwargs):
         named = [str(a) for a in args] + [str(v) for v in kwargs.values()]
         if any(text.startswith(folder) for text in named):
+            hits.append(name)
             raise PermissionError(13, "Permission denied", folder)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, faulted)
+    return hits
 
 
 @pytest.mark.parametrize("lock", ["team-lock-claims-it", "no-lock-claim"])
@@ -2263,10 +2397,15 @@ def test_a_failed_record_release_keeps_the_personal_claim(tmp_path: Path, monkey
     lines: list[str] = []
     ctx = _warn_ctx(repo, lines)
     warn_personal_at_risk(ctx)
-    with monkeypatch.context() as patched, pytest.raises(OSError):
-        _fault_records_writes(patched, repo, "mkstemp")  # the retire's records write fails
-        for action in ctx.personal_publish:
+    with monkeypatch.context() as patched:
+        hits = _fault_records_writes(patched, repo, "mkstemp")  # the records write fails
+        for action in ctx.personal_publish:  # never raises: the team install goes on
             action()
+
+    assert hits, "the records fault never fired"
+    folder = str(_records_folder(repo))
+    named = [line for line in lines if "Could not save" in line]
+    assert len(named) == 1 and folder in named[0], lines
 
     assert rel in overlay.load_receipt(repo), lines
     assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
@@ -2328,11 +2467,16 @@ def test_a_records_write_that_fails_keeps_the_claim_and_the_record(
     lines: list[str] = []
     ctx = _warn_ctx(repo, lines)
     warn_personal_at_risk(ctx)
-    with monkeypatch.context() as patched, pytest.raises(OSError):
-        _fault_records_writes(patched, repo, "replace")  # the records file is never published
-        _fault_records_writes(patched, repo, "link")
-        for action in ctx.personal_publish:
+    with monkeypatch.context() as patched:
+        hits = _fault_records_writes(patched, repo, "replace")  # never published
+        hits += _fault_records_writes(patched, repo, "link")
+        for action in ctx.personal_publish:  # never raises: the team install goes on
             action()
+
+    assert hits, "the records fault never fired"
+    folder = str(_records_folder(repo))
+    named = [line for line in lines if "Could not save" in line]
+    assert len(named) == 1 and folder in named[0], lines
 
     assert rel in overlay.load_receipt(repo), lines
     assert (repo / rel).read_text(encoding="utf-8") == "theirs\n"
