@@ -2058,6 +2058,7 @@ journeys:
     forbidden_lines: []
     files:
     - apm.yml with local path deps
+    - apm.lock.yaml with each consented skill pinned in place
     oracles:
     - O6
     - O9
@@ -2101,6 +2102,52 @@ journeys:
     oracles:
     - I3
   - n: 7
+    cmd: rewrite apm.lock.yaml as a v0.8.6-v0.31 lock (lockfile_version '1', legacy hash stream)
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    oracles:
+    - O9
+  - n: 8
+    cmd: new skill folder; apm init --discover --apply --yes over the legacy lock
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 1
+    key_lines:
+    - '[x] apm.lock.yaml predates the format a pin needs.'
+    forbidden_lines: []
+    files:
+    - none changed
+    oracles:
+    - O5
+    - O6
+    - O8a
+  - n: 9
+    cmd: apm init --discover --apply --yes (after the step-8 advice, apm install)
+    argv:
+    - - apm
+      - init
+      - --discover
+      - --apply
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml with the pinned skill
+    oracles:
+    - O6
+    - O9
+  - n: 10
     cmd: git init ../bob; cd ../bob (a teammate's own clone)
     kind: shell
     exit: 0
@@ -2108,7 +2155,7 @@ journeys:
     forbidden_lines: []
     files: []
     oracles: []
-  - n: 8
+  - n: 11
     cmd: write a team project with a tracked .cursor/mcp.json; apm install
     kind: edit
     exit: 0
@@ -2117,7 +2164,7 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 9
+  - n: 12
     cmd: commit; apm targets add cursor --local
     argv:
     - - apm
@@ -2132,7 +2179,7 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 10
+  - n: 13
     cmd: codex appears in the home folder; apm install
     kind: edit
     exit: 0
@@ -2142,8 +2189,8 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 11
-    cmd: apm targets add codex --local (step 10's hint, as printed)
+  - n: 14
+    cmd: apm targets add codex --local (step 13's hint, as printed)
     argv:
     - - apm
       - targets
@@ -2157,8 +2204,8 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 12
-    cmd: apm targets add cursor (step 10's hint, as printed)
+  - n: 15
+    cmd: apm targets add cursor (step 13's hint, as printed)
     argv:
     - - apm
       - targets
