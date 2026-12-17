@@ -106,6 +106,14 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         ("outcome.status_matches_state", "links.loop_fails_closed"),
     ),
     "I9": OracleLaw("no duplicated diagnostics", ("outcome.diagnostics_once",)),
+    "I10": OracleLaw(
+        "no removal through a link: a path present before and absent after never lies "
+        "below a link or below a link's target; removing a link itself is allowed (#6453) "
+        "(I10-X1, links.scope_policy #5578: uninstall -g may remove a path the lock records, "
+        "never an unrecorded file below a recorded directory, through a user-owned link in "
+        "the deploy root)",
+        ("links.scope_policy",),
+    ),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
     ),
@@ -623,14 +631,8 @@ def _evidence(result: CommandResult | None) -> str:
 _Check = Callable[..., "list[Violation] | None"]
 
 
-def _i1_lock_deployed(
-    before: Observation, after: Observation, result, model, op: Operation
-) -> list[Violation] | None:
-    del before, result, model, op
-    lock = after.lock
-    found, user = _user_write_violations(after)
-    if lock is None and not after.managed_paths and not after.services:
-        return found or None
+def _lock_recorded(lock: LockFile | None) -> dict[str, str | None]:
+    """Deploy-root-relative path -> hash of every file or directory *lock* records."""
     recorded: dict[str, str | None] = {}
     if lock is not None:
         for record in lock.deployment_ledger.records.values():
@@ -639,6 +641,18 @@ def _i1_lock_deployed(
         for dependency in lock.get_package_dependencies():
             recorded.update(dependency.deployed_file_hashes)
         recorded.update(lock.local_deployed_file_hashes)
+    return recorded
+
+
+def _i1_lock_deployed(
+    before: Observation, after: Observation, result, model, op: Operation
+) -> list[Violation] | None:
+    del before, result, model, op
+    lock = after.lock
+    found, user = _user_write_violations(after)
+    if lock is None and not after.managed_paths and not after.services:
+        return found or None
+    recorded = _lock_recorded(lock)
     for relative, digest in sorted(recorded.items()):
         path = after.deploy_root / relative
         # A record without a hash may be a directory (a deployed skill); it must exist.
@@ -1486,6 +1500,169 @@ def _duplicated_line(message: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _fold(path: str) -> str:
+    """A path as the volume compares it: case-insensitive on Windows (C:\\Dotfiles is c:\\dotfiles)."""
+    import sys
+
+    return path.casefold() if sys.platform == "win32" else path
+
+
+def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], list[str]]:
+    """``(root id, folded root-relative target) -> ["<root id>:<link>", ...]``, every
+    captured link whose target lies inside a captured root (two links may share one
+    target), from the recorded readlink strings only. A target through other captured
+    links (chained hops) is followed to where it lands. O(links^2) per snapshot set."""
+    import os
+
+    from apm_cli.utils.path_security import strip_extended_prefix_text
+
+    def canonical(path: object) -> str:
+        # Windows readlink and resolve may spell a path \\?\C:\... or \\?\UNC\...
+        return _fold(os.path.normpath(strip_extended_prefix_text(os.fspath(path))))
+
+    roots = [(root_id, canonical(snap.root)) for root_id, snap in artifacts.snapshots]
+    links: dict[str, tuple[str, str, str]] = {}  # link path -> (root id, link, target)
+    for root_id, snapshot in artifacts.snapshots:
+        for entry in snapshot.entries:
+            if entry.kind != "symlink" or not entry.fingerprint:
+                continue
+            link = os.path.join(canonical(snapshot.root), *entry.relative_path.split("/"))
+            target = canonical(os.path.join(os.path.dirname(link), canonical(entry.fingerprint)))
+            links[link] = (root_id, entry.relative_path, target)
+
+    def resolved(lexical: str) -> str:
+        # Follow captured link hops: a target, or an ancestor of it, that is itself a
+        # captured link (home/.claude -> .config/claude with home/.config -> dotfiles).
+        # A cycle keeps the lexical target.
+        target, seen = lexical, set()
+        while True:
+            hop = max(
+                (path for path in links if target == path or target.startswith(path + os.sep)),
+                key=len,
+                default=None,
+            )
+            if hop is None:
+                return target
+            if hop in seen:
+                return lexical
+            seen.add(hop)
+            target = canonical(links[hop][2] + target[len(hop) :])
+
+    targets: dict[tuple[str, str], list[str]] = {}
+    for root_id, relative_path, lexical in links.values():
+        target = resolved(lexical)
+        best: tuple[str, str, str] | None = None
+        for other_id, base in roots:
+            if target == base or target.startswith(base + os.sep):
+                rel = os.path.relpath(target, base).replace(os.sep, "/")
+                rel = "" if rel == "." else rel
+                if best is None or len(base) > len(best[1]):
+                    best = (other_id, base, rel)
+        if best is not None:
+            # The most specific (longest) containing root names the target.
+            targets.setdefault((best[0], best[2]), []).append(f"{root_id}:{relative_path}")
+    return targets
+
+
+def removals_through_links(
+    before: ArtifactSnapshotSet,
+    after: ArtifactSnapshotSet,
+    *,
+    proven: tuple[str, frozenset[str]] | None = None,
+) -> list[str]:
+    """I10: each path present in *before* and absent in *after* that lies below a link
+    or below a captured link's target (links.scope_policy, #6453).
+
+    Removing a link itself (unlinking it) deletes nothing through it and is allowed.
+    I10-X1: *proven* is ``(deploy root id, lock-recorded paths)`` for ``uninstall -g``;
+    a removal through a user-owned link in that root of a recorded path, or of a
+    directory that holds recorded paths, is the authorized #5578 cleanup and is allowed.
+    A recorded directory never vouches for an unrecorded file below it: that file is
+    judged on its own and flagged.
+
+    O(links) to map targets plus O(removed paths x depth); no filesystem call.
+    """
+    targets = _link_targets(before)
+    found = []
+    for root_id, snapshot in before.snapshots:
+        removed = snapshot.diff(after.snapshot(root_id)).removed
+        links = {entry.relative_path for entry in snapshot.entries if entry.kind == "symlink"}
+        directories = {e.relative_path for e in snapshot.entries if e.kind == "directory"}
+        for path in sorted(removed):
+            if path.rsplit("/", 1)[-1] in _BOOKKEEPING_NAMES:
+                continue
+            parts = path.split("/")
+            chain = ["/".join(parts[: n + 1]) for n in range(len(parts))]
+            linked = next((p for p in chain[:-1] if p in links), None)
+            if linked is not None:
+                found.append(f"removed {root_id}:{path} at link {root_id}:{linked}")
+                continue
+            if path in links:
+                continue  # unlinking, even a link another link targets, deletes nothing
+            # Most specific link target first: a deeper link can prove a removal a
+            # shallower one (a link to an enclosing directory) cannot.
+            hits = [p for p in reversed(("", *chain)) if (root_id, _fold(p)) in targets]
+            if not hits:
+                continue
+            directory = path in directories
+            if proven is not None and any(
+                _proven_through(via, path[len(hit) :], proven, directory)
+                for hit in hits
+                for via in targets[(root_id, _fold(hit))]
+            ):
+                continue
+            found.append(
+                f"removed {root_id}:{path} through link {targets[(root_id, _fold(hits[0]))][0]}"
+            )
+    return found
+
+
+def _proven_through(
+    via: str, tail: str, proven: tuple[str, frozenset[str]], directory: bool
+) -> bool:
+    """Whether *tail* below link *via* ("<root id>:<link>") is a lock-recorded deploy path,
+    or, for a *directory*, holds one (the cleanup of a directory APM's records live in).
+
+    *proven* holds folded paths; the path through the link is folded the same way.
+    """
+    link_root, _, link = via.partition(":")
+    deploy_root, recorded = proven
+    if link_root != deploy_root or _fold(link) in recorded:
+        return False  # only a user-owned link in the deploy root carries the exemption
+    path = _fold(f"{link}/{tail.lstrip('/')}".rstrip("/"))
+    if path in recorded:
+        return True
+    return directory and any(r.startswith(path + "/") for r in recorded)
+
+
+def _deploy_root_id(observation: Observation) -> str | None:
+    import os
+
+    target = os.path.normpath(observation.deploy_root)
+    for root_id, snapshot in observation.artifacts.snapshots:
+        if os.path.normpath(snapshot.root) == target:
+            return root_id
+    return None
+
+
+def _i10_no_removal_through_a_link(
+    before: Observation, after: Observation, result, model, op: Operation
+) -> list[Violation] | None:
+    del result, model
+    # A command's law: a scenario's own edit (it may remove its own link) is not judged.
+    if before is None or after is None or op.edit_only:
+        return None
+    proven = None
+    # Only the op #5578 authorizes; install and update retire nothing through a link.
+    uninstall = (op.command or op.name.split("-", 1)[0]) == "uninstall"
+    deploy_root = _deploy_root_id(before) if before.user_scope and uninstall else None
+    if deploy_root is not None:
+        recorded = _lock_recorded(before.lock)
+        proven = (deploy_root, frozenset(_fold(p.rstrip("/")) for p in recorded))
+    found = removals_through_links(before.artifacts, after.artifacts, proven=proven)
+    return [Violation("I10", f"{op.name} {message}") for message in found]
+
+
 _CHECKS: dict[str, _Check] = {
     "I1": _i1_lock_deployed,
     "I2": _i2_idempotence,
@@ -1496,6 +1673,7 @@ _CHECKS: dict[str, _Check] = {
     "I7": _i7_failure_preserves_state,
     "I8": _i8_exit_code,
     "I9": _i9_no_noise,
+    "I10": _i10_no_removal_through_a_link,
 }
 _OUTPUT_LAWS = ("I6", "I8", "I9")
 

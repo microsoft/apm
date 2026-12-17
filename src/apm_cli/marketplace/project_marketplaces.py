@@ -158,6 +158,28 @@ def declared_marketplace_origin(entry: DeclaredMarketplace) -> str:
     )
 
 
+def declared_catalog_metadata(name: str) -> MarketplaceSource | None:
+    """The catalog the bound map declares for *name*, read from its entry alone.
+
+    No probe and no fetch, so a local catalog a ``pre-install`` script will
+    generate can be judged absent before the script runs (#6448). ``None``
+    when no map is bound or it does not declare *name*.
+
+    Raises:
+        ValueError: The entry's source is malformed.
+    """
+    scope = _active
+    entry = scope.declared.get(name.lower()) if scope is not None else None
+    if entry is None:
+        return None
+    from .registration import split_source_fragment_ref
+    from .source_identity import parse_marketplace_source
+
+    source_arg, _fragment = split_source_fragment_ref(entry.source)
+    identity = parse_marketplace_source(source_arg)
+    return MarketplaceSource(name=entry.name, url=identity.url, path="", origin=ORIGIN_PROJECT)
+
+
 def _resolve(entry: DeclaredMarketplace) -> MarketplaceSource:
     from .registration import parse_registration_source, probe_registration
 

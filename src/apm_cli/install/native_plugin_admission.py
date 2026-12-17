@@ -151,8 +151,27 @@ def finalize_native_plugin(
         _record_rejected(ctx, package_info)
         return result
 
+    # The copy is bound to the saved whole-plugin approval, judged on the bytes
+    # as they are now: a change since the question parks it by name (#6802).
+    verdict = _saved_plugin_verdict(ctx, package_name, package_info)
+    if verdict is not None and not verdict.allowed:
+        from apm_cli.core.scope import is_user_scope
+        from apm_cli.security.trust import parked_plugin_message
+
+        user_scope = is_user_scope(getattr(ctx, "scope", None))
+        label = package_name or "the plugin"
+        reason = str(verdict.reason)
+        diagnostics.warn(
+            parked_plugin_message(label, reason, verdict.detail, user_scope=user_scope),
+            package=package_name,
+        )
+        _record_parked_status(ctx, package_name)
+        _record_rejected(ctx, package_info)
+        return result
     result["native_plugin"] = True
-    queue_native_agent_plugin(ctx, package_name, package_info, diagnostics)
+    queue_native_agent_plugin(
+        ctx, package_name, package_info, diagnostics, approved_pin=getattr(verdict, "pin", None)
+    )
     # Only the hostless-target skip: the native owner reports its own outcome.
     skipped = sorted({getattr(t, "name", t) for t in targets} - set(agent_plugin_host_names()))
     if skipped:
@@ -161,6 +180,44 @@ def finalize_native_plugin(
             package=package_name,
         )
     return result
+
+
+def _saved_plugin_verdict(ctx: InstallContext | None, package_name: str, package_info: Any) -> Any:
+    """The trust owner's whole-plugin verdict against the run's current approvals.
+
+    ``None`` when the run's gate is off: there is no approval to bind the copy
+    to, and the gate's verdict stands as before.
+    """
+    trust = getattr(ctx, "exec_trust_ctx", None)
+    if trust is None or not getattr(trust, "gate_enabled", False):
+        return None
+    from pathlib import Path
+
+    from apm_cli.install.plan_admission import native_plugin_verdict
+    from apm_cli.install.template import effective_allow_map
+    from apm_cli.security.executables import materialize_exec_map
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    allow = effective_allow_map(ctx)
+    if allow is None:  # a context that carries the trust context but not its map
+        allow = materialize_exec_map(ctx.exec_trust_ctx)
+    # Judged, recorded and copied from one read of the plugin (#6802).
+    seal_native_plugin(Path(package_info.install_path))
+    return native_plugin_verdict(package_name, package_info, allow, ctx=ctx)
+
+
+def _record_parked_status(ctx: InstallContext | None, package_name: str) -> None:
+    """A plugin parked after the gate passed awaits approval: its lock status folds
+    to pending on the deny-wins ladder, never left ``deployed`` (#6802)."""
+    if ctx is None:
+        return
+    from apm_cli.security.executables import TRUST_GATED, more_severe_exec_status
+
+    existing = ctx.package_exec_status.get(package_name)
+    ctx.package_exec_status[package_name] = more_severe_exec_status(existing, TRUST_GATED)
+    allowed = getattr(ctx, "package_exec_allowed_types", None)
+    if allowed is not None:
+        allowed.pop(package_name, None)
 
 
 def _record_rejected(ctx: InstallContext | None, package_info: Any) -> None:
@@ -176,8 +233,13 @@ def queue_native_agent_plugin(
     package_name: str,
     package_info: Any,
     diagnostics: DiagnosticCollector,
+    *,
+    approved_pin: str | None = None,
 ) -> None:
     """Hand an admitted Agent Plugin to the shared native owner (#3921).
+
+    *approved_pin* is the saved whole-plugin approval that admitted it; the
+    native owner publishes a copy only when its staged bytes carry that pin.
 
     Copilot loads it from the deployed profile root like any other native
     plugin; the lock records its root and digest. A plugin whose name is not
@@ -226,6 +288,7 @@ def queue_native_agent_plugin(
             fingerprint,
             harnesses=frozenset({COPILOT}),
             agent_plugin=True,
+            approved_pin=approved_pin,
         ),
         diagnostics,
     )

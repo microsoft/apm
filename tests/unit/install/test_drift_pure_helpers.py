@@ -166,12 +166,13 @@ def test_check_logger_phases_to_stderr(capsys):
     assert "Replaying install" in captured.err
     assert "Replayed 3 package(s)" in captured.err
     assert "Diffing scratch" in captured.err
-    assert "Drift detected: 2 file(s)" in captured.err
+    assert "Diff complete: 2 file(s) differ" in captured.err
+    assert "Drift detected" not in captured.err
     assert "No drift detected" in captured.err
     # ASCII-only status symbols.
     assert "[>]" in captured.err
     assert "[+]" in captured.err
-    assert "[!]" in captured.err
+    assert "[i]" in captured.err
 
 
 # ---------------------------------------------------------------------------

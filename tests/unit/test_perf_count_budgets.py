@@ -258,3 +258,40 @@ def test_one_project_root_hashes_one_identity_width(tmp_path, monkeypatch) -> No
     assert unpinned[1] == unpinned[0] + 1, unpinned
     one_root = [_startup_bytes(root, None, monkeypatch) for _ in range(2)]
     assert one_root[0] == one_root[1], one_root
+
+
+_CONNECTS_ROW = {
+    "http.connects": {"budget": 4, "measured": 3, "reason": "r", "pr": "#1"},
+    "http.requests": {"budget": 11, "measured": 10, "reason": "r", "pr": "#1"},
+}
+
+
+@pytest.mark.parametrize("connects", [1, 2, 3, 4])
+def test_pooled_connections_inside_their_band_are_neither_over_nor_a_tighten_note(connects):
+    """#6849: keep-alive connections vary with scheduling (CI: 3 or 2 on identical runs);
+    inside 1..min(requests, budget) they pass, and a lucky schedule is no tighten note."""
+    from tests.fixtures.perf.count_budgets import compare
+
+    over, tighten = compare(
+        "update", {"http.connects": connects, "http.requests": 10}, _CONNECTS_ROW
+    )
+
+    assert (over, tighten) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("connects", "requests"),
+    [(5, 10), (3, 2), (0, 10)],
+    ids=["over-budget", "more-connections-than-requests", "requests-without-a-connection"],
+)
+def test_pooled_connections_outside_their_band_are_over(connects, requests):
+    from tests.fixtures.perf.count_budgets import compare
+
+    over, _ = compare(
+        "update", {"http.connects": connects, "http.requests": requests}, _CONNECTS_ROW
+    )
+
+    assert [line for line in over if "http.connects" in line] == [
+        line for line in over if "pooled connections" in line
+    ]
+    assert any("pooled connections" in line for line in over), over

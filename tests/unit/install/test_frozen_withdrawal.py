@@ -170,3 +170,59 @@ def test_each_kept_reason_is_named_with_a_next_step(
 def _path_operation_deletes(monkeypatch):
     """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
     monkeypatch.setattr("os.supports_dir_fd", set())
+
+
+def test_a_refused_frozen_install_leaves_the_personal_copy_it_would_retire(
+    tmp_path: Path,
+) -> None:
+    """#6608 I7: under --frozen nothing is staged, so the personal retire queued for
+    "after the lockfile commits" ran at once, before the frozen refusal, and deleted
+    the clone's proven personal copy. Personal retire and publish wait for the frozen
+    verdict, so a refused run leaves the copy as it was."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.frozen_withdrawal import frozen_capture
+    from apm_cli.install.harness_overlay import publish_personal
+
+    copy = tmp_path / ".agents" / "skills" / "s" / "SKILL.md"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(b"the personal copy\n")
+    retired: list[Path] = []
+
+    def retire() -> None:
+        retired.append(copy)
+        copy.unlink()
+
+    ctx = SimpleNamespace(personal_publish=[retire])
+    with frozen_capture(tmp_path / "apm.lock.yaml"):
+        publish_personal(ctx)
+
+    assert retired == []
+    assert copy.read_bytes() == b"the personal copy\n"
+
+
+def test_an_accepted_frozen_install_runs_the_personal_retire_once(tmp_path: Path) -> None:
+    """Control: an accepted frozen install retires as before, once, after its verdict;
+    outside a frozen install the retire still runs at the lockfile commit."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.frozen_withdrawal import frozen_capture
+    from apm_cli.install.harness_overlay import publish_personal
+
+    retired: list[str] = []
+    frozen_copy, unfrozen_copy = tmp_path / "frozen.md", tmp_path / "unfrozen.md"
+    for copy in (frozen_copy, unfrozen_copy):
+        copy.write_text("personal\n", encoding="utf-8")
+
+    def retire(name: str, copy: Path):
+        return lambda: (retired.append(name), copy.unlink())
+
+    with frozen_capture(tmp_path / "apm.lock.yaml") as withheld:
+        publish_personal(SimpleNamespace(personal_publish=[retire("frozen", frozen_copy)]))
+    assert retired == [] and frozen_copy.is_file()
+    withheld.accept()
+    withheld.accept()
+    publish_personal(SimpleNamespace(personal_publish=[retire("unfrozen", unfrozen_copy)]))
+
+    assert retired == ["frozen", "unfrozen"]
+    assert not frozen_copy.exists() and not unfrozen_copy.exists()

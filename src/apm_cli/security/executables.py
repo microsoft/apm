@@ -852,8 +852,7 @@ def prompt_executable_approval(
         SystemExit: In non-interactive mode when unapproved executables
             exist and neither *trust_all* nor *no_executables* is set.
     """
-    import click
-
+    from ..utils import interactive
     from ..utils.console import _rich_echo, _rich_info, _rich_warning
 
     result = dict(allow_executables or {})
@@ -890,41 +889,43 @@ def prompt_executable_approval(
     _rich_warning(f"{len(pending)} package(s) declare executable primitives:")
     _rich_echo("")
 
+    # The pins each question lists are the pins a yes records: never re-read
+    # after the answer, so bytes changed while it is open fail admission.
+    listed = []
     for decl in pending:
         provenance = "transitive" if decl.is_transitive else "direct dependency"
         if decl.is_transitive and decl.parent_name:
             provenance = f"transitive via {decl.parent_name}"
         _rich_echo(f"  {decl.package_key} ({provenance})")
         _rich_echo(f"    {decl.summary_line()}")
-        _echo_prompt_pins(decl)
+        listed.append((decl, _echo_prompt_pins(decl)))
         _rich_echo("")
 
     _rich_echo("  These will execute code on your machine when triggered by")
     _rich_echo("  your IDE or by 'apm run'.")
     _rich_echo("")
 
-    for decl in pending:
-        approved = click.confirm(
-            f"  Trust {decl.package_name}?",
-            default=False,
-        )
+    for decl, pins in listed:
+        approved = interactive.confirm(f"  Trust {decl.package_name}?", default=False)
         if approved:
-            _record_prompt_approval(result, decl)
+            _record_prompt_approval(result, decl, pins)
         _rich_echo("")
 
     return result
 
 
-def _echo_prompt_pins(decl: ExecutableDeclaration) -> None:
-    """Each item a prompted package would be trusted for, then every further command (#6255)."""
+def _echo_prompt_pins(decl: ExecutableDeclaration) -> list:
+    """Show each item a prompted package would be trusted for (#6255); return those pins."""
     from ..utils.console import _rich_echo
     from .trust_fingerprint import short_fingerprint
 
-    for pin in _prompt_pins(decl):
+    pins = _prompt_pins(decl)
+    for pin in pins:
         digest = short_fingerprint(pin.fingerprint) if pin.fingerprint else "--------"
         _rich_echo(f"      {pin.exec_type:<6} {pin.item}  {pin.summary}  {digest}")
         for line in pin.details:
             _rich_echo(f"             {line}")
+    return pins
 
 
 def _prompt_pins(decl: ExecutableDeclaration) -> list:
@@ -933,17 +934,25 @@ def _prompt_pins(decl: ExecutableDeclaration) -> list:
         return []
     from .trust import package_pins
 
-    return package_pins(Path(decl.install_path), transitive=decl.is_transitive)
+    return package_pins(
+        Path(decl.install_path), transitive=decl.is_transitive, native=decl.native_plugin
+    )
 
 
-def _record_prompt_approval(result: dict, decl: ExecutableDeclaration) -> None:
-    """Record a prompt approval pinned to the definitions just listed (#3902)."""
+def _record_prompt_approval(
+    result: dict, decl: ExecutableDeclaration, listed: list | None = None
+) -> None:
+    """Record an approval pinned to the definitions *listed* to the user (#3902).
+
+    ``--trust-all`` lists nothing, so it pins the definitions as they are now.
+    """
     from .trust import record_pins
 
     if decl.install_path is None:
         result[decl.package_key] = {t: True for t in decl.exec_types}
         return
-    pins = [pin for pin in _prompt_pins(decl) if pin.fingerprint is not None]
+    shown = _prompt_pins(decl) if listed is None else listed
+    pins = [pin for pin in shown if pin.fingerprint is not None]
     record_pins(result, _strip_version(decl.package_key), decl.exec_types, pins)
 
 
@@ -1305,9 +1314,8 @@ def resolve_project_exec_allow_map(
     from apm_cli.core.scope import manifest_root
     from apm_cli.policy.outcome_routing import resolve_trust_policy
 
-    policy = resolve_trust_policy(
-        manifest_root(project_root, user_scope=user_scope), no_policy=no_policy, logger=logger
-    )
+    root = manifest_root(project_root, user_scope=user_scope)
+    policy = resolve_trust_policy(root, consult_policy=not no_policy, logger=logger)
 
     return effective_exec_map_for_project(
         project_root,
