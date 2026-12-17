@@ -748,6 +748,8 @@ def queue_native_claude(
         native_keys.add(package_name)
     if plugin.warning and diagnostics is not None:
         diagnostics.warn(plugin.warning, package=package_name)
+    if whole_package is not None:  # parked or admitted, the native verdict owns the row
+        _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
     if plugin.parked:
         from dataclasses import replace
 
@@ -766,14 +768,14 @@ def queue_native_claude(
             diagnostics.warn(plugin.parked, package=package_name)
         return
     ctx.claude_native_plugins[package_name] = plugin
-    if whole_package is not None:
-        _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
 
 
 def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, root: Path) -> None:
     """A package that loads whole (:func:`loads_whole`) records the gate's native
     verdict, the one ``--frozen`` and ``audit --ci`` replay (#6825 review): the split
-    gate parked a type the whole-plugin pin admits. Deployed, it leaves the pending list.
+    gate parked a type the whole-plugin pin admits, or passed hook pins while a stale
+    whole-plugin pin parks the plugin (``denied`` stays distinct from pending).
+    Deployed, it leaves the pending list.
     """
     from apm_cli.install.exec_gate import current_exec_decision
     from apm_cli.security.executables import TRUST_DEPLOYED
