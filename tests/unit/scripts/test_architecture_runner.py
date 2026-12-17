@@ -726,6 +726,7 @@ install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
 install-deployment-sealed-source-reader
 install-deployment-approved-bytes
+install-deployment-team-inference
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -765,6 +766,7 @@ install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
 install-deployment-harness-overlay-owner
+install-deployment-diff-apply-personal-proof
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.install.overlay_choice import write_choice
+from apm_cli.install.overlay_hints import _read_hinted, _write_hinted, new_harness_hints
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     _under,
     is_personal_target,
@@ -72,11 +73,9 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
 )
 from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's public surface)
     _name_import_withholds,
-    _read_hinted,
     _record_hint,
     _record_withheld,
     _withhold_imported_hooks,
-    _write_hinted,
     kept_render,
     local_remedy,
     merged_config_files,
@@ -84,7 +83,6 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     name_kept_personal,
     name_personal_mcp,
     name_stated_override,
-    new_harness_hints,
     note_personal_changes,
     note_withheld_hooks,
     planned_harness,
@@ -507,18 +505,9 @@ def _with_readers(produced: dict, personal: set[str]) -> dict:
 
 
 def _run_split(ctx) -> TargetSplit | None:
-    from apm_cli.core.scope import InstallScope
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import team_split
 
-    package = getattr(ctx, "apm_package", None)
-    if package is None:
-        return None
-    return split_declared_targets(
-        package_target_selection(package),
-        getattr(ctx, "target_override", None),
-        user_scope=getattr(ctx, "scope", None) is InstallScope.USER,
-    )
+    return team_split(ctx)
 
 
 def _withhold_tracked_merges(ctx, harnesses: tuple[str, ...]) -> tuple[str, ...]:
@@ -569,17 +558,22 @@ def selection_line(resolved, ctx) -> str:
 
     Same ``Targets: <names>  (source: ...)`` shape as the team-only line.
     """
-    from apm_cli.core.target_detection import format_provenance, provenance_line
+    from apm_cli.core.target_detection import TargetSplit, format_provenance, provenance_line
 
-    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in resolved.targets]
+    split = getattr(ctx, "target_split", None)
+    inferred = isinstance(split, TargetSplit) and split.mode == "inferred"
+    # An inferred run names its team from the split, not from what was detected.
+    team_set = split.team if inferred else resolved.targets
+    personal = [t for t in getattr(ctx, "personal_targets", ()) if t not in team_set]
     if not personal:
         return format_provenance(resolved)
-    team = ", ".join(resolved.targets) or "none"
+    targets = [t for t in resolved.targets if t not in personal]
+    team = ", ".join(targets) or "none"
     source = (
-        f"{team} from {resolved.source}; {', '.join(personal)} yours, "
-        f"{ctx.personal_source}, not in apm.lock.yaml"
+        f"{team} from {split.source if inferred else resolved.source}; "
+        f"{', '.join(personal)} yours, {ctx.personal_source}, not in apm.lock.yaml"
     )
-    return provenance_line([*resolved.targets, *personal], source)
+    return provenance_line([*targets, *personal], source)
 
 
 def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
@@ -638,7 +632,9 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
             _record_hint(ctx, hint)
     if not personal.harnesses:
         return ()
-    if saved is None and personal.source != SOURCE_FLAG:  # kept only if the install commits
+    # A config default stays live, so `apm config set target` re-targets (#6616 (a));
+    # only a detected choice is saved, and only if the install commits.
+    if saved is None and personal.source not in (SOURCE_FLAG, SOURCE_CONFIG):
         kept = eligible_personal_targets(personal.harnesses)  # never a disabled default
         if kept:  # an empty save would override the config default even once enabled
             _after_commit(ctx, lambda h=kept: save_choice(ctx.project_root, h))

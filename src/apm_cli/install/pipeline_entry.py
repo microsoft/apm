@@ -305,6 +305,9 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
     from .pipeline import _run_phase
 
     ctx.preview_errors.extend(message for _, message in ctx.transitive_failures)
+    from .team_split import announce_preview_uninferred
+
+    announce_preview_uninferred(ctx)  # a preview cannot run git to infer the team
     if run_gates:
         # The preview judges the same MCP set as the install (#5555).
         ctx.direct_mcp_deps = _policy_gate_phase.direct_mcp_policy_inputs(ctx)

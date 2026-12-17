@@ -833,6 +833,8 @@ def canonical_policy_target_name(value: str | None) -> str | None:
 MANIFEST_TARGET_SOURCE = "apm.yml"
 # Provenance label of a decision the user passed on the command line.
 FLAG_TARGET_SOURCE = "--target flag"
+# Provenance label of a decision taken from the saved ``apm config target``.
+CONFIG_TARGET_SOURCE = "apm config target"
 
 
 @dataclass(frozen=True)
@@ -1019,7 +1021,8 @@ def split_declared_targets(
     if inferred is not None:
         inferred_team = tuple(sorted(inferred.team))
         team, outside = _split_against(inferred_team, requested)
-        return TargetSplit(None, team, outside, flag_source or inferred.source, "inferred")
+        # --target narrows this run; ownership stays with the whole inferred team (#6616).
+        return TargetSplit(inferred_team, team, outside, flag_source or inferred.source, "inferred")
     return TargetSplit(None, requested, (), flag_source or "auto-detect", "legacy")
 
 
@@ -1086,12 +1089,23 @@ def resolve_effective_target_decision(
 
     configured_target = get_install_target(create_config=create_config)
     if configured_target is not None:
-        return EffectiveTargetDecision(configured_target, "apm config target")
+        return EffectiveTargetDecision(configured_target, CONFIG_TARGET_SOURCE)
 
     if user_scope or not auto_detect:
         return EffectiveTargetDecision(None, "auto-detect")
 
-    resolved = resolve_targets(project_root)
+    from apm_cli.core.errors import NoHarnessError
+
+    try:
+        resolved = resolve_targets(project_root)
+    except NoHarnessError:
+        # A project whose team is inferred needs no marker in the checkout (#6616):
+        # the targets phase deploys that team and this developer's harnesses.
+        from apm_cli.install.team_split import defers_markerless
+
+        if not defers_markerless(project_root):
+            raise
+        return EffectiveTargetDecision(None, "auto-detect")
     return EffectiveTargetDecision(list(resolved.targets), resolved.source)
 
 

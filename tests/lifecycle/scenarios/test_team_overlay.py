@@ -4572,7 +4572,13 @@ def test_a_linked_overlay_receipt_never_aborts_apm_list(tmp_path: Path, linked: 
     assert "review skill project locked" in " ".join(team[1].split("\n\n", 1)[0].split()), args
 
 
-_CORRUPT = {"invalid-json": b"{not json", "json-list": b"[1]\n", "undecodable": b"\xff\xfe"}
+_CORRUPT = {
+    "invalid-json": b"{not json",
+    "json-list": b"[1]\n",
+    "undecodable": b"\xff\xfe",
+    # Copilot on #6616 (overlay_revisions:105): a section of the wrong shape.
+    "rendered-not-a-list": b'{"rendered": 1}\n',
+}
 
 
 def _corrupt_record(dev: Dev, data: bytes) -> Path:
@@ -5306,6 +5312,142 @@ def test_a_state_folder_apm_cannot_use_disables_only_the_personal_layer(
         assert "a link" in warned[0] and "chmod" not in warned[0], (warned, args)
     assert [p.name for p in state_dir.parent.iterdir() if p.name.startswith("apm")] == ["apm"]
     assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+
+
+def test_a_personal_harness_added_back_after_a_team_only_run_is_deployed_again(
+    tmp_path: Path,
+) -> None:
+    # #6616 (Copilot overlay_withhold:621, QL T1): remove Cursor, converge a team-only
+    # install, add Cursor back. The last committed run served no personal harness, so
+    # nothing may stand in for the run that deploys Cursor again (I1, I7).
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    oracles.harness_receives(bob, "cursor", ["review"], args=_args(bob, first))
+    removed = bob.apm("targets", "remove", "cursor", "--local")
+    assert removed.returncode == 0, _args(bob, removed)
+    team_only = bob.apm("install")
+    assert team_only.returncode == 0, _args(bob, team_only)
+    assert not [p for p in bob.snapshot() if p.startswith(".cursor/")], _args(bob, team_only)
+    added = bob.apm("targets", "add", "cursor", "--local")
+    assert added.returncode == 0, _args(bob, added)
+
+    again = bob.apm("install")
+
+    args = _args(bob, again)
+    assert again.returncode == 0, args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    assert _exclude_block(bob), args
+
+
+def test_a_project_without_personal_state_never_gets_a_served_note(tmp_path: Path) -> None:
+    # #6616 QL T1 negative control: recording "no personal harness served" writes
+    # nothing where no personal state exists, so a team-only clone gains no state file.
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+
+    again = ana.apm("install")
+
+    args = _args(ana, again)
+    assert again.returncode == 0, args
+    state = ana.project / ".git" / "apm" / "harness-overlay.json"
+    assert not state.exists() or "served" not in json.loads(state.read_text("utf-8")), args
+
+
+def _receipt_harnesses(dev: Dev) -> dict[str, set[str]]:
+    state = dev.project / ".git" / "apm" / "harness-overlay.json"
+    files = json.loads(state.read_text("utf-8")).get("receipt", {}).get("files", {})
+    return {p: {e.get("harness"), *(e.get("shared") or ())} for p, e in files.items()}
+
+
+def test_an_apm_config_target_switch_retargets_the_next_install(tmp_path: Path) -> None:
+    # #6616 (QL, (a)): a choice sourced from `apm config` is never saved for the clone,
+    # so `apm config set target X` re-targets the next install as on main: the old
+    # personal files are retired and X deploys. Red at f340e0c2: the first install
+    # saved cursor for the clone, and the saved choice outranked the config switch.
+    # Cursor and opencode share the skills root, so a shared file stays and changes
+    # owner, while a Cursor-only file (the rule) is retired (J, QL on #6616).
+    world = TeamWorld(tmp_path)
+    ana = _team_project(world)
+    ana.write("packages/p/apm.yml", "name: p\nversion: 1.0.0\n")
+    ana.write("packages/p/.apm/instructions/p.instructions.md", _RULE)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        "    - path: ./packages/review\n    - path: ./packages/p\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team adds a rule package")
+    bob = world.dev("bob", harness=())
+    assert bob.apm("config", "set", "target", "cursor").returncode == 0
+
+    first = bob.apm("install")
+
+    args = _args(bob, first)
+    assert first.returncode == 0, args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    selection = [line for line in first.stdout.splitlines() if "Targets:" in line]
+    assert len(selection) == 1 and "your APM config default" in selection[0], (selection, args)
+    assert _saved_choice(bob) is None, args
+    cursor_files = [p for p, used in _receipt_harnesses(bob).items() if used == {"cursor"}]
+    assert cursor_files, args
+
+    assert bob.apm("config", "set", "target", "opencode").returncode == 0
+    second = bob.apm("install")
+
+    args = _args(bob, second)
+    assert second.returncode == 0, args
+    oracles.harness_receives(bob, "opencode", ["review"], args=args)
+    after = _receipt_harnesses(bob)
+    assert not [p for p, used in after.items() if "cursor" in used], args
+    shared = [p for p in cursor_files if p in after]
+    cursor_only = [p for p in cursor_files if p.startswith(".cursor/")]
+    assert shared and cursor_only and sorted(shared + cursor_only) == sorted(cursor_files), (
+        cursor_files,
+        after,
+        args,
+    )
+    # (i) a path opencode shares stays, and its receipt owner is now opencode alone.
+    assert all(after[p] == {"opencode"} and (bob.project / p).is_file() for p in shared), args
+    # (ii) a path only Cursor reads is retired from disk and receipt.
+    assert not [p for p in cursor_only if (bob.project / p).exists() or p in after], args
+    selection = [line for line in second.stdout.splitlines() if "Targets:" in line]
+    assert len(selection) == 1 and "opencode yours" in selection[0], (selection, args)
+    assert "your APM config default" in selection[0], (selection, args)
+
+
+def test_an_explicitly_saved_choice_still_outranks_a_later_config_switch(tmp_path: Path) -> None:
+    # #6616 (QL negative control): `apm targets add --local` saves the clone's choice,
+    # and that explicit choice keeps outranking a later `apm config set target`.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness=())
+    assert bob.apm("targets", "add", "cursor", "--local").returncode == 0
+    assert bob.apm("config", "set", "target", "opencode").returncode == 0
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert _saved_choice(bob) == ["cursor"], args
+    oracles.harness_receives(bob, "cursor", ["review"], args=args)
+    assert not [p for p, used in _receipt_harnesses(bob).items() if "opencode" in used], args
+
+
+def test_a_detected_choice_is_still_saved_for_the_clone(tmp_path: Path) -> None:
+    # #6616 (QL negative control): only a config-sourced choice stays unsaved; a
+    # choice detected from the developer's home folder is saved by the committing run.
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert _saved_choice(bob) == ["cursor"], args
 
 
 def _deployment_records_name(dev, rel: str) -> bool:

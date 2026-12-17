@@ -246,7 +246,16 @@ _KILL_VALUES = frozenset({"0", "false", "no", "off"})
 # W3d A2 (allowlist): a full install attests only when every warning-or-error
 # line it printed is a notice the attested hit re-judges and prints live.
 _WARNING_LINE = re.compile(r"^\s*\[[!x]\]")
-_LIVE_NOTICES = (re.compile(r"^\s*\[!\] Parked MCP server '"),)
+
+
+# The one empty-policy banner text (core/command_logger emits it). A hit re-runs the
+# policy gate and prints its outcome live, so the whole line is a live notice (#6616).
+EMPTY_POLICY_BANNER = "Org policy at {src} is present but empty; no enforcement applied"
+_BANNER_HEAD, _, _BANNER_TAIL = EMPTY_POLICY_BANNER.partition("{src}")
+_LIVE_NOTICES = (
+    re.compile(r"^\s*\[!\] Parked MCP server '"),
+    re.compile(rf"^\s*\[!\] {re.escape(_BANNER_HEAD)}.+{re.escape(_BANNER_TAIL)}\s*$"),
+)
 _ELAPSED = "\x00elapsed\x00"
 _ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
 _CLOCK_RE = re.compile(
@@ -455,6 +464,7 @@ def _inputs(
 
     for path in home_roots:  # a harness installed later is a personal target (#6608 C3d)
         digest.put(f"home-harness:{path}", verdict_inputs.home_root_kind(path))
+    digest.put("team-git", verdict_inputs.team_git_inputs(root))  # what inference reads
     from apm_cli.native_plugins import claude_managed_policy
 
     # Read-only system policy whose allowlist changes install output (#6411).

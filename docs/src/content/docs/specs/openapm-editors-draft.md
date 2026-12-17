@@ -38,6 +38,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.99 | #6298 | Deprecation notice (deprecated in 1.0.0; removed no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published) | [req-mf-005](/apm/specs/openapm-v01/#req-mf-005), [req-tg-008](/apm/specs/openapm-v01/#req-tg-008) (Sections 4.2, 4.2.1 and 8.5.3 `target:`); [req-mf-006](/apm/specs/openapm-v01/#req-mf-006) (reconciled at the cut) | Proposed, not adopted |
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 | 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.103 | #6616 (#5955) | Substantive, not behavior-neutral (Section 9.2) | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (revised in place: the team target set of a project without `targets:`) | Adopted for OpenAPM 1.0.0 final by maintainer decision (D2), 2026-12-17; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 
 ## Amendment text
 
@@ -1430,6 +1431,54 @@ clause (1) Replay defines, and a difference that clause permits in
 `resolved_by`, `constraint` or `depth` MUST NOT trigger re-resolution."
 The rest of each requirement is unchanged.
 
+### 0.1.103: req-tg-001 team target set inferred from git (#6616)
+
+For pull request #6616 (issue #5955, maintainer decision D2). It revises
+[req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (Section 8.4, consumer,
+MUST) in place for a project that declares neither `targets:` nor
+`target:`. Class: substantive under Section 9.2: such a project's team
+target set no longer comes from the registered detection predicates alone.
+The statement count is unchanged.
+
+Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
+2026-12-17 (D2). Review panels are not run before 1.0, so no Section 9.3
+panel or public comment period was held for it. If #6616 does not land,
+this amendment is withdrawn and its number is never reused.
+
+Add to req-tg-001:
+
+> When a project manifest declares neither `targets:` nor `target:`, the
+> project is a git working copy and the install is at project scope, the
+> consumer MUST derive the team target set from what the project already
+> shares through git, instead of from auto-detection: every target the
+> project-scope deployment records of the committed lockfile name (the
+> lockfile at `HEAD`; the working-tree lockfile only while `HEAD` holds
+> none), plus every target whose registered detection predicate fires on
+> a root marker that git tracks. A marker git does not track never adds a
+> team target, and a target a committed lockfile records is never dropped.
+> An empty derived set is authoritative: no team target is selected from
+> auto-detection or a configured default. When these inputs exist but
+> cannot be read (git cannot run or report what it tracks, or the
+> committed lockfile cannot be parsed), the consumer MUST NOT guess a
+> team set: it selects as if this paragraph did not apply, deploys no
+> personal target, and says so. While no lockfile exists in the working
+> copy or at `HEAD`, targets the user names explicitly for the install
+> are the team set. Outside a git working copy, and whenever `targets:`
+> or `target:` is declared (`targets: []` included), selection is
+> unchanged.
+
+**Requirement-level revision history.** req-tg-001 (Section 8.4,
+consumer, MUST): for a project without `targets:` or `target:` in a git
+working copy, the team target set is derived from the committed
+lockfile's records and git-tracked root markers, not from auto-detection.
+Keyword, section and conformance class are unchanged; no normative
+statement is added (the count stays as in OpenAPM v0.1). Recorded in
+Appendix D at the cut.
+
+Version skew: a consumer built to v0.1 auto-detects from the registered
+predicates; for a project whose committed lockfile and tracked markers
+name the same harnesses that detection finds, both select the same team.
+
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 
 The #6299 decision
@@ -1740,7 +1789,7 @@ Seed totals:
 | [req-pr-003](/apm/specs/openapm-v01/#req-pr-003) | MUST | 8.3 | consumer | - | - | carried unchanged |
 | [req-pr-004](/apm/specs/openapm-v01/#req-pr-004) | MUST | 7.8 | producer | - | - | carried unchanged |
 | [req-pr-005](/apm/specs/openapm-v01/#req-pr-005) | SHOULD | 7.8 | producer | - | - | carried unchanged |
-| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94 pending registry entry (PR #6608): revised | 0.1.45 (adopted) | revised |
+| [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) | MUST | 8.4 | consumer | 0.1.87 (verdict only); 0.1.94 pending registry entry (PR #6608): revised; 0.1.103 (adopted, PR #6616): revised | 0.1.45 (adopted) | revised |
 | [req-tg-002](/apm/specs/openapm-v01/#req-tg-002) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-003](/apm/specs/openapm-v01/#req-tg-003) | MUST | 8.5 | consumer | - | - | carried unchanged |
 | [req-tg-004](/apm/specs/openapm-v01/#req-tg-004) | MUST | 4.2.1 | consumer | - | - | carried unchanged |

@@ -3504,6 +3504,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An integrator writes deploy files without the seam the transaction journals.",
     ),
     MutationCase(
+        guard_id="install-deployment-diff-apply-personal-proof",
+        rule_id="install-deployment-diff-apply-personal-proof",
+        path="src/apm_cli/install/diff_apply_personal.py",
+        old="    from apm_cli.cache.deploy_store import record_matches\n",
+        new=("    def record_matches(record, lock_hashes):\n        return bool(record)\n"),
+        intent="The personal proof builds its own matcher, so the lock no longer binds "
+        "the team's files on an overlay replay (#6616 (B)).",
+    ),
+    MutationCase(
         guard_id="install-deployment-drift-claim-classification",
         rule_id="install-deployment-drift-claim-classification",
         path="src/apm_cli/install/drift.py",
@@ -4303,6 +4312,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def reconcile_target_deployed_files(",
         new="def reconcile_target_deployed_files_disabled(",
         intent="Target-scoped deployed-file contraction loses its canonical owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-team-inference",
+        rule_id="install-deployment-team-inference",
+        path="src/apm_cli/core/team_inference.py",
+        old="        path = _repo_relative(raw)\n",
+        new="        path = _repo_relative(raw)\n        if not Path(path).exists():\n            continue\n",
+        intent="Team inference reads the working tree, so an untracked folder joins the team.",
     ),
     MutationCase(
         guard_id="install-deployment-trust-fingerprint",
@@ -7077,6 +7094,19 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
+# The team-inference guard also owns the single target split (#5955): its
+# matrix case kills the pure-owner (no I/O) condition, this one the split call site.
+TEAM_SPLIT_SEAM_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-team-inference",
+        rule_id="install-deployment-team-inference",
+        path="src/apm_cli/install/team_lock.py",
+        old="    split = team_split(ctx)\n",
+        new="    split = split_declared_targets(None, ctx.target_override)\n",
+        intent="The lockfile seam splits targets again, so it can disagree with personal routing.",
+    ),
+)
+
 # init --discover --apply's lockfile edges (#6550) extend the write-authority and
 # onboarding guards; like the routing edges they allocate no competing guard.
 INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
@@ -7106,9 +7136,12 @@ INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
-EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
+EXECUTABLE_MUTATIONS = (
+    MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
+)
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
-    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
+    case.intent.rstrip(".")
+    for case in USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 )
 
 

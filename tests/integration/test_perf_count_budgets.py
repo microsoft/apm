@@ -59,6 +59,7 @@ from tests.fixtures.perf.count_budgets import (
     LIST_JOURNEYS,
     LOOSE_PLUGIN_JOURNEYS,
     NATIVE_JOURNEYS,
+    OVERLAY_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
@@ -709,6 +710,49 @@ def _run_plugin_noop_journey(
 def _root_identity(root: Path) -> tuple[int, int]:
     info = os.stat(root)
     return info.st_dev, info.st_ino
+
+
+@pytest.fixture(scope="module")
+def overlay_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """tree-10 with team copilot and this clone's saved personal cursor, installed again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_overlay_journey(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_overlay_journey(work: Path, apm: list[str]) -> dict[str, tuple]:
+    """Converge a personal overlay, then count a repeat install that must replay (#6616)."""
+    from apm_cli.install.harness_overlay import save_choice
+
+    tree = build_tree(TREE_RECIPES[_TREE], work / "tree")
+    with serve_offline(tree, work / "world") as world:
+        project = tree.project
+        # A git checkout written by hand (no spawn): the saved choice lives in .git/apm.
+        for folder in (".git/objects", ".git/refs/heads"):
+            (project / folder).mkdir(parents=True, exist_ok=True)
+        (project / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        save_choice(project, ["cursor"])
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "trace"}
+        first, _ = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "setup.jsonl", fs=False
+        )
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        assert (project / ".cursor").is_dir(), first.stdout[-3000:]
+        journey = OVERLAY_JOURNEYS[0]
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / f"{journey}.jsonl"
+        )
+        replayed = "install fast path: no-op" in result.stderr
+        return {journey: (result, replayed, flatten(counts, world.traffic().as_dict()))}
+
+
+@pytest.mark.parametrize("journey", OVERLAY_JOURNEYS)
+def test_overlay_journey_stays_within_its_count_budget(journey: str, overlay_runs) -> None:
+    """#6616 (B): a converged personal overlay's repeat install replays within its budget."""
+    _assert_within_budget(journey, *overlay_runs[journey])
 
 
 @pytest.mark.parametrize("journey", NATIVE_JOURNEYS)

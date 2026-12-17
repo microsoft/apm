@@ -3280,6 +3280,11 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/core/target_detection.py::<module> | apm config target",
+      "command": "apm config target",
+      "placeholders": []
+    },
+    {
       "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install --target copilot-cowork --global --only=apm",
       "command": "apm install --target copilot-cowork --global --only=apm",
       "placeholders": [],
@@ -3302,9 +3307,37 @@
       "outcome": "the printed package form installs a local skill package the user manifest did not hold into the Cowork folder: $HOME/cowork-skills/cw-skill/SKILL.md holds its body"
     },
     {
-      "id": "src/apm_cli/core/target_detection.py::resolve_effective_target_decision | apm config target",
-      "command": "apm config target",
-      "placeholders": []
+      "id": "src/apm_cli/core/team_inputs.py::inferred_team_notice | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add {names[0]}",
+      "command": "apm targets add {names[0]}",
+      "placeholders": [
+        "{names[0]}"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/deps/egress_route.py::EgressSurface | apm self-update",

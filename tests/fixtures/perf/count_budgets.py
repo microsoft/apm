@@ -75,6 +75,10 @@ ENTRYPOINT_JOURNEYS = (
     "install-noop-loose-plugin-entrypoint-record",
     "install-noop-loose-plugin-entrypoint-hit",
 )
+# The tree-10 project whose team declares copilot while this clone's saved personal
+# choice adds cursor: the repeat install replays the overlay, proving each receipted
+# personal file live (#6616).
+OVERLAY_JOURNEYS = ("install-noop-personal-overlay",)
 JOURNEYS = (
     TREE_JOURNEYS
     + SKILL_JOURNEYS
@@ -85,6 +89,7 @@ JOURNEYS = (
     + LOOSE_PLUGIN_JOURNEYS
     + NATIVE_JOURNEYS
     + ENTRYPOINT_JOURNEYS
+    + OVERLAY_JOURNEYS
 )
 _FS_COUNTERS = (
     "files_written",

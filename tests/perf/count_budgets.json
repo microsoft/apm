@@ -2126,6 +2126,74 @@
         "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
         "pr": "#6578"
       }
+    },
+    "install-noop-personal-overlay": {
+      "fs.files_written": {
+        "budget": 17,
+        "measured": 16,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.hash_objects": {
+        "budget": 1531,
+        "measured": 1458,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.hashed_bytes": {
+        "budget": 1814731,
+        "measured": 1728315,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.lockfile_reads": {
+        "budget": 25,
+        "measured": 23,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.lstat_calls": {
+        "budget": 3578,
+        "measured": 3407,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.open_reads": {
+        "budget": 1065,
+        "measured": 1014,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.realpath_calls": {
+        "budget": 411,
+        "measured": 391,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.scandir_calls": {
+        "budget": 450,
+        "measured": 428,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.stat_calls": {
+        "budget": 5192,
+        "measured": 4944,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "git.rev-parse": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "source: main's #6836 FWc55 exclude check, measured on the composed tree: a personal replay checks its exclude block is current (exclude_target: one --git-common-dir and --show-toplevel pair); Linux PR CI Lifecycle Smoke Shard 4 job 154283466173 (run 50046814501) at fe02f068",
+        "pr": "#6616"
+      }
     }
   },
   "imports": {

@@ -1042,11 +1042,10 @@ class InstallLogger(CommandLogger):
             return
 
         if outcome == "empty":
+            from apm_cli.install.verdict_record import EMPTY_POLICY_BANNER
+
             src = source or "this project"
-            _rich_warning(
-                f"Org policy at {src} is present but empty; no enforcement applied",
-                symbol="warning",
-            )
+            _rich_warning(EMPTY_POLICY_BANNER.format(src=src), symbol="warning")
             return
 
         if outcome == "malformed":
