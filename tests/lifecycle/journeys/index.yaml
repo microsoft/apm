@@ -4724,7 +4724,7 @@ journeys:
     - O8a
     - O9
   - n: 5
-    cmd: apm targets add copilot && apm targets remove copilot
+    cmd: apm targets add copilot && apm targets remove copilot && git diff --quiet --ignore-cr-at-eol -- apm.yml
     argv:
     - - apm
       - targets
