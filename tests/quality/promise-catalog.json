@@ -118,6 +118,7 @@
     "P-LAW-runtime.setup_success_means_runnable": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Runtime setup reports success only when the runtime it installed runs.",
     "P-LAW-source.ref_cache_coherent": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Materialized content, resolved references, and cache identity describe the same source revision.",
     "P-LAW-team.harness_receives": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Each developer's own harness can read every team skill after one install.",
+    "P-LAW-team.lock_follows_team_intent_only": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Your install never rewrites the team lockfile; only a change to the team's intent (apm.yml, or an explicit team command) does.",
     "P-LAW-transaction.committed_command_finishes": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): Once a command's lockfile commit is durable, an interrupt never rolls it back: the command finishes with lockfile, manifest and deployed files in agreement, and exits as interrupted.",
     "P-LAW-transaction.failed_command_preserves_state": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A command that fails before commit preserves all durable project and user state.",
     "P-LAW-transaction.previous_user_state_kept": "lifecycle law (tests/fixtures/lifecycle_bug_ledger/): A user-scope install or update that changes the user lockfile keeps the previous user manifest and lockfile; restoring that pair and reinstalling reproduces the earlier deployed bytes.",

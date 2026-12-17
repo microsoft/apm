@@ -174,6 +174,7 @@ def reject_manifest_before_write(
     cli_target: str | list[str] | None = None,
     create_config: bool = True,
     preview: bool = False,
+    scope: Any = None,
 ) -> None:
     """Refuse a manifest install cannot honour, before the command writes anything.
 
@@ -184,7 +185,8 @@ def reject_manifest_before_write(
     disabled experimental targets prints the enable hints and raises
     :class:`NoEnabledTargetRequested` (#6328). A repository declared beside its
     own subdirectory package raises :class:`DirectDependencyError` (#6448),
-    except in a *preview*, which reports it as incomplete.
+    except in a *preview*, which reports it as incomplete. A ``--target`` outside apm.yml's
+    declared ``targets:`` deploys as a personal harness (install/harness_overlay.py, #5955).
     """
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
     from apm_cli.install.target_hints import only_disabled_experimental_targets

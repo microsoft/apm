@@ -258,6 +258,9 @@ LOCK_MIRROR_REWRITE_GLOBAL = _entry(
 LOCK_MIRROR_REWRITE_FROZEN_GLOBAL = _entry(
     "lock-mirror-frozen-global", "apm install --global --no-frozen", "rewrite the lockfile mirror"
 )
+TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
+    "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
+)
 # A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
