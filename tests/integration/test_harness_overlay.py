@@ -343,15 +343,61 @@ def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
         assert set(overlay.load_receipt(project)) == {target}, result
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
+@pytest.mark.parametrize("entry", ["swapped-root", "linked-root"])
+def test_a_project_root_swapped_for_a_link_mid_retirement_never_deletes_outside(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """#6608 C3i (security, pinned_delete:73): the project root itself renamed and
+    replaced by a link after the receipt and containment checks. The root open never
+    follows it, so a same-named file of the same bytes outside survives; the project's
+    own file is kept and named. Control (QL): a project reached through a linked root
+    path is resolved once first, so its file retires normally. Cost: one realpath."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    if entry == "linked-root":
+        linked = tmp_path / "p-link"
+        linked.symlink_to(project, target_is_directory=True)
+        result = overlay.retire_personal(linked, keep=[])
+        assert result.deleted == (target,) and not (project / target).exists(), result
+        return
+    outside = tmp_path / "outside"
+    _written(outside, target)
+    real_open, swapped = os.open, [False]
+
+    def swapping_open(path, *args, **kwargs):
+        if not swapped[0] and os.fsdecode(path) == str(project):
+            swapped[0] = True
+            project.rename(tmp_path / "p.moved")
+            project.symlink_to(outside, target_is_directory=True)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swapping_open)
+
+    result = overlay.retire_personal(project, keep=[])
+
+    monkeypatch.undo()
+    assert swapped[0], result
+    assert (outside / target).read_text(encoding="utf-8") == "mine\n", result
+    assert target not in result.deleted, result
+    assert [*result.kept_edited, *result.kept_moved] == [target], result
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX unlinkat through a held folder")
-@pytest.mark.parametrize("replaced", [True, False], ids=["replaced-after-hash", "control"])
+@pytest.mark.parametrize(
+    "change",
+    ["replaced", "edited-in-place", None],
+    ids=["replaced-after-hash", "edited-in-place-after-hash", "control"],
+)
 def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, change: str | None
 ) -> None:
     """#6608 C3f (QL tightening): the delete runs inside the held folder, but the name
-    could point at another file by then. Right before unlinkat the name's (st_dev,
-    st_ino) must be the hashed file's; a file swapped in after the hash is kept and
-    named, never deleted. Control: removed. Cost: one fstatat per retired file."""
+    could point at another file by then. Right before unlinkat the name's stat token
+    (dev, ino, size, mtime, ctime) must be the hashed file's: a file swapped in after
+    the hash, or the same inode rewritten in place, is kept and named, never deleted.
+    Control: removed. Cost: one fstatat per retired file."""
     project = _repo(tmp_path / "p")
     target = ".cursor/rules/a.mdc"
     overlay.save_receipt(project, {target: _written(project, target)})
@@ -366,11 +412,18 @@ def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
 
     def close(fd):
         real_close(fd)
-        if replaced and fd in hashed:
+        if change and fd in hashed:
             hashed.clear()
-            swap = project / ".cursor" / "rules" / "other.mdc"
-            swap.write_text("theirs\n", encoding="utf-8")
-            swap.replace(project / target)
+            if change == "replaced":
+                swap = project / ".cursor" / "rules" / "other.mdc"
+                swap.write_text("theirs\n", encoding="utf-8")
+                swap.replace(project / target)
+                return
+            before = (project / target).stat()
+            with open(project / target, "r+b") as handle:  # same inode, new bytes
+                handle.write(b"theirs\n")
+                handle.truncate()
+            os.utime(project / target, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000))
 
     monkeypatch.setattr(os, "open", open_)
     monkeypatch.setattr(os, "close", close)
@@ -378,13 +431,17 @@ def test_a_file_replaced_between_the_hash_and_the_delete_is_kept_and_named(
     result = overlay.retire_personal(project, keep=[])
 
     monkeypatch.undo()
-    if not replaced:
+    if not change:
         assert result.deleted == (target,) and not (project / target).exists(), result
         return
     assert result.deleted == (), result
     assert (project / target).read_text(encoding="utf-8") == "theirs\n"
-    assert result.kept_moved == (target,), result
-    assert [line for line in result.unknown_lines() if target in line], result
+    if change == "replaced":
+        assert result.kept_moved == (target,), result
+        assert [line for line in result.unknown_lines() if target in line], result
+        return
+    assert result.kept_edited == (target,), result
+    assert set(overlay.load_receipt(project)) == {target}, result
 
 
 def _main_and_linked(tmp_path: Path) -> tuple[Path, Path]:
@@ -451,9 +508,17 @@ def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repa
 ) -> None:
     """#6608 C3h (QL, B2): a plain ``mv`` of a linked worktree leaves a ``.git`` file
     whose Git directory no longer points back. APM must not make git's broken link
-    worse: no personal state, no exclude edit, and one [i] per command naming git's
-    own fix."""
+    worse: no personal state, no exclude edit. C3i S2 (QL): it is still a git checkout
+    whose tracking is unknown, so the team split applies and the personal layer is
+    disabled as an unreadable record, named by the install's one [!] with git's own
+    fix; nothing is printed here."""
     from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_state import exclude_target
+    from apm_cli.install.overlay_state_file import (
+        OverlayStateUnreadable,
+        unreadable_line,
+        unreadable_state,
+    )
 
     project, linked = _main_and_linked(tmp_path)
     overlay.save_receipt(linked, {".cursor/mine.mdc": _written(linked, ".cursor/mine.mdc")})
@@ -464,17 +529,19 @@ def test_a_worktree_moved_without_git_writes_nothing_personal_and_names_the_repa
     capsys.readouterr()
 
     with invocation_scope():
-        assert overlay.in_git_checkout(moved) is False
-        assert (
-            overlay.save_receipt(moved, {".cursor/x.mdc": _written(moved, ".cursor/x.mdc")}) is None
-        )
-        assert overlay.load_receipt(moved) == {}
+        assert overlay.in_git_checkout(moved) is True
+        assert exclude_target(moved) is None
+        error = unreadable_state(moved)
+        assert error is not None and error.path == moved / ".git", error
+        line = unreadable_line(error)
+        assert "git worktree repair" in line and "git worktree move" in line, line
+        assert "`mv " not in line, line
+        with pytest.raises(OverlayStateUnreadable):
+            overlay.save_receipt(moved, {".cursor/x.mdc": _written(moved, ".cursor/x.mdc")})
 
     assert exclude.read_bytes() == before
     said = capsys.readouterr().out
-    assert said.count("git worktree repair") == 1, said
-    assert "git worktree move" in said, said
-    assert "[i]" in said, said
+    assert "git worktree repair" not in said, said
 
 
 def test_a_checkout_copied_elsewhere_never_takes_the_original_block(
