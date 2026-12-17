@@ -3119,11 +3119,6 @@ def _narrowed_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return project, ctx
 
 
-def _left_team(project: Path):
-    state = project / ".git" / "apm" / "harness-overlay.json"
-    return json.loads(state.read_bytes()).get("left_team") if state.exists() else None
-
-
 def test_a_refused_narrowed_install_never_records_the_team_as_left(
     tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3132,7 +3127,9 @@ def test_a_refused_narrowed_install_never_records_the_team_as_left(
     once the install commits (the refused run never runs its commit actions)."""
     project, _ctx = _narrowed_install(tmp_path, monkeypatch)
 
-    assert _left_team(project) is None
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    recorded = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+    assert "left_team" not in recorded, recorded
 
 
 def test_a_narrowed_install_never_records_the_declared_team_as_left(
@@ -3145,4 +3142,6 @@ def test_a_narrowed_install_never_records_the_declared_team_as_left(
     for action in getattr(ctx, "personal_publish", None) or ():
         action()  # the lockfile commits
 
-    assert "copilot" not in (_left_team(project) or ()), _left_team(project)
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    recorded = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+    assert "copilot" not in (recorded.get("left_team") or ()), recorded
