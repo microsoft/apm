@@ -88,6 +88,28 @@ pytestmark = pytest.mark.unit
 # ---------------------------------------------------------------------------
 
 
+def test_parse_targets_field_agy_alias_canonicalizes():
+    assert parse_targets_field({"targets": ["agy"]}) == ["antigravity"]
+    assert parse_targets_field({"targets": ["agy", "antigravity"]}) == ["antigravity"]
+    assert parse_targets_field({"target": "agy"}) == ["antigravity"]
+
+
+def test_parse_targets_field_agents_remains_cli_only():
+    with pytest.raises(UnknownTargetError, match="Unknown target 'agents'"):
+        parse_targets_field({"targets": ["agents"]})
+
+
+def test_unknown_target_close_match_suggests_canonical_name():
+    with pytest.raises(UnknownTargetError, match=r"Did you mean 'antigravity'\?"):
+        parse_targets_field({"targets": ["antigravty"]})
+
+
+def test_unknown_target_without_close_match_has_no_suggestion():
+    with pytest.raises(UnknownTargetError) as excinfo:
+        parse_targets_field({"targets": ["bogus"]})
+    assert "Did you mean" not in str(excinfo.value)
+
+
 def test_option_target_names_none_preserves_autodetect():
     assert option_target_names(None) is None
 
@@ -315,3 +337,10 @@ def test_manifest_accepts_an_experimental_target_only_while_enabled(target: str)
     with pytest.raises(UnknownTargetError) as again:
         parse_targets_field({"targets": [target]})
     assert str(again.value) == str(disabled.value)
+
+
+def test_unknown_target_alias_close_match_suggests_canonical_name():
+    with pytest.raises(UnknownTargetError, match=r"Did you mean 'antigravity'\?"):
+        parse_targets_field({"targets": ["agyy"]})
+    with pytest.raises(UnknownTargetError, match=r"Did you mean 'copilot'\?"):
+        parse_targets_field({"targets": ["vscod"]})

@@ -90,8 +90,22 @@ def deprecated_target_alias_message(
 
 
 def canonical_target_token(token: str) -> str:
-    """Return *token* with a deprecated alias replaced by the target it selects."""
-    return DEPRECATED_TARGET_ALIASES.get(token, token)
+    """Return *token* with an alias replaced by the target it selects.
+
+    Deprecated aliases and aliases that are not runtime names (such as
+    ``agy`` for ``antigravity``) canonicalize to the target name, so output
+    and lockfiles only ever record the canonical name. Runtime aliases such
+    as ``agents`` keep their spelling: they select a distinct runtime.
+    """
+    if token in DEPRECATED_TARGET_ALIASES:
+        return DEPRECATED_TARGET_ALIASES[token]
+    try:
+        capability = get_target_capability(token)
+    except KeyError:
+        return token
+    if token in capability.aliases and token not in capability.runtimes:
+        return capability.name
+    return token
 
 
 def first_deprecated_target_alias(tokens: Iterable[object]) -> str | None:
