@@ -1372,7 +1372,7 @@ def _sealed_pinned_plugin(tmp_path: Path, hook_text: str = _SEALED_HOOK):
 
     plugin = _superpowers_plugin(tmp_path / "superpowers")
     hook = plugin / "hooks" / "run-hook.cmd"
-    hook.write_text(hook_text, encoding="utf-8")
+    hook.write_bytes(hook_text.encode("utf-8"))  # LF on every OS: the bytes are compared
     effective = materialize_exec_map(_ctx(_plugin_grant(native_plugin_fingerprint(plugin))))
     return plugin, hook, effective
 
@@ -1401,7 +1401,7 @@ def test_a_hook_swapped_benign_for_the_live_read_is_still_classified_sealed(
     def read_text(self, *args, **kwargs):
         if self != hook:
             return real_read_text(self, *args, **kwargs)
-        hook.write_text("exec true\n", encoding="utf-8")
+        hook.write_bytes(b"exec true\n")
         try:
             text = real_read_text(self, *args, **kwargs)
             swapped.append(text)
@@ -1454,7 +1454,7 @@ def test_a_hook_added_while_the_plugin_is_listed_never_admits(tmp_path: Path) ->
     extra = hook.parent / "extra.cmd"
     with invocation_scope():
         seal_native_plugin(plugin)
-        extra.write_text(_SEALED_HOOK, encoding="utf-8")
+        extra.write_bytes(_SEALED_HOOK.encode("utf-8"))
         verdict = admit_native_plugin(effective, (PKG,), plugin)
 
     assert extra.read_text(encoding="utf-8") == _SEALED_HOOK
@@ -1534,7 +1534,7 @@ def test_a_sealed_surface_spelled_in_another_case_is_still_classified(tmp_path: 
     plugin = _superpowers_plugin(tmp_path / "superpowers")
     (plugin / "hooks").rename(plugin / "Hooks")
     hook = plugin / "Hooks" / "run-hook.cmd"
-    hook.write_text(_SEALED_HOOK, encoding="utf-8")
+    hook.write_bytes(_SEALED_HOOK.encode("utf-8"))
     effective = materialize_exec_map(_ctx(_plugin_grant(native_plugin_fingerprint(plugin))))
 
     verdict = _admit_sealed(plugin, effective)
