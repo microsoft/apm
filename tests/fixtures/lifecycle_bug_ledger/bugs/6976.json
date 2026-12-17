@@ -1,0 +1,23 @@
+{
+  "issue": 6976,
+  "fixed_in": "Unreleased",
+  "summary": "Three G1 defects of apm targets remove's empty-team migration (req-mf-030 (d)). S5: the migration retired the lockfile's deployed-file records but never re-synced the .gitattributes block, so the committed block went stale and a teammate's later personal install, syncing from the empty lock, deleted the team-tracked .gitattributes; the migration now runs under keeps_generated_marking, so the block follows the retired lock in the same change. S7: a kept edited skill was named twice, once as its SKILL.md and once as its skill folder, because remove_stale_deployed_files retains the folder too; the migration now names only the innermost kept path. S12: with a hand-written AGENTS.md, apm compile wrote an APM-header CLAUDE.md that no lockfile record names, so the migration said the team commits no harness files yet left CLAUDE.md tracked; it now deletes the retired harness's root context file while APM's header and Build ID still match (root_context_protection.compiled_root_context_status, the one header-recognition owner) and keeps and names an edited or hand-written one (Law A).",
+  "failure_modes": [
+    "cleanup",
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "marking.claims_mark_exact_files",
+    "outcome.diagnostics_once",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_empty.py::test_the_migration_retires_its_gitattributes_marking_for_every_teammate",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_target_names_an_edited_skill_once",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_retires_its_compiled_claude_md",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_the_migration_keeps_and_names_an_edited_or_hand_written_claude_md"
+  ],
+  "why_missed": "S5: the #3207 block owner wrapped every lockfile-writing command but targets remove, the one that empties the deployed records, and no cell committed the migration then cloned a teammate; S7: the migration cell counted only the kept file's path, so a second Kept line naming its folder passed; S12: the migration was pinned only against lockfile records, and compiled root files carry ownership in their header, not the lock, so no cell compiled a team CLAUDE.md before removing the last harness",
+  "negative_control": "tests/lifecycle/scenarios/test_team_empty.py::test_removing_the_last_team_harness_retires_its_unchanged_files (the edited skill stays and the unchanged one goes, as before); tests/lifecycle/scenarios/test_team_empty.py::test_the_migration_keeps_and_names_an_edited_or_hand_written_claude_md (an edited or hand-written CLAUDE.md is never deleted); tests/lifecycle/scenarios/test_team_empty.py::test_the_migration_retires_its_gitattributes_marking_for_every_teammate (the team's own .gitattributes line stays byte for byte)"
+}
