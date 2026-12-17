@@ -38,7 +38,7 @@ _ESCAPED = (
 
 def _smoke() -> frozenset[str]:
     rows = ts.rows()
-    chosen = {row.id for row in rows if dict(row.cell) in _ESCAPED}
+    chosen = {row.id for row in rows if any(e.items() <= row.cell.items() for e in _ESCAPED)}
     for team in ts.TEAM_SHAPES:
         chosen.add(next(row.id for row in rows if row.cell["TEAM"] == team))
     return frozenset(chosen)
@@ -48,14 +48,29 @@ SMOKE = _smoke()
 # A failed lockfile commit leaves uninstall's deletions and apm.yml edit, names no
 # converging remedy and still prints a completion line (QL ruling on #6966: prune,
 # which names 'apm prune', is designed partial progress and passes).
-KNOWN: dict[str, KnownFailure] = {
-    "TS|TEAM=explicit|OP=uninstall|NAMED=none|FAULT=lock-write": KnownFailure(
-        "#6966",
-        "a failed uninstall lockfile commit names no remedy and prints Uninstall complete",
-        r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
-        r"names no remedy)|exit 1 but printed '\[\*\] Uninstall complete",
-    )
-}
+_UNINSTALL_LOCK_COMMIT = KnownFailure(
+    "#6966",
+    "a failed uninstall lockfile commit names no remedy and prints Uninstall complete",
+    r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
+    r"names no remedy)|exit 1 but printed '\[\*\] Uninstall complete",
+)
+_EMPTY_TEAM_PASSES_ENFORCE = KnownFailure(
+    "#6968",
+    "a declared targets: [] passes compilation.target.enforce",
+    r"POLICY=enforce with TEAM=empty exited 0, not refused",
+)
+
+
+def _known(row: ts.TsRow) -> KnownFailure | None:
+    cell = row.cell
+    if (cell["OP"], cell["FAULT"]) == ("uninstall", "lock-write"):
+        return _UNINSTALL_LOCK_COMMIT
+    if (cell["TEAM"], cell["POLICY"], cell["OP"]) in {
+        ("empty", "enforce", "install"),
+        ("empty", "enforce", "update"),
+    }:
+        return _EMPTY_TEAM_PASSES_ENFORCE
+    return None
 
 
 def _params():
@@ -64,8 +79,9 @@ def _params():
         if pattern and not (re.search(pattern, row.key) or re.search(pattern, row.id)):
             continue
         marks = [pytest.mark.lifecycle_smoke] if row.id in SMOKE else []
-        if row.key in KNOWN:
-            marks.append(KNOWN[row.key].mark())
+        known = _known(row)
+        if known is not None:
+            marks.append(known.mark())
         yield pytest.param(row, id=row.id, marks=marks)
 
 

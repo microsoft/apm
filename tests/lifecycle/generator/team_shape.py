@@ -15,7 +15,11 @@ the R2 criterion asks) plus two named triples on split authorities:
   the lockfile commit that can fail after it (``deps/lockfile.py``) are two
   owners; a failed commit must put back exactly the declaration the op wrote;
 - TS2 OP x NAMED x FAULT: a removal that retires a member's files announces
-  them (``commands/targets.py``) separately from the commit that lands them.
+  them (``commands/targets.py``) separately from the commit that lands them;
+- TS3 TEAM x OP x POLICY: the policy checker (``policy/policy_checks.py``)
+  judges the team set the declaration owner reads, per op (QL ruling, #6968:
+  a declared ``[]`` fails ``compilation.target.enforce``, an undeclared
+  selection passes, a personal harness is judged by ``allow`` only).
 
 A requirement no full row can satisfy is excluded by a named constraint. The
 array is deterministic (fixed factor and value order, greedy, ties by order)
@@ -51,11 +55,14 @@ TS_FACTORS: Mapping[str, tuple[str, ...]] = {
     "NAMED": ("none", "member", "outsider"),
     # lock-write: the lockfile commit fails (ENOSPC on its atomic rename).
     "FAULT": ("none", "lock-write"),
+    # The org policy's compilation.target: none, allow: [<member>], enforce: <member>.
+    "POLICY": ("none", "allow-list", "enforce"),
 }
 TS_ORDER = tuple(TS_FACTORS)
 TS_TRIPLES: Mapping[str, tuple[str, str, str]] = {
     "TS1": ("TEAM", "OP", "FAULT"),
     "TS2": ("OP", "NAMED", "FAULT"),
+    "TS3": ("TEAM", "OP", "POLICY"),
 }
 
 
@@ -102,6 +109,19 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
     ),
     ("NAMED", "outsider"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in removed if n not in current]"),
+    ),
+    # policy_checks.py:939, :950, :960, :969 (train cd966c07) -- no restriction; an
+    # empty selection; the enforced target must be selected; each selected one allowed.
+    ("POLICY", "allow-list"): (
+        Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
+        Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
+    ),
+    ("POLICY", "enforce"): (
+        Branch(
+            "src/apm_cli/policy/policy_checks.py",
+            "missing = [name for name in required if name not in target_list]",
+        ),
+        Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
     ),
     # deps/lockfile.py:1757 -- the lockfile lands by one atomic rename.
     ("FAULT", "lock-write"): (

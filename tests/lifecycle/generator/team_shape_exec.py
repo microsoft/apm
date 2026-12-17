@@ -84,6 +84,20 @@ def manifest_text(team: str, member: str, packages: Sequence[str] = PACKAGES) ->
     )
 
 
+def policy_text(policy: str, member: str) -> str | None:
+    """The org policy the row runs under (``APM_POLICY_SOURCE``), blocking."""
+    rule = {
+        "none": None,
+        "allow-list": f"allow:\n      - {member}\n",
+        "enforce": f"enforce: {member}\n",
+    }
+    if rule[policy] is None:
+        return None
+    return (
+        f'name: ts\nversion: "1.0"\nenforcement: block\ncompilation:\n  target:\n    {rule[policy]}'
+    )
+
+
 def named_harness(row: TsRow) -> str | None:
     member, outsider = team_harnesses()
     return {"none": None, "member": member, "outsider": outsider}[row.cell["NAMED"]]
@@ -203,6 +217,29 @@ def edit_lands(row: TsRow, exit_code: int, yml_before: str, yml_after: str) -> l
     return []
 
 
+# QL ruling on compilation.target x targets: [] (#6968), per (TEAM, POLICY) on a
+# plain install or update: True must refuse, False must succeed.
+_POLICY_RULING = {
+    ("empty", "enforce"): True,  # a declared [] fails enforce
+    ("omitted", "enforce"): False,  # an undeclared selection passes
+    ("legacy-null", "enforce"): False,
+    ("empty", "allow-list"): False,  # the personal harness is judged by allow only
+}
+
+
+def policy_ruling(row: TsRow, exit_code: int) -> list[str]:
+    """compilation.target policy against the team shape (QL ruling, #6968)."""
+    refuses = _POLICY_RULING.get((row.cell["TEAM"], row.cell["POLICY"]))
+    ops = ("install", "update") if refuses else ("install",)
+    if refuses is None or row.cell["FAULT"] != "none" or row.cell["OP"] not in ops:
+        return []
+    if refuses and exit_code == 0:
+        return [f"POLICY={row.cell['POLICY']} with TEAM={row.cell['TEAM']} exited 0, not refused"]
+    if refuses is False and exit_code != 0:
+        return [f"POLICY={row.cell['POLICY']} with TEAM={row.cell['TEAM']} exited {exit_code}"]
+    return []
+
+
 def output_contract(exit_code: int, stdout: str, stderr: str) -> list[str]:
     problems = [] if exit_code in (0, 1, 2) else [f"exit {exit_code} outside 0/1/2"]
     if "Traceback (most recent call last)" in stdout + stderr:
@@ -234,6 +271,11 @@ def build_team(tmp_path: Path, row: TsRow) -> Dev:
     for name in PACKAGES:
         ana.write(f"packages/{name}/SKILL.md", f"---\nname: {name}\ndescription: {name}\n---\n")
     ana.write("apm.yml", manifest_text(row.cell["TEAM"], member))
+    policy = policy_text(row.cell["POLICY"], member)
+    if policy is not None:
+        source = tmp_path / "org-policy.yml"
+        source.write_text(policy, encoding="utf-8")
+        ana.env["APM_POLICY_SOURCE"] = str(source)
     return ana
 
 
@@ -295,6 +337,7 @@ def execute(tmp_path: Path, row: TsRow) -> TsOutcome:
         ),
         "team.noop_edit_keeps_declaration": declaration_kept(row, old_text, new_text),
         "targets edit lands": edit_lands(row, result.returncode, old_text, new_text),
+        "compilation.target policy ruling (#6968)": policy_ruling(row, result.returncode),
     }
     for name, problems in checks.items():
         outcome.asserted.append(name)
