@@ -4976,3 +4976,98 @@ def test_the_next_install_keeps_and_names_an_edited_withheld_personal_file(
     assert installed.returncode == 0, args
     assert solo.read_text(encoding="utf-8") == edited, args
     assert ".agents/skills/solo/SKILL.md" in installed.stdout + installed.stderr, args
+
+
+# -- t5a ownership class oracle (QL): WHOSE deployment record claims a path decides ---------
+# what a deleter may do with it, never git tracking alone. A personal record (an overlay
+# receipt) whose path git now tracks is never retired, edited or not: the record is dropped
+# and the team's file stays. A team record whose package is gone retires an unedited
+# tracked leftover (J29 rule e) and keeps an edited one. A personal record on an untracked
+# path retires. Every deleter applies the same rule.
+
+_CLEANED = "Cleaned"
+_DELETERS = ("install", "prune", "uninstall")
+
+
+def _personal_record_now_tracked(world: TeamWorld, edited: bool):
+    """Bob's personal cursor copy of review/SKILL.md; the team then commits APM's own
+    render at that path (same bytes) and Bob pulls. Returns bob, the path and its bytes."""
+    ana, bob, rel = _bob_with_a_personal_skill(world)
+    personal = bob.project / rel
+    render = personal.read_text(encoding="utf-8")
+    if edited:
+        personal.write_text(render + "my edit\n", encoding="utf-8")
+        assert bob.apm("install").returncode == 0  # the run that warns before the pull
+    ana.write(rel, render)
+    ana.commit_push("team commits the same path")
+    bob.pull()
+    return bob, rel, render
+
+
+def _delete_with(dev, deleter: str):
+    if deleter == "uninstall":
+        return dev.apm("uninstall", "./packages/review")
+    return dev.apm(deleter)
+
+
+def _tracked(dev, rel: str) -> bool:
+    return dev.git("ls-files", "--error-unmatch", rel, check=False).returncode == 0
+
+
+@pytest.mark.parametrize("deleter", _DELETERS)
+@pytest.mark.parametrize("edited", [True, False], ids=["edited-same-bytes", "unedited-same-bytes"])
+def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
+    tmp_path: Path, deleter: str, edited: bool
+) -> None:
+    """t5a (data loss): only Bob's personal receipt claims the path the team now tracks
+    with the same bytes. Every deleter keeps the team's file byte for byte and leaves
+    git's view clean; the personal record is dropped (ownership passes to git) and no
+    "Cleaned" line names the path."""
+    bob, rel, render = _personal_record_now_tracked(TeamWorld(tmp_path), edited)
+
+    result = _delete_with(bob, deleter)
+
+    args = _args(bob, result)
+    assert (bob.project / rel).is_file(), args
+    assert (bob.project / rel).read_text(encoding="utf-8") == render, args
+    assert _tracked(bob, rel), args
+    assert rel not in bob.git("status", "--porcelain").stdout, args
+    assert [ln for ln in _said(result, _CLEANED) if rel in ln] == [], args
+    assert rel not in _receipt_digests(bob), args
+
+
+@pytest.mark.parametrize("deleter", _DELETERS)
+def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -> None:
+    """J29 negative control per deleter: a team record's committed leftover the team
+    EDITED is no longer APM's bytes; no deleter removes it."""
+    bob, skill, committed = _committed_leftover(TeamWorld(tmp_path), "\nTeam note.\n")
+
+    result = _delete_with(bob, deleter)
+
+    args = _args(bob, result)
+    assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
+    assert _tracked(bob, skill), args
+
+
+def test_install_retires_an_unedited_team_leftover_and_an_untracked_personal_copy(
+    tmp_path: Path,
+) -> None:
+    """Negative controls on the retire side: the team-orphan rule (J29 rule e) still
+    retires an unedited team leftover, and a personal record on an untracked path whose
+    package is gone still retires: the fix never turns the rule into "keep everything"."""
+    bob, skill, _committed = _committed_leftover(TeamWorld(tmp_path / "team-orphan"))
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _args(bob, installed)
+    assert not (bob.project / skill).exists(), _args(bob, installed)
+
+    world = TeamWorld(tmp_path / "personal")
+    ana, carol, rel = _bob_with_a_personal_skill(world)
+    ana.write("apm.yml", "name: team\nversion: 1.0.0\ntargets: [claude]\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("the team drops review")
+    carol.pull()
+    assert not _tracked(carol, rel)
+    retired = carol.apm("install")
+    args = _args(carol, retired)
+    assert retired.returncode == 0, args
+    assert not (carol.project / rel).exists(), args
