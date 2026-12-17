@@ -358,16 +358,19 @@ def _durable(world: World) -> dict[str, bytes]:
     return files
 
 
-@pytest.mark.parametrize("scope", ["project", "user"])
+# Not "scope": the world fixture seeds home harnesses for a scope="user" cell, and a
+# home harness is a personal target, so the project install would decline the native
+# replay (#6616) and never record. The install here is always project scope.
+@pytest.mark.parametrize("deny_scope", ["project", "user"])
 def test_a_deny_after_a_hit_is_decided_as_the_full_run_decides(
-    lifecycle_world: World, scope: str
+    lifecycle_world: World, deny_scope: str
 ) -> None:
     """QL proof (2): `apm deny` writes apm.yml or the user config (both verdict
     inputs), so the next install misses, and its outcome equals a forced full run's."""
     world = lifecycle_world
     _converge(world)
     assert _HIT in _run(world, "install"), "precondition: a recorded hit"
-    _run(world, "deny", f"{_REPO}/{_DIR}", *(("--user",) if scope == "user" else ()))
+    _run(world, "deny", f"{_REPO}/{_DIR}", *(("--user",) if deny_scope == "user" else ()))
 
     decided = driver.run(world, ("install",))
     after = _durable(world)
