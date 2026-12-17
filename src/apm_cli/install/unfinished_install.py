@@ -198,11 +198,15 @@ def _selected_workspaces(
     - ``lock`` and ``update`` find the project in the closest ancestor holding an
       ``apm.yml``: *discovered*, from the one discovery owner the CLI asks.
     - ``approve`` and ``deny --user`` outside a project read the user workspace.
+    - ``unpack`` reads and writes its ``--output`` destination (default: the current one).
     - Anything else reads the current directory's project; no ancestor is walked.
     """
     from apm_cli.core.scope import InstallScope, manifest_file
 
     verb = command[0] if command else ""
+    if verb == "unpack":  # it reads and writes its --output destination, not cwd (#6649)
+        output = Path(str(params.get("output") or "."))
+        return [(InstallScope.PROJECT, Path(os.path.abspath(cwd / output)), True)]
     global_scope, root = scope_and_root(params)
     if root:
         # install reads only its source apm.yml there; compile also its installed packages.

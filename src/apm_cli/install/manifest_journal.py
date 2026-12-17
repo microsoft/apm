@@ -760,6 +760,14 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         if logger is not None:
             logger.error(refused_record(path, exc))
         raise InstallFailureAlreadyRendered(f"unreadable manifest record {path}") from None
+    if record.get("kept"):  # a rollback kept the user's save there (#6649): never touched
+        _retire(path, record)
+        if logger is not None:
+            logger.warning(
+                f"An interrupted install's record is retired: {record['manifest']} keeps "
+                "the save you made while it was rolled back."
+            )
+        return
     target = Path(record["manifest"])
     lock = _lock_identity(workspace)
     if (record.get("commit") is not None and lock == record["commit"]) or lock != record.get(
@@ -816,7 +824,8 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
             remove_created_manifest(restore_to, judged)
         else:
             restore_manifest_from_snapshot(restore_to, prior, judged)  # a link stays a link
-    except ManifestKept as exc:  # the record stays: the next run judges the save (#6649)
+    except ManifestKept as exc:  # the record stays, marked: the next run retires it (#6649)
+        _write(path, {**record, "kept": True})
         if logger is not None:
             logger.error(
                 f"{exc}; the interrupted install's record is kept at {path}. {retry_advice}"
@@ -909,19 +918,27 @@ def rollback_manifest(
     if manifest_existed is None:
         manifest_existed = snapshot is not None or present(manifest_path, follow_links=True)
     if not manifest_existed:
-        from apm_cli.install.manifest_restore import ManifestKept, remove_created_manifest
+        from apm_cli.install.manifest_restore import (
+            ManifestKept,
+            mark_kept,
+            remove_created_manifest,
+        )
         from apm_cli.utils.atomic_io import entries_identity
 
         if not present(manifest_path, follow_links=True):
             return
         judged = entries_identity(manifest_path, _resolved(manifest_path))  # before the read
         if restore_overwrites_user(manifest_path):
+            if journal is not None:  # the user's file now: replay never removes it (#6649)
+                mark_kept(journal.path, journal.workspace, manifest_path)
             return  # the user edited the file this install created (#6649)
         try:
             remove_created_manifest(manifest_path, judged)
             if logger is not None:
                 logger.progress("Removed apm.yml created by the failed install.")
         except ManifestKept as exc:
+            if journal is not None:
+                mark_kept(journal.path, journal.workspace, manifest_path)
             if logger is not None:
                 logger.warning(f"{exc}.")
         except Exception as exc:

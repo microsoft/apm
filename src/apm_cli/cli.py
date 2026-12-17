@@ -616,6 +616,7 @@ _PROJECT_STATE_READERS = frozenset(
     | {"uninstall", "view", "info", "approve", "deny", "preview"}
     | {"export-patch", "targets", "publish", "lifecycle", "doctor", "find", "profile"}
     | {"config"}  # bare ``apm config`` prints the project's apm.yml; see :func:`_stops`
+    | {"unpack"}  # reads and writes its --output destination's state (#6649)
 )
 
 
@@ -681,7 +682,8 @@ def _gate(ctx: click.Context, raw_args: list[str], cwd: str, *, locked: bool) ->
 def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     """Whether a workspace this invocation may read is marked, before anything is parsed or
     the marker owners are imported (#6649): the current folder, the user workspace only
-    when the command may read it (:func:`reads_user_workspace`), and any ``--root``,
+    when the command may read it (:func:`reads_user_workspace`), and any ``--root``
+    (``unpack``'s ``--output`` too),
     resolved as Click resolves it (realpath), and the folder each one's linked apm.yml
     names. ``lock`` and ``update`` find their project in an ancestor: the full check.
     Cost: per probed project folder, one lstat of its apm.yml (a realpath more only for
@@ -705,11 +707,13 @@ def _may_read_marked(verb: str | None, raw_args: list[str], cwd: str) -> bool:
     roots = [Path(cwd)]
     if reads_user_workspace(verb, raw_args):
         roots.append(get_apm_home())  # the user workspace is APM home (get_apm_dir)
+    # ``unpack`` reads and writes its --output destination, not cwd (#6649).
+    flags = ("--root", "--output", "-o") if verb == "unpack" else ("--root",)
     for at, arg in enumerate(raw_args):
         given = None
-        if arg.startswith("--root="):
+        if arg.startswith(tuple(f"{flag}=" for flag in flags)):
             given = arg.partition("=")[2]
-        elif arg == "--root" and at + 1 < len(raw_args):
+        elif arg in flags and at + 1 < len(raw_args):
             given = raw_args[at + 1]
         if given:  # where the command writes: a link resolved, as Click's resolve_path does
             roots.append(Path(os.path.realpath(os.path.join(cwd, given))))
