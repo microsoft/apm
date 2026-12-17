@@ -557,23 +557,68 @@ def test_only_a_manifest_named_write_pays_the_identity_stat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#6826 Smoke 4: with a parse cached, a write that is not a manifest name takes no
-    identity stat; a write of apm.yml takes one (QL ruling C)."""
+    identity stat; a write of apm.yml takes one on every Python (QL ruling C), and its
+    lstats are only the realpath walk its invalidation key already paid."""
     import os
 
-    _cached_v1(tmp_path / "apm.yml")
-    real_stat = os.stat
+    manifest = tmp_path / "apm.yml"
+    _cached_v1(manifest)
+    real_stat, real_lstat = os.stat, os.lstat
     stats: list[str] = []
+    lstats: list[str] = []
 
     def counting(path, *args, **kwargs):
         stats.append(os.fspath(path))
         return real_stat(path, *args, **kwargs)
 
+    def counting_lstat(path, *args, **kwargs):
+        lstats.append(os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", counting_lstat)
+    os.path.realpath(manifest)
+    walk, lstats[:] = list(lstats), []
     monkeypatch.setattr(os, "stat", counting)
     write_text_lf(tmp_path / "SKILL.md", "skill\n")
     assert (tmp_path / "SKILL.md").read_text(encoding="utf-8") == "skill\n"
     assert stats == []
-    write_text_lf(tmp_path / "apm.yml", _V2)
+    write_text_lf(manifest, _V2)
     assert [Path(p).name for p in stats] == ["apm.yml"]
+    assert lstats == walk
+    assert manifest.read_text(encoding="utf-8") == _V2
+
+
+@pytest.mark.parametrize(
+    "shape", ["plain", "symlinked-file", "symlinked-parent", "missing-leaf", "dot-dot"]
+)
+def test_the_invalidation_key_is_the_cache_key(tmp_path: Path, shape: str) -> None:
+    """#6826: invalidation canonicalizes with os.path.realpath (no loop-check stat), the
+    cache stores and looks up through resolve_path; one manifest path, one key."""
+    import os
+
+    from apm_cli.models.apm_package import _manifest_key
+    from apm_cli.utils.realpath import resolve_path
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "apm.yml").write_text(_V2, encoding="utf-8")
+    path = {
+        "plain": real / "apm.yml",
+        "symlinked-file": tmp_path / "link.yml",
+        "symlinked-parent": tmp_path / "linked" / "apm.yml",
+        "missing-leaf": real / "gone" / "apm.yml",
+        "dot-dot": real / "gone" / ".." / "apm.yml",
+    }[shape]
+    try:
+        if shape == "symlinked-file":
+            os.symlink(real / "apm.yml", path)
+        elif shape == "symlinked-parent":
+            os.symlink(real, tmp_path / "linked", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+
+    assert _manifest_key(path) == resolve_path(path)
+    assert (real / "apm.yml").read_text(encoding="utf-8") == _V2
 
 
 def test_a_manifest_read_under_another_name_is_still_matched_by_identity(

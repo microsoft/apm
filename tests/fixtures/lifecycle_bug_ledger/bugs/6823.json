@@ -2,7 +2,7 @@
   "issue": 6823,
   "pr": 6826,
   "fixed_in": "Unreleased",
-  "summary": "apm install [-g] <bundle> for a bundle made by apm pack --format claude-plugin took the local-bundle route, which registers no plugin, and wrote the bundle's MCP server, and a hook command it could not rewrite, with ${CLAUDE_PLUGIN_ROOT} unresolved, so they never started (folder or archive, both scopes). Each such server or command is now skipped and named with the remedy that loads natively, declaring the bundle folder in apm.yml (extracting an archive first), and every path reported skipped is absent on disk. apm pack --format claude-plugin now shares the declared route (the apm.yml dependency entry plus apm install), the route the real-harness cell claude-packed-declared-user loads natively. Native registration on the apm install <bundle> route itself is deferred (record 7790285915); the real-harness cell claude-packed-user (scripts/real_harness/expected.json) is the e2e model and stays PARTIAL until it lands.",
+  "summary": "apm install [-g] <bundle> for a bundle made by apm pack --format claude-plugin took the local-bundle route, which registers no plugin, and wrote the bundle's MCP server, and a hook command it could not rewrite, with ${CLAUDE_PLUGIN_ROOT} unresolved, so they never started (folder or archive, both scopes). Each such server or command is now skipped and named with the remedy that loads natively, declaring the bundle folder in apm.yml (extracting an archive first), and every path reported skipped is absent on disk. apm pack --format claude-plugin now shares the declared route (the apm.yml dependency entry plus apm install), the route the real-harness cell claude-packed-declared-user loads natively. Native registration on the apm install <bundle> route itself is deferred (record 7790285915); the real-harness cell claude-packed-user (scripts/real_harness/expected.json) is the e2e model and stays PARTIAL until it lands. A write's invalidation canonicalizes its path with os.path.realpath (_manifest_key), Path.resolve()'s answer without the loop-check stat Python 3.12 and earlier add, so a manifest-named write takes one identity stat on every Python plus the realpath walk's lstats it already paid; a symlink loop at invalidation now misses the cache instead of raising, which is acceptable because invalidation is no containment decision. The store and lookup key stay on resolve_path, and a cell pins the two keys equal.",
   "failure_modes": [
     "routing",
     "outcome",
@@ -12,7 +12,7 @@
     "outcome.status_matches_state",
     "routing.authorized_targets_only"
   ],
-  "why_missed": "real-harness and lifecycle cells covered only the declared dependency route for claude-plugin bundles, not apm install <bundle>, and no cell checked a local-bundle install for an unresolved plugin-root reference",
+  "why_missed": "real-harness and lifecycle cells covered only the declared dependency route for claude-plugin bundles, not apm install <bundle>, and no cell checked a local-bundle install for an unresolved plugin-root reference; the one-stat cell was green locally on Python 3.13 while CI runs 3.12, where Path.resolve adds a loop-check stat, so the count depended on the Python version",
   "regression_tests": [
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively",
     "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_bundle_writes_nothing_broken_and_names_the_folder_route",
@@ -34,7 +34,8 @@
     "tests/unit/install/test_local_bundle_hook_roots.py::test_a_nested_script_with_the_same_tail_never_hides_a_real_skip",
     "tests/unit/install/test_local_bundle_hook_roots.py::test_a_script_the_hook_stage_rebased_is_not_reported_skipped",
     "tests/unit/utils/test_atomic_io.py::test_only_a_manifest_named_write_pays_the_identity_stat",
-    "tests/unit/utils/test_atomic_io.py::test_a_manifest_read_under_another_name_is_still_matched_by_identity"
+    "tests/unit/utils/test_atomic_io.py::test_a_manifest_read_under_another_name_is_still_matched_by_identity",
+    "tests/unit/utils/test_atomic_io.py::test_the_invalidation_key_is_the_cache_key"
   ],
   "negative_control": "main ae70dd5a src (git checkout <main> -- src): test_a_folder_install_for_claude_writes_nothing_broken_and_its_remedy_loads_natively fails at both scopes (no skip line; .mcp.json carries ${CLAUDE_PLUGIN_ROOT} and the 'not currently set' warning fires); test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named fails (the unrewritable hook command is written with the variable unresolved)"
 }
