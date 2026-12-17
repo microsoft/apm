@@ -1,0 +1,167 @@
+"""A post-commit write to this clone's .git/apm state that fails never fails the command.
+
+#6982 (QL ruling, 12 cells): install, uninstall and prune of a project with a personal
+layer, for each way to spell the team (omitted, empty, legacy null, explicit), while
+every write under .git/apm is refused (as a read-only folder refuses a non-root user,
+#6938). The team command converges: exit 0, the failure named once with its repair,
+no half-written state (.git/apm keeps its bytes), and .git/info/exclude byte-identical
+(Law C).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from apm_cli.integration.targets import KNOWN_TARGETS
+from tests.lifecycle import driver
+from tests.lifecycle.team_world import Dev, TeamWorld
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.promise("P-LAW-transaction.committed_command_finishes"),
+]
+
+MEMBER, OUTSIDER = "claude", "cursor"
+PACKAGES = ("review", "lint")
+DROPPED = "lint"
+TEAMS = {
+    "omitted": "",
+    "empty": "targets: []\n",
+    "legacy-null": "target: null\n",
+    "explicit": f"targets: [{MEMBER}]\n",
+}
+
+# Every write under .git/apm is refused (the team_shape axis' personal-save fault).
+STATE_WRITE_FAULT = """
+import builtins as _builtins
+import errno as _errno
+import io as _io
+import os as _os
+
+_real = (_os.replace, _os.rename, _os.open, _os.mkdir, _builtins.open)
+_DIR = _os.sep + _os.path.join(".git", "apm")
+
+
+def _personal(path):
+    try:
+        text = _os.fspath(path)
+    except TypeError:
+        return False
+    text = text.decode() if isinstance(text, bytes) else text
+    full = _os.path.abspath(text)
+    return (_DIR + _os.sep) in full or full.endswith(_DIR)
+
+
+def _deny(path):
+    raise PermissionError(_errno.EACCES, "Permission denied", _os.fspath(path))
+
+
+def _replace(src, dst, *args, **kwargs):
+    if _personal(dst):
+        _deny(dst)
+    return _real[0](src, dst, *args, **kwargs)
+
+
+def _rename(src, dst, *args, **kwargs):
+    if _personal(dst):
+        _deny(dst)
+    return _real[1](src, dst, *args, **kwargs)
+
+
+def _os_open(path, flags, *args, **kwargs):
+    if flags & (_os.O_WRONLY | _os.O_RDWR | _os.O_CREAT) and _personal(path):
+        _deny(path)
+    return _real[2](path, flags, *args, **kwargs)
+
+
+def _mkdir(path, *args, **kwargs):
+    if _personal(path) and not _os.path.isdir(path):
+        _deny(path)
+    return _real[3](path, *args, **kwargs)
+
+
+def _open(file, mode="r", *args, **kwargs):
+    if isinstance(mode, str) and set(mode) & set("wax+") and _personal(file):
+        _deny(file)
+    return _real[4](file, mode, *args, **kwargs)
+
+
+_os.replace, _os.rename, _os.open, _os.mkdir = _replace, _rename, _os_open, _mkdir
+_builtins.open = _io.open = _open
+"""
+
+
+def _manifest(team: str, packages=PACKAGES) -> str:
+    deps = "".join(f"    - path: ./packages/{name}\n" for name in packages)
+    return f"name: team\nversion: 1.0.0\n{TEAMS[team]}dependencies:\n  apm:\n{deps}"
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    if not root.is_dir():
+        return {}
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _state(dev: Dev) -> tuple[dict[str, bytes], bytes | None]:
+    exclude = dev.project / ".git" / "info" / "exclude"
+    return _tree(dev.project / ".git" / "apm"), exclude.read_bytes() if exclude.is_file() else None
+
+
+def _edit_deployed(project: Path) -> list[str]:
+    """Append a user edit to every deployed copy of the kept skill (a warned edit)."""
+    edited = []
+    for path in sorted(project.rglob(f"skills/{PACKAGES[0]}/SKILL.md")):
+        relative = path.relative_to(project).as_posix()
+        if relative.split("/")[0] in ("packages", "apm_modules", ".git"):
+            continue
+        path.write_text(path.read_text(encoding="utf-8") + "my own note\n", encoding="utf-8")
+        edited.append(relative)
+    return edited
+
+
+def _given(tmp_path: Path, team: str) -> Dev:
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness=(MEMBER, OUTSIDER))
+    (ana.project / KNOWN_TARGETS[MEMBER].root_dir).mkdir(parents=True, exist_ok=True)
+    ana.write(".gitignore", "apm_modules/\n")
+    for name in PACKAGES:
+        ana.write(f"packages/{name}/SKILL.md", f"---\nname: {name}\ndescription: {name}\n---\n")
+    ana.write("apm.yml", _manifest(team))
+    first = ana.apm("install")
+    assert first.returncode == 0, (first.stdout[-1500:], first.stderr[-1500:])
+    assert (ana.project / ".git" / "apm").is_dir(), "the personal layer wrote no state"
+    return ana
+
+
+@pytest.mark.parametrize("team", sorted(TEAMS))
+@pytest.mark.parametrize("op", ["install", "uninstall", "prune"])
+def test_a_failed_post_commit_state_write_never_fails_the_command(
+    tmp_path: Path, op: str, team: str
+) -> None:
+    ana = _given(tmp_path, team)
+    if op == "install":
+        assert _edit_deployed(ana.project)  # the install now records a warned edit
+        argv: tuple[str, ...] = ("install",)
+    elif op == "uninstall":
+        argv = ("uninstall", f"./packages/{DROPPED}")
+    else:
+        ana.write("apm.yml", _manifest(team, [n for n in PACKAGES if n != DROPPED]))
+        argv = ("prune",)
+    state_before, exclude_before = _state(ana)
+
+    result = driver.run(ana, argv, preload=STATE_WRITE_FAULT)
+    out = result.stdout + result.stderr
+    args = (op, team, result.returncode, out[-2500:])
+
+    assert result.returncode == 0, args
+    assert "Traceback" not in out, args
+    named = [line for line in out.splitlines() if "[!]" in line and ".git/apm" in line]
+    assert len(named) == 1, args
+    assert _state(ana) == (state_before, exclude_before), args
