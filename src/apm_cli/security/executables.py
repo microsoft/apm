@@ -1743,20 +1743,24 @@ def _migrate_legacy_approvals(
 _STAGED_CONSENT = "staged-user-executables"
 
 
-def stage_user_executables(allow: dict, deny: dict) -> bool:
+def stage_user_executables(allow: dict, deny: dict, baseline: dict | None = None) -> bool:
     """Hold personal consent for this command until its install commits (#6825 review).
 
     :func:`load_user_executables` serves it for the rest of the command. False
-    outside a command scope, where there is no commit to wait for.
+    outside a command scope, where there is no commit to wait for. *baseline* is the
+    allow map the question was seeded from (read before it was asked); the first
+    staged "yes" keeps it.
     """
     from ..core.invocation_memo import invocation_memo
 
     memo = invocation_memo(_STAGED_CONSENT)
     if memo is None:
         return False
-    # What the saved consent was before this command's first "yes": the commit merges
-    # only this command's changes onto the consent saved by then (#6940 review).
-    memo.setdefault("baseline", _saved_user_executables()[0])
+    # What the saved consent was when this command's first question was seeded: the
+    # commit merges only this command's changes onto the consent saved by then, so a
+    # revoke made while the question was open stays revoked (#6940 review).
+    seed = dict(baseline) if baseline is not None else _saved_user_executables()[0]
+    memo.setdefault("baseline", seed)
     memo["consent"] = (allow, deny)
     return True
 
@@ -1775,6 +1779,8 @@ def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, list[
 
     A deny saved meanwhile wins, and an entry whose saved value changed since the
     question (a revoke or another approval) is never overwritten: both are *refused*.
+    A key this command removed (a re-approval replacing a versioned alias) is removed
+    too, unless its saved value changed meanwhile.
     """
     saved_allow, saved_deny = _saved_user_executables()
     merged = dict(saved_allow)
@@ -1786,6 +1792,9 @@ def merge_staged_consent(allow: dict, baseline: dict) -> tuple[dict, dict, list[
             refused.append(key)
             continue
         merged[key] = entry
+    for key, entry in baseline.items():
+        if key not in allow and saved_allow.get(key) == entry:
+            merged.pop(key, None)
     return merged, saved_deny, refused
 
 

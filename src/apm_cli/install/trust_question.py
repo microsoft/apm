@@ -71,12 +71,16 @@ def _probe_gate(ctx: Any, package_name: str, package_info: Any, allow_executable
     return pending
 
 
-def record_user_trust(allow: dict, deny: dict, *, ctx: Any = None) -> bool:
+def record_user_trust(
+    allow: dict, deny: dict, *, ctx: Any = None, baseline: dict | None = None
+) -> bool:
     """Stage personal consent until the install commits, else save it now; True if staged.
 
     Both trust prompts (at the gate and after the loop) record through here, so
     the commit saves the one final map and never an older staged one (#6825 review).
     The install transaction on *ctx* holds it too, past a post-install memo reset.
+    *baseline* is the personal allow map the question was seeded from, read before it
+    was asked (#6940 review).
     """
     from apm_cli.security.executables import (
         save_user_executables,
@@ -84,7 +88,7 @@ def record_user_trust(allow: dict, deny: dict, *, ctx: Any = None) -> bool:
         staged_consent_baseline,
     )
 
-    if stage_user_executables(allow, deny):
+    if stage_user_executables(allow, deny, baseline):
         transaction = getattr(ctx, "transaction", None)
         if transaction is not None:
             transaction.stage_consent(allow, deny, staged_consent_baseline())
@@ -143,7 +147,7 @@ def ask_trust_before_deploying(
     if not updated or updated == allow_exec:
         return allow_executables
     # Saved only once the install commits: a later refusal leaves no approval (#6825).
-    record_user_trust(updated, deny_exec, ctx=ctx)
+    record_user_trust(updated, deny_exec, ctx=ctx, baseline=allow_exec)
     if ctx.logger:
         from apm_cli import config
 
