@@ -183,6 +183,8 @@ class CheckResult:
         reason = self.message
         if self.details:
             reason = f"{self.message}: {', '.join(self.details[:5])}"
+        if self.next_step:  # the install gate names the remedy audit prints (#6968)
+            reason = f"{reason}. {self.next_step}"
         if field_fix is None:
             return (PolicySubject(ref=self.name, reason=reason, remedy=None),)
         return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=None),)

@@ -1,8 +1,9 @@
-"""``compilation.target.enforce`` and ``allow`` are judged independently (#6968).
+"""``compilation.target.enforce`` judges a declared empty team (#6968, QL 21:59).
 
-With both rules set, ``allow`` is still judged once ``enforce`` passes: a team
-selection that meets ``enforce`` but names a disallowed target fails
-``apm audit --ci`` and a blocking ``apm install``.
+``targets: []`` is a declared selection: under ``enforce: claude`` it fails
+``apm audit --ci`` and a blocking ``apm install``, naming ``apm targets add claude``.
+An undeclared ``targets:`` is unchanged, and a developer's personal harness is judged
+by ``allow`` only, never by ``enforce``.
 """
 
 from __future__ import annotations
@@ -15,6 +16,61 @@ from tests.lifecycle.scenarios.test_team_overlay import _args, _team_project
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I5")]
+
+_ENFORCE_CLAUDE = (
+    'name: enforce-claude\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    enforce: claude\n"
+)
+
+
+def _with_policy(dev: Dev, tmp_path: Path) -> None:
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_ENFORCE_CLAUDE, encoding="utf-8")
+    dev.env["APM_POLICY_SOURCE"] = str(policy)
+
+
+def _empty_team(tmp_path: Path, harness) -> Dev:
+    world = TeamWorld(tmp_path / "team")
+    _team_project(world, declared=())
+    bob = world.dev("bob", harness=harness)
+    _with_policy(bob, tmp_path)
+    return bob
+
+
+def test_audit_ci_fails_a_declared_empty_team_under_enforce(tmp_path: Path) -> None:
+    bob = _empty_team(tmp_path, harness=None)
+
+    result = bob.apm("audit", "--ci")
+
+    args = _args(bob, result)
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, args
+    assert "compilation-target" in out or "Enforced target 'claude'" in out, args
+    assert "apm targets add claude" in out, args
+
+
+def test_a_blocking_install_refuses_a_declared_empty_team_under_enforce(tmp_path: Path) -> None:
+    bob = _empty_team(tmp_path, harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    out = result.stdout + result.stderr
+    assert result.returncode != 0, args
+    assert "apm targets add claude" in out, args
+
+
+def test_control_an_undeclared_team_is_judged_as_before(tmp_path: Path) -> None:
+    world = TeamWorld(tmp_path / "team")
+    ana = _team_project(world)
+    manifest = (ana.project / "apm.yml").read_text(encoding="utf-8")
+    ana.write("apm.yml", manifest.replace("targets: [claude]\n", ""))
+    ana.commit_push("undeclared team")
+    _with_policy(ana, tmp_path)
+
+    result = ana.apm("install")
+
+    assert result.returncode == 0, _args(ana, result)
 
 
 _ALLOW_AND_ENFORCE = (

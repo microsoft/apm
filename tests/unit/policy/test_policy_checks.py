@@ -1139,6 +1139,41 @@ def test_an_unreadable_recorded_path_makes_the_proof_fail_not_the_audit(tmp_path
     assert _final_symlinks(set(lock.dependencies), [], project) is None
 
 
+class TestEnforceJudgesADeclaredEmptyTeam:
+    """#6968 (QL 21:59): ``targets: []`` is a declared selection, so ``enforce`` judges it;
+    an undeclared selection (``None``) is unchanged, and personal harnesses are judged by
+    ``allow`` only."""
+
+    def test_a_declared_empty_team_fails_enforce_and_names_the_add_remedy(self):
+        result = _check_compilation_target(_decision_targets([]), _target_policy(enforce="claude"))
+
+        assert not result.passed
+        assert "apm targets add claude" in result.next_step
+        assert [r.command for r in result.remediations] == ["apm targets add claude"]
+
+    def test_control_an_undeclared_selection_still_passes_enforce(self):
+        result = _check_compilation_target(
+            _decision_targets(None), _target_policy(enforce="claude")
+        )
+
+        assert result.passed
+
+    def test_a_personal_harness_is_never_judged_by_enforce(self):
+        result = _check_compilation_target(
+            None, _target_policy(enforce="claude"), personal=("cursor",)
+        )
+
+        assert result.passed
+
+    def test_a_personal_harness_is_judged_by_allow(self):
+        result = _check_compilation_target(
+            None, _target_policy(allow=["claude"]), personal=("cursor",)
+        )
+
+        assert not result.passed
+        assert "cursor" in result.message
+
+
 class TestEnforceAndAllowAreJudgedIndependently:
     """#6968 add-on (QL 22:24): with both rules set, ``allow`` is still judged when
     ``enforce`` passes, and a selection failing both reports both."""

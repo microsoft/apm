@@ -1,20 +1,26 @@
 {
   "issue": 6968,
   "fixed_in": "Unreleased",
-  "summary": "With both compilation.target.enforce and compilation.target.allow set, allow was never judged once enforce passed, so a team target outside allow deployed under enforcement: block and apm audit --ci reported compliant. Both rules are now judged independently, and a selection failing both reports both.",
+  "summary": "Under compilation.target.enforce, an apm.yml that declared targets: [] passed apm audit --ci and a blocking apm install, because the check read an empty selection as nothing selected. targets: [] is a declared selection: enforce now fails it in both, naming apm targets add <enforced>. An undeclared targets: is unchanged, and personal harnesses are judged by allow only, never by enforce. Also: With both compilation.target.enforce and compilation.target.allow set, allow was never judged once enforce passed, so a team target outside allow deployed under enforcement: block and apm audit --ci reported compliant. Both rules are now judged independently, and a selection failing both reports both.",
   "failure_modes": [
     "outcome"
   ],
   "properties": [
-    "outcome.status_matches_state"
+    "outcome.status_matches_state",
+    "outcome.printed_remedy_converges"
   ],
   "regression_tests": [
+    "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_audit_ci_fails_a_declared_empty_team_under_enforce",
+    "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_a_blocking_install_refuses_a_declared_empty_team_under_enforce",
+    "tests/unit/policy/test_policy_checks.py::TestEnforceJudgesADeclaredEmptyTeam::test_a_declared_empty_team_fails_enforce_and_names_the_add_remedy",
+    "tests/unit/policy/test_policy_checks.py::TestEnforceJudgesADeclaredEmptyTeam::test_a_personal_harness_is_never_judged_by_enforce",
+    "tests/unit/policy/test_policy_checks.py::TestEnforceJudgesADeclaredEmptyTeam::test_a_personal_harness_is_judged_by_allow",
     "tests/unit/policy/test_policy_checks.py::TestEnforceAndAllowAreJudgedIndependently::test_a_disallowed_target_fails_even_when_enforce_passes",
     "tests/unit/policy/test_policy_checks.py::TestEnforceAndAllowAreJudgedIndependently::test_a_selection_failing_both_rules_reports_both",
     "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_allow_is_judged_when_enforce_passes_in_audit_ci",
     "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_allow_is_judged_when_enforce_passes_in_a_blocking_install"
   ],
-  "why_missed": "no cell combined allow with enforce, so the elif that skipped allow once enforce was set went unseen",
-  "negative_control": "tests/unit/policy/test_policy_checks.py::TestEnforceAndAllowAreJudgedIndependently::test_control_a_selection_passing_both_rules_passes",
-  "notes": "QL 22:24 (E08 step 2); tracker #6968."
+  "why_missed": "the compilation-target check folded None (undeclared) and () (targets: []) into one 'nothing selected' pass, and the only cell on () pinned that pass (test_wave7 test_no_target_in_manifest); no cell crossed enforce with a declared empty team; and no cell combined allow with enforce, so the elif that skipped allow once enforce was set went unseen",
+  "negative_control": "tests/lifecycle/scenarios/test_policy_enforce_empty_team.py::test_control_an_undeclared_team_is_judged_as_before and tests/unit/policy/test_policy_checks.py::TestEnforceJudgesADeclaredEmptyTeam::test_control_an_undeclared_selection_still_passes_enforce; tests/unit/policy/test_policy_checks.py::TestEnforceAndAllowAreJudgedIndependently::test_control_a_selection_passing_both_rules_passes",
+  "notes": "Option B (QL 21:59; CEO card, default B): a declared [] fails enforce, personal harnesses judged by allow only. QL 22:24 (E08 step 2); tracker #6968. Docs: reference/policy-schema.md target.enforce row and apm-guide governance.md Compilation bullet."
 }

@@ -475,11 +475,12 @@ class TestCheckCompilationTarget:
         assert result.passed
         assert "No compilation target restrictions" in result.message
 
-    def test_no_target_in_manifest(self):
+    def test_a_declared_empty_team_fails_enforce(self):
+        # targets: [] is a declared selection, so enforce judges it (#6968).
         policy = CompilationPolicy(target=CompilationTargetPolicy(enforce="vscode"))
         result = _check_compilation_target((), policy)
-        assert result.passed
-        assert "No compilation target set" in result.message
+        assert not result.passed
+        assert "apm targets add copilot" in result.next_step
 
     def test_no_selection_with_enforce(self):
         policy = CompilationPolicy(target=CompilationTargetPolicy(enforce="vscode"))
