@@ -14,7 +14,11 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
-from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
+from apm_cli.install.manifest_journal import (  # kept_journal_remedy: historical import path
+    kept_journal_remedy,
+    manifest_link_identity,
+    register_manifest_owner,
+)
 from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
     restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
 )
@@ -253,21 +257,6 @@ def _report_kept_journal(exc: Any, logger: Any) -> None:
     logger.error(kept_journal_remedy(exc.store))
 
 
-def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
-    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
-    import shlex
-
-    if windows:  # PowerShell: a literal path, single quotes doubled
-        quoted = "'" + str(store).replace("'", "''") + "'"
-        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
-    else:
-        remove = f"rm -r {shlex.quote(str(store))}"
-    return (
-        f"Review the listed paths against their pre-install copies in {store}, then run "
-        f'"{remove}" and run the command again.'
-    )
-
-
 def _report_group_writable_home(exc: Any, logger: Any) -> None:
     """Name APM_HOME, its fix and the paths an interrupted install left (#5385)."""
     logger.warning(
@@ -500,6 +489,10 @@ class InstallTransaction:
                     self._settle_materialization_moves()
                     self._ref_pins.commit()
                     self._verdicts.commit()
+                    from apm_cli.install.trust_question import persist_staged_trust
+
+                    with contextlib.suppress(OSError):  # a trust "yes" is saved only here (#6825)
+                        persist_staged_trust()
                     self._completed = True
                     cleanup_issues.extend(self._resolution.remove_abandoned_roots())
                     self._report_resolution_cleanup_issues(cleanup_issues)

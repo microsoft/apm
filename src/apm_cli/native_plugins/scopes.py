@@ -88,6 +88,30 @@ def record_harnesses(package_type: str | None, marketplace_path: str) -> frozens
     )
 
 
+def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
+    """The routing owner's answer for one locked row (#6825 review): ``loads_whole``
+    on the targets install deploys it to, resolved through the same
+    ``resolve_effective_package_targets`` install uses, never every workspace target."""
+    record = getattr(dep, "native_plugin", None)
+    if record is None:
+        return False
+    from apm_cli.claude_plugins.admission import loads_whole
+    from apm_cli.install.package_resolution import effective_dependency_selection
+    from apm_cli.install.target_filter import resolve_effective_package_targets
+
+    effective = resolve_effective_package_targets(
+        list(targets or ()),
+        effective_dependency_selection(dep.to_dependency_ref()).target_subset,
+        package_info,
+        None,
+        key,
+    )
+    return loads_whole(
+        [target.name for target in effective.targets],
+        record_harnesses(dep.package_type, record.marketplace_path),
+    )
+
+
 def native_source_current(locked: Any, source_root: Path) -> bool:
     """Whether a local native plugin's source still carries its recorded root digest.
 

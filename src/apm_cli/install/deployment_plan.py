@@ -347,14 +347,40 @@ def prepare_package_deployment(  # noqa: PLR0913
     if not selection.targets:
         return PackageDeploymentPlan(selection)
     native_subset = _native_skill_selection(skill_subset, skill_pairing, selection.targets)
+    from apm_cli.claude_plugins.admission import native_claude_harnesses
+
     from .trust_question import ask_trust_before_deploying
 
+    native_route = not is_first_party and bool(
+        native_claude_harnesses(
+            package_info,
+            targets=list(selection.targets),
+            scope=InstallScope.USER if native_claude_user_scope else scope,
+            skill_subset=native_subset,
+        )
+    )
+    from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
+
+    verdicts: list = []  # ONE whole-plugin verdict (a seal hash) per approval map
+
+    def native_verdict(allow_executables: Any) -> Any:
+        # A "yes" returns a new map: only then is the plugin judged again (#6825 review).
+        if not verdicts or verdicts[0][0] is not allow_executables:
+            verdict = native_plugin_verdict(package_name, package_info, allow_executables, ctx=ctx)
+            verdicts[:] = [(allow_executables, verdict)]
+        return verdicts[0][1]
+
     allow_executables = ask_trust_before_deploying(
-        ctx, package_name, package_info, allow_executables, read_only=read_only
+        ctx,
+        package_name,
+        package_info,
+        allow_executables,
+        read_only=read_only,
+        native=native_route,
+        native_verdict=native_verdict,
     )
     approvals = check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
     hooks, bin_approved, mcp, canvas, lsp = approvals
-    from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
 
     hook_filter = hook_file_admission(package_name, package_info, allow_executables)
     verdict = _warn_parked_plugin(
@@ -410,14 +436,13 @@ def prepare_package_deployment(  # noqa: PLR0913
             targets=list(selection.targets),
             scope=InstallScope.USER if native_claude_user_scope else scope,
             skill_subset=native_subset,
-            admit=lambda: native_plugin_verdict(
-                package_name, package_info, allow_executables, ctx=ctx
-            ),
+            admit=lambda: native_verdict(allow_executables),
             # The whole-plugin verdict approves bin/; only the run's posture applies.
             skip_bin=resolve_bin_skip(True, trust_bin, non_interactive=not stdout_is_interactive())[
                 0
             ],
             policy=org_policy,
+            bin_trusted_by_pin=trust_bin is None,
             bin_denied=bin_deploy_denial(package_info, org_policy),
             transitive=transitive,
         )
@@ -464,8 +489,14 @@ def prepare_package_deployment(  # noqa: PLR0913
         # No pinned hook file was admitted, so the source plan never asks the
         # filter: name the parked files here. A deny is named by the skip line.
         hook_filter.admits_any()
+    from apm_cli.claude_plugins.admission import loads_whole
+
+    admitted = native_claude_plugin is not None and not native_claude_plugin.parked
     report = partial(
         _report_parked_hooks,
+        # The one routing decision (#6825 review): a whole route keeps its native verdict.
+        whole=admitted
+        and loads_whole([t.name for t in selection.targets], native_claude_plugin.harnesses),
         package_info=package_info,
         package_name=package_name,
         scope=scope,
@@ -493,6 +524,7 @@ def _report_parked_hooks(
     logger: Any,
     ctx: Any = None,
     at_write: bool = False,
+    whole: bool = False,
 ) -> None:
     """Name each hook file the pin admission parked (a deny is named by the skip line).
 
@@ -504,9 +536,13 @@ def _report_parked_hooks(
     if at_write and trust is not None:
         from .exec_gate import current_exec_decision
 
-        status, allowed = current_exec_decision(lambda: trust, package_info, package_name)
+        status, allowed = current_exec_decision(
+            lambda: trust, package_info, package_name, whole=whole
+        )
         if status is not None:
             ctx.package_exec_status[package_name] = status
+        else:  # no executable left to write: the lock claims no exec status (#6825)
+            ctx.package_exec_status.pop(package_name, None)
         if allowed:
             ctx.package_exec_allowed_types[package_name] = allowed
         else:

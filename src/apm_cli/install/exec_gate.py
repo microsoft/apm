@@ -176,13 +176,10 @@ def _native_approval(
     from dataclasses import replace
 
     from apm_cli.security.executables import (
-        TRUST_DENIED,
-        TRUST_DEPLOYED,
-        TRUST_GATED,
         closed_exec_map,
         scan_package_executables,
     )
-    from apm_cli.security.trust import REASON_DENIED, admit_native_plugin, native_declaration
+    from apm_cli.security.trust import admit_native_plugin, native_declaration
 
     install = Path(package_info.install_path)
     verdict = admit_native_plugin(
@@ -206,13 +203,7 @@ def _native_approval(
                 )
             )
         if getattr(ctx, "exec_trust_ctx", None) is not None:
-            ctx.package_exec_status[package_name] = (
-                TRUST_DEPLOYED
-                if verdict.allowed
-                else TRUST_DENIED
-                if verdict.reason == REASON_DENIED
-                else TRUST_GATED
-            )
+            ctx.package_exec_status[package_name] = verdict.exec_status
     return (verdict.allowed,) * 5
 
 
@@ -242,7 +233,11 @@ class ExecPolicyUnavailable(Exception):
 
 
 def current_exec_decision(
-    trust_ctx_provider: Callable[[], Any], package_info: Any, package_name: str
+    trust_ctx_provider: Callable[[], Any],
+    package_info: Any,
+    package_name: str,
+    *,
+    whole: bool = False,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Return ``(exec_status, allowed_types)`` the install gate would decide now.
 
@@ -254,15 +249,15 @@ def current_exec_decision(
     disabled. ``allowed_types`` names the types still allowed when others
     are not, as the lock records them (``exec_allowed_types``, #3991).
     *trust_ctx_provider* is called only for a package that declares some.
+    *whole* is the routing owner's answer (``loads_whole``) for this package.
     """
     from apm_cli.security.trust import package_exec_decision
 
-    pkg_key, install, native, exec_types = _declared_exec_types(package_info, package_name)
-    if not exec_types:
+    key, install, native, types = _declared_exec_types(package_info, package_name, whole=whole)
+    if not types:
         return None, ()
-    return package_exec_decision(
-        trust_ctx_provider(), tuple(_candidate_keys(pkg_key)), install, exec_types, native=native
-    )
+    trust, keys = trust_ctx_provider(), tuple(_candidate_keys(key))
+    return package_exec_decision(trust, keys, install, types, native=native)
 
 
 _ORG_DENY_LAYERS = frozenset({"org-deny-all", "org-deny"})
@@ -492,8 +487,12 @@ def gate_retirements(
 
     pins = locked_hook_pin_mismatches(lockfile, modules_dir, _trust_ctx)
     hooks = {f"{item.package}/{item.item}": item.describe() for item in pins}
+    from apm_cli.install.plan_admission import manifest_targets
+
+    targets = manifest_targets(apm_package, project_root, user_scope=user_scope)
+    pinned = {item.package for item in pins}
     retired = locked_hooks_retired(
-        lockfile, modules_dir, _trust_ctx, pinned={item.package for item in pins}
+        lockfile, modules_dir, _trust_ctx, pinned=pinned, targets=targets
     )
     from apm_cli.claude_plugins.admission import locked_native_retired
 
@@ -502,7 +501,12 @@ def gate_retirements(
 
 
 def locked_hooks_retired(
-    lockfile: Any, modules_dir: Path, trust_ctx: Callable[[], Any], *, pinned: set[str]
+    lockfile: Any,
+    modules_dir: Path,
+    trust_ctx: Callable[[], Any],
+    *,
+    pinned: set[str],
+    targets=None,
 ) -> builtins.dict[str, tuple[str, tuple[str, ...]]]:
     """Return lock key -> (reason, retired kinds) for each package whose hooks it refuses.
 
@@ -514,6 +518,7 @@ def locked_hooks_retired(
     too. A package that cannot be read is left to install, which reports it.
     """
     from apm_cli.install.drift import _build_package_info
+    from apm_cli.native_plugins.scopes import replays_whole
     from apm_cli.security.executables import (
         EXEC_TYPE_HOOKS,
         TRUST_ABSENT,
@@ -535,7 +540,8 @@ def locked_hooks_retired(
             continue
         try:
             package_info = _build_package_info(dep, install_path)
-            status, allowed = current_exec_decision(trust_ctx, package_info, dep.get_unique_key())
+            row, whole = dep.get_unique_key(), replays_whole(dep, package_info, targets, key)
+            status, allowed = current_exec_decision(trust_ctx, package_info, row, whole=whole)
         except (ExecPolicyUnavailable, OSError, ValueError):
             continue
         if _strip_version(resolve_package_key(package_info, dep.get_unique_key())) in pinned:
@@ -544,7 +550,7 @@ def locked_hooks_retired(
             why, withheld = ("denied" if status == TRUST_DENIED else "not approved"), ()
         else:
             continue
-        retired[key] = (why, _retired_kinds(dep, package_info, allowed, withheld))
+        retired[key] = (why, _retired_kinds(dep, package_info, allowed, withheld, targets))
     return retired
 
 
@@ -639,6 +645,7 @@ def stale_exec_decisions(
     """
     from apm_cli.copilot_plugins.capability import native_registration_scope
     from apm_cli.install.drift import _build_package_info
+    from apm_cli.install.plan_admission import locked_exec_decision
     from apm_cli.security.executables import TRUST_ABSENT, exec_trust_context_for_project
 
     trust: list[Any] = []
@@ -669,7 +676,7 @@ def stale_exec_decisions(
             key = dep.get_unique_key()
             try:
                 package_info = _build_package_info(dep, install_path)
-                status, allowed_types = current_exec_decision(_trust_ctx, package_info, key)
+                status, allowed_types = locked_exec_decision(_trust_ctx, package_info, dep, targets)
             except ExecPolicyUnavailable:
                 return stale, True
             except (OSError, ValueError):
@@ -867,8 +874,10 @@ class ReplayExecAllowMap:
         policy_provider: Callable[[], Any] | None = None,
         *,
         user_scope: bool = False,
+        targets: Any = None,
     ):
         self._project_root = project_root
+        self._targets = targets
         self._policy_provider = policy_provider
         self._user_scope = user_scope
         self._resolved = False
@@ -924,8 +933,10 @@ class ReplayExecAllowMap:
             # The project's own content is always trusted (see the install gate).
             if package_info is None or getattr(lock_dep, "local_path", None) == ".":
                 return authorized_exec_map(AUTHORIZED_REPLAY)
-            current, _ = current_exec_decision(
-                self._trust_ctx, package_info, lock_dep.get_unique_key()
+            from apm_cli.install.plan_admission import locked_exec_decision
+
+            current, _ = locked_exec_decision(
+                self._trust_ctx, package_info, lock_dep, self._targets
             )
             if not recorded_exec_status_is_stale(status, current):
                 return authorized_exec_map(AUTHORIZED_REPLAY)

@@ -552,6 +552,56 @@ def _reserved_server_name(root: Path, manifest: dict[str, Any]) -> str | None:
     return next((name for name in names if is_reserved_server_name(name)), None)
 
 
+def native_claude_harnesses(
+    package_info: PackageInfo,
+    *,
+    targets: list[Any],
+    scope: Any,
+    skill_subset: tuple[str, ...] | None,
+) -> set[str]:
+    """The Claude harnesses that load *package_info* whole as a native plugin (empty: loose).
+
+    The one decision of the native Claude route, read by the plan and by the
+    install trust question, which must ask for the whole-plugin pin (#6802).
+    """
+    user_scope = is_user_scope(scope)
+    harnesses = plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {
+        t.name for t in targets
+    }
+    if not harnesses:
+        return set()
+    root = Path(package_info.install_path)
+    package_type = package_info.package_type
+    reference = package_info.dependency_ref
+    normalized_virtual = (
+        package_type is PackageType.SKILL_BUNDLE
+        and reference is not None
+        and reference.is_virtual
+        and has_normalized_plugin_skill_sources_receipt(root)
+    )
+    # At project scope only a complete Claude-format plugin goes native; any
+    # other plugin (an `apm pack` bundle with a root plugin.json) and a
+    # skills: selection, which a whole-plugin load cannot honor, deploy loose.
+    if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
+        not user_scope
+        and (
+            not (root / ".claude-plugin/plugin.json").is_file() or has_skill_selection(skill_subset)
+        )
+    ):
+        return set()
+    return harnesses
+
+
+def loads_whole(target_names: Collection[str], harnesses: Collection[str]) -> bool:
+    """THE native-vs-loose routing decision (#6825 review): a package loads whole when
+    every target it deploys to loads it as a native plugin, so no loose target
+    deploys separate files. Install routes by it; the exec-status replay re-derives
+    the lock's verdict with it, from the lock's native record and the run's targets.
+    """
+    names = set(target_names)
+    return bool(names) and names <= set(harnesses)
+
+
 def plan_native_claude_plugin(
     package_info: PackageInfo,
     *,
@@ -562,6 +612,7 @@ def plan_native_claude_plugin(
     admit: Callable[[], Any],
     skip_bin: bool,
     policy: Any = None,
+    bin_trusted_by_pin: bool = False,
     bin_denied: str | None = None,
     transitive: bool = False,
 ) -> ClaudeNativePlugin | None:
@@ -585,30 +636,16 @@ def plan_native_claude_plugin(
     case; an incidental Claude manifest never overrides APM package intent.
     """
     user_scope = is_user_scope(scope)
-    harnesses = plugin_harnesses(agent_plugin=False, user_scope=user_scope) & {
-        t.name for t in targets
-    }
+    harnesses = native_claude_harnesses(
+        package_info, targets=targets, scope=scope, skill_subset=skill_subset
+    )
     if not harnesses:
         return None
     root = Path(package_info.install_path)
-    package_type = package_info.package_type
-    reference = package_info.dependency_ref
-    normalized_virtual = (
-        package_type is PackageType.SKILL_BUNDLE
-        and reference is not None
-        and reference.is_virtual
-        and has_normalized_plugin_skill_sources_receipt(root)
-    )
-    # At project scope only a complete Claude-format plugin goes native; any
-    # other plugin (an `apm pack` bundle with a root plugin.json) and a
-    # skills: selection, which a whole-plugin load cannot honor, deploy loose.
-    if (package_type is not PackageType.MARKETPLACE_PLUGIN and not normalized_virtual) or (
-        not user_scope
-        and (
-            not (root / ".claude-plugin/plugin.json").is_file() or has_skill_selection(skill_subset)
-        )
-    ):
-        return None
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    # Judged, recorded and copied from one read of the plugin (#6802).
+    seal_native_plugin(root)
 
     def park(why: str, step: str, name: str, fingerprint: str = "") -> ClaudeNativePlugin:
         return ClaudeNativePlugin(
@@ -652,7 +689,9 @@ def plan_native_claude_plugin(
         parked = parked_plugin_message(
             package_name, str(verdict.reason), verdict.detail, user_scope=user_scope
         )
-    elif ships_bin and skip_bin:
+    elif ships_bin and skip_bin and not (bin_trusted_by_pin and getattr(verdict, "pin", None)):
+        # An approved whole-plugin pin matching the sealed bytes is the user's trust in
+        # this bin/: the run's default posture never parks it, --no-trust-bin does (#6825).
         return park(
             "its bin/ executables are not trusted in this run",
             (
@@ -695,7 +734,9 @@ def native_service_runtimes(
     return frozenset()
 
 
-def queue_native_claude(ctx: Any, package_name: str, plugin: Any, diagnostics: Any) -> None:
+def queue_native_claude(
+    ctx: Any, package_name: str, plugin: Any, diagnostics: Any, whole_package: Any = None
+) -> None:
     """Hand an admitted plugin to native declaration; report a parked one.
 
     A parked plugin is neither projected loose nor declared to Claude
@@ -728,3 +769,35 @@ def queue_native_claude(ctx: Any, package_name: str, plugin: Any, diagnostics: A
             diagnostics.warn(plugin.parked, package=package_name)
         return
     ctx.claude_native_plugins[package_name] = plugin
+    if whole_package is not None:
+        _settle_whole_plugin(ctx, package_name, whole_package, plugin.source_root)
+
+
+def _settle_whole_plugin(ctx: Any, package_name: str, package_info: Any, root: Path) -> None:
+    """A package that loads whole (:func:`loads_whole`) records the gate's native
+    verdict, the one ``--frozen`` and ``audit --ci`` replay (#6825 review): the split
+    gate parked a type the whole-plugin pin admits. Deployed, it leaves the pending list.
+    """
+    from apm_cli.install.exec_gate import current_exec_decision
+    from apm_cli.security.executables import TRUST_DEPLOYED
+
+    trust = getattr(ctx, "exec_trust_ctx", None)
+    statuses = getattr(ctx, "package_exec_status", None)
+    if trust is None or statuses is None or package_name not in statuses:
+        return
+    status, allowed = current_exec_decision(lambda: trust, package_info, package_name, whole=True)
+    if status is None:
+        return
+    statuses[package_name] = status
+    allowed_types = getattr(ctx, "package_exec_allowed_types", {})
+    if allowed:
+        allowed_types[package_name] = allowed
+    else:
+        allowed_types.pop(package_name, None)
+    blocked = getattr(ctx, "blocked_executables", None)
+    if blocked and status == TRUST_DEPLOYED:
+        blocked[:] = [
+            decl
+            for decl in blocked
+            if not (decl.install_path and Path(decl.install_path).resolve() == root)
+        ]

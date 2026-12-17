@@ -380,6 +380,55 @@ def test_a_late_native_refusal_records_its_verdict_in_the_lock_status(
     assert {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} == before
 
 
+def test_a_late_native_deny_records_denied_never_pending(tmp_path: Path) -> None:
+    """#6825 FaJQs: the final whole-plugin verdict is an explicit deny and planning
+    recorded nothing (a hooks-only plugin has no MCP or bin surface to record), so the
+    lock says ``denied``: approval cannot lift a deny, and ``gated_pending_approval``
+    would claim it could. A deny never touches the source it judged."""
+    root = write_agent_plugin(tmp_path / "plugin", name="plugin", with_mcp=False)
+    (root / "hooks").mkdir()
+    (root / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "x"}]}]}}),
+        encoding="utf-8",
+    )
+    before = {path: path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+    ctx = SimpleNamespace(
+        exec_trust_ctx=build_exec_trust_context(
+            policy=None, project_data={"executables": {"deny": {"owner/plugin": {"hooks": True}}}}
+        ),
+        package_exec_status={},
+        package_exec_allowed_types={},
+        native_rejected_names=set(),
+        scope=InstallScope.PROJECT,
+        claude_native_plugins={},
+    )
+    package_info = _native_package_info(tmp_path / "base")
+    package_info.install_path = root
+    package_info.package = SimpleNamespace(
+        agent_plugin=SimpleNamespace(identity=SimpleNamespace(name="plugin"))
+    )
+
+    finalized = finalize_native_plugin(
+        {"native_plugin": False},
+        package_info,
+        "owner/plugin",
+        [SimpleNamespace(name="copilot")],
+        hooks_approved=True,
+        mcp_approved=True,
+        bin_approved=True,
+        canvas_approved=True,
+        lsp_approved=True,
+        ctx=ctx,
+        diagnostics=DiagnosticCollector(),
+        logger=None,
+    )
+
+    assert finalized["native_plugin"] is False
+    assert ctx.claude_native_plugins == {}
+    assert ctx.package_exec_status["owner/plugin"] == TRUST_DENIED
+    assert {p: p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()} == before
+
+
 @pytest.mark.parametrize(
     ("targets", "skipped"),
     [(("copilot",), None), (("pi", "copilot"), "pi"), (("codex", "copilot"), "codex")],

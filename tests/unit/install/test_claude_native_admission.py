@@ -169,6 +169,40 @@ def test_whole_plugin_pin_admits_and_any_change_parks(tmp_path: Path) -> None:
     assert changed.parked is not None and "content changed since approval" in changed.parked
 
 
+def test_a_claude_plugin_changed_after_its_seal_is_judged_on_the_sealed_bytes(
+    tmp_path: Path,
+) -> None:
+    """#6802 (#6825 review, admission:637): the Claude route seals before it admits.
+
+    The sealed hook references APM-owned '.apm/run.sh' (what the copy publishes);
+    the live file is cleaned after the seal, before the verdict. The trust owner
+    refuses a tree that no longer equals its seal, so the plugin parks instead of
+    passing on bytes that are not the ones published.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint
+
+    info = _plugin(tmp_path)
+    hook = info.install_path / "hooks" / "hooks.json"
+    hook.parent.mkdir()
+    write_json(hook, {"hooks": {"SessionStart": [{"command": ".apm/run.sh"}]}})
+    keys = ("owner/plugin",)
+    allow = {"owner/plugin": {"plugin": native_plugin_fingerprint(info.install_path)}}
+
+    def admit_after_a_live_edit():
+        write_json(hook, {"hooks": {}})
+        return admit_native_plugin(_trust(allow), keys, info.install_path)
+
+    with invocation_scope():
+        plan = _plan(info, admit=admit_after_a_live_edit)
+
+    # The live tree the classifier reads is clean; the sealed (published) bytes are not.
+    assert ".apm/run.sh" not in hook.read_text(encoding="utf-8")
+    assert plan is not None and plan.parked is not None, plan
+    assert "owner/plugin" in plan.parked, plan.parked
+
+
 def test_declared_plugin_dependencies_park_with_one_diagnostic(tmp_path: Path) -> None:
     info = _plugin(tmp_path)
     write_json(

@@ -944,16 +944,25 @@ def _record_prompt_approval(
 ) -> None:
     """Record an approval pinned to the definitions *listed* to the user (#3902).
 
-    ``--trust-all`` lists nothing, so it pins the definitions as they are now.
+    ``--trust-all`` lists nothing, so it pins the definitions as they are now. A
+    native plugin is approved only by its whole-plugin pin: without a usable one the
+    stored approval is left as it was, never a content-blind grant (#6825 review).
     """
     from .trust import record_pins
 
+    shown = [] if decl.install_path is None else (_prompt_pins(decl) if listed is None else listed)
+    pins = [pin for pin in shown if pin.fingerprint is not None]
+    if decl.native_plugin and not any(pin.exec_type == PLUGIN_GRANT_KEY for pin in pins):
+        return
     if decl.install_path is None:
         result[decl.package_key] = {t: True for t in decl.exec_types}
         return
-    shown = _prompt_pins(decl) if listed is None else listed
-    pins = [pin for pin in shown if pin.fingerprint is not None]
-    record_pins(result, _strip_version(decl.package_key), decl.exec_types, pins)
+    # A native plugin's whole-plugin pin decides every type: no content-blind true for
+    # bin, LSP or canvas beside it, only the item pins listed (#6825 review).
+    types = decl.exec_types
+    if decl.native_plugin:
+        types = [t for t in types if t in ITEM_EXEC_TYPES]
+    record_pins(result, _strip_version(decl.package_key), types, pins)
 
 
 def _is_fully_approved(
@@ -1732,6 +1741,32 @@ def _migrate_legacy_approvals(
     return allow
 
 
+_STAGED_CONSENT = "staged-user-executables"
+
+
+def stage_user_executables(allow: dict, deny: dict) -> bool:
+    """Hold personal consent for this command until its install commits (#6825 review).
+
+    :func:`load_user_executables` serves it for the rest of the command. False
+    outside a command scope, where there is no commit to wait for.
+    """
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    if memo is None:
+        return False
+    memo["consent"] = (allow, deny)
+    return True
+
+
+def staged_user_executables() -> tuple[dict, dict] | None:
+    """The consent :func:`stage_user_executables` holds for this command, if any."""
+    from ..core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_STAGED_CONSENT)
+    return None if memo is None else memo.get("consent")
+
+
 def load_user_executables(
     *,
     migrate_legacy: bool = True,
@@ -1741,9 +1776,13 @@ def load_user_executables(
     Returns ``(allow, deny)``. On first read, any legacy
     ``~/.apm/approvals.yml`` is folded into ``allow`` and deleted, and the
     migrated state is persisted back to the config so the fold happens once.
+    Consent staged by this command (not yet committed) is served instead.
     """
     import json
 
+    staged = staged_user_executables()
+    if staged is not None:
+        return dict(staged[0]), dict(staged[1])
     cfg_path = _user_config_file()
     cfg: dict[str, Any] = {}
     if cfg_path.is_file():

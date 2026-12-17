@@ -162,6 +162,58 @@ def test_binding_never_replaces_an_image_seal_digest(tmp_path) -> None:
             sealed_files.read_sealed(member)
 
 
+def test_a_sealed_claude_plugin_is_policy_checked_on_its_sealed_servers(tmp_path) -> None:
+    """#6825: the native Claude route's MCP policy reads the bytes that are copied."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.deps.plugin_parser import claude_native_mcp_servers, parse_plugin_manifest
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    plugin = tmp_path / "clawd"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "clawd"}', encoding="utf-8")
+    approved = {"mcpServers": {"approved": {"command": "approved-server"}}}
+    (plugin / ".mcp.json").write_text(json.dumps(approved), encoding="utf-8")
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        swapped = {"mcpServers": {"swapped": {"command": "swapped-server"}}}
+        (plugin / ".mcp.json").write_text(json.dumps(swapped), encoding="utf-8")
+        manifest = parse_plugin_manifest(plugin / ".claude-plugin" / "plugin.json")
+        servers, _unmodeled = claude_native_mcp_servers(plugin, manifest)
+    assert [server.get("name") for server in servers] == ["approved"], servers
+
+
+def test_a_sealed_mcp_json_deleted_after_the_seal_is_refused_not_skipped(tmp_path) -> None:
+    """#6825 review FY0Hl: which files Claude's MCP policy checks comes from the seal.
+
+    The plugin is sealed as a digest-backed image (members bound by sha256, bytes read
+    from disk), then the verified ``.mcp.json`` is deleted: discovery never treats the
+    sealed member as absent (that would leave its servers out of the policy check
+    while the approved fingerprint still covers them); it raises the sealed-image refusal.
+    """
+    import hashlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.deps.plugin_parser import claude_native_mcp_servers, parse_plugin_manifest
+    from apm_cli.utils import sealed_files
+
+    plugin = tmp_path / "clawd"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    manifest_bytes = b'{"name": "clawd"}'
+    (plugin / ".claude-plugin" / "plugin.json").write_bytes(manifest_bytes)
+    servers = json.dumps({"mcpServers": {"sealed": {"command": "sealed-server"}}}).encode()
+    (plugin / ".mcp.json").write_bytes(servers)
+    members = {
+        ".claude-plugin/plugin.json": hashlib.sha256(manifest_bytes).hexdigest(),
+        ".mcp.json": hashlib.sha256(servers).hexdigest(),
+    }
+    with invocation_scope():
+        sealed_files.seal_image(plugin, {}, members)
+        manifest = parse_plugin_manifest(plugin / ".claude-plugin" / "plugin.json")
+        (plugin / ".mcp.json").unlink()
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            claude_native_mcp_servers(plugin, manifest)
+
+
 def test_an_absence_claim_never_hides_a_verified_image_member(tmp_path) -> None:
     """#6802 (#6825 FY0JH): a verified image member deleted from disk is refused.
 

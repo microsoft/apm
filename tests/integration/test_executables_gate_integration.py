@@ -208,7 +208,7 @@ class TestNonInteractiveExecutablePromptIntegration:
             package_key="owner/repo#1.0", package_name="owner/repo", hook_count=1
         )
         logger = MagicMock()
-        ctx = SimpleNamespace(blocked_executables=[decl], logger=logger)
+        ctx = SimpleNamespace(blocked_executables=[decl], logger=logger, frozen=False)
 
         monkeypatch.setenv("APM_NON_INTERACTIVE", "1")
 
@@ -239,7 +239,7 @@ class TestNonInteractiveExecutablePromptIntegration:
             package_key="owner/repo#1.0", package_name="owner/repo", hook_count=1
         )
         logger = MagicMock()
-        ctx = SimpleNamespace(blocked_executables=[decl], logger=logger)
+        ctx = SimpleNamespace(blocked_executables=[decl], logger=logger, frozen=False)
 
         monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
         monkeypatch.delenv("CI", raising=False)
