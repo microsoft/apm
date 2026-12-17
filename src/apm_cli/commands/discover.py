@@ -55,6 +55,7 @@ def run_discover(
     from apm_cli.adopt.materialize import apply_report
     from apm_cli.adopt.render import DiscoveryLogger
     from apm_cli.core.scope import InstallScope, get_manifest_path
+    from apm_cli.deps.lockfile_pins import FrozenLockfileRefusal, LegacyLockfileRefusal
 
     logger = DiscoveryLogger("discover", verbose=verbose)
     root = Path.home() if global_ else Path.cwd()
@@ -62,6 +63,10 @@ def run_discover(
     try:
         report = inventory(root, get_manifest_path(scope), user_scope=global_)
         if write:
+            from apm_cli.deps.lockfile_generator import require_current_cli
+
+            # The lock (legacy apm.lock too) must have one verifiable format first.
+            require_current_cli(get_manifest_path(scope).parent, command="init --discover --apply")
             if any(item["status"] == "unsafe" for item in report["findings"]):
                 logger.report(report, output_format)
                 raise click.ClickException(
@@ -82,6 +87,12 @@ def run_discover(
                     raise click.Abort()
             report = apply_report(report)
         logger.report(report, output_format)
+    except FrozenLockfileRefusal as exc:
+        raise click.ClickException(f"{exc} No onboarding changes were applied.") from exc
+    except LegacyLockfileRefusal as exc:
+        from apm_cli.deps.lockfile_generator import refusal_exit
+
+        raise refusal_exit(exc) from exc  # one [x] naming the upgrade, nothing written
     except (ValueError, OSError, yaml.YAMLError) as exc:
         logger.error(
             "Discovery refused invalid metadata or unsafe paths. Repair the input and retry."
