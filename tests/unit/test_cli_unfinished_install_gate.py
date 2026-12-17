@@ -301,8 +301,10 @@ def test_the_recheck_after_compile_moved_into_its_root_reads_the_same_workspaces
     tmp_path, monkeypatch
 ) -> None:
     """#6467 review: ``compile --root deploy`` moves into ``deploy`` before it takes the
-    lock; the recheck there still reads S/deploy (and S), never S/deploy/deploy."""
+    lock; the recheck there still reads S/deploy (and S), never S/deploy/deploy, and the
+    user workspace its pre-compile scripts read (#6649 FVmzB)."""
     from apm_cli.cli import _parse_invocation, cli
+    from apm_cli.core.scope import InstallScope
     from apm_cli.install.unfinished_install import candidate_workspaces
 
     source = tmp_path / "S"
@@ -320,7 +322,8 @@ def test_the_recheck_after_compile_moved_into_its_root_reads_the_same_workspaces
     monkeypatch.chdir(source / "deploy")  # compile_root_redirect, before the lock
     again = workspaces()
 
-    assert [w for _, w, _ in first] == [source / "deploy", source]
+    assert [w for _, w, _ in first] == [source / "deploy", source, None]
+    assert first[-1] == (InstallScope.USER, None, False)
     assert again == first
 
 
