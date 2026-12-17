@@ -701,6 +701,7 @@ install-deployment-locked-source-cache
 install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
+install-deployment-stat-token-racy
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout
@@ -720,6 +721,7 @@ install-deployment-manifest-snapshot
 install-deployment-manifest-text-read
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
+install-deployment-sealed-source-reader
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -744,6 +746,7 @@ install-deployment-policy-outcome-routing
 install-deployment-policy-remote-origin-owner
 install-deployment-policy-violation-attribution
 install-deployment-policy-violation-subjects
+install-deployment-pre-install-deferral
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
@@ -757,6 +760,7 @@ install-deployment-link-creation-sites
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
+install-deployment-harness-overlay-owner
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements
@@ -775,6 +779,8 @@ install-deployment-skill-discovery
 install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
+install-deployment-trust-policy-skip-callers
+install-deployment-trust-policy-skip-wrappers
 install-deployment-local-bundle-hook-trust
 install-deployment-bundle-markdown-recheck-once
 install-deployment-unfinished-gate-liveness
@@ -856,18 +862,21 @@ mutation_writes.user_hook_home_reference
 mutation_writes.user_root_scope
 onboarding-metadata-only
 contracts-tooling-root-context-write-eligibility
+hooks-integrations-body-description
 hooks-integrations-native-instruction-projection
 registry_delegation.agents_source_attribution
 registry_delegation.apm_home_resolution
 registry_delegation.audit_target_selection
 registry_delegation.bootstrap_project_name
 registry_delegation.build_id_verification
+registry_delegation.checkout_state_owner
 registry_delegation.cli_startup_imports
 registry_delegation.command_machine_output
 registry_delegation.compile_inventory_authority
 registry_delegation.compiled_output_writes
 registry_delegation.console_construction
 registry_delegation.console_streams
+registry_delegation.deny_refusal_owner
 registry_delegation.deprecation_catalog
 registry_delegation.diagnostic_ascii_owner
 registry_delegation.experimental_flags
@@ -875,6 +884,7 @@ registry_delegation.experimental_target_hints
 registry_delegation.harness_name_literals
 registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
+registry_delegation.init_discovery_user_profiles
 registry_delegation.install_layering
 registry_delegation.install_target_selection
 registry_delegation.intentional_stdout
@@ -895,11 +905,13 @@ registry_delegation.personal_state_readers
 registry_delegation.policy_ref_redaction
 registry_delegation.policy_target_projection
 registry_delegation.process_interrupt_signals
+registry_delegation.project_scope_eligibility
 registry_delegation.root_cli_output_mode
 registry_delegation.runtime_descriptors
 registry_delegation.runtime_setup_runnable
 registry_delegation.scope_manifest_path
 registry_delegation.sigterm_termination_request
+registry_delegation.skill_copy_collision
 registry_delegation.target_vocabulary
 registry_delegation.user_invocable_resolution
 registry_delegation.version_rendering

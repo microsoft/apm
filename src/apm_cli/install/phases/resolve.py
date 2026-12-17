@@ -669,7 +669,7 @@ def _resolve_dependencies(
                         if _locked_dep
                         else "?"
                     )
-                    _new = dep_ref.reference or "HEAD"
+                    _new = credential_rendering.display_ref(dep_ref.reference) or "HEAD"
                     logger.verbose_detail(
                         f"  [!] Spec drift: {dep_ref.get_unique_key()} "
                         f"{_old} -> {_new}, re-resolving"
@@ -796,9 +796,9 @@ def _resolve_dependencies(
     # the integrate phase skips them via the same gate used for download
     # failures (PR #1111 review C2). The resolver has already emitted the
     # red ERROR notice; here we just propagate the dep_key.
-    rejected_remote_local = getattr(resolver, "_rejected_remote_local_keys", set())
-    if rejected_remote_local:
-        callback_failures.update(rejected_remote_local)
+    ctx.refused_remote_local_keys = set(getattr(resolver, "_rejected_remote_local_keys", ()))
+    if ctx.refused_remote_local_keys:
+        callback_failures.update(ctx.refused_remote_local_keys)
 
     # Check for circular dependencies
     if dependency_graph.circular_dependencies:

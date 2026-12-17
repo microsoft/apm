@@ -178,6 +178,46 @@ def _announce_registry_endpoint(registry_client: Any, logger: Any) -> None:
     logger.progress(f"Using MCP registry: {safe_url} ({label})", symbol="info")
 
 
+def _report_already_configured(
+    servers: list[str], console: Any, logger: Any, *, every: bool = False
+) -> None:
+    """Show the registry servers that need no install; *every* when none does."""
+    if console:
+        for dep in servers:
+            console.print(
+                f"|  [green]{STATUS_SYMBOLS['check']}[/green] {dep} [dim](already configured)[/dim]"
+            )
+    elif every:
+        logger.success("All registry MCP servers already configured")
+    else:
+        logger.verbose_detail(f"Already configured registry MCP servers: {', '.join(servers)}")
+
+
+def _collect_group_variables(
+    operations: Any, servers: list[str], server_info_cache: dict, group_dep_map: dict
+) -> tuple[dict, dict]:
+    """The env and runtime variables shared by one registry group's servers.
+
+    Only a plain reference resolved through this default-registry group may
+    receive APM's GitHub token: no per-dependency registry, no overlay.
+    """
+    env_vars = operations.collect_environment_variables(
+        servers,
+        server_info_cache,
+        token_eligible=frozenset(
+            name
+            for name in servers
+            if (dep := group_dep_map.get(name)) is None  # a plain string reference
+            or not dep.requires_transitive_trust
+        ),
+    )
+    for server_name in servers:
+        dep = group_dep_map.get(server_name)
+        if dep and dep.env:
+            env_vars.update(dep.env)
+    return env_vars, operations.collect_runtime_variables(servers, server_info_cache)
+
+
 def _install_registry_group(  # noqa: PLR0913
     operations: Any,
     group_dep_names: list,
@@ -211,7 +251,6 @@ def _install_registry_group(  # noqa: PLR0913
         claim_shared_destination,
         compare_native_mcp_connection,
         native_comparison_clients,
-        peer_wrote_shared_entry,
         retain_native_receipt,
     )
     from apm_cli.integration.mcp_integrator import MCPIntegrator
@@ -272,27 +311,10 @@ def _install_registry_group(  # noqa: PLR0913
             already_configured_servers = []
 
         if not servers_to_install:
-            if console:
-                for dep in already_configured_servers:
-                    console.print(
-                        f"|  [green]{STATUS_SYMBOLS['check']}[/green] {dep} "
-                        f"[dim](already configured)[/dim]"
-                    )
-            else:
-                logger.success("All registry MCP servers already configured")
+            _report_already_configured(already_configured_servers, console, logger, every=True)
         else:
             if already_configured_servers:
-                if console:
-                    for dep in already_configured_servers:
-                        console.print(
-                            f"|  [green]{STATUS_SYMBOLS['check']}[/green] {dep} "
-                            f"[dim](already configured)[/dim]"
-                        )
-                else:
-                    logger.verbose_detail(
-                        "Already configured registry MCP servers: "
-                        f"{', '.join(already_configured_servers)}"
-                    )
+                _report_already_configured(already_configured_servers, console, logger)
 
             # Batch fetch server info once
             if verbose:
@@ -310,25 +332,8 @@ def _install_registry_group(  # noqa: PLR0913
             )
             _warn_required_marker_conflicts(servers_to_install, server_info_cache, logger)
 
-            # Collect env and runtime variables
-            # Only a plain reference resolved through this default-registry group
-            # may receive APM's GitHub token: no per-dependency registry, no overlay.
-            shared_env_vars = operations.collect_environment_variables(
-                servers_to_install,
-                server_info_cache,
-                token_eligible=frozenset(
-                    name
-                    for name in servers_to_install
-                    if (dep := group_dep_map.get(name)) is None  # a plain string reference
-                    or not dep.requires_transitive_trust
-                ),
-            )
-            for server_name in servers_to_install:
-                dep = group_dep_map.get(server_name)
-                if dep and dep.env:
-                    shared_env_vars.update(dep.env)
-            shared_runtime_vars = operations.collect_runtime_variables(
-                servers_to_install, server_info_cache
+            shared_env_vars, shared_runtime_vars = _collect_group_variables(
+                operations, servers_to_install, server_info_cache, group_dep_map
             )
 
             # Install for each target runtime
@@ -434,10 +439,15 @@ def _install_registry_group(  # noqa: PLR0913
                                     requested_info=server_info_cache.get(dep),
                                     replace=dep in stale_receipts,
                                 )
-                            if peer_wrote_shared_entry(
-                                rt, dep, written_connections, user_scope=user_scope
-                            ):
-                                successful_runtimes.append(rt)
+                            _matched_without_write(
+                                state,
+                                rt,
+                                dep,
+                                server_info_cache.get(dep),
+                                written_connections,
+                                successful_runtimes,
+                                user_scope=user_scope,
+                            )
                             logger.verbose_detail(f"{dep} already matches {rt}; no write")
                             continue
                         replace_existing = state is NativeMcpConnectionState.UPDATE_MANAGED
@@ -480,7 +490,7 @@ def _install_registry_group(  # noqa: PLR0913
                             f" [dim]({label})[/dim]"
                         )
                         if not user_scope:
-                            _print_user_wide_configs(console, successful_runtimes)
+                            _print_user_wide_configs(console, successful_runtimes, project_root)
                     configured_count += 1
                     if is_update:
                         successful_updates.add(dep)
@@ -690,6 +700,30 @@ def _validate_target_configs(
         ).validate_config_for_install()
     ]
     _raise_strict_config_failures(unsafe_runtimes, console=console, logger=logger)
+
+
+def _matched_without_write(
+    state: Any,
+    runtime: str,
+    name: str,
+    requested_info: dict | None,
+    written_connections: set[tuple[str, str]] | None,
+    successful_runtimes: list[str],
+    *,
+    user_scope: bool,
+) -> None:
+    """Settle an entry that already matches its declaration, so nothing is written.
+
+    A shared-file peer that wrote it this run makes *runtime* configured too;
+    otherwise an entry APM does not manage is adopted, never claimed (#6408).
+    """
+    from apm_cli.install.mcp.adopted_entries import note_mcp_adoption
+    from apm_cli.install.mcp.ownership import NativeMcpConnectionState, peer_wrote_shared_entry
+
+    if peer_wrote_shared_entry(runtime, name, written_connections, user_scope=user_scope):
+        successful_runtimes.append(runtime)
+    elif state is NativeMcpConnectionState.MATCHING_FOREIGN:
+        note_mcp_adoption(runtime, name, requested_info)
 
 
 def _record_managed_server(
@@ -1221,11 +1255,13 @@ def _resolve_target_runtimes(
     return target_runtimes
 
 
-def _print_user_wide_configs(console: Any, runtimes: list[str]) -> None:
-    """Name config files a project install wrote outside each harness's own dir.
+def _print_user_wide_configs(console: Any, runtimes: list[str], project_root: Any) -> None:
+    """Name each config file a project install wrote for *runtimes*, once.
 
     Root ``.mcp.json`` (Copilot, Claude Code; the 0.37 Copilot move) and
-    user-wide files (Windsurf has no workspace config) are named once (#3994).
+    user-wide files (Windsurf has no workspace config) are named once (#3994),
+    and so is each harness's own project config (``.cursor/mcp.json``), which
+    #3994 left unnamed (#6756, journey O6). *runtimes* are the ones written.
     """
     from apm_cli.factory import ClientFactory
 
@@ -1244,6 +1280,27 @@ def _print_user_wide_configs(console: Any, runtimes: list[str]) -> None:
                 markup=False,
                 highlight=False,
             )
+        elif rt not in shared and (own := _project_config_display(rt, project_root)):
+            console.print(
+                f"|     +- wrote: {own} ({harness_label(rt)})", markup=False, highlight=False
+            )
+
+
+def _project_config_display(runtime: str, project_root: Any) -> str | None:
+    """*runtime*'s own project MCP config, relative to the project; None outside it."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.utils.paths import portable_relpath
+
+    root = Path(project_root or Path.cwd()).absolute()  # the adapter joins it once
+    try:
+        adapter = ClientFactory.create_client(runtime, project_root=root, user_scope=False)
+        config = Path(adapter.peek_config_path())  # never creates a directory
+    except Exception:  # an adapter that cannot name its file is not named
+        return None
+    config = config if config.is_absolute() else root / config
+    if not config.is_relative_to(root):
+        return None
+    return portable_relpath(config, root)
 
 
 def _declared_mcp_targets(dep: Any) -> list[str] | None:
@@ -1306,7 +1363,6 @@ def _install_self_defined_deps(
         claim_shared_destination,
         compare_native_mcp_connection,
         native_comparison_clients,
-        peer_wrote_shared_entry,
         reconcile_legacy_truncated_key,
         retain_native_receipt,
     )
@@ -1507,10 +1563,15 @@ def _install_self_defined_deps(
                             requested_info=synthetic_info,
                             replace=dep.name in stale_receipts,
                         )
-                    if peer_wrote_shared_entry(
-                        rt, dep.name, written_connections, user_scope=user_scope
-                    ):
-                        successful_runtimes.append(rt)
+                    _matched_without_write(
+                        state,
+                        rt,
+                        dep.name,
+                        synthetic_info,
+                        written_connections,
+                        successful_runtimes,
+                        user_scope=user_scope,
+                    )
                     logger.verbose_detail(f"{dep.name} already matches {rt}; no write")
                     continue
                 replace_existing = state is NativeMcpConnectionState.UPDATE_MANAGED
@@ -1565,7 +1626,7 @@ def _install_self_defined_deps(
                     f" [dim]({label})[/dim]"
                 )
                 if not user_scope:
-                    _print_user_wide_configs(console, successful_runtimes)
+                    _print_user_wide_configs(console, successful_runtimes, project_root)
             configured_count += 1
             if is_update:
                 successful_updates.add(dep.name)

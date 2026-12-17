@@ -1,0 +1,861 @@
+{
+  "json": {
+    "command": "list",
+    "context": {
+      "harnesses": [
+        "claude",
+        "copilot",
+        "cursor"
+      ],
+      "name": null,
+      "profiles_applied": [],
+      "roots": {
+        "project": "<PROJECT>",
+        "user": "<HOME>"
+      },
+      "scopes": [
+        "project",
+        "user",
+        "system"
+      ],
+      "scopes_not_read": [],
+      "skipped": [],
+      "target": null
+    },
+    "coverage": [
+      {
+        "harness": "apm",
+        "scope": "project",
+        "source": "<PROJECT>/apm.lock.yaml",
+        "status": "read"
+      },
+      {
+        "harness": "apm",
+        "scope": "user",
+        "source": "<HOME>/.apm/apm.lock.yaml",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/skills",
+        "harness": "claude",
+        "scope": "project",
+        "source": ".claude/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/skills",
+        "harness": "claude",
+        "scope": "project",
+        "source": ".claude/commands",
+        "status": "read"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/sub-agents",
+        "harness": "claude",
+        "scope": "project",
+        "source": ".claude/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/memory",
+        "harness": "claude",
+        "scope": "project",
+        "source": ".claude/rules",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/memory",
+        "harness": "claude",
+        "scope": "project",
+        "source": "CLAUDE.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/memory",
+        "harness": "claude",
+        "scope": "project",
+        "source": ".claude/CLAUDE.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/memory",
+        "harness": "claude",
+        "scope": "project",
+        "source": "CLAUDE.local.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/settings",
+        "harness": "claude",
+        "scope": "project",
+        "source": ".claude/settings.json",
+        "status": "read"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/settings",
+        "harness": "claude",
+        "scope": "project",
+        "source": ".claude/settings.local.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/mcp",
+        "harness": "claude",
+        "scope": "project",
+        "source": ".mcp.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/skills",
+        "harness": "claude",
+        "scope": "user",
+        "source": "~/.claude/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/skills",
+        "harness": "claude",
+        "scope": "user",
+        "source": "~/.claude/commands",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/sub-agents",
+        "harness": "claude",
+        "scope": "user",
+        "source": "~/.claude/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/memory",
+        "harness": "claude",
+        "scope": "user",
+        "source": "~/.claude/rules",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/memory",
+        "harness": "claude",
+        "scope": "user",
+        "source": "~/.claude/CLAUDE.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/settings",
+        "harness": "claude",
+        "scope": "user",
+        "source": "~/.claude/settings.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/claude-directory",
+        "harness": "claude",
+        "scope": "user",
+        "source": "~/.claude.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/plugins/loading",
+        "harness": "claude",
+        "scope": "user",
+        "source": "~/.claude/plugins/installed_plugins.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/managed-settings",
+        "harness": "claude",
+        "scope": "system",
+        "source": "/Library/Application Support/ClaudeCode/managed-settings.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/managed-settings",
+        "harness": "claude",
+        "scope": "system",
+        "source": "/Library/Application Support/ClaudeCode/managed-mcp.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/skills",
+        "harness": "claude",
+        "scope": "system",
+        "source": "/Library/Application Support/ClaudeCode/.claude/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.claude.com/docs/en/memory",
+        "harness": "claude",
+        "scope": "system",
+        "source": "/Library/Application Support/ClaudeCode/CLAUDE.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/concepts/agents/about-agent-skills",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/concepts/agents/about-agent-skills",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".claude/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/concepts/agents/about-agent-skills",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".agents/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/copilot-instructions.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/instructions",
+        "status": "read"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions",
+        "harness": "copilot",
+        "scope": "project",
+        "source": "AGENTS.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions",
+        "harness": "copilot",
+        "scope": "project",
+        "source": "CLAUDE.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".claude/CLAUDE.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions",
+        "harness": "copilot",
+        "scope": "project",
+        "source": "GEMINI.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://code.visualstudio.com/docs/copilot/customization/prompt-files",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/prompts",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/hooks",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/copilot/settings.json",
+        "status": "read"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/copilot/settings.local.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".claude/settings.json",
+        "status": "read"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".claude/settings.local.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".mcp.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "project",
+        "source": ".github/mcp.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/concepts/agents/about-agent-skills",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.copilot/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/concepts/agents/about-agent-skills",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.agents/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.copilot/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.copilot/copilot-instructions.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.copilot/instructions",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.copilot/hooks",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.copilot/settings.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.copilot/mcp-config.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "user",
+        "source": "~/.copilot/installed-plugins",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "scope": "system",
+        "source": "/Library/Application Support/GitHubCopilot/managed-settings.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/skills",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".agents/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/skills",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".cursor/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/skills",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".claude/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/skills",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".codex/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/subagents",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".cursor/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/subagents",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".claude/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/subagents",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".grok/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/rules",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".cursor/rules",
+        "status": "read"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/rules",
+        "harness": "cursor",
+        "scope": "project",
+        "source": "AGENTS.md",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/hooks",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".cursor/hooks.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/mcp",
+        "harness": "cursor",
+        "scope": "project",
+        "source": ".cursor/mcp.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/skills",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.agents/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/skills",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.cursor/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/skills",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.claude/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/skills",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.codex/skills",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/subagents",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.cursor/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/subagents",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.claude/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/subagents",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.grok/agents",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/hooks",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.cursor/hooks.json",
+        "status": "absent"
+      },
+      {
+        "doc_url": "https://cursor.com/docs/mcp",
+        "harness": "cursor",
+        "scope": "user",
+        "source": "~/.cursor/mcp.json",
+        "status": "absent"
+      }
+    ],
+    "different_files": [
+      "style"
+    ],
+    "duplicates": [
+      {
+        "count": 2,
+        "kind": "instruction",
+        "name": "style"
+      }
+    ],
+    "items": [
+      {
+        "kind": "instruction",
+        "locations": [
+          {
+            "evidence": {
+              "content": "not-checked",
+              "declared": "n/a",
+              "present": "yes"
+            },
+            "files": "different from ./.github/instructions/style.instructions.md",
+            "harnesses": [
+              {
+                "detected": true,
+                "harness": "cursor",
+                "order": null,
+                "order_rank": null
+              }
+            ],
+            "lock_target": null,
+            "origin": "unknown",
+            "package": null,
+            "path": "<PROJECT>/.cursor/rules/style.mdc",
+            "status": "untracked",
+            "targets": []
+          }
+        ],
+        "name": "style",
+        "scope": "project",
+        "source": {
+          "layer": "unrecorded",
+          "owner": "none",
+          "tier": "reads",
+          "where": ".cursor/rules"
+        },
+        "state": "found"
+      },
+      {
+        "kind": "instruction",
+        "locations": [
+          {
+            "evidence": {
+              "content": "not-checked",
+              "declared": "n/a",
+              "present": "yes"
+            },
+            "files": "different from ./.cursor/rules/style.mdc",
+            "harnesses": [
+              {
+                "detected": true,
+                "harness": "copilot",
+                "order": null,
+                "order_rank": null
+              }
+            ],
+            "lock_target": null,
+            "origin": "unknown",
+            "package": null,
+            "path": "<PROJECT>/.github/instructions/style.instructions.md",
+            "status": "untracked",
+            "targets": []
+          }
+        ],
+        "name": "style",
+        "scope": "project",
+        "source": {
+          "layer": "unrecorded",
+          "owner": "none",
+          "tier": "reads",
+          "where": ".github/instructions"
+        },
+        "state": "found"
+      },
+      {
+        "kind": "command",
+        "locations": [
+          {
+            "evidence": {
+              "content": "not-checked",
+              "declared": "n/a",
+              "present": "yes"
+            },
+            "files": "only copy",
+            "harnesses": [
+              {
+                "detected": true,
+                "harness": "claude",
+                "order": null,
+                "order_rank": null
+              }
+            ],
+            "lock_target": null,
+            "origin": "unknown",
+            "package": null,
+            "path": "<PROJECT>/.claude/commands/hello.md",
+            "status": "untracked",
+            "targets": []
+          }
+        ],
+        "name": "hello",
+        "scope": "project",
+        "source": {
+          "layer": "unrecorded",
+          "owner": "none",
+          "tier": "reads",
+          "where": ".claude/commands"
+        },
+        "state": "found"
+      },
+      {
+        "kind": "plugin",
+        "locations": [
+          {
+            "entry": "enabledPlugins.commit-commands@apm-p-2f4bb778",
+            "evidence": {
+              "configured": "enabled",
+              "content": "not-checked",
+              "declared": "n/a",
+              "evidence_source": ".github/copilot/settings.json",
+              "present": "no"
+            },
+            "files": "only copy",
+            "harnesses": [
+              {
+                "detected": true,
+                "harness": "copilot",
+                "order": null,
+                "order_rank": null
+              }
+            ],
+            "lock_target": null,
+            "origin": "unknown",
+            "package": null,
+            "path": "<PROJECT>/.github/copilot/settings.json",
+            "status": "untracked",
+            "targets": []
+          }
+        ],
+        "name": "commit-commands",
+        "scope": "project",
+        "source": {
+          "layer": "harness-plugin",
+          "owner": "you",
+          "plugin_id": "commit-commands@apm-p-2f4bb778",
+          "record_kind": "copilot plugin",
+          "tier": "reads",
+          "where": ".github/copilot/settings.json"
+        },
+        "state": "found"
+      },
+      {
+        "kind": "plugin",
+        "locations": [
+          {
+            "entry": "enabledPlugins.hand-made@users-market",
+            "evidence": {
+              "configured": "enabled",
+              "content": "not-checked",
+              "declared": "n/a",
+              "evidence_source": ".github/copilot/settings.json",
+              "present": "no"
+            },
+            "files": "only copy",
+            "harnesses": [
+              {
+                "detected": true,
+                "harness": "copilot",
+                "order": null,
+                "order_rank": null
+              }
+            ],
+            "lock_target": null,
+            "origin": "unknown",
+            "package": null,
+            "path": "<PROJECT>/.github/copilot/settings.json",
+            "status": "untracked",
+            "targets": []
+          }
+        ],
+        "name": "hand-made",
+        "scope": "project",
+        "source": {
+          "layer": "harness-plugin",
+          "owner": "you",
+          "plugin_id": "hand-made@users-market",
+          "record_kind": "copilot plugin",
+          "tier": "reads",
+          "where": ".github/copilot/settings.json"
+        },
+        "state": "found"
+      }
+    ],
+    "not_visible": [
+      {
+        "channel": "server-managed settings",
+        "doc_url": "https://code.claude.com/docs/en/managed-settings",
+        "harness": "claude",
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        "channel": "account-synced plugins",
+        "doc_url": "https://code.claude.com/docs/en/plugins/loading",
+        "harness": "claude",
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        "channel": "MDM configuration profile",
+        "doc_url": "https://code.claude.com/docs/en/managed-settings",
+        "harness": "claude",
+        "os": [
+          "macos"
+        ]
+      },
+      {
+        "channel": "project trust state",
+        "doc_url": "https://code.claude.com/docs/en/mcp",
+        "harness": "claude",
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        "channel": "server-managed settings",
+        "doc_url": "https://docs.github.com/en/copilot/how-tos/administer-copilot/use-managed-settings/get-started",
+        "harness": "copilot",
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        "channel": "MDM managed settings",
+        "doc_url": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+        "harness": "copilot",
+        "os": [
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        "channel": "Team Rules",
+        "doc_url": "https://cursor.com/docs/rules",
+        "harness": "cursor",
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        "channel": "team hooks",
+        "doc_url": "https://cursor.com/docs/hooks",
+        "harness": "cursor",
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        "channel": "team MCP servers and marketplaces",
+        "doc_url": "https://cursor.com/docs/mcp",
+        "harness": "cursor",
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ]
+      },
+      {
+        "channel": "Cloud Agents",
+        "doc_url": "https://cursor.com/docs/mcp",
+        "harness": "cursor",
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ]
+      }
+    ],
+    "ok": true,
+    "schema_version": 1,
+    "scope_note": "local files only; not the effective org-managed policy",
+    "summary": {
+      "apm": {
+        "missing": 0,
+        "modified": 0,
+        "ok": 0,
+        "orphaned": 0,
+        "unverifiable": 0
+      },
+      "copies": {
+        "edits_not_tracked": 0,
+        "locked": 0,
+        "missing": 0,
+        "modified": 0,
+        "not_checked": 0,
+        "orphaned": 0,
+        "personal": 0,
+        "project_scope": 5,
+        "total": 5,
+        "untracked": 5,
+        "user_scope": 0
+      },
+      "items": 5,
+      "locations": 5,
+      "not_apm": 5,
+      "not_checked": 0
+    }
+  },
+  "text": "Agent config for\n<PROJECT>\n(project scope) and ~ (user scope)\nHarnesses: claude, copilot, cursor\nOne harness, e.g.: apm list -t claude   One name, e.g.: apm list style\n\n./.claude/commands (1 copy)\n  NAME      KIND     SCOPE    STATUS                                 PACKAGE@PIN\n  hello.md  command  project  untracked                           no APM package\n\n./.cursor/rules (1 copy)\n  NAME       KIND         SCOPE    STATUS                            PACKAGE@PIN\n  style.mdc  instruction  project  untracked                      no APM package\n\n./.github/copilot/settings.json (2 copies)\n  NAME             KIND    SCOPE    STATUS                           PACKAGE@PIN\n  commit-commands  plugin  project  untracked                     no APM package\n  hand-made        plugin  project  untracked                     no APM package\n\n./.github/instructions (1 copy)\n  NAME                   KIND         SCOPE    STATUS                PACKAGE@PIN\n  style.instructions.md  instruction  project  untracked          no APM package\n\n[i] No copies from APM packages here.\n    5 untracked (no APM package).\n[i] Copies with different files (project-scope instructions): style\n[>] One name, e.g.:             apm list style\n[>] One folder, e.g.:           apm list ./.claude/commands\n[>] One harness, e.g.:          apm list -t claude\n[>] Copies compared by content: apm list -v\n[>] A ticket:                   apm list -f json\n[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible\n"
+}

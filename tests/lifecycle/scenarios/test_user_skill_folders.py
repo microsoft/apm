@@ -15,9 +15,12 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from apm_cli.utils.path_security import is_link_stat
 from tests.lifecycle import driver
+from tests.lifecycle.oracles import removals_through_links
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 
 pytestmark = [
     pytest.mark.e2e,
@@ -45,6 +48,10 @@ def _user(world: World, targets: tuple[str, ...]) -> str:
 
 def _install(world: World, *args: str):
     return driver.run(world, ("install", *args), scope="user")
+
+
+def _home(world: World) -> ArtifactSnapshotSet:
+    return ArtifactSnapshotSet.capture({"home": world.home})
 
 
 def _overlap_lines(stdout: str) -> list[str]:
@@ -95,6 +102,7 @@ def test_a_reinstall_removes_an_identical_earlier_opencode_copy(lifecycle_world:
     earlier = _install(world, spec, "--legacy-skill-paths")
     assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
     assert (world.home / _OPENCODE).is_file(), earlier.stdout
+    before = _home(world)
 
     result = _install(world)
 
@@ -102,6 +110,8 @@ def test_a_reinstall_removes_an_identical_earlier_opencode_copy(lifecycle_world:
     assert not (world.home / _OPENCODE).exists(), result.stdout
     assert (world.home / _SHARED).is_file(), result.stdout
     assert ".config/opencode/skills" not in _lock_text(world)
+    # Negative control of I10 (#6453): a plain legacy copy is removed, through no link.
+    assert removals_through_links(before, _home(world)) == []
 
 
 def test_a_reinstall_keeps_and_names_an_edited_earlier_opencode_copy(
@@ -296,3 +306,130 @@ def test_a_project_bundle_install_never_reaches_a_user_legacy_copy(
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert (world.project / _PACK_SHARED).is_file(), result.stdout
     assert (world.home / _PACK_OPENCODE).read_bytes() == before, result.stdout
+
+
+# #6453: the plain `apm install -g` legacy migration (#5830) keeps a linked legacy
+# folder with the same check and kept line as the bundle path above. Control: a
+# plain legacy copy is still retired (test_a_reinstall_removes_an_identical_earlier_
+# opencode_copy).
+_SKILL_FOLDER = ".config/opencode/skills/p-skill"
+_LEGACY_ROOT = ".config/opencode/skills"
+
+
+def _junction(link, target) -> None:
+    import subprocess
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("junctions exist on Windows only")
+    made = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, check=False
+    )
+    if made.returncode != 0:
+        pytest.skip(f"cannot create a junction here: {made.stderr!r}")
+
+
+@pytest.mark.parametrize("link", ["folder", "parent", "junction"])
+def test_a_reinstall_never_removes_through_a_linked_legacy_skill_folder(
+    lifecycle_world: World, link: str
+) -> None:
+    world = lifecycle_world
+    spec = _user(world, _ALL)
+    earlier = _install(world, spec, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    moved = _SKILL_FOLDER if link != "parent" else _LEGACY_ROOT
+    linked = world.home / moved
+    elsewhere = world.home / "dotfiles" / linked.name
+    elsewhere.parent.mkdir()
+    linked.rename(elsewhere)
+    if link == "junction":
+        _junction(linked, elsewhere)
+    else:
+        linked.symlink_to(elsewhere, target_is_directory=True)
+    folder = elsewhere if link != "parent" else elsewhere / "p-skill"
+    (folder / "sentinel.md").write_text("mine\n", encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    tree = _home(world)
+
+    result = _install(world)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert removals_through_links(tree, _home(world)) == [], output  # I10 (#6453)
+    assert is_link_stat(linked.lstat()), output
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before, output
+    assert (world.home / _SHARED).is_file(), output
+    said = " ".join(output.split())
+    where = "it" if link != "parent" else str(linked)
+    kept = f"Kept {world.home / _SKILL_FOLDER}: {where} is a link to {elsewhere}."
+    assert said.count(kept) == 1, output
+    assert said.count(f"Kept {world.home / _SKILL_FOLDER}") == 1, output
+    assert "Remove it yourself if it is APM's." in said, output
+    # The kept copy keeps its lock claim until the user removes the link (I1).
+    assert f"{_SKILL_FOLDER}/SKILL.md" in _lock_text(world), output
+
+
+@pytest.mark.parametrize("link", ["folder", "parent"])
+def test_removing_the_dependency_never_removes_through_a_linked_legacy_skill_folder(
+    lifecycle_world: World, link: str
+) -> None:
+    """#6453: orphan cleanup keeps a linked legacy folder too (the dependency left apm.yml)."""
+    world = lifecycle_world
+    spec = _user(world, _ALL)
+    earlier = _install(world, spec, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    moved = _SKILL_FOLDER if link == "folder" else _LEGACY_ROOT
+    linked = world.home / moved
+    elsewhere = world.home / "dotfiles" / linked.name
+    elsewhere.parent.mkdir()
+    linked.rename(elsewhere)
+    linked.symlink_to(elsewhere, target_is_directory=True)
+    folder = elsewhere if link == "folder" else elsewhere / "p-skill"
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    manifest = world.apm_home / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": []}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    tree = _home(world)
+
+    result = _install(world)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert removals_through_links(tree, _home(world)) == [], output  # I10 (#6453)
+    assert is_link_stat(linked.lstat()), output
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before, output
+    assert not (world.home / _SHARED).exists(), output
+
+
+@pytest.mark.parametrize("link", ["folder", "parent"])
+def test_a_root_local_reinstall_never_removes_through_a_linked_legacy_skill_folder(
+    lifecycle_world: World, link: str
+) -> None:
+    """#6453: a ~/.apm/skills root-local skill, its legacy -g copy later a link the user
+    owns: a flagless reinstall (no external dependency) keeps the link target."""
+    world = lifecycle_world
+    _user(world, _ALL)
+    skill = world.home / ".apm" / "skills" / "demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: demo\ndescription: Demo\n---\nBody\n", encoding="utf-8")
+    earlier = _install(world, "--legacy-skill-paths")
+    assert earlier.returncode == 0, (earlier.stdout, earlier.stderr)
+    folder = world.home / ".config" / "opencode" / "skills" / "demo"
+    assert (folder / "SKILL.md").is_file(), (earlier.stdout, earlier.stderr)
+    linked = folder if link == "folder" else folder.parent
+    elsewhere = world.home / "dotfiles" / linked.name
+    elsewhere.parent.mkdir()
+    linked.rename(elsewhere)
+    linked.symlink_to(elsewhere, target_is_directory=True)
+    kept = elsewhere if link == "folder" else elsewhere / "demo"
+    before = {p.name: p.read_bytes() for p in kept.iterdir()}
+    tree = _home(world)
+
+    result = _install(world)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert removals_through_links(tree, _home(world)) == [], output  # I10 (#6453)
+    assert is_link_stat(linked.lstat()), output
+    assert {p.name: p.read_bytes() for p in kept.iterdir()} == before, output

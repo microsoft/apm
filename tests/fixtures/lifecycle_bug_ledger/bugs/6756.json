@@ -1,0 +1,19 @@
+{
+  "issue": 6756,
+  "pr": 6760,
+  "fixed_in": "Unreleased",
+  "summary": "apm install that merged a Claude hook wrote the ownership sidecar .claude/apm-hooks.json, and one that configured a self-defined MCP server for Cursor wrote .cursor/mcp.json, but its output named only .claude/settings.json and no Cursor config, so journey oracle O6 found unnamed writes. The install hook line now names the sidecar beside the merged config when its bytes changed, and the MCP write line names each harness's own project config the install wrote; a repeat install that changes neither names neither.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "sidecar and per-harness MCP writes had no line owner, and #3994 skipped own-dir configs",
+  "regression_tests": [
+    "tests/integration/test_install_names_every_write.py::test_install_names_the_claude_hook_sidecar_it_writes",
+    "tests/integration/test_install_names_every_write.py::test_install_names_the_cursor_mcp_config_it_writes",
+    "tests/integration/test_claude_config_dir_hook_containment_lifecycle.py::test_install_g_names_the_hook_sidecar_under_the_claude_config_root"
+  ],
+  "negative_control": "mutation: src/apm_cli/install/services.py _written_paths returns [deploy_dir] for every primitive -> tests/integration/test_install_names_every_write.py::test_install_names_the_claude_hook_sidecar_it_writes fails on 'assert \"integrated -> .claude/settings.json, .claude/apm-hooks.json\" in output'; a repeat install of an already-matching server names no '+- wrote:' line (test_install_names_the_cursor_mcp_config_it_writes). Installed-CLI cell, re-proved on main 9d6584c0: with src/apm_cli/install/deployed_paths.py written_paths returning [deploy_dir] only, the shipped apm install -g fails test_install_g_names_the_hook_sidecar_under_the_claude_config_root at line 129 in both cases: '-> .claude/settings.json, .claude/apm-hooks.json' and '-> alt/settings.json, alt/apm-hooks.json' are not printed. The Cursor MCP write line keeps its component cell (test_install_names_the_cursor_mcp_config_it_writes)."
+}

@@ -15,6 +15,21 @@ integration suite runs only at merge time via GitHub Merge Queue
    - Uploads Linux x86_64 binary artifact for downstream integration testing.
    - Runs in both PR context (fast feedback for contributors) and merge_group
      context (against the tentative merge commit before queue auto-merges).
+   - `Known Cells Closing (Linux)` (required) judges rule H4 on the tree that lands:
+     the checked-out merge commit for the PR (`pull_request`), the queue's PR
+     (`merge_group`) or every PR a train or main push carries (`Apm-Train:`
+     trailers and `Merge #N:` subjects in base..HEAD). It reads each PR's
+     `closingIssuesReferences`, body and commit keywords in one GraphQL query.
+     Admin landings call the same owner first:
+     `python -m tests.quality.known_cell_closing --pr N --merge <main> <pr-head>`
+     (it runs `git merge-tree` and fails closed when the merge conflicts). Run it
+     from a main checkout: it reads the merge tree's known cells as data (JSON,
+     YAML, AST), runs none of the PR's code and gives git no tokens.
+     Then `python scripts/lander_compose_check.py N` runs the registry gates, the PR's
+     touched `tests/quality` modules, ruff and the arch linter on the composed tree
+     with no lander credentials (exit 4: fresh CI needed).
+     It prints `COMPOSED_MAIN=<sha> COMPOSED_HEAD=<sha>`: the lander passes the signed
+     head and the fetched main, and re-composes if main moves before the merge.
 2. **`ci-integration.yml`** - Tier 2, `merge_group`; also write-access `workflow_dispatch` (rehearse on a branch) and PRs labeled `full-integration` (merge-gate.yml then requires its checks at PR time)
    - **Linux-only**. Builds binary inline, then runs smoke + integration +
      release-validation against the tentative merge commit. Hermetic

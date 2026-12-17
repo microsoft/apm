@@ -90,26 +90,40 @@ PARTIAL_CONFORMANCE = {
         "amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path "
         "anchored on its declaring manifest is admitted even outside the project root, where "
         "the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and "
-        "remote, symlink and destination escapes are refused. Not yet conforming to 0.1.93: the"
-        " declarer is classified by a source-string heuristic that treats an unrecognised "
-        "source as local, not by its Section 7.1 kind (clause (e)(4)); a same-repository child "
-        "falls back to the declarer's symbolic ref when no full commit is available, including "
-        "after a ref-refresh error (clause (e)(2)); the refusal diagnostic can include resolved"
-        " filesystem locations (clause (e)); an absolute anchored_local_path is recorded "
-        "without install-output disclosure (clause (h)); a refused entry is skipped and the "
-        "install exits zero (clause (e)); no passing cell yet evidences marketplace "
-        "classification through marketplace resolution (clause (e)(3)) or frozen anchor "
-        "recompute (clause (h))"
+        "remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses "
+        "(e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure "
+        "(#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification "
+        "through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))"
     ),
     "req-pl-009": (
         "unknown keys warn and never fail parsing, except in a policy that sets "
-        "schema_required: true, which fails closed on any unknown top-level or nested key "
-        "(amendment ahead: proposed 0.1.92 in the editor's draft; pinned by "
-        "tests/unit/policy/test_policy_schema_pin.py::test_a_required_policy_refuses_an_unknown_key)"
+        "schema_required: true with an accepted $schema pin, which fails closed on any "
+        "unknown top-level or nested key (vendor-extension keys excepted) and is refused "
+        "when $schema names a newer policy schema version than APM reads; schema_required "
+        "without $schema is invalid. A malformed, foreign-kind, unknown-major or null "
+        "$schema, a major-1 identity with a v prefix or without PATCH whatever its order "
+        "(req-sid-002 (a)), and a published-form major-1 identity that is not published and "
+        "orders at or below the newest version APM reads (req-sid-002 (b)) fail closed "
+        "whether or not schema_required is set; any other well-formed pin, including major 0 "
+        "and a later major-1 identity in the published form, is accepted (amendment ahead: "
+        "proposed 0.1.92 and 0.1.100 in the editor's draft; pinned by "
+        "tests/unit/policy/test_policy_schema_pin.py and "
+        "tests/unit/policy/test_policy_schema_id_owner.py)"
     ),
     "req-rs-015": (
-        "an entry whose dependency reference names a registry proxy host is exempt from the "
-        "reachability verification even without a consumer proxy configuration; tracked in #5021"
+        "deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency "
+        "reference itself names a registry proxy route (an explicit Artifactory reference) is "
+        "exempt from the reachability verification even without a consumer proxy configuration, "
+        "where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and "
+        "documented by #6057, and pinned by tests/unit/deps/"
+        "test_github_downloader_single_file_sha.py::TestProxyRouteResidual"
+    ),
+    # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.94 before adoption.
+    "req-tg-001": (
+        "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working "
+        "copy, a personal harness chosen by a saved choice, config default, home session or home "
+        "folder deploys outside the lockfile; team targets still activate only by registered "
+        "predicates"
     ),
     # Amendment-ahead (ruling R-AHEAD): APM ships proposed 0.1.87 before adoption.
     "req-mf-005": (

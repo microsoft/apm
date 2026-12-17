@@ -295,8 +295,8 @@ def test_direct_custom_registry_miss_names_that_registry(
     ("version", "target", "global_"),
     [
         ("1.2.0", None, False),
-        (None, "claude", False),
-        ("1.2.0", "claude", False),
+        (None, "copilot", False),
+        ("1.2.0", "copilot", False),
         ("1.2.0+build.7", "claude,codex", True),
     ],
 )
@@ -380,7 +380,7 @@ def test_registry_choice_hint_omits_unsafe_version_values(
     """An opaque version cannot inject shell syntax into a printed command."""
     monkeypatch.setattr("apm_cli.config.get_mcp_registry_url", lambda *, create_config=True: None)
 
-    result = _install(("--mcp", "ado-mcp", "--mcp-version", version, "--target", "claude"))
+    result = _install(("--mcp", "ado-mcp", "--mcp-version", version, "--target", "copilot"))
 
     assert result.exit_code != 0
     assert set(recorded_registry) == {DEFAULT_HOST}

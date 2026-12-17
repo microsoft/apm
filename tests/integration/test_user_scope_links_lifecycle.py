@@ -1150,7 +1150,7 @@ def test_a_claude_only_g_install_ignores_an_unusable_cursor_config_link(
     text = " ".join((result.stdout + result.stderr).split())
     assert "p.sh" in (home / ".claude" / "settings.json").read_text(encoding="utf-8"), text
     assert link.is_symlink() and os.readlink(link) == pointer
-    assert "hooks.json" not in text, text  # nothing named for the target not installed
+    assert ".cursor/hooks.json" not in text, text  # nothing named for the target not installed
     if before is not None:
         assert referent.read_bytes() == before
 

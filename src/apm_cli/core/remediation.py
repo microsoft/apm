@@ -243,6 +243,9 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
+    "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
+)
 # A locked local dependency whose parent is missing, so cleanup fails closed (#6553).
 LOCKFILE_LOCAL_UNRESOLVED = _entry(
     "lockfile-local-unresolved", "apm install", "re-resolve the lockfile's local dependencies"
@@ -1364,6 +1367,15 @@ MCP_REGISTRY_URL_SET = _entry(
     "mcp-registry-url-set",
     "apm config set mcp-registry-url <url>",
     "use your proxied MCP registry (replace <url>)",
+)
+# A same-repository path child whose declarer's fetch and lock row record no full
+# commit is refused (req-mf-016 (e)(2), #2818); an update resolves and pins it. The
+# declarer may be transitive, which 'apm update <package>' cannot name, so the
+# remedy refreshes the project.
+SAME_REPO_CHILD_UNPINNED = _entry(
+    "same-repo-child-unpinned",
+    "apm update",
+    "pin it to the commit its declaring package's ref resolves to",
 )
 # -- end W3 deps-compilation --
 # -- W3 plugins-runtime --

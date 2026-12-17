@@ -61,6 +61,8 @@ _KNOWN_TOP_LEVEL_KEYS = {
     "extends",
     "enforcement",
     "fetch_failure",
+    # Admin system policy file only (#3703, 0.1.97): fail closed, refuse bypasses.
+    "required",
     "cache",
     "dependencies",
     "mcp",
@@ -178,6 +180,17 @@ def _published_pin(major: int) -> str:
     return f"{SCHEMA_BASE}policy-{_major_1_by_version()[-1]}.schema.json"
 
 
+def _other_major_pins(major: int) -> str:
+    """The pins of the other majors this APM reads, behind the re-pin caution."""
+    others = [_published_pin(other) for other in sorted(_NEWEST_KNOWN) if other != major]
+    if not others:
+        return ""
+    return (
+        "A pin of another major is safe only if the policy uses nothing beyond that "
+        f"version: {' or '.join(others)}"
+    )
+
+
 def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     """Validate the ``$schema`` pin; raise when this APM cannot read the contract.
 
@@ -192,7 +205,15 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
     pins = _published_pins()
     version = parse_schema_id(pin, "policy")
     if version is not None and version.major in _NEWEST_KNOWN and _unpublished(version):
-        version = None
+        remedy = (
+            f"apm-policy.yml $schema {printable_ascii_text(pin)!r} is not a published OpenAPM "
+            f"policy schema; this APM supports policy {majors}. Set $schema to "
+            f"{_published_pin(version.major)}, the published policy schema this APM reads "
+            f"for major {version.major}, if the policy uses nothing beyond that version."
+        )
+        raise UnsupportedPolicySchemaError(
+            " ".join(part for part in (remedy, _other_major_pins(version.major)) if part)
+        )
     if version is None:
         shown = printable_ascii_text(pin if isinstance(pin, str) else _type_name(pin))
         raise UnsupportedPolicySchemaError(
@@ -899,7 +920,12 @@ def load_policy(source: str | Path) -> tuple[ApmPolicy, list[str]]:
             raw = path.read_text(encoding="utf-8")
         else:
             raw = source
+    return load_policy_text(raw)
 
+
+def load_policy_text(raw: str) -> tuple[ApmPolicy, list[str]]:
+    """Load and validate policy YAML *text*: never read as a path, so bytes a caller
+    already checked (the admin chain, #6724 R3) are the only bytes parsed."""
     try:
         data = load_yaml_str(raw)
     except yaml.YAMLError as exc:

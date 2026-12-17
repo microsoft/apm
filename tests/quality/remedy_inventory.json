@@ -29,7 +29,8 @@
     }
   ],
   "unrendered_catalog": [
-    "frozen-rendering-changed"
+    "frozen-rendering-changed",
+    "team-targets-declare"
   ],
   "rows": [
     {
@@ -3370,6 +3371,14 @@
       "placeholders": []
     },
     {
+      "id": "src/apm_cli/deps/same_repo_pin.py::refusal_detail | apm update",
+      "command": "apm update",
+      "placeholders": [],
+      "catalog": [
+        "same-repo-child-unpinned"
+      ]
+    },
+    {
       "id": "src/apm_cli/deps/transport_selection.py::<module> | apm config set allow-protocol-fallback true",
       "command": "apm config set allow-protocol-fallback true",
       "placeholders": [],
@@ -3892,7 +3901,9 @@
     {
       "id": "src/apm_cli/install/local_edits.py::local_edit_hint | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "step": "J12:1",
+      "outcome": "the next apm install overwrites the edited deployed skill, as the hint says: SKILL.md lacks the local note and has the locked 'Use p-skill.'"
     },
     {
       "id": "src/apm_cli/install/local_edits.py::merged_entry_remediation | apm install",
@@ -4156,6 +4167,24 @@
       "id": "src/apm_cli/install/outcome.py::local_bundle_update_next_step | apm update",
       "command": "apm update",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/install/overlay_withhold.py::local_remedy | apm targets add {name} --local",
+      "command": "apm targets add {name} --local",
+      "placeholders": [
+        "{name}"
+      ],
+      "step": "J15:11",
+      "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) gains codex"
+    },
+    {
+      "id": "src/apm_cli/install/overlay_withhold.py::share_remedy | apm targets add {name}",
+      "command": "apm targets add {name}",
+      "placeholders": [
+        "{name}"
+      ],
+      "step": "J15:12",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/install/package_resolution.py::apply_cli_skill_pin | apm install",
@@ -6246,10 +6275,11 @@
       ]
     },
     {
-      "id": "src/apm_cli/policy/shared_mcp_audit.py::_remedy | apm install --target {...}",
-      "command": "apm install --target {...}",
+      "id": "src/apm_cli/policy/shared_mcp_audit.py::_remedy | apm install{frozen}{selected}",
+      "command": "apm install{frozen}{selected}",
       "placeholders": [
-        "{...}"
+        "{frozen}",
+        "{selected}"
       ]
     },
     {

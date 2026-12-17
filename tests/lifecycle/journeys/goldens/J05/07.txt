@@ -1,0 +1,20 @@
+# apm journey golden v1: J05 step 7
+$ apm list
+[exit 0]
+--- stdout
+Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: claude One harness, e.g.: apm list -t claude   One name, e.g.: apm list commit-commands
+
+./.claude/settings.json (1 copy)
+  NAME             KIND    SCOPE    STATUS                           PACKAGE@PIN
+  commit-commands  plugin  project  edits not tracked       commit-commands@main
+
+[+] 0 copies from APM packages checked: 0 locked, 0 modified, 0 missing.
+    0 untracked (no APM package).
+    Edits not tracked (project-scope plugins): commit-commands
+[>] One name, e.g.:             apm list commit-commands
+[>] One folder, e.g.:           apm list ./.claude/settings.json
+[>] One harness, e.g.:          apm list -t claude
+[>] Copies compared by content: apm list -v
+[>] A ticket:                   apm list -f json
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
+--- stderr
