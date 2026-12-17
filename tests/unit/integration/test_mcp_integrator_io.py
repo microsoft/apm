@@ -1005,3 +1005,32 @@ class TestGateProjectScopedRuntimes:
         # contributor collapsing to a single space would silently break
         # provenance-line parity with the install phase.
         assert re.search(r"Skipped MCP config for [^(]+  \(active targets:", out)
+
+    @pytest.mark.parametrize("user_scope", [False, True])
+    def test_a_repeated_gate_reports_each_skipped_set_once_per_command(
+        self, tmp_path, capsys, user_scope
+    ):
+        """I9: the team pass, the personal pass and LSP all gate the same runtimes.
+
+        One command prints each distinct skip line once; a different active set
+        still prints its own line.
+        """
+        from apm_cli.core.invocation_memo import invocation_scope
+
+        def gate(targets: list[str]) -> None:
+            self._gate(
+                ["copilot", "claude", "codex"],
+                user_scope=user_scope,
+                project_root=tmp_path,
+                apm_config={"targets": targets},
+                explicit_target=None,
+            )
+
+        with invocation_scope():
+            gate(["copilot"])
+            gate(["copilot"])
+            gate(["claude"])
+            gate(["copilot"])
+        lines = [line for line in capsys.readouterr().out.splitlines() if "Skipped MCP" in line]
+        assert len(lines) == 2, lines
+        assert "claude, codex" in lines[0] and "codex, copilot" in lines[1]

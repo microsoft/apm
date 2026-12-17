@@ -4232,14 +4232,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Team inference reads the working tree, so an untracked folder joins the team.",
     ),
     MutationCase(
-        guard_id="install-deployment-team-inference",
-        rule_id="install-deployment-team-inference",
-        path="src/apm_cli/install/team_lock.py",
-        old="    split = team_split(ctx)\n",
-        new="    split = split_declared_targets(None, ctx.target_override)\n",
-        intent="The lockfile seam splits targets again, so it can disagree with personal routing.",
-    ),
-    MutationCase(
         guard_id="install-deployment-trust-fingerprint",
         rule_id="install-deployment-trust-fingerprint",
         path="src/apm_cli/integration/mcp_config_view.py",
@@ -6928,9 +6920,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
-EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
+# The team-inference guard also owns the single target split (#5955): its
+# matrix case kills the pure-owner (no I/O) condition, this one the split call site.
+TEAM_SPLIT_SEAM_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-team-inference",
+        rule_id="install-deployment-team-inference",
+        path="src/apm_cli/install/team_lock.py",
+        old="    split = team_split(ctx)\n",
+        new="    split = split_declared_targets(None, ctx.target_override)\n",
+        intent="The lockfile seam splits targets again, so it can disagree with personal routing.",
+    ),
+)
+
+EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
-    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
+    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS
 )
 
 

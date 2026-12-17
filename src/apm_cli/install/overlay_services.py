@@ -45,6 +45,10 @@ def team_service_decision(ctx, decision, package):
     kept = [name for name in names if name not in personal]
     if kept:
         return EffectiveTargetDecision(kept, decision.source)
+    if split.mode == "inferred":
+        # The team set, possibly empty, never config or detection again (#6616): a
+        # personal harness never reaches a shared MCP/LSP file or the team lock.
+        return EffectiveTargetDecision(sorted(split.team), split.source or decision.source)
     from apm_cli.core.target_detection import resolve_package_target_decision
 
     return resolve_package_target_decision(
