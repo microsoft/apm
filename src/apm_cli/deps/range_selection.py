@@ -93,6 +93,8 @@ def ranges_hold(
             retire = getattr(resolver, "retire_pass", None)
             if retire is not None:
                 retire()
+            # So does an over-depth chain: the next pass re-walks what it still reaches.
+            getattr(resolver, "depth_limit_chains", []).clear()  # Copilot :88
         restart = _Restart((forced, requirements.seen_ranges()))
         if getattr(resolver, "_restarting", False):
             return restart  # an inner pass: the outer loop runs the next one

@@ -562,6 +562,36 @@ def test_a_failed_refetch_never_serves_the_earlier_passes_bytes(lifecycle_world)
     assert not (lifecycle_world.project / "apm.lock.yaml").exists(), output
 
 
+def test_an_over_depth_chain_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
+    """#6797 class B (Copilot range_selection:88): under a blocking ``max_depth: 2``,
+    roots g-p then g-x ``>=1.0.0``; g-p requires g-x ``<2.0.0``; g-x@2 requires g-y,
+    which requires g-z at depth 3. The restart to dependency-free g-x@1 discards that
+    chain, so its depth refusal belongs to the abandoned pass: the install succeeds."""
+    labels: dict[str, str] = {}
+    _repo(lifecycle_world, "g-z", {}, labels)
+    _repo(lifecycle_world, "g-y", {"v1.0.0": ("lifecycle/g-z",)}, labels)
+    _repo(
+        lifecycle_world,
+        "g-x",
+        {"v1.0.0": (), "v2.0.0": ("lifecycle/g-y#v1.0.0",)},
+        labels,
+    )
+    _repo(lifecycle_world, "g-p", {"v1.0.0": ("lifecycle/g-x#<2.0.0",)}, labels)
+    use_policy(lifecycle_world, "max-depth-2")
+
+    result = driver.run(
+        lifecycle_world, ("install", "lifecycle/g-p#v1.0.0", "lifecycle/g-x#>=1.0.0")
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "max_depth" not in output, output
+    deployed = lifecycle_world.project / ".agents" / "skills" / "g-x" / "SKILL.md"
+    assert deployed.read_text(encoding="ascii").endswith("Use g-x v1.0.0.\n"), output
+    assert "g-z" not in (lifecycle_world.project / "apm.lock.yaml").read_text()
+    assert_deployed_bytes_are_the_locked_commits(lifecycle_world)
+
+
 def test_a_denied_edge_discarded_by_a_restart_refuses_nothing(lifecycle_world) -> None:
     """#6797 class B (Copilot range_selection:82): roots g-p then g-x ``^1.2.0``; g-p
     needs g-x ``<1.5``; g-x@1.9 requires g-tags, which org policy denies; g-x@1.4 has no
