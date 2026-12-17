@@ -265,6 +265,16 @@ def _snapshot_key(plugin_root: Path) -> str:
     return str(Path(plugin_root).resolve())
 
 
+def native_seal_members(plugin_root: Path) -> tuple[str, ...] | None:
+    """The plugin-relative files sealed for *plugin_root* this command, or ``None``
+    when it was not sealed (or nothing verifiable was): the set a copy publishes."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    snapshots = invocation_memo(_NATIVE_SNAPSHOTS)
+    sealed = None if snapshots is None else snapshots.get(_snapshot_key(plugin_root))
+    return None if sealed is None else tuple(sorted(sealed))
+
+
 def native_seal_changed(plugin_root: Path) -> str | None:
     """Why the live plugin tree no longer equals the snapshot sealed this command, or
     ``None`` when it does or nothing was sealed (#6802, #6825 FY0II).

@@ -44,7 +44,8 @@
     "tests/unit/security/test_trust_fingerprint.py::test_an_absence_claim_never_hides_a_verified_image_member",
     "tests/unit/copilot_plugins/test_pr2705_folds.py::test_a_late_native_refusal_records_its_verdict_in_the_lock_status",
     "tests/unit/security/test_trust_admission.py::test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with",
-    "tests/unit/install/test_claude_native_admission.py::test_a_claude_plugin_changed_after_its_seal_is_judged_on_the_sealed_bytes"
+    "tests/unit/install/test_claude_native_admission.py::test_a_claude_plugin_changed_after_its_seal_is_judged_on_the_sealed_bytes",
+    "tests/unit/install/test_claude_native_registration.py::test_staging_publishes_only_the_sealed_members"
   ],
   "why_missed": "no lifecycle cell drives an interactive prompt under a pty while a phase TUI is live; the cell matrix covered only non-native hook packages; and multi-dependency prompts and marketplace native formats; the approval gate checked admission but not the bytes at write time, per route",
   "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_non_interactive_install_parks_without_a_question"

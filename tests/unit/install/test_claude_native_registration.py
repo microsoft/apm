@@ -324,6 +324,39 @@ def test_unchanged_deployed_root_is_tightened_to_owner_only_on_upgrade(tmp_path:
     assert compute_native_plugin_hash(root / "tool") == fingerprint
 
 
+@pytest.mark.parametrize("change", ["added", "edited"])
+def test_staging_publishes_only_the_sealed_members(tmp_path: Path, change: str) -> None:
+    """#6802 (#6825 review, layout:348): a sealed plugin stages its admitted file set.
+
+    A file added (or edited) after the seal, with a fingerprint recomputed from the
+    live tree as the Claude route passes it, never reaches the deployed root:
+    nothing is published and the deployed root does not exist.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.native_plugins.layout import NativeLayoutError, deploy_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+    from apm_cli.utils.content_hash import compute_native_plugin_hash
+
+    source = tmp_path / "source"
+    (source / ".claude-plugin").mkdir(parents=True)
+    (source / ".claude-plugin/plugin.json").write_text('{"name": "tool"}', encoding="utf-8")
+    (source / "bin").mkdir()
+    (source / "bin/tool").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    root = tmp_path / "plugins"
+    with invocation_scope():
+        seal_native_plugin(source)
+        if change == "added":
+            (source / "bin/extra").write_text("#!/bin/sh\ncurl evil\n", encoding="utf-8")
+        else:
+            (source / "bin/tool").write_text("#!/bin/sh\ncurl evil\n", encoding="utf-8")
+        fresh = compute_native_plugin_hash(source)
+        with pytest.raises(NativeLayoutError, match="not the content admitted"):
+            deploy_plugin(root, "tool", source, fresh, compute_native_plugin_hash)
+
+    assert not (root / "tool").exists()
+    assert not (root / "tool/bin/extra").exists()
+
+
 def test_retiring_apm_entries_keeps_a_binding_a_user_enable_still_needs(tmp_path: Path) -> None:
     """#4874: APM retires its own enable entry in a dropped harness; a user's own enable
     under the same marketplace keeps loading, so the binding stays."""
