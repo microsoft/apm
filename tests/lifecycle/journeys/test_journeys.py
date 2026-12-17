@@ -203,7 +203,7 @@ _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises", "hint", "seam", "user_writes", "advice_in_step",
+    "promises", "hint", "seam", "user_writes", "advice_in_step", "vendor_files",
 }  # fmt: skip
 _KILL_AFTER_SEAL = (
     "import os\n"
@@ -1232,19 +1232,28 @@ class JourneyRun:
         A step with commands checks the vendor files it wrote and those under a
         project folder its output names (an inspecting command such as ``apm deps
         list``, #6513); a command-less (manual) step checks every vendor file the
-        project holds.
+        project holds. Each file the step declares in ``vendor_files`` must exist and
+        is checked too, so a partial layout never credits O11 (#6839 review).
         """
         project = self.world.project
+        declared = list(facts.step.get("vendor_files", ()))
         if facts.commands:
             candidates = sorted(
-                set(_added(facts)) | _changed(facts) | _named_folder_files(project, facts.text)
+                set(_added(facts))
+                | _changed(facts)
+                | _named_folder_files(project, facts.text)
+                | {r for r in declared if (project / r).is_file()}
             )
         else:
             candidates = sorted(
                 p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()
             )
         checked: list[str] = []
-        found: list[str] = []
+        found: list[str] = [
+            f"{r}: the step declares this vendor file, but it is missing"
+            for r in declared
+            if not (project / r).is_file()
+        ]
         for relative in candidates:
             if relative.split("/")[0] in (*_UNTRACKED_ROOTS, "apm_modules"):
                 continue

@@ -71,9 +71,13 @@ steps:
       - "[x]"
   - n: 4
     # #6513: the user inspects what step 3 deployed. apm deps list names the native
-    # plugin folder; O11 validates the plugin tree and catalog under it against the
-    # recorded Claude Code shapes.
+    # plugin folder; O11 requires both the catalog and the plugin tree (vendor_files,
+    # #6839 review: either one alone never credits it) and validates every vendor file
+    # under the folder against the recorded Claude Code shapes.
     run: [apm deps list]
+    vendor_files:
+      - .agents/plugins/.claude-plugin/marketplace.json
+      - .agents/plugins/commit-commands/.claude-plugin/plugin.json
     exit: 0
     files: []
     key_lines:
