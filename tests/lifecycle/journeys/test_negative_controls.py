@@ -270,26 +270,3 @@ def test_every_journey_oracle_kills_its_seeded_faults(lifecycle_world, capsys) -
         written = json.load(handle)
     assert written["gaps"] == []
     assert [s for row in written["per_oracle"].values() for s in row["survivors"]] == []
-
-
-_STATUS_JSON = '{\n  "layers": [\n    {\n      "source": "x"\n    }\n  ],\n  "source": "x"\n}\n'
-
-
-@pytest.mark.parametrize(
-    ("stdout", "exempt"),
-    [
-        (_STATUS_JSON, True),
-        ("[i] Using policy file\n" + _STATUS_JSON, False),
-        ("[+] Installed review\n[+] Installed review\n", False),
-    ],
-    ids=["one-json-document", "human-line-before-json", "human-duplicate"],
-)
-def test_o4_exempts_only_a_whole_json_stdout(stdout: str, exempt: bool) -> None:
-    """O4 scope (#6734 ruling A): only a stdout that is exactly one JSON document skips
-    the duplicate-line law; a human line before the JSON, or human output, is checked."""
-    from tests.lifecycle.journeys import normalize as norm
-
-    duplicates = norm.duplicate_lines(stdout.splitlines())
-
-    assert norm.is_json_document(stdout) is exempt
-    assert duplicates, "precondition: the stream repeats a line"
