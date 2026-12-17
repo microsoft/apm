@@ -1,0 +1,17 @@
+{
+  "issue": 6930,
+  "pr": 6930,
+  "fixed_in": "Unreleased",
+  "summary": "Under CI with a lock present, apm audit --ci told an out-of-sync lock (an uninstalled init --discover --apply pin) to run 'apm install', which resolves frozen there and refuses the same lock.",
+  "why_missed": "J15 ran the pin and its audit only outside CI, and the remedy oracle executed printed advice in the failing step's environment only where a journey step carried CI; no step ran this replay remedy under CI, so the frozen refusal was never seen.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/journeys/test_journeys.py::test_journey"
+  ],
+  "negative_control": "tests/integration/test_brownfield_lifecycle.py::test_a_pin_is_declared_not_installed_until_a_plain_install"
+}
