@@ -100,10 +100,12 @@ def inferred_team_notice(project_root: Path, inferred: InferredTeam | None) -> s
     """
     if inferred is None or not _claim_notice(project_root, _NOTICE_KEY):
         return None
+    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
+
     names = ", ".join(sorted(inferred.team)) or "none"
     return (
         f"Team harnesses inferred from {inferred.source}: {names}. Other detected harnesses "
-        "stay personal and out of apm.lock.yaml; declare the team with apm targets add."
+        f"stay personal and out of apm.lock.yaml; to declare the team, {TEAM_TARGETS_DECLARE.clause()}."
     )
 
 
