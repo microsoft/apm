@@ -237,11 +237,11 @@ def team_git_inputs(root) -> bytes:
 
     cost: one stat of the index; HEAD plus at most one ref (or packed-refs) read.
     """
-    from apm_cli.personal.store import ProfileError, find_checkout
+    from apm_cli.core.git_checkout import CheckoutError, find_git_checkout
 
     try:
-        checkout = find_checkout(Path(root))
-    except ProfileError:
+        checkout = find_git_checkout(Path(root))
+    except CheckoutError:
         return b"unknown"
     if checkout is None:
         return b"outside git"
@@ -259,7 +259,7 @@ def team_git_inputs(root) -> bytes:
 def _head_commit(git_dir) -> str:
     """The commit HEAD names: detached, a loose ref, or a packed ref; ``""`` when unborn."""
     try:
-        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        head = _git_text(git_dir / "HEAD").strip()
     except (OSError, UnicodeDecodeError):
         return "unreadable"
     if not head.startswith("ref: "):
@@ -267,16 +267,20 @@ def _head_commit(git_dir) -> str:
     ref = head[5:].strip()
     common = git_dir
     try:
-        pointer = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+        pointer = _git_text(git_dir / "commondir").strip()
         common = (git_dir / pointer).resolve()
     except (OSError, UnicodeDecodeError):
         pass
     try:
-        return (common / ref).read_text(encoding="utf-8").strip()
+        return _git_text(common / ref).strip()
     except (OSError, UnicodeDecodeError):
         pass
     try:
-        packed = (common / "packed-refs").read_text(encoding="utf-8")
+        packed = _git_text(common / "packed-refs")
     except (OSError, UnicodeDecodeError):
         return ""
     return next((ln.split()[0] for ln in packed.splitlines() if ln.endswith(" " + ref)), "")
+
+
+def _git_text(path) -> str:
+    return path.read_text(encoding="utf-8")  # sealed-source-exempt: git metadata, not a package
