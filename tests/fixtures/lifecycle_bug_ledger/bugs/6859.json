@@ -1,0 +1,20 @@
+{
+  "issue": 6859,
+  "pr": 6859,
+  "fixed_in": "Unreleased",
+  "summary": "An untouched personal copy of a CRLF file never retired: its receipt records the canonical digest (CRLF read as LF, since #6846) while both retirement verifiers in utils/pinned_delete.py hashed the raw bytes, so removing the harness kept the copy as a user edit. Both verifiers now compare through content_hash.canonical_digest.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_removing_a_personal_harness_retires_an_untouched_crlf_copy",
+    "tests/integration/test_harness_overlay.py::test_retirement_compares_a_crlf_personal_file_by_its_receipt_digest"
+  ],
+  "why_missed": "the edited-bytes oracle compared byte-identical fixtures only, never an EOL-normalized one: every retirement cell wrote LF text, so no cell held a file whose raw sha256 differs from its receipt's canonical digest (red-first at 0feb75ae)",
+  "negative_control": "tests/integration/test_harness_overlay.py::test_retirement_compares_a_crlf_personal_file_by_its_receipt_digest[edited] (a content edit, not an EOL change, is still kept); tests/integration/test_harness_overlay.py::test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones (LF unchanged)",
+  "notes": "Copilot #6913 thread 2, QL ruled a 1.0 fix. cost: the same hash work and no extra read; canonical_digest replaces hashlib.sha256 over the bytes already read."
+}
