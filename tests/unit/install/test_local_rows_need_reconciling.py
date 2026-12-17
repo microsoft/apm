@@ -31,7 +31,7 @@ def _lockfile() -> LockFile:
         (None, None, "claude", (), True),
         (None, None, None, (".claude",), True),
         (None, None, None, (), False),
-        (None, None, None, (".claude", ".cursor"), False),
+        (None, None, None, (".claude", ".cursor"), True),
     ],
     ids=[
         "target-flag",
@@ -39,7 +39,7 @@ def _lockfile() -> LockFile:
         "config-default",
         "detected-harness",
         "no-target",
-        "ambiguous-harnesses",
+        "several-harnesses",
     ],
 )
 def test_retained_rows_need_a_resolvable_target(
@@ -65,6 +65,19 @@ def test_retained_rows_need_a_resolvable_target(
         )
         is expected
     )
+    if len(markers) > 1:
+        # #5955 T3: several root markers resolve to exactly their union, never more
+        # and never none, so the retained rows are reconciled for those harnesses.
+        from apm_cli.core.target_detection import resolve_package_target_decision
+
+        decision = resolve_package_target_decision(
+            tmp_path,
+            package=SimpleNamespace(),
+            explicit_target=None,
+            user_scope=False,
+            create_config=False,
+        )
+        assert sorted(decision.canonical_targets) == ["claude", "cursor"]
 
 
 def test_bundle_only_rows_are_not_install_work(tmp_path: Path) -> None:
