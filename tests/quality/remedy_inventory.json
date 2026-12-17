@@ -29,8 +29,7 @@
     }
   ],
   "unrendered_catalog": [
-    "frozen-rendering-changed",
-    "team-targets-declare"
+    "frozen-rendering-changed"
   ],
   "rows": [
     {
@@ -2920,6 +2919,27 @@
       "id": "src/apm_cli/core/deprecations.py::<module> | apm self-update --check",
       "command": "apm self-update --check",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/core/deprecations.py::<module> | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:12",
+      "outcome": "apm.yml targets: gains the harness: targets: [claude, cursor]"
+    },
+    {
+      "id": "src/apm_cli/core/deprecations.py::<module> | apm targets add <harness> --local",
+      "command": "apm targets add <harness> --local",
+      "placeholders": [
+        "<harness>"
+      ],
+      "step": "J15:11",
+      "outcome": "the clone's saved choice gains the harness: .git/apm/harness-overlay.json names codex"
     },
     {
       "id": "src/apm_cli/core/deprecations.py::<module> | apm unpack",
