@@ -160,3 +160,43 @@ def test_a_transitive_local_path_never_claims_the_projects_own_skill(
     assert len(ours) == 1, ours
     assert ours[0]["source"]["layer"] == "unrecorded", ours
     assert ours[0]["source"].get("package") is None, ours
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged directory symlink")
+def test_a_pin_behind_a_swapped_in_link_is_never_followed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot on #6950 (apm_layers:923, security): after apply, the pinned skill's parent
+    folder is swapped for a link to a folder outside the project. apm list never follows
+    it: the recorded location is reported unverifiable, never a verified external copy."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
+    consumer = LocalPackageFactory(isolated.work_root).create("consumer", targets=("copilot",))
+    consumer.manifest_path.unlink()
+    root = consumer.root
+    team = root / ".claude" / "skills" / "team"
+    (team / "review").mkdir(parents=True)
+    (team / "review" / "SKILL.md").write_text(_skill("review"), encoding="ascii")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    env = isolated.subprocess_env()
+    applied = runner.run(("init", "--discover", "--apply", "--yes"), cwd=root, env=env)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    outside = isolated.work_root / "outside" / "team"
+    (outside / "review").mkdir(parents=True)
+    (outside / "review" / "SKILL.md").write_text(_skill("review"), encoding="ascii")
+    (team / "review" / "SKILL.md").unlink()
+    (team / "review").rmdir()
+    team.rmdir()
+    team.symlink_to(outside, target_is_directory=True)
+
+    listed = runner.run(("list", "-f", "json"), cwd=root, env=env)
+
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    review = [
+        location
+        for item in json.loads(listed.stdout)["items"]
+        if item["kind"] == "skill" and item["name"] == "review"
+        for location in item["locations"]
+    ]
+    assert review, listed.stdout
+    assert {location["evidence"]["content"] for location in review} == {"unverifiable"}, review
+    assert all("symlink" in (location["evidence"].get("reason") or "") for location in review)

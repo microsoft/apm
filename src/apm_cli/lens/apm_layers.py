@@ -78,6 +78,7 @@ class InPlaceClaim:
     source: Source
     evidence_source: str
     pin: bool = False  # an init pin of a skill folder: listed even if no reader saw it
+    linked: bool = False  # its path crosses a link: never followed, never verified
 
 
 @dataclass(frozen=True)
@@ -618,7 +619,7 @@ def _folder_evidence(
 
     folder = entry.base.joinpath(*entry.item_parts)
     if entry.base.is_symlink() or has_symlink_component(entry.base, folder):
-        return "unverifiable", "path crosses a symlink, which is not followed", True
+        return "unverifiable", _LINK_REASON, True
     present = os.path.isdir(folder)
     if not present:
         exists = os.path.lexists(folder)
@@ -914,13 +915,19 @@ def _in_place_claims(
         if parts:
             from apm_cli.deps.lockfile_pins import is_init_pin
 
+            from ..utils.path_security import has_symlink_component
+
             folder = ctx.deploy_root.joinpath(*parts)
+            # Checked before any probe: a folder swapped for a link is never followed.
+            linked = folder.is_symlink() or has_symlink_component(ctx.deploy_root, folder)
             claims.append(
                 InPlaceClaim(
                     path=str(folder),
                     source=_apm_source(lockfile, key, ctx.scope, declared_in),
                     evidence_source=lock_path,
-                    pin=is_init_pin(dependency, lockfile) and (folder / "SKILL.md").is_file(),
+                    pin=is_init_pin(dependency, lockfile)
+                    and (linked or (folder / "SKILL.md").is_file()),
+                    linked=linked,
                 )
             )
     return tuple(sorted(claims, key=lambda claim: claim.path))
@@ -931,10 +938,10 @@ def in_place_item(claim: InPlaceClaim, cwd: str | None, harnesses: tuple) -> Ite
     path = Path(claim.path)
     evidence = Evidence(
         declared="yes",
-        present="yes" if path.is_dir() else "no",
-        content="not-checked",
+        present="yes" if claim.linked or path.is_dir() else "no",
+        content="unverifiable" if claim.linked else "not-checked",
         evidence_source=claim.evidence_source,
-        reason=_IN_PLACE_REASON,
+        reason=_LINK_REASON if claim.linked else _IN_PLACE_REASON,
     )
     where = None
     if cwd is not None and path.parent.is_relative_to(cwd):
@@ -953,6 +960,7 @@ def in_place_item(claim: InPlaceClaim, cwd: str | None, harnesses: tuple) -> Ite
 
 
 _IN_PLACE_REASON = "recorded in place by init; no install has recorded its files yet"
+_LINK_REASON = "path crosses a symlink, which is not followed"
 
 
 def claimed_in_place(item: Item, claim: InPlaceClaim) -> Item:
@@ -968,9 +976,9 @@ def claimed_in_place(item: Item, claim: InPlaceClaim) -> Item:
             evidence=replace(
                 location.evidence,
                 declared="yes",
-                content="not-checked",
+                content="unverifiable" if claim.linked else "not-checked",
                 evidence_source=claim.evidence_source,
-                reason=_IN_PLACE_REASON,
+                reason=_LINK_REASON if claim.linked else _IN_PLACE_REASON,
             ),
         )
         for location in item.locations
