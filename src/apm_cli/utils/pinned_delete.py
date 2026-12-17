@@ -166,6 +166,8 @@ def _changed_since(path: Path, token: tuple[int, ...]) -> str | None:
         return _MOVED if error.errno == errno.ELOOP else _EDITED
     try:
         named = os.fstat(descriptor)
+    except OSError:
+        return _EDITED  # the name could not be verified: kept, never an aborted retirement
     finally:
         os.close(descriptor)
     if (named.st_dev, named.st_ino) != token[:2]:
@@ -237,7 +239,11 @@ def _open_no_follow(path: Path) -> int:
     if _name_surrogate(info[0], info[1]):
         close(handle)
         raise OSError(errno.ELOOP, "a link took the name", str(path))
-    return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except OSError:
+        close(handle)  # the descriptor never took ownership of the native handle
+        raise
 
 
 def _name_surrogate(attributes: int, reparse_tag: int) -> bool:
