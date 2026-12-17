@@ -157,3 +157,41 @@ def test_the_read_only_resolve_announces_nothing(tmp_path: Path, capfd) -> None:
     assert quiet == loud == ["claude"]
     assert silent.out == silent.err == ""
     assert "Skipped MCP config for codex" in said.out + said.err
+
+
+def test_the_owner_resolves_the_write_set_without_a_word(tmp_path: Path, capfd) -> None:
+    """r9: through the public owner (install's recorded inputs, read back by the held
+    check) the resolve prints nothing; the same inputs resolved for a write do."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.core.null_logger import NullCommandLogger
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.mcp.mcp_destinations import McpWriteInputs, mcp_runtime_selection
+    from apm_cli.integration.mcp_integrator_install import resolve_mcp_targets
+
+    # An invalid targets: field makes the gate refuse every write, out loud.
+    inputs = McpWriteInputs(None, {"scripts": {}, "targets": ["no-such-target"]}, tmp_path, False)
+    with invocation_scope():
+        memo = invocation_memo("mcp-write-set")
+        assert memo is not None
+        memo["inputs"] = inputs
+        selected = mcp_runtime_selection(tmp_path, user_scope=False, recorded=True)
+    silent = capfd.readouterr()
+    resolve_mcp_targets(
+        runtime=None,
+        exclude=None,
+        apm_config=inputs.apm_config,
+        project_root=tmp_path,
+        user_scope=False,
+        explicit_target=None,
+        target_decision=None,
+        scope=InstallScope.PROJECT,
+        logger=NullCommandLogger(),
+        verbose=False,
+        console=None,
+        materialize=False,
+    )
+    said = capfd.readouterr()
+
+    assert selected == ()
+    assert silent.out == silent.err == ""
+    assert "Skipping all MCP config writes" in said.out + said.err
