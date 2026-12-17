@@ -465,8 +465,10 @@ def _personal_names(names: Iterable[str], saved: Iterable[str] = ()) -> list[str
 
 
 def _current_personal(project_root: Path) -> list[str]:
-    saved = read_saved_choice(project_root)
-    return list(saved if saved is not None else personal_choice(project_root).harnesses)
+    from apm_cli.core.target_detection import eligible_personal_targets as eligible
+
+    saved = read_saved_choice(project_root)  # an inherited name is saved only if eligible
+    return list(saved) if saved is not None else eligible(personal_choice(project_root).harnesses)
 
 
 def add_personal_target(project_root: Path, names: Iterable[str]) -> tuple[list[str], list[str]]:
@@ -488,10 +490,8 @@ def remove_personal_target(
     unchanged = [name for name in removed if name not in current]
     updated = sorted(name for name in current if name not in removed)
     save_choice(project_root, updated)
-    # A harness the developer removed is never suggested again on this clone.
-    _write_hinted(project_root, _read_hinted(project_root) | set(removed))
-    # A shared file (e.g. .agents/skills) stays while another harness still uses it.
-    receipt = {
+    _write_hinted(project_root, _read_hinted(project_root) | set(removed))  # never re-suggested
+    receipt = {  # A shared file (e.g. .agents/skills) stays while another harness still uses it.
         path: _without_consumers(entry, set(removed))
         for path, entry in load_receipt(project_root).items()
     }

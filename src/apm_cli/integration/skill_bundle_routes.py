@@ -45,7 +45,7 @@ def verbatim_destinations(
     for target in targets:
         if not target.supports("skills"):
             continue
-        skills_root = project_root / target.skills_rel_root
+        skills_root = target.skills_deploy_path(project_root)  # the writer's root (Cowork too)
         if skills_root.resolve() in seen_roots:
             continue
         seen_roots.add(skills_root.resolve())

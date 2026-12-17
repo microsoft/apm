@@ -277,6 +277,16 @@ def remove(names: tuple[str, ...], local: bool) -> None:
     _edit_team_targets("remove", names)
 
 
+def _excluded_defaults(project_root: Path) -> list[tuple[str, str]]:
+    """Inherited default harnesses this edit will not save for the clone (#6912 review)."""
+    from apm_cli.core.target_detection import excluded_personal_defaults
+    from apm_cli.install import harness_overlay
+
+    if harness_overlay.read_saved_choice(project_root) is not None:
+        return []
+    return excluded_personal_defaults(harness_overlay.personal_choice(project_root).harnesses)
+
+
 def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.install import harness_overlay
@@ -288,6 +298,7 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
         raise SystemExit(2)
     project_root = Path.cwd()
     try:
+        excluded = _excluded_defaults(project_root)
         if action == "add":
             harnesses, unchanged = harness_overlay.add_personal_target(project_root, names)
             retired = None
@@ -301,6 +312,8 @@ def _edit_personal_targets(action: str, names: tuple[str, ...]) -> None:
     except OverlayStateUnreadable as exc:  # never written over: it keeps its bytes
         _rich_error(unreadable_line(exc), symbol="error")
         raise SystemExit(2) from exc
+    for name, why in excluded:
+        _rich_info(f"{name} from your config's default target is {why}; not saved for this clone")
     state = "already one of your harnesses" if action == "add" else "not one of your harnesses"
     for name in unchanged:
         _rich_info(f"{name} is {state}; nothing changed for it")
