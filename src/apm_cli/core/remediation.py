@@ -1286,7 +1286,7 @@ UPDATE_JSON_PROJECT_REQUIRED = _entry(
     "apm update --dry-run --format json",
     "preview the dependency changes",
     before="change into a project directory (or pass --global)",
-    then="add --yes to apply",
+    then="remove --dry-run and add --yes to apply",
 )
 
 # -- end commands/** (W1) -----------------------------------------------------

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import click
 
-from ..core.json_envelope import emit, reserved_stdout, source_free_message
+from ..core.json_envelope import emit, reserved_stdout, safe_text, source_free_message
 from ._update_report import (
     MANIFEST_NOT_FOUND,
     PROJECT_SCOPE_REQUIRED,
@@ -59,8 +59,14 @@ _PLAIN_WORD = re.compile(r"[A-Za-z0-9_.:/-][A-Za-z0-9_.:/#@+-]*")
 
 
 def _plain_words(words: Sequence[str]) -> bool:
-    """Whether *words* print as typed; otherwise the remedy omits them (no quoting)."""
-    return bool(words) and all(_PLAIN_WORD.fullmatch(word) for word in words)
+    """Whether *words* print as typed; otherwise the remedy omits them (no quoting).
+
+    A word the JSON sanitizer would rewrite (an absolute local path becomes
+    ``[local-path]``) is not printed as typed either.
+    """
+    return bool(words) and all(
+        _PLAIN_WORD.fullmatch(word) and safe_text(word) == word for word in words
+    )
 
 
 def _resolve_scope(

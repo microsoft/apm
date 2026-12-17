@@ -47,7 +47,7 @@ steps:
     exit: 1
     files: []
     chdir: ../project
-    key_lines: ["Change into a project directory (or pass --global), then run 'apm update acme/release-kit --dry-run --format json' to preview the dependency changes, then add --yes to apply."]
+    key_lines: ["Change into a project directory (or pass --global), then run 'apm update acme/release-kit --dry-run --format json' to preview the dependency changes, then remove --dry-run and add --yes to apply."]
   - n: 5
     hint:
       from: 4
