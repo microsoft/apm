@@ -132,6 +132,34 @@ def test_a_user_scope_lock_row_is_never_team() -> None:
     assert inferred == InferredTeam(frozenset(), INFERRED_FROM_LOCK)
 
 
+def _row(target: str, value: str, scope: str) -> DeploymentRecord:
+    locator = DeploymentLocator(
+        kind=LocatorKind.PROJECT_RELATIVE, target=target, value=value, runtime=None, scope=scope
+    )
+    return DeploymentRecord(locator=locator, owners=("pkg",), active_owner="pkg", content_hash=None)
+
+
+@pytest.mark.parametrize(
+    ("scope", "team"),
+    [("user", frozenset()), ("project", frozenset({"copilot"}))],
+    ids=["user-row-never-team", "project-row-is-team"],
+)
+def test_a_copilot_row_is_team_only_at_its_persisted_project_scope(
+    scope: str, team: frozenset[str]
+) -> None:
+    """#6616 (Copilot team_inference:66): a user-scope Copilot row at its real path
+    (.copilot/skills/...) never makes Copilot a team harness, though that path's legacy
+    scope is user too; a project row (the negative control) still does."""
+    value = (
+        ".copilot/skills/review/SKILL.md" if scope == "user" else ".github/skills/review/SKILL.md"
+    )
+
+    inferred = infer_team_set(_ledger(_row("copilot", value, scope)), [])
+
+    assert inferred is not None
+    assert inferred.team == team
+
+
 @pytest.mark.parametrize("service", ["mcp", "lsp", "legacy"])
 def test_non_harness_lock_rows_are_not_team(service: str) -> None:
     inferred = infer_team_set(_ledger(_record(service), _record("claude")), [])

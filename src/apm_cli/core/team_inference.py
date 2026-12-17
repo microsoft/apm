@@ -59,10 +59,14 @@ def infer_team_set(
     from apm_cli.core.target_detection import _NON_HARNESS_LEDGER_TARGETS
 
     records = lock_records.values() if isinstance(lock_records, Mapping) else lock_records
+    # A row in project scope whose path is no user-scope path: a user row at a path that
+    # infers user scope too (.copilot/...) passes locator_in_scope alone, and a personal
+    # harness never becomes team (#6616).
     recorded = {
         canonical_target_token(record.locator.target)
         for record in records
         if DeploymentLedgerCodec.locator_in_scope(record.locator, _PROJECT_SCOPE)
+        and DeploymentLedgerCodec.legacy_scope(record.locator.value) == _PROJECT_SCOPE
         and record.locator.target not in _NON_HARNESS_LEDGER_TARGETS
     }
     tracked = _tracked_harnesses(tracked_root_markers)

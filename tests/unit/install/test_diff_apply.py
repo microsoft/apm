@@ -1199,7 +1199,7 @@ def _forget_rendered(root: Path) -> None:
 
 @pytest.mark.parametrize(
     "change",
-    ["new-commit", "new-content-hash", "no-rendered-note"],
+    ["new-commit", "new-content-hash", "no-rendered-note", "widened-selection"],
 )
 def test_personal_files_rendered_for_another_revision_never_replay(
     tmp_path: Path, change: str
@@ -1215,6 +1215,10 @@ def test_personal_files_rendered_for_another_revision_never_replay(
         dep.resolved_commit = "c" * 40
     elif change == "new-content-hash":
         dep.content_hash = "sha256:" + "d" * 64
+    elif change == "widened-selection":
+        # Copilot on #6616 (overlay_revisions:24): a pulled lock widens the package from
+        # Claude to Claude and Cursor at the same commit and hash.
+        dep.target_subset = ["claude", "cursor"]
     else:
         _forget_rendered(tmp_path)
 
