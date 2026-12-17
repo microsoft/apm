@@ -187,6 +187,22 @@ def _carry_pending_mcp_rows(
             records[key] = record
 
 
+def carry_pending_mcp_retirements(lockfile: LockFile, existing: LockFile) -> None:
+    """Carry *existing*'s pending MCP retirements, rows and markers, into a rebuilt *lockfile*.
+
+    An install that rebuilds the lock from its dependencies (``LockfilePhase``)
+    starts from a fresh ledger; without this the pending rows are gone before
+    the MCP phase can retire their entries on their fingerprints (#4864).
+    """
+    pending = {runtime: set(names) for runtime, names in existing._pending_mcp_retirements.items()}
+    if not any(pending.values()):
+        return
+    lockfile.mark_pending_mcp_retirements(pending)
+    records = dict(lockfile.deployment_ledger.records)
+    _carry_pending_mcp_rows(lockfile, existing.deployment_ledger, records)
+    lockfile.deployment_ledger = DeploymentLedger(records=records)
+
+
 def is_pending_mcp(lockfile: LockFile, locator: DeploymentLocator) -> bool:
     """Whether *locator* is a marked pending MCP retirement, never a claim of its runtime."""
     return locator.target == "mcp" and locator.value in lockfile._pending_mcp_retirements.get(

@@ -114,7 +114,6 @@ def pending_mcp_verdicts(
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.factory import ClientFactory
-    from apm_cli.install.mcp.ownership import _native_config_key
     from apm_cli.install.mcp.removal_proof import _existing_servers, mcp_removal_conflicts
 
     hashes = DeploymentLedgerCodec.mcp_native_hashes(lock)
@@ -129,12 +128,15 @@ def pending_mcp_verdicts(
             continue
         shared = _owned_by_active_peers(lock, runtime, names, user_scope)
         for name in sorted(names - shared):
-            stored = lock.mcp_configs.get(name)
-            if _native_config_key(client, name, stored_config=stored) not in existing:
+            content_hash = hashes.get(runtime, {}).get(name)
+            written = _pending_declaration(
+                client, name, lock.mcp_configs.get(name), content_hash, existing
+            )
+            if written is None:
                 continue
             with judging_pending_rows({runtime: {name}}):
                 conflicts = mcp_removal_conflicts(
-                    client, {name}, lock.mcp_configs, {name: hashes.get(runtime, {}).get(name)}
+                    client, {name}, {**lock.mcp_configs, name: written}, {name: content_hash}
                 )
             display = _display(runtime, project_root, user_scope)
             verdicts.append((runtime, name, display, not conflicts))
@@ -152,6 +154,64 @@ def _owned_by_active_peers(
     )
 
 
+def _pending_declaration(
+    client: Any, name: str, stored: Any, content_hash: str | None, existing: Mapping[str, Any]
+) -> dict | None:
+    """The declaration form whose native key holds *name*'s pending write (#6655).
+
+    The lock's declaration can key *name* differently from the write the row
+    records (a registry server turned self-defined: ``registered`` becomes
+    ``io.example/registered``), and no lock field keeps the old key. *name* has
+    a registry and a self-defined key on *client*: the pending write is the
+    present entry its fingerprint proves, else the first present one, which the
+    removal then keeps and reports. None when no form's entry is present.
+    """
+    from apm_cli.install.mcp.fingerprint import (
+        is_masked_fingerprint,
+        proves_managed_fingerprint,
+    )
+    from apm_cli.install.mcp.ownership import _native_config_key
+
+    forms = [stored if isinstance(stored, dict) else {"name": name}]
+    forms += [{"name": name}, {"name": name, "registry": False}]
+    present: list[tuple[dict, dict]] = []
+    keys: builtins.set = set()
+    for form in forms:
+        key = _native_config_key(client, name, stored_config=form)
+        native = existing.get(key)
+        if key not in keys and isinstance(native, dict):
+            keys.add(key)
+            present.append((form, native))
+    for form, native in present:
+        if not is_masked_fingerprint(content_hash) and proves_managed_fingerprint(
+            client, client.managed_server_config(native), content_hash
+        ):
+            return form
+    return present[0][0] if present else None
+
+
+def _written_declaration(
+    name: str,
+    runtime: str,
+    content_hash: str,
+    written: LockFile,
+    project_root: Path,
+    user_scope: bool,
+) -> dict | None:
+    """:func:`_pending_declaration` on *runtime*'s config as it is now; None when unreadable."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.removal_proof import _existing_servers
+
+    try:
+        client = ClientFactory.create_client(
+            runtime, project_root=project_root, user_scope=user_scope
+        )
+        existing = _existing_servers(client, None)
+    except (ValueError, OSError):
+        return None
+    return _pending_declaration(client, name, written.mcp_configs.get(name), content_hash, existing)
+
+
 def _retire(
     name: str,
     runtime: str,
@@ -167,6 +227,12 @@ def _retire(
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
     kept: builtins.set = set()
+    stored_configs = written.mcp_configs
+    declaration = _written_declaration(
+        name, runtime, content_hash, written, project_root, user_scope
+    )
+    if declaration is not None:
+        stored_configs = {**stored_configs, name: declaration}
     try:
         with judging_pending_rows({runtime: {name}}):
             MCPIntegrator.remove_stale(
@@ -177,7 +243,7 @@ def _retire(
                 user_scope=user_scope,
                 scope=InstallScope.USER if user_scope else InstallScope.PROJECT,
                 fail_on_write_error=True,
-                stored_configs=written.mcp_configs,
+                stored_configs=stored_configs,
                 native_hashes={runtime: {name: content_hash}},
                 kept=kept,
             )
