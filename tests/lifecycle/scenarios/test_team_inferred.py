@@ -199,3 +199,49 @@ def test_committing_a_harness_folder_converges_every_clone_to_one_lock(tmp_path:
 
     assert again.returncode == 0, _args(bob, again)
     oracles.team_lock_stable(converged, world.lock_bytes(bob), who="bob", args=_args(bob, again))
+
+
+_UNCOMMITTED = "folder is not committed"
+
+
+def test_a_first_install_names_an_uncommitted_harness_folder_once(tmp_path: Path) -> None:
+    """QL on #6616: no lock anywhere and an untracked .claude/: claude stays Ana's, and
+    one [i] says how to share it (commit the folder, or the catalog's targets add)."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.commit_push("project")
+    ana.write(".claude/settings.json", "{}\n")
+
+    first, again = ana.apm("install"), ana.apm("install")
+
+    args = (_args(ana, first), _args(ana, again))
+    assert first.returncode == 0 and again.returncode == 0, args
+    output = f"{first.stdout}\n{first.stderr}"
+    hints = [line for line in output.splitlines() if _UNCOMMITTED in line]
+    assert len(hints) == 1 and hints[0].startswith("[i]"), (hints, args)
+    assert "claude" in hints[0] and "'apm targets add claude'" in hints[0], (hints, args)
+    assert hints[0].isascii(), hints
+    assert _UNCOMMITTED not in again.stdout + again.stderr, args
+
+
+def test_an_existing_project_with_a_lock_gets_no_new_line(tmp_path: Path) -> None:
+    """INT on #6616 (T13): an existing project (a lock) never gets the new [i], even with
+    an untracked harness folder."""
+    world = TeamWorld(tmp_path)
+    _undeclared_team_project(world)
+    bob = world.dev("bob")
+    bob.write(".cursor/rules/mine.mdc", "mine\n")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert _UNCOMMITTED not in result.stdout + result.stderr, args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
