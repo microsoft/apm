@@ -6958,6 +6958,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-legacy-skill-membership",
+        rule_id="marketplace-integrations-legacy-skill-membership",
+        path="src/apm_cli/deps/plugin_parser.py",
+        old="    for skill in _skill_members(skill_dirs, declared=declared_skills):\n",
+        new="    for skill in [d for d in skill_dirs if not _holds_skill_dirs(d)]:\n",
+        intent="Install's skill mapping re-derives membership instead of the one helper.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-legacy-skill-membership",
+        rule_id="marketplace-integrations-legacy-skill-membership",
+        path="src/apm_cli/security/trust.py",
+        old="for skill in plugin_skill_dirs(root, manifest)\n",
+        new='for skill in (root / "skills").iterdir()\n',
+        intent="The native trust classifier scans skills/ itself instead of the parser owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-env-prompt-owner",
         rule_id="mutation_writes.mcp_env_prompt_owner",
         path="src/apm_cli/adapters/client/codex.py",

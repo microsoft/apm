@@ -614,3 +614,35 @@ def test_a_skill_bin_under_a_declared_skill_root_is_classified_bin_and_denied(
         verdict = admit_native_plugin(effective, (_PKG,), plugin)
 
     assert (verdict.allowed, verdict.reason) == (False, "denied")
+
+
+def test_a_root_manifest_never_shadows_another_manifests_declared_skill_root(
+    tmp_path: Path,
+) -> None:
+    """#6802 (#6940 review, trust.py:803): a root ``plugin.json`` with only a name does
+    not hide the skill root ``.claude-plugin/plugin.json`` declares; the classifier
+    unions every supported manifest's skill roots, so ``extra-skills/review/bin/tool``
+    classifies the plugin ``bin`` and an explicit bin deny applies."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.executables import materialize_exec_map
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    plugin = tmp_path / "plug"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / "plugin.json").write_text(json.dumps({"name": "p"}), encoding="utf-8")
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "p", "skills": ["./extra-skills/review"]}), encoding="utf-8"
+    )
+    skill = plugin / "extra-skills" / "review"
+    (skill / "bin").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# review\n", encoding="utf-8")
+    (skill / "bin" / "tool").write_text("#!/bin/sh\necho tool\n", encoding="utf-8")
+    effective = materialize_exec_map(_gate(deny={_PKG: {"bin": True}}))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        verdict = admit_native_plugin(effective, (_PKG,), plugin)
+
+    assert (verdict.allowed, verdict.reason) == (False, "denied")
