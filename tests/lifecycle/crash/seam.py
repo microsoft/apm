@@ -255,7 +255,10 @@ def build(root: Path, scenario: str) -> World:
     """The world and command that reach every phase registered for *scenario*."""
     sel = SkillSelectionWorld.create(root, ("apm",))
     published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"])
-    sel.publish("pkg2", skills=["gamma"])
+    second = sel.publish("pkg2", skills=["gamma"])
+    if scenario == "replayable-install":  # skills only: no rule keeps the fast path off
+        skills = sel.project("skills", dependencies=[second.slug], targets=("claude", "copilot"))
+        return World(sel, skills, ("install",), setup=(("install",),))
     dependency: object = published.slug
     if scenario == "update-revision-pin":
         old = published.commit
@@ -315,6 +318,37 @@ def _run(command: tuple[str, ...], world: World, args, env, *, why: str | None =
         return runner.run(args, cwd=world.project, env=env, scenario_id="kill-point")
 
 
+# The fast-path trace contract's decision line for a verified-state record hit.
+HIT = "install fast path: no-op (verified-state record)"
+
+
+def run_next_install(command: tuple[str, ...], world: World, env, extra: Mapping[str, str] | None):
+    """The cache oracle's install, after one warm-up so each world holds a record.
+
+    Recording and replay stay on even on a CI runner: the variables the owner reads
+    to turn them off (``verdict_record._NO_HIT_ENV``: CI, GITHUB_ACTIONS, ...) reach
+    this world's children unless cleared here. Under the trace contract a hit prints
+    :data:`HIT` (:func:`replay_witness` proves it)."""
+    from apm_cli.install.verdict_record import _NO_HIT_ENV
+
+    replaying = {k: v for k, v in env.items() if k not in _NO_HIT_ENV}
+    replaying.update({"APM_INSTALL_FAST_PATH": "trace", **(extra or {})})
+    _run(command, world, ("install",), replaying)
+    return _run(command, world, ("install",), replaying)
+
+
+def replay_witness(tmp: Path, extra: Mapping[str, str] | None = None) -> CommandResult:
+    """:func:`run_next_install` in this seam's env where the fast path applies (a
+    skills-only project; every kill-point world deploys a rule, which the fast path
+    legitimately declines): the control-side next install the oracle runs."""
+    command = candidate_command()
+    world = build(tmp / "witness", "replayable-install")
+    with world.sel.serve() as served:
+        env = _env(world, served)
+        require_setup(world.setup, [_run(command, world, args, env) for args in world.setup])
+        return run_next_install(command, world, env, extra)
+
+
 def require_setup(steps, results) -> None:
     """Every preparatory command must succeed: a cell never runs on a broken world."""
     for args, result in zip(steps, results, strict=True):
@@ -325,7 +359,12 @@ def require_setup(steps, results) -> None:
 
 
 def run_kill_cell(
-    tmp: Path, point: KillPoint, side: str, *, extra_faults: Mapping[str, str] | None = None
+    tmp: Path,
+    point: KillPoint,
+    side: str,
+    *,
+    extra_faults: Mapping[str, str] | None = None,
+    next_env: Mapping[str, str] | None = None,
 ) -> Cell:
     """Kill *point* on *side*, snapshot, rerun once; and the uninterrupted control."""
     command = candidate_command()
@@ -352,7 +391,7 @@ def run_kill_cell(
         after = snapshot(world.roots)
         rerun = _run(command, world, world.command, env)
         converged_after_rerun = snapshot(world.roots)
-        next_install = _run(command, world, ("install",), env)
+        next_install = run_next_install(command, world, env, next_env)
         next_state = snapshot(world.roots)
     reached = log.is_file() and f"{point.phase}:{side}" in log.read_text(encoding="ascii")
     control = build(tmp / "control", point.scenario)
@@ -362,7 +401,7 @@ def run_kill_cell(
         require_setup(control.setup, control_setup)
         finished = _run(command, control, control.command, env)
         converged = snapshot(control.roots)
-        control_next = _run(command, control, ("install",), env)
+        control_next = run_next_install(command, control, env, next_env)
         control_next_state = snapshot(control.roots)
     return Cell(
         point,

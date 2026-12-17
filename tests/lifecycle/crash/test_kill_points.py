@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.crash.kill_points import KILL_POINTS, KNOWN_RED, SIDES
-from tests.lifecycle.crash.seam import KILLED, law_problems, run_kill_cell
+from tests.lifecycle.crash.seam import HIT, KILLED, law_problems, replay_witness, run_kill_cell
 
 pytestmark = [
     pytest.mark.integration,
@@ -74,3 +74,23 @@ def test_a_dropped_journal_phase_breaks_convergence(tmp_path: Path) -> None:
     # More than the empty directories #6464 leaves even with restore: a deployed
     # file the dropped rollback did not undo.
     assert any("(vs pre: files or removals," in problem for problem in problems), problems
+
+
+def test_the_cache_oracle_replays_a_record_where_the_fast_path_applies(tmp_path: Path) -> None:
+    """#6959 review (seam.py:356): the next-install oracle must be able to see the
+    cache. A CI runner's GITHUB_ACTIONS reaches this seam's children and the owner
+    then records nothing; the oracle clears the owner's flags, so in the seam's env
+    a converged install's next install replays its verified-state record."""
+    result = replay_witness(tmp_path)
+
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert HIT in result.stderr, result.stderr[-1500:]
+
+
+def test_without_a_record_the_replay_witness_fails(tmp_path: Path) -> None:
+    """Negative control: with the cache off (APM_NO_CACHE=1) the same next install
+    replays nothing, so the witness above goes red."""
+    result = replay_witness(tmp_path, {"APM_NO_CACHE": "1"})
+
+    assert result.returncode == 0, result.stderr[-1500:]
+    assert HIT not in result.stderr, result.stderr[-1500:]
