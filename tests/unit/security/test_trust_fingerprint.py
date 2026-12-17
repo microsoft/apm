@@ -460,10 +460,10 @@ def test_a_refused_package_json_replaced_after_the_seal_never_changes_the_module
 _PKG = "acme/plug"
 
 
-def _gate(allow: dict | None = None, *, block: bool = True):
+def _gate(allow: dict | None = None, *, block: bool = True, deny: dict | None = None):
     from apm_cli.security.executables import build_exec_trust_context
 
-    data = {"executables": {"allow": allow or {}, "deny": {}}} if block else {}
+    data = {"executables": {"allow": allow or {}, "deny": deny or {}}} if block else {}
     return build_exec_trust_context(policy=None, project_data=data)
 
 
@@ -541,3 +541,36 @@ def test_a_member_unreadable_while_sealing_parks_the_plugin_without_a_crash(
         member.chmod(0o644)
 
     assert verdict.allowed is False
+
+
+@pytest.mark.parametrize("ships_bin", [True, False], ids=["skill-bin", "no-bin-control"])
+def test_a_skills_only_plugin_with_a_skill_bin_is_classified_bin_and_its_deny_applies(
+    tmp_path: Path, ships_bin: bool
+) -> None:
+    """#6802 (#6940 review, trust.py:857): a Claude plugin that ships only skills, one
+    with ``skills/review/bin/tool``, is classified ``bin`` from its sealed content, so
+    an explicit ``bin`` deny refuses it before anything is staged. Control: the same
+    plugin without a skill bin/ declares nothing the deny covers and is not gated."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.executables import materialize_exec_map
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import seal_native_plugin
+
+    plugin = tmp_path / "plug"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "p"}', encoding="utf-8")
+    skill = plugin / "skills" / "review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# review\n", encoding="utf-8")
+    if ships_bin:
+        (skill / "bin").mkdir()
+        (skill / "bin" / "tool").write_text("#!/bin/sh\necho review\n", encoding="utf-8")
+    effective = materialize_exec_map(_gate(deny={_PKG: {"bin": True}}))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        verdict = admit_native_plugin(effective, (_PKG,), plugin)
+
+    if ships_bin:
+        assert (verdict.allowed, verdict.reason) == (False, "denied")
+    else:
+        assert verdict.allowed is True

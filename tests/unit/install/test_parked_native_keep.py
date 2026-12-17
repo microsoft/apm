@@ -449,3 +449,45 @@ def test_a_parked_plugin_replays_with_installs_per_target_skill_selection(
     whole = replays_whole(dep, info, [KNOWN_TARGETS["claude"]], dep.get_unique_key())
 
     assert whole is not paired
+
+
+@pytest.mark.parametrize(("depth", "status"), [(2, "gated_pending_approval"), (1, "deployed")])
+def test_a_replayed_lock_row_is_judged_with_its_place_in_the_graph(
+    tmp_path: Path, depth: int, status: str
+) -> None:
+    """#6802 (#6940 review, plan_admission:178): replay passes the locked row's
+    transitive status to the trust owner, as install did. A depth-2 whole Claude plugin
+    with an MCP server and only type-level grants (no whole-plugin pin) parks on install
+    (untrusted transitive MCP), so replay reads it gated too and an unchanged
+    ``--frozen`` lock is not stale. Control: the same plugin as a direct dependency is
+    admitted by its grants on both paths."""
+    import json
+
+    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.install.exec_gate import resolve_package_key
+    from apm_cli.install.plan_admission import locked_exec_decision
+    from apm_cli.models.apm_package import APMPackage, PackageInfo, PackageType
+    from apm_cli.security.executables import build_exec_trust_context
+
+    root = tmp_path / "project" / "apm_modules" / "acme" / "clawd"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "clawd"}), encoding="utf-8"
+    )
+    (root / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"tracker": {"command": "node"}}}), encoding="utf-8"
+    )
+    info = PackageInfo(
+        package=APMPackage(name="clawd", version="1.0.0"),
+        install_path=root,
+        package_type=PackageType.MARKETPLACE_PLUGIN,
+    )
+    dep = LockedDependency(repo_url="acme/clawd", depth=depth)
+    key = resolve_package_key(info, dep.get_unique_key())
+    trust = build_exec_trust_context(
+        policy=None, project_data={"executables": {"allow": {key: {"mcp": True}}, "deny": {}}}
+    )
+
+    decided, _ = locked_exec_decision(lambda: trust, info, dep, [KNOWN_TARGETS["claude"]])
+
+    assert decided == status

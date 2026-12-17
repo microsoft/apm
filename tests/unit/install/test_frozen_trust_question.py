@@ -449,3 +449,42 @@ def test_every_approval_of_one_install_is_saved_on_commit(
     allow = json.loads(config.read_text(encoding="utf-8"))["executables"]["allow"]
     expected = {"acme/tools", "acme/hooks"} if planned else {"acme/tools"}
     assert set(allow) == expected
+
+
+@pytest.mark.parametrize("meanwhile", ["deny-saved", "no-change-control"])
+def test_a_commit_saves_only_its_approval_and_keeps_a_deny_saved_meanwhile(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, meanwhile: str
+) -> None:
+    """#6802 (#6940 review, trust_question:170): the commit saves this command's
+    approval onto the personal consent read at the commit, never the snapshot taken at
+    the question. A deny saved in between (a post-install script) survives and the
+    conflicting approval is not saved; an unrelated saved entry survives too. Control:
+    with nothing saved meanwhile, the approval is saved."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.trust_question import persist_staged_trust, record_user_trust
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    other = {"acme/other": {"hooks": True}}
+    config.write_text(json.dumps({"executables": {"allow": other, "deny": {}}}), encoding="utf-8")
+    grant = {"acme/hooks": {"hooks": True}}
+    with invocation_scope():
+        assert record_user_trust({**other, **grant}, {}) is True
+        if meanwhile == "deny-saved":
+            config.write_text(
+                json.dumps(
+                    {"executables": {"allow": other, "deny": {"acme/hooks": {"hooks": True}}}}
+                ),
+                encoding="utf-8",
+            )
+        persist_staged_trust()
+
+    saved = json.loads(config.read_text(encoding="utf-8"))["executables"]
+    assert saved["allow"]["acme/other"] == {"hooks": True}
+    if meanwhile == "deny-saved":
+        assert saved["deny"] == {"acme/hooks": {"hooks": True}}
+        assert "acme/hooks" not in saved["allow"]
+    else:
+        assert saved["allow"]["acme/hooks"] == {"hooks": True}
