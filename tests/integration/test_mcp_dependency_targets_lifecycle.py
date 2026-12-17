@@ -559,9 +559,12 @@ def test_a_named_install_judges_only_the_named_servers_against_org_policy(
     installed = _tree(chain.project)
 
     # I4: the plain install that would write root-srv still refuses it, unchanged.
+    # It is refused before the targets phase, so the team line is not shown and
+    # not claimed: the clone's notice is claimed iff it was shown (QL, #6616).
     refused = chain.run("install", "--target", "codex")
     assert refused.returncode == 1, (refused.stdout, refused.stderr)
     assert "root-srv" in refused.stdout + refused.stderr, refused.stdout
+    assert _INFERRED_TEAM_LINE not in refused.stdout + refused.stderr, refused.stdout
     assert _changed(installed, _tree(chain.project)) == set()
 
     # I4: a named package that brings a denied server is refused; no project byte
