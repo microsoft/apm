@@ -333,10 +333,10 @@ def _persist_uninstall_lockfile(
     """
     from ...deps.lockfile import LockfileSymlinkError, ensure_lockfile_writable
     from ...deps.lockfile_write_authority import persist_retired_lockfile
-    from .lockfile_state import lockfile_has_persisted_state
+    from .lockfile_state import lockfile_kept
 
     try:
-        if keep_empty or lockfile_has_persisted_state(lockfile):
+        if lockfile_kept(lockfile, keep_empty=keep_empty):
             persist_retired_lockfile(lockfile, lockfile_path)
         else:
             ensure_lockfile_writable(lockfile_path)

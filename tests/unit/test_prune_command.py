@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
@@ -756,8 +757,9 @@ dependencies:
             assert result.exit_code == 0
             assert user_file.read_text() == "# Mine\n"
 
-    def test_prune_deletes_lockfile_when_empty(self):
-        """prune deletes apm.lock.yaml entirely when all dependencies are pruned."""
+    def test_prune_keeps_an_empty_lockfile_when_all_are_pruned(self):
+        """prune keeps an empty apm.lock.yaml when every dependency is pruned, as
+        uninstall does (#3188, #6976): a teammate's pull keeps its baseline."""
         lockfile_content = """\
 version: 1
 dependencies:
@@ -772,9 +774,8 @@ dependencies:
             _write_lockfile(tmp, lockfile_content)
             result = self.runner.invoke(cli, ["prune"])
             assert result.exit_code == 0
-            assert not (tmp / "apm.lock.yaml").exists(), (
-                "apm.lock.yaml should be deleted when empty"
-            )
+            kept = yaml.safe_load((tmp / "apm.lock.yaml").read_text(encoding="utf-8"))
+            assert not kept.get("dependencies"), kept
 
     def test_prune_preserves_lockfile_for_remaining_packages(self):
         """prune keeps lockfile entries for packages that are NOT pruned."""
@@ -873,9 +874,10 @@ dependencies:
 
             assert result.exit_code == 0, result.output
             assert cleanup.call_count == 0
-            assert read_ledger.call_count == 1
+            # One read plans the cleanup; the kept empty lock's write reads it once more.
+            assert read_ledger.call_count == 2
             assert not (tmp / ghost_path).exists()
-            assert not lockfile_path.exists()
+            assert lockfile_path.exists()
 
     def test_prune_cleans_trusted_path_but_preserves_unrelated_ghost(self):
         """Current-run claims may delete beta bytes, never ghost-only bytes."""
