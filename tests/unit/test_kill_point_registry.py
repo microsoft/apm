@@ -8,6 +8,9 @@ from itertools import pairwise
 import pytest
 
 from tests.lifecycle.crash.kill_points import (
+    COMMAND_KILL_POINTS,
+    COMMAND_KNOWN_RED,
+    COMMAND_KNOWN_RED_CEILING,
     KILL_POINTS,
     KNOWN_RED,
     KNOWN_RED_CEILING,
@@ -58,3 +61,14 @@ def test_the_ceiling_history_ends_at_the_ceiling_and_raises_once() -> None:
     ]
     assert len(raises) <= 1, raises
     assert all(reason.startswith("one-time raise: newly measured") for reason in raises), raises
+
+
+def test_the_command_known_red_set_is_bounded_and_cites_its_triaged_bugs() -> None:
+    """G8: the command cells' known-red set equals its ceiling and cites the trackers
+    the QL triage deputy named (#6403 empty dirs, #6982 overlay receipt, #6966 commit)."""
+    today = datetime.date.today().isoformat()
+    assert len(COMMAND_KNOWN_RED) == COMMAND_KNOWN_RED_CEILING, sorted(COMMAND_KNOWN_RED)
+    for (key, side), (known, expiry) in COMMAND_KNOWN_RED.items():
+        assert key in COMMAND_KILL_POINTS and side in SIDES, (key, side)
+        assert known.tracking in {"#6403", "#6966", "#6982"}, known
+        assert expiry >= today, f"{key}:{side} known-red expired on {expiry}"
