@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
@@ -125,3 +127,22 @@ def test_the_json_report_carries_the_mirror_remedy(monkeypatch) -> None:
     (check,) = report["checks"]
     assert check["remediation"]["command"] == "apm install"
     assert check["remediations"] == [check["remediation"]]
+
+
+_DOC = Path(__file__).resolve().parents[3] / "docs/src/content/docs/reference/baseline-checks.md"
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+@pytest.mark.parametrize("ci", [None, "true"], ids=["local", "ci"])
+def test_the_reference_quotes_each_remedy_the_check_prints(
+    monkeypatch: pytest.MonkeyPatch, user_scope: bool, ci: str | None
+) -> None:
+    """The baseline-checks reference names every scope's remedy verbatim, so it cannot drift."""
+    if ci is None:
+        monkeypatch.delenv("CI", raising=False)
+    else:
+        monkeypatch.setenv("CI", ci)
+    lock = LockFile.from_yaml(_V4 + f"local_deployed_file_hashes:\n  {_RULE}: {_OTHER}\n")
+    printed = check_lock_mirror(lock, user_scope=user_scope).next_step
+
+    assert printed and f"`{printed}`" in _DOC.read_text(encoding="utf-8"), printed
