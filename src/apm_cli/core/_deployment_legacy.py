@@ -197,6 +197,8 @@ def carry_pending_mcp_retirements(lockfile: LockFile, existing: LockFile) -> Non
     pending = {runtime: set(names) for runtime, names in existing._pending_mcp_retirements.items()}
     if not any(pending.values()):
         return
+    # Pending rows are read only beside an explicit map, even an empty one (#6655).
+    lockfile._mcp_target_servers_present = True
     lockfile.mark_pending_mcp_retirements(pending)
     records = dict(lockfile.deployment_ledger.records)
     _carry_pending_mcp_rows(lockfile, existing.deployment_ledger, records)
