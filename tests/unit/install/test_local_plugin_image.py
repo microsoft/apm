@@ -22,6 +22,15 @@ _POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX links, FIFOs and hard
 
 
 @pytest.fixture(autouse=True)
+def _local_one_copy_layout():
+    """Every image here is a raw-hashed local install's: no .apm/skills copy (#5838)."""
+    from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+    with one_copy_skill_layout():
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _private_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Build stamps live in the APM cache: keep each test's cache private."""
     monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "apm-cache"))

@@ -417,7 +417,7 @@ def test_skill_enumeration_falls_back_to_the_normalized_container(
     tmp_path: Path,
 ) -> None:
     """Parser-authorized normalized skills remain enumerable (#2530)."""
-    from apm_cli.deps.plugin_parser import _map_plugin_artifacts, normalized_plugin_skill_sources
+    from apm_cli.deps.plugin_parser import _map_plugin_artifacts
     from apm_cli.integration.skill_integrator import SkillIntegrator
     from apm_cli.models.validation import PackageType
 
@@ -427,13 +427,12 @@ def test_skill_enumeration_falls_back_to_the_normalized_container(
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
     _map_plugin_artifacts(package, package / ".apm", {"skills": "./skills"})
+    normalized = package / ".apm" / "skills"
 
     info = MagicMock(install_path=package, package_type=PackageType.MARKETPLACE_PLUGIN)
     expected = frozenset({"csharp-scripts", "dotnet-pinvoke"})
 
-    # #5838: the receipt maps each skill to its source; no .apm/skills copy is made.
-    assert set(normalized_plugin_skill_sources(package)[0]) == expected
-    assert not (package / ".apm" / "skills").exists()
+    assert normalized.is_dir()
     assert SkillIntegrator.available_skill_names(info) == expected
 
 

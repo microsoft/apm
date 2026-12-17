@@ -11,6 +11,8 @@ Key spec rules:
 - Pass-through files: .mcp.json, .lsp.json, settings.json
 """
 
+import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -33,7 +35,7 @@ from apm_cli.deps.plugin_manifest_synthesis import (
 from ..bundle.plugin_layout import plugin_command_prompt_name
 from ..utils.atomic_io import atomic_write_text, write_text_lf
 from ..utils.console import _rich_info, _rich_warning
-from ..utils.file_ops import robust_rmtree
+from ..utils.file_ops import robust_copytree, robust_rmtree
 from ..utils.path_security import PathTraversalError, ensure_path_within, is_link_stat
 from ..utils.paths import portable_relpath
 from ..utils.realpath_win import release_held
@@ -112,6 +114,24 @@ def _assert_no_symlink_descendants(target: Path) -> None:
                 raise PluginIntegrityError(
                     f"Refusing to copy into plugin destination containing symlinked entry: {entry}"
                 )
+
+
+# #5838: on for a raw-hashed local install only (its lock hashes the source, not
+# the normalized tree): normalization then copies no skill tree. Off, the default,
+# every other normalization keeps the .apm/skills mirror byte-identical to before.
+_ONE_COPY_SKILLS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "plugin_one_copy_skills", default=False
+)
+
+
+@contextlib.contextmanager
+def one_copy_skill_layout(enabled: bool = True):
+    """Normalize plugins under this block with no .apm/skills tree copy (#5838)."""
+    token = _ONE_COPY_SKILLS.set(enabled)
+    try:
+        yield
+    finally:
+        _ONE_COPY_SKILLS.reset(token)
 
 
 def _surface_warning(message: str, logger: logging.Logger) -> None:
@@ -283,15 +303,23 @@ def _map_plugin_skills(
     # the parser-owned former entries before handling either source shape.
     _remove_stale_normalized_skills(plugin_path, target_skills, normalized_skill_sources)
 
+    one_copy = _ONE_COPY_SKILLS.get()
+    if (skill_dirs and not one_copy) or skill_files:
+        target_skills.mkdir(parents=True, exist_ok=True)
     for directory in skill_dirs:
         if declared_skills and not _holds_skill_dirs(directory):
+            dest = target_skills / directory.name
             if not (directory / "SKILL.md").is_file():
                 _warn_skills_entry_holds_no_skill(directory, plugin_path)
-    # #5838: no scratch copy of the skill trees. The receipt below is the mapping the
-    # deploy reads, and it copies each file once, from its source to the deploy root.
-    # A declared skill file (never in the receipt) keeps its flat .apm/skills copy.
-    if skill_files:
-        target_skills.mkdir(parents=True, exist_ok=True)
+        else:
+            dest = target_skills
+        # #5838: a raw-hashed local install copies no skill tree; the receipt maps
+        # each skill to its source. Every other normalization (a remote plugin,
+        # whose lock hashes the normalized tree) keeps the mirror byte-identical.
+        if one_copy or is_same_path(directory, dest):
+            continue
+        # A clone (copy-on-write) where the filesystem can, else a copy: never a link.
+        robust_copytree(directory, dest, dirs_exist_ok=True, ignore=ignore_non_content)
     for source_file in skill_files:
         destination = target_skills / source_file.name
         if not is_same_path(source_file, destination):
@@ -359,7 +387,9 @@ def deployable_skill_dirs(package_path: Path) -> dict[str, Path]:
     return {**found, **sources}
 
 
-def _retire_legacy_skill_copy(plugin_path: Path, copy: Path, source: Path) -> None:
+def _retire_legacy_skill_copy(
+    plugin_path: Path, copy: Path, source: Path, declared: set[Path]
+) -> None:
     """Remove a pre-#5838 ``.apm/skills/<name>`` copy only when it is exactly its source.
 
     Anything else (an edited, extra or missing file, a link, FIFO or device) is
@@ -372,21 +402,24 @@ def _retire_legacy_skill_copy(plugin_path: Path, copy: Path, source: Path) -> No
     if not os.path.lexists(copy):
         return
     real_copy, real_source = Path(os.path.realpath(copy)), Path(os.path.realpath(source))
-    if (
-        real_copy == real_source
-        or real_copy.is_relative_to(real_source)
-        or real_source.is_relative_to(real_copy)
-    ):
+    if real_copy == real_source or real_copy.is_relative_to(real_source):
         return  # a declared source inside .apm/skills is the skill itself, never a copy
+    if any(held.is_relative_to(real_copy) for held in declared):
+        _note_kept_skill_copy(copy, plugin_path, "it holds a declared skill source")
+        return
     if _is_exact_copy_of(copy, source):
         robust_rmtree(copy)
         return
+    _note_kept_skill_copy(copy, plugin_path, "it differs from its skill source")
+
+
+def _note_kept_skill_copy(copy: Path, plugin_path: Path, why: str) -> None:
     from ..core.remediation import kept_note
 
     _rich_info(
         kept_note(
             portable_relpath(copy, plugin_path),
-            "it differs from its skill source, so it is not removed",
+            f"{why}, so it is not removed",
             "Normalization no longer reads it; delete it once its changes are saved elsewhere.",
         ),
         symbol="info",
@@ -650,8 +683,12 @@ def _remove_stale_normalized_skills(
     byte copy of its source; the receipt now maps the deploy to that source.
     """
     previous_sources, _ = _read_plugin_skill_sources(plugin_path)
-    for name in sorted(previous_sources.keys() & current_sources.keys()):
-        _retire_legacy_skill_copy(plugin_path, target_skills / name, current_sources[name])
+    if _ONE_COPY_SKILLS.get():
+        declared = {Path(os.path.realpath(source)) for source in current_sources.values()}
+        for name in sorted(previous_sources.keys() & current_sources.keys()):
+            _retire_legacy_skill_copy(
+                plugin_path, target_skills / name, current_sources[name], declared
+            )
     for name in previous_sources.keys() - current_sources.keys():
         stale = target_skills / name
         if stale.exists():

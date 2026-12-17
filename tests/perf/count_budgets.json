@@ -1189,9 +1189,9 @@
         "pr": "#6828"
       },
       "fs.hashed_bytes": {
-        "budget": 10402580,
-        "measured": 9907219,
-        "reason": "#5838 one copy (#6828): a re-pass walks no .apm/skills mirror in the 23 images. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 12501114",
+        "budget": 11040941,
+        "measured": 10515181,
+        "reason": "#5838 one copy (#6828): re-seeded from CI Lifecycle Smoke Shard 4 job 153954775080 at 4280b313 (main ae70dd5a + #6828); a local wheel host measured a lower, host-dependent walk, so CI is the reference; main measured 15113/1935/12501114",
         "pr": "#6828"
       },
       "fs.lockfile_reads": {
@@ -1201,9 +1201,9 @@
         "pr": "#5870"
       },
       "fs.lstat_calls": {
-        "budget": 7289,
-        "measured": 6941,
-        "reason": "#5838 one copy (#6828): a re-pass walks no .apm/skills mirror in the 23 images. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 15113",
+        "budget": 14865,
+        "measured": 14157,
+        "reason": "#5838 one copy (#6828): re-seeded from CI Lifecycle Smoke Shard 4 job 153954775080 at 4280b313 (main ae70dd5a + #6828); a local wheel host measured a lower, host-dependent walk, so CI is the reference; main measured 15113/1935/12501114",
         "pr": "#6828"
       },
       "fs.open_reads": {
@@ -1219,9 +1219,9 @@
         "pr": "#6828"
       },
       "fs.scandir_calls": {
-        "budget": 1069,
-        "measured": 1018,
-        "reason": "#5838 one copy (#6828): a re-pass walks no .apm/skills mirror in the 23 images. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 1935",
+        "budget": 1520,
+        "measured": 1447,
+        "reason": "#5838 one copy (#6828): re-seeded from CI Lifecycle Smoke Shard 4 job 153954775080 at 4280b313 (main ae70dd5a + #6828); a local wheel host measured a lower, host-dependent walk, so CI is the reference; main measured 15113/1935/12501114",
         "pr": "#6828"
       },
       "fs.stat_calls": {

@@ -219,9 +219,7 @@ class TestMapPluginArtifacts:
         apm_dir.mkdir()
         _map_plugin_artifacts(plugin_dir, apm_dir)
 
-        # #5838: the receipt maps the skill to its source; no scratch copy is made.
-        assert normalized_plugin_skill_sources(plugin_dir)[0] == {"my-skill": skill_dir.resolve()}
-        assert not (apm_dir / "skills").exists()
+        assert (apm_dir / "skills" / "my-skill" / "SKILL.md").exists()
 
     def test_skill_receipt_reconciles_removed_declarations(self, tmp_path):
         plugin_dir = tmp_path / "plugin"
@@ -297,7 +295,7 @@ class TestMapPluginArtifacts:
         sources, declared = normalized_plugin_skill_sources(plugin_dir)
         assert declared is True
         assert sources == {"tdd": skill}
-        assert not (plugin_dir / ".apm" / "skills" / "tdd").exists()
+        assert (plugin_dir / ".apm" / "skills" / "tdd" / "SKILL.md").is_file()
 
     def test_mirror_source_needs_path_specific_receipt_evidence(self, tmp_path):
         plugin_dir = tmp_path / "plugin"
@@ -559,11 +557,9 @@ class TestMapPluginArtifacts:
             manifest={"skills": ["skills/", "extra-skills/"]},
         )
 
-        # Each array entry becomes a named skill, mapped to its own source
-        sources, _ = normalized_plugin_skill_sources(plugin_dir)
-        assert (sources["skills"] / "SKILL.md").read_text() == "# A"
-        assert (sources["extra-skills"] / "SKILL.md").read_text() == "# B"
-        assert not (apm_dir / "skills").exists()
+        # Each array entry becomes a named subdirectory
+        assert (apm_dir / "skills" / "skills" / "SKILL.md").read_text() == "# A"
+        assert (apm_dir / "skills" / "extra-skills" / "SKILL.md").read_text() == "# B"
 
     def test_declared_skills_container_flattens_to_one_level(self, tmp_path):
         """A declared container merges its skills instead of nesting itself.
@@ -586,11 +582,10 @@ class TestMapPluginArtifacts:
         apm_dir.mkdir()
         _map_plugin_artifacts(plugin_dir, apm_dir, manifest={"skills": ["./skills/"]})
 
-        sources, _ = normalized_plugin_skill_sources(plugin_dir)
-        assert set(sources) == {"csharp-scripts", "dotnet-pinvoke"}
-        assert (sources["csharp-scripts"] / "SKILL.md").read_text() == "# csharp-scripts"
-        assert (sources["dotnet-pinvoke"] / "SKILL.md").read_text() == "# dotnet-pinvoke"
-        assert not (apm_dir / "skills").exists()
+        normalized = apm_dir / "skills"
+        assert not (normalized / "skills").exists()
+        assert (normalized / "csharp-scripts" / "SKILL.md").read_text() == "# csharp-scripts"
+        assert (normalized / "dotnet-pinvoke" / "SKILL.md").read_text() == "# dotnet-pinvoke"
 
     def test_declared_skills_string_single_skill_keeps_leaf_name(self, tmp_path):
         """The string form classifies per entry too, not only the array form.
@@ -614,10 +609,9 @@ class TestMapPluginArtifacts:
             manifest={"skills": "./skills/engineering/tdd"},
         )
 
-        sources, _ = normalized_plugin_skill_sources(plugin_dir)
-        assert set(sources) == {"tdd"}
-        assert (sources["tdd"] / "SKILL.md").read_text() == "# tdd"
-        assert not (apm_dir / "skills").exists()
+        normalized = apm_dir / "skills"
+        assert (normalized / "tdd" / "SKILL.md").read_text() == "# tdd"
+        assert not (normalized / "SKILL.md").exists()
 
     def test_declared_skills_string_container_flattens(self, tmp_path):
         """The string form of a container merges, same as the array form."""
@@ -632,11 +626,10 @@ class TestMapPluginArtifacts:
         apm_dir.mkdir()
         _map_plugin_artifacts(plugin_dir, apm_dir, manifest={"skills": "./skills/"})
 
-        sources, _ = normalized_plugin_skill_sources(plugin_dir)
-        assert set(sources) == {"alpha", "beta"}
-        assert (sources["alpha"] / "SKILL.md").read_text() == "# alpha"
-        assert (sources["beta"] / "SKILL.md").read_text() == "# beta"
-        assert not (apm_dir / "skills").exists()
+        normalized = apm_dir / "skills"
+        assert not (normalized / "skills").exists()
+        assert (normalized / "alpha" / "SKILL.md").read_text() == "# alpha"
+        assert (normalized / "beta" / "SKILL.md").read_text() == "# beta"
 
     def test_declared_nested_skill_path_keeps_leaf_name(self, tmp_path):
         """A declared entry that IS a skill lands under its own leaf name."""
@@ -657,11 +650,10 @@ class TestMapPluginArtifacts:
             manifest={"skills": ["./skills/engineering/tdd"]},
         )
 
-        sources, _ = normalized_plugin_skill_sources(plugin_dir)
-        assert (sources["tdd"] / "SKILL.md").read_text() == "# tdd"
+        normalized = apm_dir / "skills"
+        assert (normalized / "tdd" / "SKILL.md").read_text() == "# tdd"
         # Undeclared siblings stay out: the entry is a requirement, not a hint.
-        assert set(sources) == {"tdd"}
-        assert not (apm_dir / "skills").exists()
+        assert not (normalized / "pairing").exists()
 
     def test_declared_skills_entry_holding_no_skill_warns(self, tmp_path):
         """An entry that is neither a skill nor a container must say so.
@@ -1550,6 +1542,7 @@ class TestMapPluginArtifactsPrePositioned:
         )
         assert (skill_dir / "SKILL.md").read_text() == "# Skill"
 
+    @pytest.mark.usefixtures("one_copy")
     def test_skills_inside_apm_survive_a_second_normalization(self, tmp_path):
         """#5838 (Copilot :375, DATA LOSS): a declared skill that IS .apm/skills/<name>
         is the receipt's source, never a legacy copy; normalizing twice keeps it."""
@@ -1989,6 +1982,7 @@ class TestRootDeclaredComponents:
         ("component", "expected_files"),
         [
             ("agents", {"SKILL.md", ".claude-plugin/plugin.json"}),
+            ("skills", {"SKILL.md", ".claude-plugin/plugin.json"}),
             ("commands", {"SKILL.prompt.md", ".claude-plugin/plugin.json"}),
             ("hooks", {"SKILL.md", ".claude-plugin/plugin.json"}),
         ],
@@ -2026,17 +2020,6 @@ class TestRootDeclaredComponents:
         if has_symlink:
             assert "linked.md" not in deployed_files
 
-    def test_root_skill_maps_to_root_without_a_copy(self, tmp_path) -> None:
-        """#5838: a root skill deploys from the plugin root; normalization copies nothing."""
-        plugin_dir, _ = self._plugin(tmp_path, "skills")
-        apm_dir = plugin_dir / ".apm"
-        apm_dir.mkdir()
-
-        _map_plugin_artifacts(plugin_dir, apm_dir, {"name": "plug", "skills": ["./"]})
-
-        assert normalized_plugin_skill_sources(plugin_dir)[0] == {"plug": plugin_dir.resolve()}
-        assert not (apm_dir / "skills").exists()
-
     def test_root_declared_skills_are_idempotent(self, tmp_path) -> None:
         """Re-materializing a root declaration preserves an identical tree."""
         plugin_dir, _ = self._plugin(tmp_path, "skills")
@@ -2058,6 +2041,18 @@ class TestRootDeclaredComponents:
         }
 
         assert second_tree == first_tree
+
+    @pytest.mark.usefixtures("one_copy")
+    def test_root_skill_maps_to_root_without_a_copy(self, tmp_path) -> None:
+        """#5838: a root skill deploys from the plugin root; normalization copies nothing."""
+        plugin_dir, _ = self._plugin(tmp_path, "skills")
+        apm_dir = plugin_dir / ".apm"
+        apm_dir.mkdir()
+
+        _map_plugin_artifacts(plugin_dir, apm_dir, {"name": "plug", "skills": ["./"]})
+
+        assert normalized_plugin_skill_sources(plugin_dir)[0] == {"plug": plugin_dir.resolve()}
+        assert not (apm_dir / "skills").exists()
 
 
 @pytest.mark.windows_compat
@@ -2166,6 +2161,16 @@ def test_missing_declared_component_names_the_manifest_folder_cause(tmp_path):
     assert ".apm-resolution-staging" not in message
 
 
+@pytest.fixture
+def one_copy():
+    """A raw-hashed local install's normalization: no .apm/skills tree copy (#5838)."""
+    from apm_cli.deps.plugin_parser import one_copy_skill_layout
+
+    with one_copy_skill_layout():
+        yield
+
+
+@pytest.mark.usefixtures("one_copy")
 class TestNormalizedSkillReaders:
     """#5838: readers that disclose or count skills follow the receipt, not a copy."""
 
@@ -2231,6 +2236,7 @@ def _fifo(copy: Path, outside: Path) -> None:
     os.mkfifo(copy / "references" / "pipe")
 
 
+@pytest.mark.usefixtures("one_copy")
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -2269,6 +2275,7 @@ def test_a_legacy_skill_copy_that_is_not_exactly_its_source_is_kept_and_named(
     assert out.count("Kept .apm/skills/kept-skill:") == 1, out
 
 
+@pytest.mark.usefixtures("one_copy")
 @pytest.mark.skipif(os.name == "nt", reason="POSIX link")
 def test_a_legacy_skill_copy_holding_a_link_is_refused_and_kept(tmp_path):
     """#5838: a link inside the copy fails closed before any removal; nothing is followed."""
@@ -2286,6 +2293,7 @@ def test_a_legacy_skill_copy_holding_a_link_is_refused_and_kept(tmp_path):
     assert outside.read_bytes() == b"# outside\n"
 
 
+@pytest.mark.usefixtures("one_copy")
 def test_an_exact_legacy_skill_copy_is_removed_and_the_skill_maps_to_its_source(tmp_path, capsys):
     """#5838: an exact copy goes; the receipt still maps the skill to its untouched source."""
     plugin_dir, source, copy = _legacy_world(tmp_path)
@@ -2298,3 +2306,25 @@ def test_an_exact_legacy_skill_copy_is_removed_and_the_skill_maps_to_its_source(
     assert (source / "references" / "r.md").read_bytes() == b"# r\n"
     assert normalized_plugin_skill_sources(plugin_dir)[0] == {"kept-skill": source.resolve()}
     assert "Kept " not in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("one_copy")
+def test_a_legacy_copy_holding_another_declared_skill_source_is_kept(tmp_path, capsys):
+    """Copilot :654 (DATA LOSS): retiring the exact mirror of `a` must not delete the
+    declared source of `b` beneath it; `a`'s copy is kept and named, `b` stays deployable."""
+    plugin_dir = tmp_path / "plugin"
+    for root in (plugin_dir / "skills" / "a", plugin_dir / ".apm" / "skills" / "a"):
+        (root / "nested" / "b").mkdir(parents=True)
+        (root / "SKILL.md").write_bytes(b"# a\n")
+        (root / "nested" / "b" / "SKILL.md").write_bytes(b"# b\n")
+    manifest = {"skills": ["./skills/a", "./.apm/skills/a/nested/b"]}
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm", manifest)
+    capsys.readouterr()
+
+    _map_plugin_artifacts(plugin_dir, plugin_dir / ".apm", manifest)
+
+    b = plugin_dir / ".apm" / "skills" / "a" / "nested" / "b"
+    assert (b / "SKILL.md").read_bytes() == b"# b\n"
+    assert normalized_plugin_skill_sources(plugin_dir)[0]["b"] == b.resolve()
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count("Kept .apm/skills/a:") == 1, out
