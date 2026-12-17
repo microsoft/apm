@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -356,6 +357,10 @@ def test_a_bundle_changed_after_packing_is_never_installed(tmp_path: Path) -> No
 
     assert cell.apm_install(bundle) is False
     assert cell.evidence["apm_error"] == "the packed bundle changed before install"
+    # The refusal keeps the evidence: the saved tar still verifies against the record.
+    assert sorted(p.name for p in cell.tars.iterdir()) == ["bundle.tar"]
+    saved = (cell.tars / "bundle.tar").read_bytes()
+    assert hashlib.sha256(saved).hexdigest() == cell.evidence["artifact"]["sha256"]
 
 
 def test_a_token_past_the_reason_cut_still_writes_nothing(tmp_path: Path) -> None:
