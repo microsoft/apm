@@ -421,6 +421,31 @@ def test_policy_host_qualified_patterns_match_effective_host(monkeypatch):
 
 
 @pytest.mark.req("req-pl-018")
+def test_a_deny_naming_a_repository_denies_its_virtual_path_packages(monkeypatch):
+    """Clause (a): a deny pattern also matches a package at a virtual path by its
+    repository coordinate alone; an allow pattern matches the full package path only."""
+    from apm_cli.models.dependency import DependencyReference
+    from apm_cli.policy.policy_checks import (
+        _check_dependency_allowlist,
+        _check_dependency_denylist,
+    )
+    from apm_cli.policy.schema import DependencyPolicy
+
+    monkeypatch.delenv("GITHUB_HOST", raising=False)
+    package = [DependencyReference.parse("example-org/kit/skills/lint")]
+
+    for deny in ("example-org/kit", "github.com/example-org/kit", "example-org/*"):
+        assert not _check_dependency_denylist(package, DependencyPolicy(deny=(deny,))).passed
+    assert _check_dependency_denylist(package, DependencyPolicy(deny=("example-org/other",))).passed
+    assert not _check_dependency_allowlist(
+        package, DependencyPolicy(allow=("example-org/kit",))
+    ).passed
+    assert _check_dependency_allowlist(
+        package, DependencyPolicy(allow=("example-org/kit/**",))
+    ).passed
+
+
+@pytest.mark.req("req-pl-018")
 def test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path(tmp_path):
     """Clause (a): a marketplace declaration's match subject is the package path
     its resolution verified, never its catalog label (#6321)."""

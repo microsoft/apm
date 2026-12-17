@@ -213,3 +213,43 @@ class TestCheckMcpAllowed(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_SUBPATH = "contoso/skills/skills/lint"
+
+
+@pytest.mark.parametrize(
+    ("rule", "allowed"),
+    [
+        ({"deny": ("contoso/skills",)}, False),
+        ({"deny": ("contoso/*",)}, False),
+        ({"deny": ("github.com/contoso/skills",)}, False),
+        ({"deny": ("contoso/skills/skills/lint",)}, False),
+        ({"deny": ("contoso/skills/skills/other",)}, True),
+        ({"deny": ("contoso/other",)}, True),
+        ({"allow": ("contoso/skills",)}, False),
+        ({"allow": ("contoso/*",)}, False),
+        ({"allow": ("contoso/skills/**",)}, True),
+        ({"allow": ("contoso/skills/skills/other",)}, False),
+    ],
+    ids=[
+        "deny-repo",
+        "deny-owner-glob",
+        "deny-host-repo",
+        "deny-exact-subpath",
+        "deny-other-subpath",
+        "deny-other-repo",
+        "allow-repo-is-exact",
+        "allow-owner-glob-is-exact",
+        "allow-repo-subtree",
+        "allow-other-subpath",
+    ],
+)
+def test_a_deny_matches_the_repository_of_a_subpath_package(rule, allowed) -> None:
+    """req-pl-018 (a): a deny matches a package at a virtual path by its full path or by
+    its repository coordinate; an allow matches the full path only."""
+    policy = DependencyPolicy(**rule)
+
+    verdict, reason = check_dependency_allowed(DependencyReference.parse(_SUBPATH), policy)
+
+    assert verdict is allowed, reason
