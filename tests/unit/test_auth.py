@@ -31,8 +31,8 @@ def _reset_bearer_singleton():
 class _CredentialChildren:
     """Stand-ins for the ``git credential`` and ``gh auth token`` child processes.
 
-    The real resolver and token manager run down to ``subprocess.run``; only
-    these children are replaced, so tests never read the developer's keychain
+    The real resolver and token manager run down to ``subprocess.run`` and
+    ``run_credential_command``; only these children are replaced, so tests never read the developer's keychain
     or gh login. ``helper`` maps a ``git credential fill`` request (its fields)
     to a password or ``None``; ``gh_token`` is what ``gh auth token`` prints.
     Every request is recorded in order.
@@ -77,6 +77,7 @@ def credential_children(monkeypatch: pytest.MonkeyPatch) -> _CredentialChildren:
     monkeypatch.setattr("apm_cli.utils.git_env._git_executable", "/stand-in/git")
     monkeypatch.setattr("apm_cli.utils.git_env._gh_executable", "/stand-in/gh")
     monkeypatch.setattr("subprocess.run", children)
+    monkeypatch.setattr("apm_cli.core.token_manager.run_credential_command", children)
     return children
 
 

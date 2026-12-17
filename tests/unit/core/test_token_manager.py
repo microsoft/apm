@@ -145,7 +145,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="protocol=https\nhost=github.com\nusername=user\npassword=ghp_token123\n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             token = GitHubTokenManager.resolve_credential_from_git("github.com")
             assert token == "ghp_token123"
 
@@ -155,7 +155,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="protocol=https\nhost=github.com\nusername=user\n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_empty_password_returns_none(self):
@@ -164,34 +164,43 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="protocol=https\nhost=github.com\npassword=\n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_nonzero_exit_code_returns_none(self):
         """Returns None on non-zero exit code."""
         mock_result = MagicMock(returncode=1, stdout="")
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_timeout_returns_none(self):
         """Returns None when subprocess times out."""
-        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="git", timeout=5)):
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command",
+            side_effect=subprocess.TimeoutExpired(cmd="git", timeout=5),
+        ):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_file_not_found_returns_none(self):
         """Returns None when git is not installed."""
-        with patch("subprocess.run", side_effect=FileNotFoundError):
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", side_effect=FileNotFoundError
+        ):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_os_error_returns_none(self):
         """Returns None on generic OSError."""
-        with patch("subprocess.run", side_effect=OSError("unexpected")):
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", side_effect=OSError("unexpected")
+        ):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_correct_input_sent(self):
         """Verifies protocol=https and host are sent as input."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com")
             call_kwargs = mock_run.call_args
             assert call_kwargs.kwargs["input"] == "protocol=https\nhost=github.com\n\n"
@@ -199,7 +208,9 @@ class TestResolveCredentialFromGit:
     def test_path_appended_to_stdin(self):
         """When path is provided, it is appended so GCM useHttpPath can disambiguate."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com", path="acme/widgets")
             stdin = mock_run.call_args.kwargs["input"]
             assert stdin == "protocol=https\nhost=github.com\npath=acme/widgets\n\n", (
@@ -224,7 +235,9 @@ class TestResolveCredentialFromGit:
         if non_interactive is not None:
             monkeypatch.setenv("APM_NON_INTERACTIVE", non_interactive)
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("dev.azure.com")
         env = mock_run.call_args.kwargs["env"]
         assert env.get("GCM_INTERACTIVE") == expected
@@ -233,7 +246,9 @@ class TestResolveCredentialFromGit:
     def test_path_leading_slash_stripped(self):
         """A leading '/' on the path is stripped (git credential helpers expect bare paths)."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com", path="/acme/widgets")
             stdin = mock_run.call_args.kwargs["input"]
             assert stdin == "protocol=https\nhost=github.com\npath=acme/widgets\n\n"
@@ -241,14 +256,18 @@ class TestResolveCredentialFromGit:
     def test_path_none_preserves_legacy_stdin(self):
         """When path is None, stdin is identical to the pre-disambiguation format."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com", path=None)
             assert mock_run.call_args.kwargs["input"] == "protocol=https\nhost=github.com\n\n"
 
     def test_path_with_newline_is_rejected(self):
         """Newline in path is dropped to prevent credential-protocol injection."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git(
                 "github.com", path="acme/widgets\nusername=attacker"
             )
@@ -260,7 +279,9 @@ class TestResolveCredentialFromGit:
     def test_path_with_carriage_return_is_rejected(self):
         """CR in path is dropped; helpers split on CRLF as well as LF."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git(
                 "github.com", path="acme/widgets\rprotocol=ftp"
             )
@@ -271,7 +292,9 @@ class TestResolveCredentialFromGit:
     def test_path_with_whitespace_is_rejected(self):
         """Whitespace in path is dropped (real repo paths never contain it)."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com", path="acme/wid gets")
             stdin = mock_run.call_args.kwargs["input"]
             assert "path=" not in stdin
@@ -281,7 +304,9 @@ class TestResolveCredentialFromGit:
         component is forwarded -- never the scheme/host. Guards against the
         naive lstrip('/') yielding 'https:/host/owner/repo'."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git(
                 "github.com", path="https://github.com/acme/widgets"
             )
@@ -292,7 +317,9 @@ class TestResolveCredentialFromGit:
     def test_git_terminal_prompt_disabled(self):
         """GIT_TERMINAL_PROMPT=0 is set in the subprocess env."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com")
             call_env = mock_run.call_args.kwargs["env"]
             assert call_env["GIT_TERMINAL_PROMPT"] == "0"
@@ -300,7 +327,9 @@ class TestResolveCredentialFromGit:
     def test_git_askpass_set_to_empty(self):
         """GIT_ASKPASS answers no prompt (never 'echo', never empty)."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com")
             call_env = mock_run.call_args.kwargs["env"]
             assert call_env["GIT_ASKPASS"] == non_answering_askpass()
@@ -311,7 +340,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="password=Password for 'https://github.com': \n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_rejects_username_prompt_as_token(self):
@@ -320,7 +349,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="password=Username for 'https://github.com': \n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_rejects_token_with_spaces(self):
@@ -329,7 +358,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="password=some garbage token value\n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_rejects_token_with_tabs(self):
@@ -338,7 +367,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="password=some\ttoken\n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_rejects_excessively_long_token(self):
@@ -347,7 +376,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout=f"password={'x' * 16385}\n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             assert GitHubTokenManager.resolve_credential_from_git("github.com") is None
 
     def test_accepts_valid_ghp_token(self):
@@ -356,7 +385,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="password=ghp_abcdefghijk1234567890abcdefghijk1234\n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             token = GitHubTokenManager.resolve_credential_from_git("github.com")
             assert token == "ghp_abcdefghijk1234567890abcdefghijk1234"
 
@@ -366,7 +395,7 @@ class TestResolveCredentialFromGit:
             returncode=0,
             stdout="password=gho_abc123def456\n",
         )
-        with patch("subprocess.run", return_value=mock_result):
+        with patch("apm_cli.core.token_manager.run_credential_command", return_value=mock_result):
             token = GitHubTokenManager.resolve_credential_from_git("github.com")
             assert token == "gho_abc123def456"
 
@@ -477,7 +506,9 @@ class TestCredentialTimeout:
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
         with (
             patch.dict(os.environ, {"APM_GIT_CREDENTIAL_TIMEOUT": "90"}, clear=True),
-            patch("subprocess.run", return_value=mock_result) as mock_run,
+            patch(
+                "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+            ) as mock_run,
         ):
             GitHubTokenManager.resolve_credential_from_git("github.com")
             assert mock_run.call_args.kwargs["timeout"] == 90
@@ -687,7 +718,9 @@ class TestCredentialFillPortEmbedding:
     def test_port_embedded_in_host_field(self):
         """host=host:port, not a separate port= line."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("bitbucket.corp.com", port=7999)
             sent = mock_run.call_args.kwargs["input"]
         assert sent == "protocol=https\nhost=bitbucket.corp.com:7999\n\n"
@@ -697,7 +730,9 @@ class TestCredentialFillPortEmbedding:
     def test_no_port_leaves_host_bare(self):
         """Backward compatible: port=None produces the original input."""
         mock_result = MagicMock(returncode=0, stdout="password=tok\n")
-        with patch("subprocess.run", return_value=mock_result) as mock_run:
+        with patch(
+            "apm_cli.core.token_manager.run_credential_command", return_value=mock_result
+        ) as mock_run:
             GitHubTokenManager.resolve_credential_from_git("github.com")
             sent = mock_run.call_args.kwargs["input"]
         assert sent == "protocol=https\nhost=github.com\n\n"

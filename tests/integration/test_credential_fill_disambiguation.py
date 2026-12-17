@@ -36,7 +36,7 @@ def stub_gh_cli_unavailable():
 
 
 def _make_credential_fill_stub(captured_stdin: list[str]):
-    """Build a subprocess.run stub that records credential-fill stdin and returns a good token."""
+    """Build a run_credential_command stub that records credential-fill stdin and returns a good token."""
 
     def _stub(*args, **kwargs):
         # Record what APM sent to ``git credential fill``.  This is the
@@ -82,7 +82,8 @@ def test_credential_fill_receives_path_for_per_url_disambiguation(
 
     with (
         patch(
-            "subprocess.run", side_effect=_make_credential_fill_stub(captured_stdin)
+            "apm_cli.core.token_manager.run_credential_command",
+            side_effect=_make_credential_fill_stub(captured_stdin),
         ) as mock_subproc,
         patch("apm_cli.install.validation._github_api_get", side_effect=fake_requests_get),
     ):
@@ -103,7 +104,7 @@ def test_credential_fill_receives_path_for_per_url_disambiguation(
         f"credential fill stdin missing path= for per-URL disambiguation; got: {last_stdin!r}"
     )
 
-    # Sanity: subprocess.run was called for `git credential fill` (not just env probes).
+    # Sanity: the credential runner was called for `git credential fill` (not just env probes).
     cmd_calls = [
         call.args[0] if call.args else call.kwargs.get("args")
         for call in mock_subproc.call_args_list
@@ -202,7 +203,8 @@ def test_credential_fill_receives_path_on_parse_failure_fallback(
             side_effect=ValueError("simulated parse failure"),
         ),
         patch(
-            "subprocess.run", side_effect=_make_credential_fill_stub(captured_stdin)
+            "apm_cli.core.token_manager.run_credential_command",
+            side_effect=_make_credential_fill_stub(captured_stdin),
         ) as mock_subproc,
         patch("apm_cli.install.validation._github_api_get", side_effect=fake_requests_get),
     ):
@@ -269,7 +271,10 @@ def test_marketplace_fetch_threads_path_to_credential_fill(isolated_env, stub_gh
             "resolve_credential_from_git",
             side_effect=recording_resolve,
         ),
-        patch("subprocess.run", side_effect=_make_credential_fill_stub(captured_stdin)),
+        patch(
+            "apm_cli.core.token_manager.run_credential_command",
+            side_effect=_make_credential_fill_stub(captured_stdin),
+        ),
     ):
         auth_resolver = AuthResolver()
         result = auth_resolver.try_with_fallback(
@@ -333,7 +338,7 @@ def test_long_enterprise_idp_token_from_credential_fill_is_used(
 
     caplog.set_level("DEBUG")
     with (
-        patch("subprocess.run", side_effect=fake_helper),
+        patch("apm_cli.core.token_manager.run_credential_command", side_effect=fake_helper),
         patch("requests.Session.request", autospec=True, side_effect=fake_http_request),
     ):
         result = _validate_package_exists("acme/widgets", verbose=True)

@@ -29,6 +29,7 @@ from tests.lifecycle import driver
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-LAW-auth.credential_helper_never_outlives", "P-INV-I8"),
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell helper; Windows: taskkill /T"),
 ]

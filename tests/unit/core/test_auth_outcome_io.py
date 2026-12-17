@@ -18,7 +18,7 @@ def test_helper_credential_keeps_username_and_request_scope(monkeypatch) -> None
             args, 0, stdout="username=bob\npassword=secret-value\n", stderr=""
         )
 
-    monkeypatch.setattr(token_manager_module.subprocess, "run", _fill)
+    monkeypatch.setattr(token_manager_module, "run_credential_command", _fill)
     credential = GitHubTokenManager.resolve_git_helper_credential(
         "dev.azure.com", path="/org/proj/_git/repo"
     )

@@ -1,0 +1,19 @@
+{
+  "issue": 5490,
+  "pr": 6949,
+  "fixed_in": "Unreleased",
+  "summary": "When git credential fill timed out (default 60s, APM_GIT_CREDENTIAL_TIMEOUT), subprocess.run killed only git, so the credential helper it started (osxkeychain, GCM) and any process that helper started were orphaned; repeated timeouts piled them up (124 on one macOS CI run). Fill, approve and reject now share one runner, run_credential_command in core/token_manager.py, that starts git in its own session and on a timeout or interrupt kills the whole process group (POSIX killpg SIGKILL) or tree (Windows taskkill /T /F) before reaping git.",
+  "failure_modes": [
+    "cleanup"
+  ],
+  "properties": [
+    "auth.credential_helper_never_outlives"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_credential_helper_timeout.py::test_a_timed_out_credential_helper_leaves_no_process_behind"
+  ],
+  "why_missed": "no promise said a credential helper must not outlive the command, and every fill test faked subprocess.run, so no cell ran a real helper past the timeout and looked for its processes afterwards; #5483 only isolated the unit suite from real helpers (red-first at 8efba5b: helper and grandchild survive apm auth)",
+  "negative_control": "mutation: replace os.killpg(process.pid, signal.SIGKILL) in _stop_credential_process_tree with pass (kill git only, as before) -> test_a_timed_out_credential_helper_leaves_no_process_behind fails on 'credential helper processes outlived apm: [<grandchild>, <helper>]'.",
+  "cost": "per credential call: +0 processes and +1 setsid inside the already-spawned child (start_new_session); the success path is unchanged. Only on a timeout or interrupt: +1 killpg syscall on POSIX, or +1 taskkill process on Windows. No faster design needed: the steady-state cost is zero.",
+  "notes": "Windows is not covered by the cell (POSIX shell helper, named skip); the same owner calls taskkill /T /F on the still-running git there, which walks the tree like a job object would."
+}

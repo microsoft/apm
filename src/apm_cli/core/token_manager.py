@@ -20,8 +20,10 @@ Runtime Requirements:
 - Codex CLI: Uses GITHUB_TOKEN (must be user-scoped for GitHub Models)
 """
 
+import contextlib
 import logging
 import os
+import signal
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -175,6 +177,62 @@ def credential_fill_env(base_env: Mapping[str, str]) -> dict[str, str]:
     if env.get("APM_NON_INTERACTIVE") or _truthy_env(env.get("CI")) or not _stdin_is_interactive():
         env["GCM_INTERACTIVE"] = "0"
     return env
+
+
+def _stop_credential_process_tree(process: subprocess.Popen) -> None:
+    """Kill a ``git credential`` child, every helper it started, and reap it.
+
+    POSIX: the child leads its own session, so one ``killpg`` reaches git, the
+    helper and the helper's own children while git is still unreaped (its pid
+    cannot be reused yet). Windows: ``taskkill /T`` walks the tree from the
+    still-running child. Best effort; never raises.
+    """
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=GitHubTokenManager.CREDENTIAL_REPORT_TIMEOUT,
+                check=False,
+            )
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    with contextlib.suppress(OSError):
+        process.kill()
+    process.wait()
+
+
+def run_credential_command(
+    args: list[str], *, input: str, timeout: float, env: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run one ``git credential`` command; on timeout or interrupt stop its whole tree.
+
+    The one runner for fill, approve and reject, shaped like ``subprocess.run``
+    with ``capture_output=True, text=True``. A helper (osxkeychain, GCM)
+    blocked past *timeout* would otherwise be orphaned when only git is killed
+    (#5490). The child gets its own session on POSIX; terminal prompts are
+    already off (``credential_fill_env``), so no helper needs the terminal.
+    Raises ``subprocess.TimeoutExpired`` and ``OSError`` like ``subprocess.run``.
+    """
+    with subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=dict(env),
+        start_new_session=os.name != "nt",
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(input, timeout=timeout)
+        except BaseException:
+            _stop_credential_process_tree(process)
+            raise
+    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 # Upper bound for a ``git credential fill`` password accepted by
@@ -344,12 +402,9 @@ class GitHubTokenManager:
             stdin_lines.append(f"path={sanitized_path}")
         stdin = "\n".join(stdin_lines) + "\n\n"
         try:
-            result = subprocess.run(
+            result = run_credential_command(
                 [get_git_executable(), "credential", "fill"],
                 input=stdin,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
                 timeout=GitHubTokenManager._get_credential_timeout(),
                 env=credential_fill_env(os.environ if env is None else env),
             )
@@ -411,12 +466,9 @@ class GitHubTokenManager:
         action = "approve" if accepted else "reject"
         stdin = "".join(f"{key}={value}\n" for key, value in description) + "\n"
         try:
-            result = subprocess.run(
+            result = run_credential_command(
                 [get_git_executable(), "credential", action],
                 input=stdin,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
                 timeout=min(
                     GitHubTokenManager._get_credential_timeout(),
                     GitHubTokenManager.CREDENTIAL_REPORT_TIMEOUT,

@@ -355,7 +355,8 @@ source each host used, for example `token from ADO_APM_PAT`.
   `APM_GITHUB_AUTH_FIRST=1`; see
   [Batch and CI runs](#batch-and-ci-runs-hit-the-anonymous-rate-limit).
 - **Credential helper times out.** Raise `APM_GIT_CREDENTIAL_TIMEOUT` (seconds,
-  default 60, maximum 180).
+  default 60, maximum 180). On a timeout APM stops git, the helper and any
+  process the helper started.
 - **SSH hangs on a corporate network.** Port 22 is blocked; use `--https`.
 - **More:** [Install failures](../../troubleshooting/install-failures/).
 
