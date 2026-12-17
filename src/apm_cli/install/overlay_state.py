@@ -162,12 +162,17 @@ def state_path(project_root: Path, *, create: bool = False) -> Path | None:
 
     It holds the saved choice, the once-per-clone hints and the receipt. Outside
     git there is no personal state at all: no file and no write under APM_HOME
-    (#5955, I5). A link on its path raises :class:`OverlayStateUnreadable` naming the
-    link, so only the personal layer is disabled (#6608 C3i).
+    (#5955, I5). A link on its path, or a worktree moved without git (tracking unknown),
+    raises :class:`OverlayStateUnreadable`, so only the personal layer is disabled (C3i).
     """
     from apm_cli.personal.store import ProfileError, checkout_state_file
 
     checkout = _checkout(project_root)
+    if checkout is None and _moved_worktree(project_root):
+        from apm_cli.utils.paths import nearest_git_entry
+
+        found = nearest_git_entry(Path(project_root).resolve()) or Path(project_root)
+        raise OverlayStateUnreadable(found / ".git", _MOVED, remedy=_REPAIR)
     if checkout is None:
         return None
     try:
@@ -194,33 +199,31 @@ def _checkout(project_root: Path):
 
     try:
         return find_checkout(project_root)
-    except ProfileError as exc:
-        _name_moved_worktree(project_root, exc)
+    except ProfileError:
         return None
 
 
-def _name_moved_worktree(project_root: Path, exc: Exception) -> None:
-    """One [i] per command for a worktree moved without git: no personal writes or exclude edits."""
-    from apm_cli.core.git_checkout import MovedWorktreeError
-    from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.utils.console import _rich_info
+_MOVED = "this worktree was moved without git, so its link to the repository is broken"
+_REPAIR = "run 'git worktree repair' (or move it back and use 'git worktree move'), then rerun"
 
-    named = invocation_memo("moved-worktree-named")
-    if not isinstance(exc.__cause__, MovedWorktreeError) or (named is not None and named):
-        return
-    if named is not None:
-        named[True] = project_root
-    _rich_info(
-        "This worktree was moved without git, so its link to the repository is broken and "
-        "your personal harness files are not managed here. Run 'git worktree repair' "
-        "(or move it back and use 'git worktree move').",
-        symbol="info",
-    )
+
+def _moved_worktree(project_root: Path) -> bool:
+    """Whether *project_root* is a linked worktree moved without git: a checkout whose
+    tracking is unknown, never "no git" (#6608 C3i S2). No exclude edit, no receipt."""
+    from apm_cli.core.git_checkout import MovedWorktreeError
+    from apm_cli.personal.store import ProfileError, find_checkout
+
+    try:
+        find_checkout(project_root)
+    except ProfileError as exc:
+        return isinstance(exc.__cause__, MovedWorktreeError)
+    return False
 
 
 def in_git_checkout(project_root: Path) -> bool:
-    """Whether *project_root* is in a git checkout (read from ``.git``, no spawn)."""
-    return _checkout(project_root) is not None
+    """Whether *project_root* is in a git checkout (read from ``.git``, no spawn); a
+    worktree moved without git is one, its personal layer disabled by :func:`state_path`."""
+    return _checkout(project_root) is not None or _moved_worktree(project_root)
 
 
 # --- .git/info/exclude: one APM-managed block per worktree (T5) -------------
