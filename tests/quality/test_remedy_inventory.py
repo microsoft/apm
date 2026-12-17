@@ -410,6 +410,19 @@ def test_a_stale_not_advice_entry_fails_the_scan(monkeypatch) -> None:
     assert f"stale NOT_ADVICE entry {ghost!r}" in inventory.scan()[2]
 
 
+def test_not_advice_holds_exactly_one_named_exemption() -> None:
+    """NOT_ADVICE stays at one entry: the refused 'apm self-update --check' forward.
+
+    An exemption hides a printed command from the journey mapping, so adding,
+    removing or rewording one needs a QL naming first; a message that can name a
+    real remedy is reworded and mapped to a journey step instead.
+    """
+    assert len(inventory.NOT_ADVICE) == 1, sorted(inventory.NOT_ADVICE)
+    assert set(inventory.NOT_ADVICE) == {
+        "src/apm_cli/commands/_update_json.py::_resolve_scope | apm self-update --check"
+    }
+
+
 def test_a_double_delimited_remedy_is_inventoried(tmp_path: Path) -> None:
     """A printed command that holds a single quote is wrapped in double quotes
     (Remediation.option, #6713); the scan still reads it as a remedy, the same row as

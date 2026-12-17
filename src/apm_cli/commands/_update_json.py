@@ -9,15 +9,16 @@ updates the CLI binary.
 from __future__ import annotations
 
 import os
+import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
 import click
 
-from ..core.json_envelope import emit, reserved_stdout, source_free_message
+from ..core.json_envelope import emit, reserved_stdout, safe_text, source_free_message
 from ._update_report import (
     MANIFEST_NOT_FOUND,
     PROJECT_SCOPE_REQUIRED,
@@ -53,11 +54,32 @@ def _refuse(code: str, message: str) -> None:
     raise JsonOutcome(refusal_report(code, message), 1)
 
 
-def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | None):
+# A word every shell (POSIX, cmd, PowerShell) reads literally, unquoted.
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_.:/-][A-Za-z0-9_.:/#@+-]*")
+
+
+def _plain_words(words: Sequence[str]) -> bool:
+    """Whether *words* print as typed; otherwise the remedy omits them (no quoting).
+
+    A word the JSON sanitizer would rewrite (an absolute local path becomes
+    ``[local-path]``) is not printed as typed either.
+    """
+    return bool(words) and all(
+        _PLAIN_WORD.fullmatch(word) and safe_text(word) == word for word in words
+    )
+
+
+def _resolve_scope(
+    global_: bool,
+    check_only: bool,
+    project_manifest: Path | None,
+    packages: Sequence[str] = (),
+):
     """``(scope, project_root)``, or a refusal document and exit 1.
 
     *project_manifest* is what ``apm update`` already discovered (None when
     there is no project, or when the only manifest is at or above $HOME).
+    *packages* is the user's selection; the no-project preview repeats it.
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
 
@@ -74,10 +96,17 @@ def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | Non
             _refuse(MANIFEST_NOT_FOUND, "No apm.yml found in the APM user home.")
         return InstallScope.USER, manifest_path.parent
     if project_manifest is None:
+        from apm_cli.core.remediation import UPDATE_JSON_PROJECT_REQUIRED
+
+        remedy = UPDATE_JSON_PROJECT_REQUIRED
+        if _plain_words(packages):
+            # The preview repeats the user's selection, word for word.
+            verb, _, flags = remedy.command.partition(" --")
+            remedy = remedy.with_command(f"{verb} {' '.join(packages)} --{flags}")
         _refuse(
             PROJECT_SCOPE_REQUIRED,
-            "No project apm.yml found. JSON output updates dependencies only and never "
-            "forwards to 'apm self-update'; run it inside a project or pass --global.",
+            "Cannot update: no project apm.yml found. JSON output updates dependencies only. "
+            + remedy.sentence(),
         )
     return InstallScope.PROJECT, project_manifest.parent
 
@@ -163,7 +192,9 @@ def run_update_json(
     *options* are the keyword arguments of the text flow (``_run_dep_update``)
     other than scope and project root, passed through unchanged.
     """
-    scope, project_root = _resolve_scope(global_, check_only, project_manifest)
+    scope, project_root = _resolve_scope(
+        global_, check_only, project_manifest, options.get("packages") or ()
+    )
     observer = UpdateObserver(lock_before=_read_lock_rows(project_root) or {})
     token = observe(observer)
     exit_code = 0
