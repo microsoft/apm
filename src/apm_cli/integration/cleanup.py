@@ -133,6 +133,10 @@ class DeploymentEvidence(DisprovedClaims):
     content, not deployment.
     """
 
+    # Receipt orphan cleanup sets it: an edited leftover it keeps is named as released,
+    # because that caller retires the receipt (APM no longer manages the file).
+    releases_edits = False
+
     def __init__(
         self,
         *,
@@ -1367,9 +1371,16 @@ def _record_unsafe_member(
 
 
 def _keep_without_evidence(
-    result: CleanupResult, diagnostics, stale_path: str, verdict: str, dep_key: str
+    result: CleanupResult,
+    diagnostics,
+    stale_path: str,
+    verdict: str,
+    dep_key: str,
+    *,
+    released: bool = False,
 ) -> None:
-    """Keep a file whose deployment evidence does not authorize deletion, named once."""
+    """Keep a file whose deployment evidence does not authorize deletion, named once;
+    *released*: an edited leftover whose receipt the caller retires (APM lets it go)."""
     from apm_cli.integration.cleanup_verdict import kept_file_line
 
     if verdict == UNPROVEN:
@@ -1377,7 +1388,7 @@ def _keep_without_evidence(
         result.unproven.append(stale_path)
     else:
         result.skipped_user_edit.append(stale_path)
-    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
+    diagnostics.warn(kept_file_line(stale_path, verdict, released=released), package=dep_key)
 
 
 @write_seam.pinning_deletes
@@ -1890,7 +1901,10 @@ def _stale_content_outcome(
         return None
     if verdict == UNPROVEN and evidence.drops(stale_path, stale_target):
         return lambda: drop_disproved_claim(result, diagnostics, stale_path, dep_key)
-    return lambda: _keep_without_evidence(result, diagnostics, stale_path, verdict, dep_key)
+    released = evidence.releases_edits and verdict == EDITED
+    return lambda: _keep_without_evidence(
+        result, diagnostics, stale_path, verdict, dep_key, released=released
+    )
 
 
 def _keep_replaced_by_link(

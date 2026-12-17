@@ -2264,10 +2264,13 @@ def test_an_edited_tracked_leftover_is_kept_and_named_once(tmp_path: Path) -> No
     bob, skill, committed = _committed_leftover(TeamWorld(tmp_path), "\nTeam note.\n")
     assert skill in _materialized(bob)
 
+    audited = bob.apm("audit", "--ci")
     installed = bob.apm("install")
     again = bob.apm("install")
 
-    args = (_args(bob, installed), _args(bob, again))
+    args = (_args(bob, audited), _args(bob, installed), _args(bob, again))
+    # An edited file is never a gate failure: audit --ci is unchanged by the release.
+    assert audited.returncode == 0 and skill not in audited.stdout, args
     assert installed.returncode == 0 and again.returncode == 0, args
     assert (bob.project / skill).read_text(encoding="utf-8") == committed, args
     named = [ln for ln in (installed.stdout + installed.stderr).splitlines() if skill in ln]
@@ -2308,6 +2311,7 @@ def test_an_unedited_tracked_leftover_is_retired_with_its_receipt_whatever_git_s
     assert installed.returncode == 0, args
     assert not (bob.project / skill).exists(), args
     assert skill not in _materialized(bob), args
+    assert "APM no longer manages it" not in installed.stdout + installed.stderr, args
 
 
 def test_a_team_force_install_overwrites_when_git_cannot_say(tmp_path: Path) -> None:

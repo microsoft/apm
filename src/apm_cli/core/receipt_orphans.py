@@ -378,9 +378,12 @@ def receipt_cleanup_pending(
     except Exception:
         return False
     missing: list[Path] = []
-    return bool(
-        _select(session, (lockfile,), (), targets, held_only=True, missing=missing) or missing
-    )
+    orphans = _select(session, (lockfile,), (), targets, missing=missing)
+    if missing or any(orphan.held for orphan in orphans):
+        return True
+    # An edited leftover is work once: cleanup names it and retires its receipt.
+    edited = [orphan for orphan in orphans if not orphan.held]
+    return bool(edited and _untracked(project_root, False, edited))
 
 
 def remove_receipt_orphans(
@@ -422,24 +425,29 @@ def remove_receipt_orphans(
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root
+    # Receipts only: no lock entry names these files, so there is no locked render,
+    # and a receipt mismatch keeps the file as edited, named as released.
+    evidence = DeploymentEvidence(
+        deploy_root=root,
+        receipts=session.receipt_hashes(),
+        render=None,
+        user_scope=user_scope,
+        kept=(),
+    )
+    evidence.releases_edits = True
     result = remove_stale_deployed_files(
         [orphan.path for orphan in orphans],
         root,
         dep_key="",
         targets=None,
         diagnostics=diagnostics,
-        # Receipts only: no lock entry names these files, so there is no
-        # locked render, and a receipt mismatch keeps the file as edited.
-        evidence=DeploymentEvidence(
-            deploy_root=root,
-            receipts=session.receipt_hashes(),
-            render=None,
-            user_scope=user_scope,
-            kept=(),
-        ),
+        evidence=evidence,
         failed_path_retained=False,
         user_scope=user_scope,
     )
+    # The user's edit wins: APM lets the file go, so its receipt goes too and the
+    # next install neither names it again nor treats it as work.
+    session.retire([root / path for path in result.skipped_user_edit])
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
 

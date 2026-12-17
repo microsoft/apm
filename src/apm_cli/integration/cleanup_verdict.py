@@ -17,6 +17,8 @@ from pathlib import Path
 
 # Non-destructive first (R143): the user's bytes are the point of the keep.
 KEPT_FILE_NEXT_STEP = "Move it aside or restore it, or delete it if you no longer need it."
+# An edited leftover whose receipt cleanup retires: the file is the user's now.
+KEPT_RELEASED_NEXT_STEP = "APM no longer manages it."
 
 _REASONS = {
     "edited": "edited since APM deployed it",
@@ -32,6 +34,7 @@ def kept_file_line(
     shared_entry: str | None = None,
     owner: str | None = None,
     claim_kept: bool = False,
+    released: bool = False,
 ) -> str:
     """Render the kept line for *path* refused with *verdict*; *predicted* for a dry run.
 
@@ -39,7 +42,8 @@ def kept_file_line(
     config another install scope also uses (R143a): the next step is about
     that entry, never about moving or deleting the shared file. *owner* names
     who deployed it (a local bundle); *claim_kept* is a keep whose lock claim
-    stays (R134), so the next install finishes the cleanup.
+    stays (R134), so the next install finishes the cleanup. *released* is an edited
+    leftover whose receipt the caller retires: APM no longer manages it.
     """
     from apm_cli.core.remediation import (
         KEPT_CLAIM_NEXT_STEP,
@@ -54,6 +58,8 @@ def kept_file_line(
     render = would_keep_note if predicted else kept_note
     if shared_entry is not None:
         step = shared_entry_next_step(shared_entry, path)
+    elif released:
+        step = KEPT_RELEASED_NEXT_STEP
     else:
         step = KEPT_CLAIM_NEXT_STEP if claim_kept else KEPT_FILE_NEXT_STEP
     return render(path, reason, step)
