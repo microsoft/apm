@@ -10,6 +10,7 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_file_apm_may_not_delete_is_kept_and_named_by_a_local_remove",
     "tests/integration/test_harness_overlay.py::test_a_personal_file_apm_may_not_delete_is_kept_and_the_rest_still_retires",
     "tests/unit/utils/test_pinned_delete_denied.py::test_a_delete_in_a_folder_apm_may_not_write_is_kept_as_denied",
     "tests/unit/utils/test_pinned_delete_windows.py::test_a_file_the_os_refuses_to_delete_is_kept_as_denied"
