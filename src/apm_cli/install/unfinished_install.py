@@ -48,7 +48,7 @@ def unfinished_install_advice(
         unfinished_manifest_advice,
         workspaces_naming,
     )
-    from apm_cli.install.transaction import _deploy_root_of
+    from apm_cli.install.transaction_journal import _deploy_root_of
     from apm_cli.install.unfinished_marker import TORN, listed_records, refused_record
 
     if workspace is None:

@@ -433,6 +433,8 @@ def find_unmanaged_conflicts(
         *selection.children.values(),
     ]
     resolvers: dict[Path, tuple] = {}
+    from apm_cli.install.empty_team import preserved_refusal
+
     managed = managed_files or set()
     conflicts: list[SkillConflict] = []
     collision_diagnostics = DiagnosticCollector()
@@ -528,6 +530,8 @@ def find_unmanaged_conflicts(
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )
+                    if preserved_refusal(relative_target) is not None:
+                        continue  # the empty team's record keeps it; the deploy names it
                     unmanaged = BaseIntegrator.check_collision(
                         path, relative_target, managed, False, diagnostics=collision_diagnostics
                     )
