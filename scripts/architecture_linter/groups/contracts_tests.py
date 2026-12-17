@@ -49,6 +49,9 @@ from scripts.architecture_linter.checks.contracts_lockfile_write_authority impor
 from scripts.architecture_linter.checks.contracts_mutating_command_owner import (
     RULES as MUTATING_COMMAND_OWNER_RULES,
 )
+from scripts.architecture_linter.checks.contracts_recreated_root_gate import (
+    RULES as RECREATED_ROOT_GATE_RULES,
+)
 from scripts.architecture_linter.checks.contracts_remediation_advice import (
     RULES as REMEDIATION_RULES,
 )
@@ -93,6 +96,7 @@ RULES = (
     *SHIPPED_ENTRYPOINT_LAUNCH_RULES,
     *JOURNAL_KILL_POINT_RULES,
     *YAML_ROUNDTRIP_BOM_RULES,
+    *RECREATED_ROOT_GATE_RULES,
 )
 
 __all__ = ["COLLECTORS", "RULES"]

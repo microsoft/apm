@@ -166,10 +166,20 @@ function Test-BasicCommand {
 function Test-RuntimeSetup {
     Write-TestHeader "README Step 2: apm runtime setup"
 
-    # Install GitHub Copilot CLI
-    Write-Host "Running: $script:BINARY_PATH runtime setup copilot"
+    # Install GitHub Copilot CLI. CI may pin it via
+    # APM_RELEASE_VALIDATION_COPILOT_VERSION (see test-release-validation.sh);
+    # the version check still runs and must report the pinned version.
+    $copilotArgs = @('runtime', 'setup', 'copilot')
+    if ($env:APM_RELEASE_VALIDATION_COPILOT_VERSION) {
+        $copilotArgs += @('--version', $env:APM_RELEASE_VALIDATION_COPILOT_VERSION)
+        $env:COPILOT_AUTO_UPDATE = 'false'
+        if ($env:CI) {
+            Remove-Item -Recurse -Force (Join-Path $HOME '.copilot\pkg') -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Host "Running: $script:BINARY_PATH $($copilotArgs -join ' ')"
     Write-Host "--- Command Output Start ---"
-    $result = & $script:BINARY_PATH runtime setup copilot 2>&1
+    $result = & $script:BINARY_PATH @copilotArgs 2>&1
     $exitCode = $LASTEXITCODE
     $result | Out-Host
     Write-Host "--- Command Output End ---"

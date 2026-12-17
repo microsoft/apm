@@ -526,12 +526,12 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
             Ev(
                 "docs/src/content/docs/enterprise/apm-policy.mdx",
                 "",
-                "Org policy does not govern user-scope (`-g`) installs",
+                "`update -g` and `uninstall -g` discover no org policy",
             ),
             Ev(
                 "docs/src/content/docs/enterprise/security.md",
                 "Threat model",
-                "git remote, so `apm install -g` finds none",
+                "user-scope installs (`apm install -g`) are not governed by it",
             ),
             Ev(
                 "docs/src/content/docs/reference/cli/policy.md",
