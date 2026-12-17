@@ -356,25 +356,30 @@ def build(root: Path, scenario: str) -> World:
         sel.repositories.tag(published.repository, "v2.0.0", new, annotated=True)
         dependency = {"git": published.slug, "ref": old.sha}
     project = sel.project("app", dependencies=[dependency], targets=("claude", "copilot"))
-    if scenario == "install":
-        return World(sel, project, ("install",))
-    if scenario == "install-package":
-        return World(sel, project, ("install", "fixture-org/pkg2"), setup=(("install",),))
-    if scenario == "update-revision-pin":
-        return World(sel, project, ("update", "--yes"), setup=(("install",),))
-    if scenario == "install-fails-after-deploy":
-        return World(sel, project, ("install",), faults={"APM_TEST_FAIL_PHASE": _FAILURE})
-    if scenario == "uninstall":
-        return World(sel, project, ("uninstall", published.slug), setup=(("install",),))
-    if scenario == "targets-remove":  # empties the team: the migration and its commit
-        return World(
-            sel, project, ("targets", "remove", "claude", "copilot"), setup=(("install",),)
-        )
     if scenario == "approve":
         hooked = sel.publish("hooked", skills=["delta"], hooks={"session": _SESSION_HOOK})
         project = sel.project("app2", dependencies=[hooked.slug], targets=("claude", "copilot"))
         return World(sel, project, ("approve", "--all"), setup=(("install",),))
-    raise ValueError(f"unknown kill-point scenario {scenario!r}")
+    return _project_world(sel, project, scenario, published.slug)
+
+
+def _project_world(sel: SkillSelectionWorld, project: Path, scenario: str, slug: str) -> World:
+    """The app project's command for *scenario*: (command, setup)."""
+    installed = (("install",),)
+    commands: dict[str, tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]] = {
+        "install": (("install",), ()),
+        "install-package": (("install", "fixture-org/pkg2"), installed),
+        "update-revision-pin": (("update", "--yes"), installed),
+        "install-fails-after-deploy": (("install",), ()),
+        "uninstall": (("uninstall", slug), installed),
+        # Empties the team: the migration and its commit.
+        "targets-remove": (("targets", "remove", "claude", "copilot"), installed),
+    }
+    if scenario not in commands:
+        raise ValueError(f"unknown kill-point scenario {scenario!r}")
+    command, setup = commands[scenario]
+    faults = {"APM_TEST_FAIL_PHASE": _FAILURE} if scenario == "install-fails-after-deploy" else {}
+    return World(sel, project, command, setup=setup, faults=faults)
 
 
 @dataclass

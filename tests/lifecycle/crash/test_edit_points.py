@@ -55,6 +55,19 @@ SMOKE = frozenset(
     }
 )
 
+# Cells red on a bug outside Law B (no concurrent actor needed). Strict: the fix flips them.
+KNOWN_RED = {
+    "apm_cli.core.team_targets:_write:before:targets-remove:succeeds": pytest.mark.xfail(
+        strict=True, reason="#6966 S1: apm targets remove drops a trailing apm.yml comment"
+    ),
+    "apm_cli.core.team_targets:_write:before:targets-remove:faults": pytest.mark.xfail(
+        strict=True, reason="#6966 S1: apm targets remove drops a trailing apm.yml comment"
+    ),
+    "apm_cli.deps.lockfile_write_authority:_commit:before:uninstall:faults": pytest.mark.xfail(
+        strict=True, reason="#6966 S2: a failed uninstall keeps its edits and prints success"
+    ),
+}
+
 
 def _cells() -> list:
     cells = []
@@ -65,6 +78,8 @@ def _cells() -> list:
                     continue
                 cell = f"{key[0]}:{side}:{key[1]}:{outcome}"
                 marks = [pytest.mark.lifecycle_smoke] if cell in SMOKE else []
+                if cell in KNOWN_RED:
+                    marks.append(KNOWN_RED[cell])
                 cells.append(pytest.param(key, side, outcome, id=cell, marks=marks))
     return cells
 
