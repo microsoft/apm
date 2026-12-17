@@ -120,6 +120,10 @@ def no_lock_anywhere(project_root: Path) -> bool:
     root = Path(project_root)
     if (root / LOCKFILE_NAME).exists():
         return False
+    from apm_cli.integration.write_seam import is_previewing
+
+    if is_previewing():
+        return True  # a preview spawns no git: the clone's own lock decides
     committed = git_run(root, "cat-file", "-e", f"HEAD:./{LOCKFILE_NAME}")
     return committed is not None and committed.returncode != 0
 
