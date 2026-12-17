@@ -342,12 +342,19 @@ _SKIPPED_SECRET = "s3cr3t-VALUE-0123456789"
 
 
 @pytest.mark.parametrize(
-    "skipped",
-    [f"{_VARIABLE}/bin/absent.sh", f"{_VARIABLE}/bin/absent.sh --token {_SKIPPED_SECRET}"],
-    ids=["plain", "credential"],
+    ("skipped", "token_env"),
+    [
+        (f"{_VARIABLE}/bin/absent.sh", False),
+        (f"{_VARIABLE}/bin/absent.sh --token {_SKIPPED_SECRET}", False),
+        # The token from an env var: as a reference the run expands, and as the
+        # expanded value written into the command (#6868 FYebK, QL).
+        (f"{_VARIABLE}/bin/absent.sh --token ${{GITHUB_APM_PAT}}", True),
+        (f"{_VARIABLE}/bin/absent.sh {_SKIPPED_SECRET}", True),
+    ],
+    ids=["plain", "literal-credential", "env-reference", "env-value"],
 )
 def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
-    tmp_path: Path, apm_binary_path: Path, skipped: str
+    tmp_path: Path, apm_binary_path: Path, skipped: str, token_env: bool
 ) -> None:
     """A hook command whose plugin-root script the bundle does not ship would be written
     with ${CLAUDE_PLUGIN_ROOT} unresolved; it is skipped and named, and the hook whose
@@ -378,6 +385,8 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
             if path.is_file():
                 out.write(path, path.relative_to(staged).as_posix())
     project = world.project("consumer")
+    if token_env:
+        world.env["GITHUB_APM_PAT"] = _SKIPPED_SECRET
 
     result = world.apm(project, "install", "--no-policy", "--target", "claude", str(archive))
 
