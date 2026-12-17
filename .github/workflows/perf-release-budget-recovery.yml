@@ -21,7 +21,7 @@ on:
 permissions: {}
 
 # One per-tag lock over the whole chain (bench, upload, scorecard), shared with the
-# release run's perf-budget and perf-budget-upload jobs: a dispatch for a tag whose
+# release run's perf-budget job (which holds it through its upload): a dispatch for a tag whose
 # budget is still being published waits, so its preflight sees the published asset.
 concurrency:
   group: perf-release-budget-chain-${{ inputs.tag }}

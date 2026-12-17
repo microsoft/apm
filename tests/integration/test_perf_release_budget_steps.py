@@ -141,7 +141,9 @@ def _upload(
     tmp_path: Path, caller_file: str, job: str, run_id: str = "77"
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     """The upload step and its env; the asset is built by run 77, this step runs in *run_id*."""
-    step = workflow_job(load_workflow(WORKFLOWS / caller_file), job)["steps"][2]["run"]
+    step = workflow_job(load_workflow(WORKFLOWS / _UPLOAD_FILES[caller_file]), job)["steps"][2][
+        "run"
+    ]
     env = _workspace(tmp_path, TAG="v0.42.0", ATTEMPT="1", GITHUB_RUN_ID=run_id)
     results = tmp_path / "results" / "perf-budget-result-linux-pypi"
     results.mkdir(parents=True)
@@ -155,10 +157,15 @@ def _upload(
     return env, step
 
 
-_UPLOADERS = {
-    "build-release.yml": "perf-budget-upload",
-    "perf-release-budget-recovery.yml": "upload",
+# Caller file -> the file holding its upload job, and that job: the release uploads inside
+# the chain workflow its lock-holding perf-budget job calls (#6920 review).
+_UPLOAD_FILES = {
+    "build-release.yml": "perf-release-budget-chain.yml",
+    "perf-release-budget-recovery.yml": "perf-release-budget-recovery.yml",
 }
+_UPLOADERS = dict.fromkeys(_UPLOAD_FILES, "upload")
+# The caller job whose outputs.published its scorecard reads.
+_PUBLISHERS = {"build-release.yml": "perf-budget", "perf-release-budget-recovery.yml": "upload"}
 
 
 @pytest.mark.parametrize("caller_file", sorted(_UPLOADERS))
@@ -208,14 +215,14 @@ def test_a_run_that_published_nothing_writes_no_scorecard_row(caller_file, tmp_p
     output = tmp_path / "output"
     assert "published=true" not in (output.read_text(encoding="utf-8") if output.exists() else "")
     assert "nothing published by this run" in (tmp_path / "summary").read_text(encoding="utf-8")
-    assert f"needs.{upload_job}.outputs.published == 'true'" in scorecard["if"]
+    assert f"needs.{_PUBLISHERS[caller_file]}.outputs.published == 'true'" in scorecard["if"]
 
 
 @pytest.mark.parametrize("caller_file", sorted(_UPLOADERS))
 def test_a_run_that_uploads_reports_published(caller_file, tmp_path) -> None:
     upload_job = _UPLOADERS[caller_file]
     env, step = _upload(tmp_path, caller_file, upload_job)
-    job = workflow_job(load_workflow(WORKFLOWS / caller_file), upload_job)
+    job = workflow_job(load_workflow(WORKFLOWS / _UPLOAD_FILES[caller_file]), upload_job)
 
     result = _run(step, tmp_path, env)
 

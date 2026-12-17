@@ -1,0 +1,19 @@
+{
+  "issue": 6922,
+  "pr": 6922,
+  "fixed_in": "Unreleased",
+  "summary": "build-release.yml released the per-tag perf-budget lock between its budget job and its upload job, so a queued recovery dispatch could pass preflight and publish its own attempt-1 asset first, and the original upload then failed in pending() on different bytes. One release job now holds the lock and calls perf-release-budget-chain.yml, which runs the read-only budget and then the contents:write upload inside it.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_perf_release_budget_workflow.py::test_one_holder_keeps_the_per_tag_lock_from_preflight_through_publication[build-release.yml]",
+    "tests/unit/test_perf_release_budget_workflow.py::test_the_chain_workflow_splits_read_and_write_inside_the_lock"
+  ],
+  "component_only": "ci-gate: the per-tag lock is a GitHub Actions concurrency key on release jobs; only the workflow structure and a tagged release run exercise it, no CLI surface",
+  "why_missed": "Holding one per-tag lock through publication was asserted inside one job, never across the job boundary: test_one_per_tag_lock_holds_the_chain_through_publication checked that perf-budget and perf-budget-upload each named the group, and no test asked whether the lock is free between them.",
+  "negative_control": "tests/unit/test_perf_release_budget_workflow.py::test_one_holder_keeps_the_per_tag_lock_from_preflight_through_publication[perf-release-budget-recovery.yml] (workflow-level lock, green before and after); mutation: giving the chain's upload job its own concurrency group again, or splitting it back out of the lock-holding release job -> the build-release case fails on two holders"
+}
