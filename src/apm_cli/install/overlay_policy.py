@@ -1,0 +1,175 @@
+"""Org target policy over this run's detected personal harnesses (#5955 SAFETY clause 8).
+
+A detected or saved personal harness that a blocking ``compilation.target`` rule
+refuses is withheld before any write: one [!] names it and the rule, and the
+team install proceeds. A harness the command states (``--target``/``--runtime``)
+is judged with the team decision and refuses the run as before (QL). Judged by
+the compilation-target check itself (policy/policy_checks.py), never a copy.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+
+def withhold_refused_personal(ctx, policy) -> tuple[str, ...]:
+    """Drop from ``ctx`` each detected personal harness a blocking target rule refuses.
+
+    Each is judged next to the team's targets, so ``enforce`` still reads the
+    whole selection; a refused team set is left to the team check, which blocks.
+    Returns the harnesses withheld (also kept on ``ctx.policy_withheld``).
+    """
+    from apm_cli.install.harness_overlay import SOURCE_FLAG
+
+    if getattr(ctx, "policy_withheld", ()):  # judged once, before any root (targets phase)
+        return ctx.policy_withheld
+    personal = tuple(getattr(ctx, "personal_targets", ()) or ())
+    if not personal or policy.enforcement != "block" or ctx.personal_source == SOURCE_FLAG:
+        return ()
+    withheld = _refused_beside_team(ctx, personal, policy)
+    if not withheld:
+        return ()
+    ctx.personal_targets = tuple(name for name in personal if name not in withheld)
+    ctx.personal_source = ctx.personal_source if ctx.personal_targets else ""
+    _drop_created_roots(ctx, [t for t in ctx.targets if t.name in withheld])
+    ctx.targets = [t for t in ctx.targets if t.name not in withheld]
+    ctx.policy_withheld = withheld
+    if ctx.logger:
+        source = getattr(ctx.policy_fetch, "source", None) or "org policy"
+        for name in withheld:
+            ctx.logger.warning(
+                f"Not deploying personal harness {name}: org policy compilation.target "
+                f"{_rule(policy)} (source: {source})"
+            )
+    return withheld
+
+
+def withhold_before_roots(ctx) -> tuple[str, ...]:
+    """Withhold refused detected personal harnesses as soon as targets are chosen, so a
+    project path colliding with a withheld harness's root never fails the team run."""
+    fetch = getattr(ctx, "policy_fetch", None)
+    if not getattr(ctx, "policy_enforcement_active", False) or fetch is None:
+        return ()
+    return withhold_refused_personal(ctx, fetch.policy) if fetch.policy is not None else ()
+
+
+def policy_admitted(ctx, choice) -> tuple[str, ...]:
+    """*choice*'s harnesses once policy withholds the refused ones: judged before any
+    tracked-output check or advice, so a refused harness is named once, never recommended."""
+    ctx.personal_targets, ctx.personal_source = choice.harnesses, choice.source
+    withhold_before_roots(ctx)
+    return ctx.personal_targets
+
+
+def policy_withheld(ctx) -> tuple[str, ...]:
+    """The personal harnesses policy withheld in this command (none on a bare context),
+    plus each harness this clone's receipt holds that a blocking target rule refuses: a
+    saved choice that no longer names it never retires its files while the rule stands
+    (#6915 review)."""
+    withheld = tuple(getattr(ctx, "policy_withheld", ()))
+    policy, root = _blocking_policy(ctx), getattr(ctx, "project_root", None)
+    if policy is None or root is None:
+        return withheld
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        held = {name for entry in load_receipt(root).values() for name in entry.consumers}
+    except OverlayStateUnreadable:  # named elsewhere; an unreadable record retires nothing
+        return withheld
+    return withheld + _refused_beside_team(ctx, sorted(held - set(withheld)), policy)
+
+
+def unrefused(ctx, choice):
+    """*choice* without the harnesses a blocking target rule refuses: a harness the org
+    policy refuses is never recommended or recorded as hinted (#6915 review)."""
+    from dataclasses import replace
+
+    policy = _blocking_policy(ctx)
+    refused = _refused_beside_team(ctx, choice.harnesses, policy) if policy else ()
+    kept = tuple(name for name in choice.harnesses if name not in refused)
+    return replace(choice, harnesses=kept) if refused else choice
+
+
+def _blocking_policy(ctx):
+    """This command's org policy when its target rule blocks, else ``None``."""
+    fetch = getattr(ctx, "policy_fetch", None)
+    policy = getattr(fetch, "policy", None)
+    if not getattr(ctx, "policy_enforcement_active", False) or policy is None:
+        return None
+    return policy if policy.enforcement == "block" else None
+
+
+def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
+    """Of *names*, those *policy* refuses next to the team's targets; none when the team
+    set itself is refused (the team check blocks that run)."""
+    decision = getattr(ctx, "target_decision", None)
+    value = decision.value if decision is not None else None
+    named = [] if value is None else ([value] if isinstance(value, str) else list(value))
+    team = [name for name in named if name not in names]
+    if not names or _refused(team, policy) or not _refused([*team, *names], policy):
+        return ()  # a selection that passes as a whole refuses no member alone (#6915)
+    return tuple(name for name in names if _refused([*team, name], policy))
+
+
+def cleanup_withheld(ctx) -> tuple[str, ...]:
+    """The personal harnesses whose receipted files team orphan cleanup leaves to the
+    overlay: those policy withheld, or every harness when this command withheld all
+    personal writes (an unreadable record or exclude block: the overlay retires nothing)."""
+    from apm_cli.install.overlay_withhold import personal_writes_withheld
+
+    if personal_writes_withheld(ctx):
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        return tuple(KNOWN_TARGETS)
+    return policy_withheld(ctx)
+
+
+def save_unwithheld(ctx, harnesses: Iterable[str]) -> None:
+    """Save the detected choice once the install commits, less what policy withheld: a
+    refused harness leaves no personal state behind (#6608 FDbGS), and an allowed one
+    detected beside it is saved, so a later install keeps deploying it (#6880)."""
+    withheld = set(getattr(ctx, "policy_withheld", ()))
+    admitted = [name for name in harnesses if name not in withheld]
+    if withheld and not admitted:
+        return
+    from apm_cli.install.harness_overlay import save_choice
+
+    save_choice(ctx.project_root, admitted)
+
+
+def _drop_created_roots(ctx, profiles) -> None:
+    """Remove the empty target roots the targets phase created for withheld *profiles*,
+    so a withheld harness leaves no folder behind."""
+    created = list(getattr(ctx, "created_target_roots", None) or ())
+    if not created or not profiles:
+        return
+    roots = {profile.deploy_path(ctx.project_root) for profile in profiles}
+    mine = [root for root in created if root in roots]
+    if not mine:
+        return
+    from apm_cli.install.deploy_snapshot import remove_empty_directories
+
+    remove_empty_directories(mine)
+    ctx.created_target_roots[:] = [root for root in created if root not in mine]
+
+
+def _refused(names: list[str], policy) -> bool:
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+    from apm_cli.policy.policy_checks import _check_compilation_target
+
+    decision = EffectiveTargetDecision(names, "personal")  # no names: () either way
+    return not _check_compilation_target(decision.canonical_targets, policy.compilation).passed
+
+
+def _rule(policy) -> str:
+    from apm_cli.core.target_detection import (
+        canonical_policy_target_name,
+        canonical_policy_target_names,
+    )
+
+    target = policy.compilation.target
+    enforce = canonical_policy_target_name(target.enforce)
+    if enforce:
+        return f"enforces {enforce}"
+    return f"allows only {', '.join(canonical_policy_target_names(target.allow) or ())}"

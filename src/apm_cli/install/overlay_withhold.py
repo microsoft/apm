@@ -305,10 +305,13 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     any personal write: when it cannot be (a linked exclude file or folder, FN7M0, or
     a failed write, FPpIu) every personal destination is withheld, named once, and the
     harnesses stay personal, so the team targets run as usual.
-    cost: one git rev-parse pair, one exclude read and one staged probe per personal run."""
+    cost: one git rev-parse pair, one exclude read and one staged probe per personal run;
+    none when policy withheld every personal harness (#6880): nothing personal is prepared."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
     from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
 
+    if not harnesses:
+        return ()
     roots = _primitive_roots(harnesses)
     if (refused := establish_exclude(ctx.project_root)) is not None:
         if getattr(ctx, "logger", None):
@@ -470,6 +473,14 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     return None
 
 
+def personal_writes_withheld(ctx) -> bool:
+    """Whether this command withheld every personal write: its exclude block was refused
+    up front, or by a later personal write (one predicate for publish and team cleanup)."""
+    from apm_cli.core.deployment_personal import exclude_refused
+
+    return bool(getattr(ctx, "personal_exclude_refused", None) or exclude_refused())
+
+
 def _probe_writable(folder: Path) -> None:
     """Raise ``OSError`` unless the publish's staged write can land in *folder*."""
     import tempfile
@@ -485,9 +496,7 @@ def publish_established(ctx) -> None:
     """Publish this run's personal state once its lockfile commits, unless its exclude
     block was never established: then no personal file was written and the receipt,
     saved choice and exclude file stay as they were (#6608 FN7M0, FPpIu)."""
-    from apm_cli.core.deployment_personal import exclude_refused
-
-    if getattr(ctx, "personal_exclude_refused", None) or exclude_refused():
+    if personal_writes_withheld(ctx):
         ctx.personal_publish = []
         return
     from apm_cli.install.harness_overlay import _after_commit, publish_personal
@@ -515,10 +524,10 @@ def note_served(project_root: Path, harnesses: Iterable[str]) -> None:
     _write_state(project_root, _SERVED, sorted(set(harnesses)))
 
 
-def _noted_served(project_root: Path) -> set[str]:
+def _noted_served(project_root: Path, state: dict | None = None) -> set[str]:
     from apm_cli.install.overlay_state_file import _read_state
 
-    noted = _read_state(project_root).get(_SERVED)
+    noted = (_read_state(project_root) if state is None else state).get(_SERVED)
     return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
 
 
@@ -628,7 +637,7 @@ def name_kept_personal(ctx, kept: Iterable[str]) -> None:
         )
 
 
-def unserved_personal(project_root: Path, manifest) -> list[str]:
+def unserved_personal(project_root: Path, manifest, state: dict | None = None) -> list[str]:
     """Saved personal harnesses this clone's receipt holds no file for (#6608).
 
     A harness the developer saved since the last full install (``apm targets
@@ -650,7 +659,7 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     team = {*split.team, *(split.declared or ())}
     # A shared destination serves every harness that reads it (#6608 FERkR).
     served = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
-    served |= _noted_served(project_root)  # deployed by a committed run, even with no file
+    served |= _noted_served(project_root, state)  # deployed by a committed run, even w/o file
     return [name for name in saved if name not in team and name not in served]
 
 
@@ -797,7 +806,7 @@ def _readable_replay_refusal(
     gone = unstated_receipt(project_root, manifest)
     if gone and saved is None:  # the harnesses the full run would choose are stated (#6616)
         gone -= set(found if probe else personal_choice(project_root).harnesses)
-    if unserved_personal(project_root, manifest) or gone:
+    if unserved_personal(project_root, manifest, state) or gone:
         return "personal harness set changed"
     from apm_cli.install.team_split import manifest_split
 
@@ -807,7 +816,7 @@ def _readable_replay_refusal(
     team = {*split.team, *(split.declared or ())}
     served = {name for entry in receipt.values() for name in entry.consumers}
     if unexplained := set(found) - team - served:
-        served |= _noted_served(project_root)  # served by a committed run, even with no file
+        served |= _noted_served(project_root, state)  # served by a committed run, even w/o file
         if unexplained - served:
             return "personal harness detected"
     if not (served or set(saved or ()) - team):

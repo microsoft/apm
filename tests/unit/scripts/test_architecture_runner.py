@@ -704,6 +704,7 @@ install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-stat-token-racy
+install-deployment-personal-instruction-writer
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout

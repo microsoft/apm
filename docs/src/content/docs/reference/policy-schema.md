@@ -252,6 +252,8 @@ An unknown key under `mcp:`, such as a misspelled `require_pinned_version`, is r
 | `strategy.enforce`     | enum or null          | `null`  | `distributed` / `single-file`. Pins the compilation strategy.                  |
 | `source_attribution`   | boolean               | `false` | Require source-attribution headers in compiled outputs.                        |
 
+Under `enforcement: block`, a detected or saved [personal harness](../cli/targets/#personal-harnesses---local) that `target.allow` refuses is not deployed (one `[!]` line names it) and the team install proceeds; a harness named with `--target` or `--runtime` refuses the install.
+
 ## manifest
 
 | Field                       | Type                    | Default | Notes                                                                  |
