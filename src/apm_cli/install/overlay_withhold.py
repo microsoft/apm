@@ -728,9 +728,8 @@ def personal_replay_refusal(
 
 def personal_retirement_pending(project_root: Path, receipt: dict | None = None) -> bool:
     """Whether this clone's personal receipt still claims a package's file git does not
-    track: once apm.yml declares no dependency, each is retirement a plain install owes
-    (a retry after a denied cleanup, #6913). Git that cannot say counts as pending.
-    *receipt* is the receipt a caller already read, so it is never read twice."""
+    track: with no dependency declared, a plain install owes its retirement (a retry after
+    a denied cleanup, #6913; git that cannot say counts). *receipt*: one already read."""
     from apm_cli.install.overlay_state import TrackingUnknownError, load_receipt, tracked_paths
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
