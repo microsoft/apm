@@ -48,7 +48,8 @@ _BIN_ADMISSION = "src/apm_cli/install/deployment_plan.py"
 _STDOUT_PIN = ("src/apm_cli/core/json_envelope.py", "with pinned_stdout_terminal():")
 _PROMPT_CALL = re.compile(r"\b(Prompt\.ask|click\.prompt|input)\(")
 _GATE_CALLS = frozenset({"env_prompts_allowed", "_should_skip_env_prompts"})
-_PROMPT_NAMES = frozenset({"ask", "prompt", "input"})
+# Asked through utils/interactive.py since #6802: interactive.prompt and rich_prompt.
+_PROMPT_NAMES = frozenset({"ask", "prompt", "input", "rich_prompt"})
 _LOCAL_GATE = re.compile(
     r"\.isatty\(|(getenv|environ\.get)\(\s*[\"'](CI|GITHUB_ACTIONS|TRAVIS|JENKINS_URL|"
     r"BUILDKITE|APM_E2E_TESTS)[\"']|environ\[\s*[\"'](CI|GITHUB_ACTIONS|APM_E2E_TESTS)[\"']"
