@@ -3713,6 +3713,34 @@ class TestPromoteSubSkillsCowork:
         assert count == 1
         assert (cowork_root / "my-sub" / "assets" / "guide.txt").exists()
 
+    def test_promote_sub_skills_deploys_source_paths_without_a_mirror(self, tmp_path: Path) -> None:
+        """#6828 FY0sb: a shadowed plugin root routes its uncontested children here with
+        receipt-backed source_paths and no .apm/skills mirror; they still deploy."""
+        cowork_root = tmp_path / "cowork-skills"
+        cowork_root.mkdir()
+        pkg_dir = tmp_path / "src" / "parent-pkg"
+        child = pkg_dir / "skills" / "child"
+        child.mkdir(parents=True)
+        (child / "SKILL.md").write_text("# Child Skill")
+        assert not (pkg_dir / ".apm" / "skills").exists()
+
+        pkg_info = _make_package_info(pkg_dir)
+        pkg_info.package_type = PackageType.APM_PACKAGE
+        project_root = tmp_path / "project"
+        project_root.mkdir()
+
+        count, deployed = SkillIntegrator()._promote_sub_skills_standalone(
+            pkg_info,
+            project_root,
+            targets=[_make_resolved_cowork_target(cowork_root)],
+            source_paths={"child": child},
+        )
+
+        assert count == 1
+        assert (cowork_root / "child" / "SKILL.md").read_text() == "# Child Skill"
+        target = cowork_root / "child"
+        assert any(p == target or target in p.parents for p in deployed), deployed
+
     def test_promote_sub_skills_rel_prefix_no_relative_to_crash(self, tmp_path: Path) -> None:
         cowork_root = tmp_path / "cowork-skills"
         cowork_root.mkdir()
