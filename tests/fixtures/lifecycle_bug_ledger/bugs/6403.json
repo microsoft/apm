@@ -17,5 +17,6 @@
     "tests/unit/install/test_resolution_failure_recovery.py::test_a_dead_runs_backups_keep_their_activity_lock_until_redeployed",
     "tests/unit/install/test_resolution_failure_recovery.py::test_a_committed_rerun_reclaims_a_dead_runs_redeployed_backups"
   ],
-  "negative_control": "mutation: src/apm_cli/install/resolution_staging.py _remove_abandoned_staging_roots unlinks the lock whatever 'kept' says -> test_a_dead_runs_backups_keep_their_activity_lock_until_redeployed fails on the second sweep's 'legacy backup has no activity lock' (the red at 6b27e407); mutation: _backups_redeployed returns False -> test_a_committed_rerun_reclaims_a_dead_runs_redeployed_backups fails on the reclaiming sweep's issue list. E2's package-activation failure row converges before and after (not a bug)."
+  "negative_control": "mutation: src/apm_cli/install/resolution_staging.py _remove_abandoned_staging_roots unlinks the lock whatever 'kept' says -> test_a_dead_runs_backups_keep_their_activity_lock_until_redeployed fails on the second sweep's 'legacy backup has no activity lock' (the red at 6b27e407); mutation: _backups_redeployed returns False -> test_a_committed_rerun_reclaims_a_dead_runs_redeployed_backups fails on the reclaiming sweep's issue list. E2's package-activation failure row converges before and after (not a bug).",
+  "cost": "only on the recovery path: one bounded walk of apm_modules (depth <= 6, symlinks and staging skipped) per install that finds abandoned backups, memoized across the sweep's candidates; no cost when no abandoned backup exists."
 }

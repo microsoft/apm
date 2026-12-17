@@ -525,17 +525,24 @@ class ResolutionStagingSession:
             return [(staging_parent, f"could not remove empty staging directory: {exc}")]
         return []
 
-    def _backups_redeployed(self, backups: Path) -> bool:
+    def _backups_redeployed(self, backups: Path, live: list[set[str]]) -> bool:
         """Whether every backup slot under *backups* names a destination live again.
 
         A slot is the digest of its destination below ``apm_modules``
         (:meth:`_isolated_staging_path`), so a slot no present package directory
         answers for may hold the only copy of a package and is never reclaimed.
+        *live* memoizes the live slots for one sweep: one bounded walk at most.
         """
         try:
             slots = {entry.name for entry in backups.iterdir()}
         except OSError:
             return False
+        if not live:
+            live.append(self._live_slots())
+        return bool(slots) and slots <= live[0]
+
+    def _live_slots(self) -> set[str]:
+        """The slot of every directory below ``apm_modules`` (depth <= _SLOT_DEPTH)."""
         modules = ensure_path_within(self._modules_dir, self._modules_dir)
         live: set[str] = set()
         for folder, children, _files in os.walk(modules):
@@ -550,13 +557,14 @@ class ResolutionStagingSession:
             if depth:
                 relative = Path(folder).relative_to(modules).as_posix().encode("utf-8")
                 live.add(sha256(relative).hexdigest()[:16])
-        return bool(slots) and slots <= live
+        return live
 
     def _remove_abandoned_staging_roots(
         self, reclaim_redeployed: bool = False
     ) -> list[tuple[Path, str]]:
         """Remove inactive, APM-named staging roots left by earlier runs."""
         issues: list[tuple[Path, str]] = []
+        live: list[set[str]] = []  # the live slots, walked once on first need
         staging_parent = self._staging_root.parent
         if not staging_parent.is_dir() or staging_parent.is_symlink():
             return issues
@@ -621,7 +629,7 @@ class ResolutionStagingSession:
             try:
                 backups = candidate / "backups"
                 if backups.exists() and not (
-                    reclaim_redeployed and self._backups_redeployed(backups)
+                    reclaim_redeployed and self._backups_redeployed(backups, live)
                 ):
                     kept = True
                     issues.append(
