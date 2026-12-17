@@ -217,6 +217,63 @@ def _asset(tmp_path: Path, **overrides) -> Path:
     return out
 
 
+def _download(results: Path, artifacts: dict[str, dict[str, str]], *, merge_multiple: bool) -> None:
+    """actions/download-artifact@9000827c (v8.0.2) src/download-artifact.ts:186-194: with
+    merge-multiple, or when a pattern matches ONE artifact, it extracts into the path
+    itself; otherwise each artifact gets a folder named after it."""
+    for name, files in artifacts.items():
+        target = results if merge_multiple or len(artifacts) == 1 else results / name
+        for rel, text in files.items():
+            (target / rel).parent.mkdir(parents=True, exist_ok=True)
+            (target / rel).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("judged", [["linux-pypi"], ["linux-pypi", "macos-binary"]])
+def test_assemble_finds_every_judged_population_however_many_results_exist(
+    tmp_path: Path, judged: list[str]
+) -> None:
+    """#6913 review (perf-release-budget.yml:292, red at 66dc7988): with one judged
+    population, the pattern download extracted its files flat into results/, and build()
+    reads only results/perf-budget-result-<pop>/, so every population went VOID. Each
+    result artifact now carries its own folder and the download merges them."""
+    workflow = _budget()
+    upload = next(
+        s
+        for s in workflow_job(workflow, "report")["steps"]
+        if "upload-artifact" in s.get("uses", "")
+    )["with"]
+    download = next(
+        s
+        for s in workflow_job(workflow, "assemble")["steps"]
+        if "download-artifact" in s.get("uses", "")
+    )["with"]
+    # The artifact root is the upload path: the population folder itself, or its parent.
+    carries_folder = not upload["path"].rstrip("/").endswith("}}")
+    meta = {"instrument": {"verdict": "VALID"}, "release": {}, "budget": {"cells": []}}
+    files = {
+        "result.json": json.dumps({"meta": meta}),
+        "summary.md": "| ok |\n",
+        "exit-code": "0\n",
+    }
+    artifacts = {
+        f"perf-budget-result-{pop}": {
+            (f"perf-budget-result-{pop}/{name}" if carries_folder else name): text
+            for name, text in files.items()
+        }
+        for pop in judged
+    }
+    _download(
+        tmp_path / "results", artifacts, merge_multiple=download.get("merge-multiple") is True
+    )
+
+    missing = release_budget_asset.build(
+        "v0.42.0", "0.41.0", 1, "123", tmp_path / "results", tmp_path / "asset"
+    )
+
+    assert download["pattern"] == "perf-budget-result-*"
+    assert not set(judged) & set(missing), missing
+
+
 def test_a_well_formed_asset_passes_the_gate(tmp_path: Path) -> None:
     paths = release_budget_asset.validate(_asset(tmp_path), "v0.42.0", 1)
 

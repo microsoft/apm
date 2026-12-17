@@ -260,7 +260,9 @@ jobs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: perf-budget-result-${{ matrix.os }}-${{ matrix.install }}
-        path: result/perf-budget-result-${{ matrix.os }}-${{ matrix.install }}/
+        # The artifact carries its perf-budget-result-<pop>/ folder (the root is result/),
+        # so assemble's merged download keeps one folder per population (#6913 review).
+        path: result/
         if-no-files-found: error
     - name: Fail visibly on a budget gap
       run: |
@@ -290,6 +292,9 @@ jobs:
       with:
         pattern: perf-budget-result-*
         path: results
+        # A pattern's ONLY match extracts flat into path (download-artifact.ts:186-194);
+        # merged, every artifact's own perf-budget-result-<pop>/ folder lands under results/.
+        merge-multiple: true
     - name: Build and validate
       id: build
       env:
