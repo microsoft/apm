@@ -65,6 +65,44 @@ def test_explicit_only_targets_are_never_auto_detected_or_in_all(tmp_path: Path)
         assert _names(active_targets(tmp_path, name, create_config=False)) == [name]
 
 
+_USER_SCOPE_FIXTURE = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures"
+    / "spec-conformance"
+    / "targets"
+    / "req-tg-001-user-scope.json"
+)
+_USER_SCOPE_CASES = json.loads(_USER_SCOPE_FIXTURE.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.req("req-tg-001")
+@pytest.mark.parametrize("case", _USER_SCOPE_CASES, ids=[c["id"] for c in _USER_SCOPE_CASES])
+def test_agent_skills_is_detected_at_user_scope_only_by_its_skills_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: dict
+) -> None:
+    """Amendment 0.1.102: agent-skills is explicit-only at project scope only; at user
+    scope an existing ~/.agents/skills/ selects it, a bare ~/.agents/ does not, and
+    `all` never includes it."""
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES, active_targets_user_scope
+
+    home = tmp_path / "home"
+    for rel in case["home"]:
+        path = home / rel.rstrip("/")
+        if rel.endswith("/"):
+            path.mkdir(parents=True, exist_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("---\nname: review\n---\nReview.\n", encoding="utf-8")
+    for variable in USER_ROOT_VARIABLES.values():
+        monkeypatch.delenv(variable.env_var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    assert _names(active_targets_user_scope(create_config=False)) == sorted(case["detected"])
+    assert "agent-skills" not in _names(active_targets_user_scope("all", create_config=False))
+    assert (home / ".agents").is_dir()
+
+
 # --- req-tg-004: vendor-extension target identifiers -------------------------
 
 

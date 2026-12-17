@@ -466,7 +466,7 @@ GitHub Copilot for JetBrains IDEs.
 
 Cross-client shared skills directory.
 
-- **Detection.** Never auto-detected. Select with `--target agent-skills`.
+- **Detection.** At project scope, never auto-detected; select it with `--target agent-skills`. At user scope (`-g`), detected when `~/.agents/skills/` is an existing directory, with symbolic links followed as for the other user-root predicates. A bare `~/.agents/` without `skills/` does not select it. `all` never includes it.
 - **Deploy directory.** `.agents/`.
 - **Supported primitives.** skills only.
 - **File conventions.** `.agents/skills/<name>/SKILL.md`.
