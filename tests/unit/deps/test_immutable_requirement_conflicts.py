@@ -1522,3 +1522,33 @@ def test_a_resorted_literal_tag_winner_is_checked_against_the_fetched_release(tm
     assert graph.is_valid(), graph.resolution_errors
     with open(tmp_path / "apm_modules" / "org" / "x" / "RELEASE", encoding="ascii") as fh:
         assert fh.read() == "v1.0.0"  # the materialized org/x must be the literal's release
+
+
+def test_a_literal_only_diamond_on_one_untagged_commit_installs(tmp_path: Path) -> None:
+    """#6809 0.1.101 (Copilot :693): org/other and org/parent both pin org/shared to the
+    same full commit, which no tag names. An identity reached only by literal
+    requirements lists no candidate tags; the agreeing literals select that commit."""
+    _project(tmp_path, OLD, OLD, transitive=True)
+    refs = Mock()
+    refs.list_remote_refs.return_value = []
+
+    graph = APMDependencyResolver(reference_resolver=refs).resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert not graph.circular_dependencies
+
+
+def test_a_cycle_among_root_declared_identities_refuses_the_install(tmp_path) -> None:
+    """#6809 0.1.101 Cycles (Copilot :727): roots org/a and org/b ``>=1.0.0``; a@1 requires
+    b and b@1 requires a. No traversal chain repeats an identity (a, b, a->b, b->a), but
+    the selected releases' edges form a cycle, so the install is refused."""
+    deps = {
+        ("org/a", "v1.0.0"): ["org/b#>=1.0.0"],
+        ("org/b", "v1.0.0"): ["org/a#>=1.0.0"],
+    }
+
+    graph, _passes, _final = _release_graph(tmp_path, ["org/a#>=1.0.0", "org/b#>=1.0.0"], deps)
+
+    assert not graph.is_valid()
+    assert [ref.cycle_path for ref in graph.circular_dependencies] == [["org/a", "org/b", "org/a"]]
+    assert not (tmp_path / "apm.lock.yaml").exists()
