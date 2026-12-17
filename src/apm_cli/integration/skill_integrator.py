@@ -1465,10 +1465,7 @@ class SkillIntegrator(BaseIntegrator):
             references_copied=files_copied,
             links_resolved=0,
             sub_skills_promoted=sub_skills_count,
-            skills_changed=sub_skills_count
-            + (
-                primary_skill_md is not None and primary_skill_md.parent in self._skill_changed_dirs
-            ),
+            skills_changed=self._team_skills_changed(all_target_paths, project_root, targets),
             target_paths=all_target_paths,
             deployed_files=tuple(self._skill_files),
             complete=self._skill_materialization_complete(project_root),
@@ -1578,11 +1575,32 @@ class SkillIntegrator(BaseIntegrator):
             references_copied=0,
             links_resolved=0,
             sub_skills_promoted=total_promoted,
-            skills_changed=total_promoted,
+            skills_changed=self._team_skills_changed(all_deployed, project_root, targets),
             sub_skills_adopted=self._primary_adopted_count(),
             target_paths=all_deployed,
             deployed_files=tuple(self._skill_files),
             complete=self._skill_materialization_complete(project_root),
+        )
+
+    def _team_skills_changed(self, paths, project_root: Path, targets) -> int:
+        """Skills whose deployed bytes changed in ANY team skill root (J37).
+
+        A harness added to ``targets:`` gets its own copy while the first root is
+        converged; that copy is a change the package line announces. A copy in a
+        personal-only root is named on the personal line instead (#6608 R5).
+        """
+        changed = [p for p in paths if p in self._skill_changed_dirs]
+        if not changed:
+            return 0
+        if targets is None:
+            from apm_cli.integration.targets import active_targets
+
+            targets = active_targets(project_root)
+        sharers = skill_root_target_names(
+            targets, lambda t: self._target_skills_root(t, project_root)
+        )
+        return len(
+            {p.name for p in changed if not personal_writer(*sharers.get(p.parent.resolve(), ()))}
         )
 
     def serve_natively(self, harnesses: frozenset[str]) -> None:
@@ -1721,7 +1739,7 @@ class SkillIntegrator(BaseIntegrator):
                     references_copied=0,
                     links_resolved=0,
                     sub_skills_promoted=sub_skills_count,
-                    skills_changed=sub_skills_count,
+                    skills_changed=self._team_skills_changed(sub_deployed, project_root, targets),
                     sub_skills_adopted=self._primary_adopted_count(),
                     target_paths=sub_deployed,
                     deployed_files=tuple(self._skill_files),
