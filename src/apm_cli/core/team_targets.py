@@ -64,6 +64,14 @@ def _edit_in_place(declared: list, targets: list[str]) -> None:
     declared.extend(name for name in targets if name not in kept)
 
 
+def _declares_no_team(declaration: ManifestTargetDeclaration) -> bool:
+    """No team set declared: no target key, or a legacy key whose value is null
+    (``target: null`` or a bare ``target:``), which autodetects like no key at all."""
+    if declaration.spelling is None:
+        return True
+    return dict(declaration.fields).get(declaration.spelling) is None
+
+
 def _write(
     project_root: Path, update, before_write: Callable[[], object] | None = None
 ) -> tuple[list[str], list[str]]:
@@ -81,7 +89,7 @@ def _write(
     declaration = ManifestTargetDeclaration.from_mapping(data, path)
     current = list(dict.fromkeys(_declared(declaration)))
     targets, unchanged = update(current)
-    if not targets and declaration.spelling is None:
+    if not targets and _declares_no_team(declaration):
         raise LastTeamTargetError(current)
     if before_write is not None:
         before_write()
