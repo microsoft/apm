@@ -218,6 +218,26 @@ def test_an_enabled_experimental_harness_can_be_a_personal_target(tmp_path: Path
     assert "openclaw" in (_saved_choice(bob) or []), _args(bob, added)
 
 
+def test_a_user_scope_only_harness_is_refused_as_a_personal_target(tmp_path: Path) -> None:
+    # #6912 Copilot (harness_overlay:463; red at 47ad5a52: exit 0 and copilot-cowork saved):
+    # `targets add --local` saved Cowork, which deploys at user scope only, so a project
+    # install planned skills under its placeholder folder. Refused with the user-scope
+    # remedy; the enabled openclaw cell above is the negative control (project scope).
+    world = TeamWorld(tmp_path)
+    _team_project(world)
+    bob = world.dev("bob", harness="claude")
+    enabled = bob.apm("experimental", "enable", "copilot-cowork")
+    assert enabled.returncode == 0, _args(bob, enabled)
+
+    added = bob.apm("targets", "add", "copilot-cowork", "--local")
+
+    text = added.stdout + added.stderr
+    assert added.returncode == 2, _args(bob, added)
+    assert "requires --global (user scope)" in text, _args(bob, added)
+    assert "apm install --target copilot-cowork --global" in text, _args(bob, added)
+    assert _saved_choice(bob) is None, _args(bob, added)
+
+
 def test_a_saved_experimental_harness_stays_removable_after_its_flag_is_off(
     tmp_path: Path,
 ) -> None:
