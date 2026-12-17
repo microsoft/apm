@@ -387,9 +387,12 @@ def _posix_path_spelling(word: str) -> str:
     and masks. The prefix is also sought from each former separator on, since
     ``.apm\\gh\\p_...`` reads as ``.apmghp_...`` with no word boundary before ``ghp_``
     (one regex search per segment). Token shape is judged on the path segments, as for
-    POSIX.
+    POSIX. A word past :data:`_PLAIN_WORD_MAX` never shows, so it is returned unchanged
+    before any scan.
     """
-    if "\\" not in word or _WINDOWS_PATH_RE.fullmatch(word) is None:
+    if len(word) > _PLAIN_WORD_MAX or "\\" not in word:
+        return word
+    if _WINDOWS_PATH_RE.fullmatch(word) is None:
         return word
     segments = word.split("\\")
     unescaped = "".join(segments)

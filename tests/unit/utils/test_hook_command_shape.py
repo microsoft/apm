@@ -1072,6 +1072,38 @@ def test_a_token_split_by_backslashes_masks_like_its_shell_reading(path: str) ->
     assert display_hook_command(f"cat {path}") == f"cat {R}"
 
 
+def _secret_re_calls(command: str) -> tuple[str, int]:
+    """The display of *command* and how many SECRET_RE methods ran (a profiler, no patch)."""
+    import sys
+
+    from apm_cli.utils import credential_rendering as cr
+
+    calls = 0
+
+    def profile(frame, event, arg):
+        nonlocal calls
+        if event == "c_call" and getattr(arg, "__self__", None) is cr.SECRET_RE:
+            calls += 1
+
+    sys.setprofile(profile)
+    try:
+        shown = display_hook_command(command)
+    finally:
+        sys.setprofile(None)
+    return shown, calls
+
+
+def test_an_overlong_windows_path_word_masks_with_no_suffix_scan() -> None:
+    """A word past the plain-word cap masks before the suffix scan: a 4 KB backslash
+    word costs the SECRET_RE work of its POSIX spelling, not one search per segment."""
+    word = "eyJ-\\" * 818
+    shown, calls = _secret_re_calls(f"cat {word}")
+    posix_shown, posix_calls = _secret_re_calls(f"cat {word.replace(chr(92), '/')}")
+
+    assert shown == posix_shown == f"cat {R}"
+    assert calls == posix_calls, (calls, posix_calls)
+
+
 def test_a_declared_secret_inside_a_windows_path_is_still_masked() -> None:
     """Negative control: the structural keep runs BEFORE the by-value mask, never
     instead of it. A declared credential value inside a kept relative Windows path
