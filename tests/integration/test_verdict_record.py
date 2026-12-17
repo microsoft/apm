@@ -153,6 +153,7 @@ def test_output_with_another_clock_token_is_never_recorded(project: Path, capsys
         "approvals",
         "policy cache",
         "allowlisted env",
+        "SSL_CERT_DIR value",
         "argv",
     ],
 )
@@ -179,6 +180,9 @@ def test_any_verdict_input_change_misses(
         (policy / "p.yml").write_text("enforcement: block\n", encoding="utf-8")
     elif change == "allowlisted env":
         monkeypatch.setenv("APM_VERBOSE", "1")
+    elif change == "SSL_CERT_DIR value":
+        # Keyed by value, not a miss of its own (#6578): a new CA directory misses.
+        monkeypatch.setenv("SSL_CERT_DIR", str(project.parent / "other-ca"))
     capsys.readouterr()
 
     argv = ["install", "--frozen"] if change == "argv" else ["install"]
@@ -1960,6 +1964,10 @@ def test_an_editable_install_keys_its_source_files(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root reads a mode-000 file, so the source tree is never unreadable",
+)
 def test_an_unreadable_apm_source_tree_never_records(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
