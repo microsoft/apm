@@ -980,6 +980,7 @@ def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferre
     (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
     (repo / ".cursor").mkdir()
     (repo / ".codex").mkdir()
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
     package = APMPackage.from_apm_yml(repo / "apm.yml")
     ctx = SimpleNamespace(
         apm_package=package,
@@ -1022,6 +1023,7 @@ def test_a_non_flag_service_decision_is_the_whole_inferred_team(
     repo = _repo(tmp_path / "repo")
     (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
     (repo / ".cursor").mkdir()
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
     package = APMPackage.from_apm_yml(repo / "apm.yml")
     ctx = SimpleNamespace(
         apm_package=package,
@@ -1082,3 +1084,38 @@ def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_
     else:
         assert resolved is None
     assert (repo / ".cursor").is_dir() is signal
+
+
+def test_a_new_projects_explicit_target_keeps_its_service_decision(tmp_path: Path) -> None:
+    """#6616 (QL: a new project keeps today's behaviour): with no lock anywhere an explicit
+    --target selects the team (P01), so the MCP/LSP decision keeps the flag's harness
+    instead of an empty team set (test_install_commit_order_lifecycle red at 3eca3e41)."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / ".github").mkdir()
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit((), (), ("copilot",), INFERRED_FROM_LOCK, "inferred"),
+        inferred_team=InferredTeam(frozenset(), INFERRED_FROM_LOCK),
+        personal_targets=("copilot",),
+    )
+    decision = EffectiveTargetDecision("copilot", FLAG_TARGET_SOURCE)
+
+    result = team_service_decision(ctx, decision, package)
+
+    assert result == decision
+    assert not (repo / "apm.lock.yaml").exists()

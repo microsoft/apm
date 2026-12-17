@@ -47,6 +47,8 @@ def team_service_decision(ctx, decision, package):
     personal = {name for name in names if name in outside or _profile(name) in outside}
     if split.mode == "legacy" or not personal:
         return decision
+    if split.mode == "inferred" and not _team_recorded(root, split):
+        return decision  # a new project: an explicit --target selects the team (P01)
     kept = [name for name in names if name not in personal]
     if kept:
         return EffectiveTargetDecision(kept, decision.source)
