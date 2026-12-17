@@ -7,11 +7,13 @@ prove: with this machine's write receipt it removes only the entry the receipt
 proves (#6043) and keeps every other with a warning; without one it ignores the
 row. Twelve runs: project and user scope, an entry restored to APM's render,
 edited by the user, or a copy of codex's new render, each with and without the
-write receipt; each run is ``audit --ci``, ``install --frozen`` and ``install``.
+write receipt; each run is ``audit --ci`` (at the scope's root: audit has no ``--global``),
+``install --frozen`` and ``install``.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import Callable
 
@@ -24,7 +26,7 @@ from tests.integration.test_native_mcp_collision_lifecycle import (
     scenario_factory,  # noqa: F401 -- the shared fixture
 )
 from tests.lifecycle.upgrade.lane import candidate_engine, producer_engine
-from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 
 pytestmark = [
     pytest.mark.integration,
@@ -35,6 +37,10 @@ pytestmark = [
 
 PREVIOUS = "0.41.0"
 _PERSONAL = "http://127.0.0.1:9/personal"
+
+
+def _checks(result: CommandResult) -> list[dict]:
+    return json.loads(result.stdout)["checks"]
 
 
 @pytest.mark.parametrize("receipt", [True, False], ids=["receipt", "no-receipt"])
@@ -63,11 +69,26 @@ def test_the_previous_release_never_rewrites_an_entry_a_pending_row_keeps(
     codex_before = scenario.path("codex").read_bytes()
 
     outputs = []
-    for args in (("audit", "--ci"), ("install", "--frozen"), ("install",)):
-        result = previous.run(*args)
+    steps = (
+        ("audit", lambda: previous.audit("--no-fail-fast", "-f", "json")),
+        ("install --frozen", lambda: previous.run("install", "--frozen")),
+        ("install", lambda: previous.run("install")),
+    )
+    for step, command in steps:
+        result = command()
         outputs.append(" ".join((result.stdout + result.stderr).split()))
+        # Every step reaches this scope's lockfile: never a usage error (audit has
+        # no --global; #6655 Copilot test_mcp_pending_retirement_mixed_version:67).
+        assert result.returncode != 2, outputs[-1]
+        assert "No such option" not in outputs[-1], outputs[-1]
         assert scenario.path("codex").read_bytes() == codex_before, outputs[-1]
-        if args != ("install",):
+        if step == "audit":
+            # 0.41.0 reads no pending row: its receipt alone reports the kept entry.
+            failed = [check["name"] for check in _checks(result) if not check["passed"]]
+            assert (result.returncode, failed) == (
+                (1, ["kept-mcp-entries"]) if receipt else (0, [])
+            ), outputs[-1]
+        if step != "install":
             # Neither replay nor audit ever writes the entry.
             assert scenario.path("claude").read_bytes() == before, outputs[-1]
 

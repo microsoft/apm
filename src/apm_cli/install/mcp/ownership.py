@@ -589,14 +589,14 @@ def require_removable_mcp_connections(
     path: str | None = None,
 ) -> set[str]:
     """Refuse removal when recorded names do not prove unchanged native content."""
-    from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.install.errors import McpOwnershipRefusal
     from apm_cli.install.mcp.removal_proof import mcp_removal_conflicts
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     conflicts = mcp_removal_conflicts(client, names, stored_configs, native_hashes, text=text)
     if conflicts:
         shown = printable_ascii_text(path or str(client.get_config_path()))
-        raise RequiredIntegrationError(
+        raise McpOwnershipRefusal(
             f"Preserved MCP connection(s) {', '.join(conflicts)} in "
             f"{client.target_name} config ({shown}): "
             "the native connection differs from its managed baseline or the baseline "

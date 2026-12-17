@@ -749,8 +749,10 @@ def _check_config_consistency(
         else None
     )
 
-    # No MCP deps at all -- nothing to check
-    if not view.configs and not stored_configs and not view.problems:
+    # No MCP deps at all -- nothing to check, unless a claim or a pending row's config
+    # is stale or unreadable (#4864: never read as absence).
+    claim_notes = claims.notes() if claims is not None else []
+    if not view.configs and not stored_configs and not view.problems and not claim_notes:
         if changed_notice is not None:
             return changed_notice
         return CheckResult(
@@ -776,7 +778,7 @@ def _check_config_consistency(
 
     for name in sorted(diff.source_only):
         details.append(f"{name}: in manifest but not in lockfile")
-    details.extend(claims.notes() if claims is not None else ())
+    details.extend(claim_notes)
 
     if not details:
         if changed_notice is not None:
@@ -1943,6 +1945,7 @@ def run_baseline_checks(
                     replay_error_owner=replay_error_owner,
                     no_policy=no_policy,
                     claims=claims,
+                    user_scope=user_scope,
                 )
             )
         )
