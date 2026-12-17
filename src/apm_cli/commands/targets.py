@@ -48,6 +48,9 @@ def _manifest_targets(project_root: Path) -> list[str] | None:
 
 
 _PERSONAL_SECTION = "Personal (this clone)"
+# The source of an empty personal choice when this clone's record cannot be read:
+# install then withholds every personal write, so the listing shows none (#6608).
+_UNREADABLE = "this clone's personal harness record is unreadable (see the warning)"
 
 
 def _personal_choice(project_root: Path):
@@ -67,10 +70,23 @@ def _personal_choice(project_root: Path):
         split = split_declared_targets(package_target_selection(package), None)
         if split.mode == "legacy":
             return None
+        from apm_cli.install.overlay_state_file import name_unreadable, unreadable_state
+
+        unreadable = unreadable_state(project_root)
+        if unreadable is not None:
+            name_unreadable(unreadable, warn=_warn_stderr)
+            return harness_overlay.PersonalChoice((), _UNREADABLE)
         choice = harness_overlay.personal_choice(project_root)
         return harness_overlay.personal_targets(split, choice)
     except (OSError, ValueError):
         return None
+
+
+def _warn_stderr(line: str) -> None:
+    """One ``[!]`` on stderr, so ``--json`` output stays one JSON document."""
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(line, symbol="warning", err=True)
 
 
 def _mark_scope(rows: list[dict], personal, source_of) -> list[str]:
@@ -104,6 +120,8 @@ def _echo_scopes(team: list[str], personal) -> None:
             f"  {_PERSONAL_SECTION}: {', '.join(mine)} -- {personal.source}; "
             "never in apm.yml or apm.lock.yaml"
         )
+    elif personal.source == _UNREADABLE:
+        click.echo(f"  {_PERSONAL_SECTION}: none -- {_UNREADABLE}")
     else:
         click.echo(
             f"  {_PERSONAL_SECTION}: none -- add one with `apm targets add <harness> --local`"

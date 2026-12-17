@@ -147,7 +147,9 @@ When `targets:` is declared in `apm.yml`, each declared target shows
 `apm.yml` as its source. Your personal harnesses for this clone are listed
 too: each shows as active with a `yours:` source (how install picks it), and
 the table ends with one team line and one personal line. Listing reads only;
-it never saves a choice or writes a file.
+it never saves a choice or writes a file. If this clone's personal harness
+record cannot be read, one `[!]` names it with the fix and no personal harness
+is listed, as install then writes none.
 
 ```
   claude       active     apm.yml                                  .claude/
