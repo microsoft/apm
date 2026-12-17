@@ -1,6 +1,6 @@
 """The stable journey catalogue: tests/lifecycle/journeys/index.yaml (refs #4110).
 
-The index names all 33 consumer, producer and enterprise journeys, their
+The index names all 35 consumer, producer and enterprise journeys, their
 steps and the output oracles (O1-O13, O8 split into O8a and O8b) and normalizers (N1-N7) they use. The
 release-acceptance skill and the journey runner both read it, so its ids,
 step numbers and oracle ids are pinned here.
@@ -139,7 +139,7 @@ def test_index_matches_the_pinned_schema() -> None:
     ("mutation", "expected"),
     [
         (lambda idx: idx["journeys"][0].update(id="J16"), "bad journey id"),
-        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "33 unique"),
+        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "35 unique"),
         (lambda idx: idx["journeys"][0]["steps"].pop(0), "steps must number"),
         (lambda idx: idx["journeys"][0]["steps"][0].update(oracles=["O99"]), "undefined"),
         (lambda idx: idx["oracles"].pop("O13"), "exactly O1-O13"),

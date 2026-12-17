@@ -4631,13 +4631,15 @@ journeys:
     kind: apm
     exit: 0
     key_lines:
+    - '[!] Policy: org:policy-deny-pkg/.github'
     - 'Your harnesses in this clone: claude (not in apm.yml or apm.lock.yaml)'
     - '[i] Targets: copilot, claude  (source: copilot from apm.yml; claude yours, saved for this clone, not in apm.lock.yaml)'
     - '|-- 2 personal files -> .claude/skills/review/SKILL.md, .claude/skills/triage/SKILL.md'
     - '|-- 2 personal files -> .claude/rules/live.md, .claude/skills/live/SKILL.md'
     forbidden_lines:
     - '[x]'
-    - '[!]'
+    - Not deploying
+    - Could not determine org
     files:
     - .claude/rules/live.md
     - .claude/skills/live/SKILL.md
@@ -4660,7 +4662,7 @@ journeys:
     - O5
     - O9
   - n: 3
-    cmd: git clone -q . ../teammate
+    cmd: git clone -q . ../teammate; git -C ../teammate remote set-url origin https://github.com/policy-deny-pkg/consumer.git
     kind: shell
     exit: 0
     key_lines: []
@@ -4682,8 +4684,8 @@ journeys:
     - '  - .github/instructions/live.instructions.md'
     forbidden_lines:
     - '[x]'
-    - '[!]'
     - .claude
+    - Could not determine org
     files:
     - apm_modules/
     - apm.yml
@@ -4786,7 +4788,7 @@ journeys:
     - O6
     - O9
   - n: 10
-    cmd: git init -q --initial-branch=main ../shared
+    cmd: git init -q --initial-branch=main ../shared; git -C ../shared remote add origin https://github.com/policy-deny-pkg/consumer.git
     kind: shell
     exit: 0
     key_lines: []
@@ -4870,7 +4872,7 @@ journeys:
     - O6
     - O9
   - n: 14
-    cmd: git clone -q ../project ../ci
+    cmd: git clone -q ../project ../ci; git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git
     kind: shell
     exit: 0
     key_lines: []
@@ -4892,7 +4894,220 @@ journeys:
     forbidden_lines:
     - '[x]'
     - .claude
+    - Could not determine org
     files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+- id: J38
+  persona: consumer
+  title: Personal overlay x prune after a teammate removes a dependency
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/targets.md
+  - reference/cli/prune.md
+  fixtures:
+  - 'acme/release-kit tag v1.1.0; acme/live-kit #main'
+  - 'teammate B: a second clone that drops a dependency by hand; A: a personal cursor'
+  steps:
+  - n: 1
+    cmd: apm targets add cursor --local; apm install
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+      - --local
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!] Policy: org:policy-deny-pkg/.github'
+    - '[i] Targets: claude, cursor  (source: claude from apm.yml; cursor yours, saved for this clone, not in apm.lock.yaml)'
+    - '|-- 2 personal files -> .agents/skills/live/SKILL.md, .cursor/rules/live.mdc'
+    forbidden_lines:
+    - '[x]'
+    - Not deploying
+    - Could not determine org
+    files:
+    - .agents/skills/live/SKILL.md
+    - .agents/skills/review/SKILL.md
+    - .agents/skills/triage/SKILL.md
+    - .cursor/rules/live.mdc
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 2
+    cmd: git status --porcelain
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 3
+    cmd: git clone -q . ../teammate; git -C ../teammate remote set-url origin https://github.com/policy-deny-pkg/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 4
+    cmd: 'python -c "from pathlib import Path as P; m = P(''apm.yml''); m.write_text(''''.join(l for l in m.read_text().splitlines(True) if ''acme/live-kit'' not in l))"; apm install; git add -A; git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: drop live-kit by hand"'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Cleaned 2 paths from packages no longer in apm.yml:'
+    forbidden_lines:
+    - '[x]'
+    - .cursor
+    - personal
+    - Could not determine org
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - .gitattributes
+    - apm_modules/
+    - .claude/rules/live.md
+    - .claude/skills/live/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 5
+    cmd: git -C ../project pull -q --ff-only ../teammate main
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: apm prune --dry-run
+    argv:
+    - - apm
+      - prune
+      - --dry-run
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[!]   - acme/live-kit (would be removed)'
+    - .agents/skills/live/SKILL.md
+    - .cursor/rules/live.mdc
+    - '[*] Dry run complete - no changes made'
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 7
+    cmd: apm prune
+    argv:
+    - - apm
+      - prune
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Removed acme/live-kit'
+    - Kept your edited personal file .cursor/rules/live.mdc
+    - '[*] Pruned 1 orphaned package(s)'
+    forbidden_lines:
+    - '[x]'
+    files:
+    - apm_modules/
+    - .agents/skills/live/SKILL.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 8
+    cmd: apm compile
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] No instructions to compile -- nothing written.'
+    forbidden_lines:
+    - '[x]'
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+    - O8a
+  - n: 9
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - '[x]'
+    - Not deploying your cursor
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 10
+    cmd: git clone -q ../project ../ci; git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 11
+    cmd: apm install; apm audit --ci
+    argv:
+    - - apm
+      - install
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    - '[+] No drift detected'
+    forbidden_lines:
+    - '[x]'
+    - .cursor
+    - Could not determine org
+    files:
+    - apm_modules/
     oracles:
     - O3
     - O4

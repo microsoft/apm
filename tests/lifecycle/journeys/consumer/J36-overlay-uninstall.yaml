@@ -12,6 +12,7 @@ docs: [reference/cli/targets.md, reference/cli/uninstall.md]
 world:
   project: empty
   git: init
+  policy: deny-pkg
   setup:
     - "apm init -y --target copilot"
     - apm install acme/release-kit#v1.1.0
@@ -27,11 +28,12 @@ steps:
     file_lines:
       .git/info/exclude: [/.claude/skills/review/SKILL.md, /.claude/rules/live.md]
     key_lines:
+      - "[!] Policy: org:policy-deny-pkg/.github"
       - "Your harnesses in this clone: claude (not in apm.yml or apm.lock.yaml)"
       - "[i] Targets: copilot, claude  (source: copilot from apm.yml; claude yours, saved for this clone, not in apm.lock.yaml)"
       - "|-- 2 personal files -> .claude/skills/review/SKILL.md, .claude/skills/triage/SKILL.md"
       - "|-- 2 personal files -> .claude/rules/live.md, .claude/skills/live/SKILL.md"
-    forbidden_lines: ["[x]", "[!]"]
+    forbidden_lines: ["[x]", Not deploying, Could not determine org]
   - n: 2
     edit:
       - {append: .claude/skills/review/SKILL.md, text: "\nMy personal review note.\n"}
@@ -41,7 +43,7 @@ steps:
     files: []
     note: the edit lands before the step snapshot; the excluded personal edit stays out of git status
   - n: 3
-    run: [git clone -q . ../teammate]
+    run: [git clone -q . ../teammate, git -C ../teammate remote set-url origin https://github.com/policy-deny-pkg/consumer.git]
     exit: 0
     chdir: ../teammate
     note: teammate B clones the team commit; A's personal claude is not in it
@@ -55,7 +57,7 @@ steps:
     git_clean: true
     files: [apm_modules/, apm.yml, apm.lock.yaml, .gitattributes, .agents/skills/live/SKILL.md, .github/instructions/live.instructions.md]
     key_lines: ["  - .github/instructions/live.instructions.md"]
-    forbidden_lines: ["[x]", "[!]", ".claude"]
+    forbidden_lines: ["[x]", ".claude", Could not determine org]
     note: B's clone (no personal harness) removes live-kit and commits it
   - n: 5
     run: [git -C ../project pull -q --ff-only ../teammate main]
@@ -116,7 +118,7 @@ steps:
   # is personal, so uninstall removes only the uninstalled package's team copies
   # (a git change) and never a team-tracked file pi also reads (Law A).
   - n: 10
-    run: [git init -q --initial-branch=main ../shared]
+    run: [git init -q --initial-branch=main ../shared, git -C ../shared remote add origin https://github.com/policy-deny-pkg/consumer.git]
     exit: 0
     chdir: ../shared
   - n: 11
@@ -150,7 +152,7 @@ steps:
       only live-kit's team copy goes; the team-tracked review and triage skills that
       the team target and the personal pi both read keep their bytes (O9 exact set)
   - n: 14
-    run: [git clone -q ../project ../ci]
+    run: [git clone -q ../project ../ci, git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git]
     exit: 0
     chdir: ../ci
     fresh_home: true
@@ -162,7 +164,7 @@ steps:
     env: {CI: "true"}
     git_clean: true
     files: []
-    forbidden_lines: ["[x]", ".claude"]
+    forbidden_lines: ["[x]", ".claude", Could not determine org]
     note: the team state A committed after the uninstall passes the CI gate, with no personal trace
 known_cells:
   - id: overlay-edit-withholds-harness-skips-retire
