@@ -206,12 +206,14 @@ def bind_absent(paths) -> None:
     """Record *paths* as absent for the rest of the command (#6802).
 
     A lookup the seal judged (which ``package.json`` governs a hook) keeps its
-    answer: a file created at one of these paths afterwards is not consulted.
+    answer: a file created at one of these paths afterwards is not consulted. A
+    path a seal already verified is never recorded absent: its seal refuses it
+    once it is missing, so the lookup cannot skip it.
     """
     if _trust() is None:
         return  # outside a command's invocation scope nothing is bound (no leak)
     with _LOCK:
-        _ABSENT.update(_key(path) for path in paths)
+        _ABSENT.update(key for key in map(_key, paths) if key not in _MEMBERS)
 
 
 def sealed_absent(path: str | Path) -> bool:

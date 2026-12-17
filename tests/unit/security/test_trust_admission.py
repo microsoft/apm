@@ -666,6 +666,39 @@ def test_plugin_pin_never_admits_a_split_install(tmp_path: Path) -> None:
     assert (split["hooks"].allowed, native["hooks"].allowed) == (False, True)
 
 
+@pytest.mark.parametrize("change", ["edited", "added", "removed"])
+def test_a_native_plugin_is_classified_on_the_bytes_it_was_sealed_with(
+    tmp_path: Path, change: str
+) -> None:
+    """#6802 (#6825 FY0II): the trust checks judge the bytes the copy publishes.
+
+    The sealed hook references APM-owned '.apm/run.sh'. Editing the live tree
+    after the seal cannot make the classification pass while the sealed bytes
+    (what is published) still carry it: a live tree that no longer equals the
+    sealed snapshot parks the plugin.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.security.trust import admit_native_plugin
+    from apm_cli.security.trust_fingerprint import native_plugin_fingerprint, seal_native_plugin
+
+    plugin = _superpowers_plugin(tmp_path / "superpowers")
+    hook = plugin / "hooks" / "run-hook.cmd"
+    hook.write_text('exec "${CLAUDE_PLUGIN_ROOT}/.apm/run.sh"\n', encoding="utf-8")
+    effective = materialize_exec_map(_ctx(_plugin_grant(native_plugin_fingerprint(plugin))))
+    with invocation_scope():
+        seal_native_plugin(plugin)
+        if change == "edited":
+            hook.write_text("exec true\n", encoding="utf-8")
+        elif change == "removed":
+            hook.unlink()
+        else:
+            (plugin / "hooks" / "extra.cmd").write_text("exec true\n", encoding="utf-8")
+            hook.write_text("exec true\n", encoding="utf-8")
+        verdict = admit_native_plugin(effective, (PKG,), plugin)
+    assert verdict.allowed is False, verdict
+    assert verdict.reason in {"definition-changed", "apm-owned-reference"}, verdict
+
+
 def test_native_plugin_referencing_apm_owned_paths_is_parked(tmp_path: Path) -> None:
     from apm_cli.security.trust import admit_native_plugin, parked_plugin_message
     from apm_cli.security.trust_fingerprint import native_plugin_fingerprint

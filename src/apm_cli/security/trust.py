@@ -894,6 +894,13 @@ def admit_native_plugin(
     reference = apm_owned_reference(Path(plugin_root)) or unpinned_apm_copy(Path(plugin_root))
     if reference is not None:
         return Admission(False, REASON_APM_REFERENCE, LAYER_DEFAULT_DENY, detail=reference)
+    from .trust_fingerprint import native_seal_changed
+
+    # The checks above read the live tree; the copy publishes the sealed bytes. They
+    # judge the same content only while the tree still equals its seal (#6802).
+    changed = native_seal_changed(Path(plugin_root))
+    if changed is not None:
+        return Admission(False, REASON_DEFINITION_CHANGED, LAYER_DEFAULT_DENY, detail=changed)
     if pinned is not None:
         layer, pin = pinned
         try:

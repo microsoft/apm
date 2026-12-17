@@ -214,6 +214,35 @@ def test_a_sealed_mcp_json_deleted_after_the_seal_is_refused_not_skipped(tmp_pat
             claude_native_mcp_servers(plugin, manifest)
 
 
+def test_an_absence_claim_never_hides_a_verified_image_member(tmp_path) -> None:
+    """#6802 (#6825 FY0JH): a verified image member deleted from disk is refused.
+
+    The package.json chain records absent levels, but a level an image seal
+    already verified is never recorded absent: the module-type lookup reaches the
+    seal, which refuses the missing member instead of silently reading commonjs.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.hook_bundle import _hook_module_type
+    from apm_cli.utils import sealed_files
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    _hook_package(package, package_json='{"type": "module"}')
+    digests = {
+        path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in package.rglob("*")
+        if path.is_file()
+    }
+    member = package / "package.json"
+    with invocation_scope():
+        sealed_files.seal_image(package, {}, digests, owner="probe")
+        member.unlink()
+        sealed_files.bind_absent([member])
+        assert not sealed_files.sealed_absent(member)
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            _hook_module_type(package.resolve(), (package / "scripts").resolve())
+
+
 @pytest.mark.parametrize("level", ["package-root", "bundle-root"])
 def test_a_package_json_created_after_the_seal_never_changes_the_module_type(
     tmp_path, level: str
