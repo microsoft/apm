@@ -712,6 +712,12 @@ def test_the_verdict_git_key_never_reads_outside_the_git_dir(tmp_path: Path, hea
         (git / "refs" / "heads" / "evil").symlink_to(outside)
         (git / "HEAD").write_text("ref: refs/heads/evil\n", encoding="utf-8")
 
+    if head == "linked-ref":  # a refused loose ref declines the replay outright (#6616)
+        with pytest.raises(OSError, match="outside the git dir"):
+            team_git_inputs(project)
+        assert outside.read_text(encoding="utf-8") == "outside-bytes\n"
+        return
+
     key = team_git_inputs(project)
 
     assert b"outside-bytes" not in key
