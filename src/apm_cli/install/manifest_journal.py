@@ -853,12 +853,11 @@ def unfinished_manifest_advice(
         from apm_cli.install.unfinished_marker import refused_record
 
         return refused_record(path, exc)
-    from apm_cli.core.remediation import INTERRUPTED_ADD_KEPT as KEPT
     from apm_cli.core.remediation import INTERRUPTED_ADD_RETRY, INTERRUPTED_UPDATE_RETRY
 
     fix, kind = _interrupted(record), record["command"]
     retry = (  # an uninstall's record is replayed by the install that restores apm.yml
-        KEPT.with_command(shell_words(["apm", "install", *_scope_prefix(record["options"])]))
+        continue_remedy("--global" in record["options"])
         if kind == "uninstall"
         else INTERRUPTED_UPDATE_RETRY.with_command(fix)
         if kind == "update"
