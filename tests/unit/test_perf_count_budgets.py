@@ -295,3 +295,29 @@ def test_pooled_connections_outside_their_band_are_over(connects, requests):
         line for line in over if "pooled connections" in line
     ]
     assert any("pooled connections" in line for line in over), over
+
+
+def test_an_over_budget_lockfile_read_count_names_who_read_the_lockfile() -> None:
+    """A ``fs.lockfile_reads`` overage names each reader of apm.lock.yaml, so an extra read
+    seen only on some runners is named by the red itself; the attribution is never a
+    budgeted counter (Smoke 4 ``install-g-23-plugins-repass``, 26 against 25)."""
+    observed = flatten(
+        {
+            "fs": {
+                "lockfile_reads": 3,
+                "lockfile_read_by.install/service.py:run": 2,
+                "lockfile_read_by.deps/previous_user_state.py:capture": 1,
+            }
+        },
+        {},
+    )
+    rows = {"fs.lockfile_reads": {"budget": 2, "measured": 2, "reason": "r", "pr": "#1"}}
+
+    over, tighten = compare("journey", observed, rows)
+
+    assert len(over) == 1, over
+    assert over[0].startswith("journey fs.lockfile_reads: budget 2, observed 3 (+1)"), over
+    assert over[0].endswith(
+        "; read by: 2x install/service.py:run, 1x deps/previous_user_state.py:capture"
+    ), over
+    assert tighten == []
