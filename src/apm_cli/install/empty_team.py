@@ -150,6 +150,19 @@ def retire_team_outputs(
         return _retire_journaled(project_root, path, diagnostics, logger)
 
 
+def _keeps_service_row(locator, service_targets) -> bool:
+    """An MCP or LSP service row survives the migration; a harness file row never does.
+
+    An older lock attributes a shared-root file (``.agents/skills/...``) to
+    ``legacy``; that row is a file the migration removed, so it goes (FSjV6).
+    """
+    from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET, LocatorKind
+
+    if locator.target == UNATTRIBUTED_TARGET:
+        return locator.kind is LocatorKind.URI
+    return locator.target in service_targets
+
+
 def _retire_journaled(
     project_root, path, diagnostics, logger
 ) -> tuple[list[str], list[str], list[str]]:
@@ -214,7 +227,7 @@ def _retire_journaled(
         records={
             locator: record
             for locator, record in lock.deployment_ledger.records.items()
-            if record.locator.target in _NON_HARNESS_LEDGER_TARGETS
+            if _keeps_service_row(record.locator, _NON_HARNESS_LEDGER_TARGETS)
         }
     )
     lock.write(path)

@@ -230,6 +230,32 @@ def test_removing_the_last_team_harness_retires_its_unchanged_files(tmp_path: Pa
     assert output.count(".claude/skills/lint/SKILL.md") == 1, f"empty team set: {args}"
 
 
+def test_migrating_an_older_lock_records_no_removed_shared_root_file(tmp_path: Path) -> None:
+    """FSjV6: an older lock (no deployments rows) attributes .agents/skills files to
+    `legacy`. The migration deletes them, and no lock row may name them afterwards."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[agent-skills]")
+    assert ana.apm("install").returncode == 0
+    removed = ana.project / ".agents" / "skills" / "review" / "SKILL.md"
+    assert removed.is_file()
+    lock_path = ana.project / "apm.lock.yaml"
+    older = load_yaml(lock_path)
+    assert older.pop("deployments", None) is not None
+    dump_yaml(older, lock_path)
+
+    result = ana.apm("targets", "remove", "agent-skills")
+
+    args = _evidence("ana", result)
+    assert result.returncode == 0, args
+    assert not removed.exists(), args
+    lock = lock_path.read_text(encoding="utf-8")
+    assert ".agents/skills/" not in lock, f"a removed harness file is still recorded: {args}"
+    recorded = [field for field in _HARNESS_OUTPUT if f"{field}:" in lock]
+    assert recorded == [], f"migration kept records {recorded}: {args}"
+
+
 def test_ci_with_an_empty_team_verifies_the_graph_and_deploys_no_harness(tmp_path: Path) -> None:
     """#6615 scope: CI and --frozen verify the locked graph, deploy no harness file,
     and say so in one line."""

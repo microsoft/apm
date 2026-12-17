@@ -130,9 +130,15 @@ def reject_manifest_before_write(
     :class:`NoEnabledTargetRequested` (#6328); a ``--target`` outside apm.yml's
     declared ``targets:`` deploys as a personal harness (install/harness_overlay.py, #5955).
     """
+    from apm_cli.core.scope import InstallScope
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
     from apm_cli.install.target_hints import only_disabled_experimental_targets
 
+    if scope is InstallScope.USER:  # req-mf-030 (g): refuse before any script (FSjWe)
+        from apm_cli.core.target_detection import reject_user_scope_empty_team
+        from apm_cli.models.apm_package import package_target_selection
+
+        reject_user_scope_empty_team(package_target_selection(apm_package))
     reject_undeployable_manifest_targets(apm_package, logger)
     reject_duplicate_local_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
