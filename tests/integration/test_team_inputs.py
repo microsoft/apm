@@ -495,3 +495,65 @@ def test_a_committed_lock_git_cannot_show_makes_the_team_unknown(tmp_path: Path)
     with pytest.raises(TeamInputsUnknown, match=r"committed apm\.lock\.yaml cannot be read"):
         gather_team_inputs(project)
     _assert_tree_unchanged(project, before)
+
+
+def test_the_verdict_key_follows_the_git_state_team_inference_reads(tmp_path: Path) -> None:
+    """#6616 Copilot verdict_record:742 (QL I): inference reads the index (tracked markers)
+    and the lock at HEAD, so the replay key carries both: staging a marker or committing
+    changes it, an untouched clone keeps it, and no git process runs to compute it."""
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    first = team_git_inputs(project)
+    again = team_git_inputs(project)
+    _write(project, ".cursor/rules/r.mdc")
+    _git(project, "add", "--", ".cursor/rules/r.mdc")
+    staged = team_git_inputs(project)
+    _git(project, "commit", "--quiet", "-m", "team adopts cursor")
+
+    committed = team_git_inputs(project)
+
+    assert first == again
+    assert staged != first
+    assert committed not in (first, staged)
+    assert (project / ".git" / "index").exists()
+
+
+def test_the_verdict_git_key_costs_one_index_stat_and_runs_no_git(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#6616 (QL I cost): one stat of the index, HEAD plus one ref read, no subprocess."""
+    import subprocess as sp
+
+    from apm_cli.install.verdict_inputs import team_git_inputs
+
+    project = _repo(tmp_path / "repo")
+    _write(project, "apm.lock.yaml", _lock_text("claude"))
+    _commit(project, "apm.lock.yaml")
+    index = os.fspath(project / ".git" / "index")
+    stats: list[str] = []
+    real_stat = os.stat
+
+    def counted_stat(path, *args, **kwargs):
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == index:
+            stats.append(index)
+        return real_stat(path, *args, **kwargs)
+
+    def no_git(*args, **kwargs):
+        raise AssertionError(f"git spawned: {args}")
+
+    monkeypatch.setattr(os, "stat", counted_stat)
+    monkeypatch.setattr(sp, "run", no_git)
+    monkeypatch.setattr(sp, "Popen", no_git)
+
+    key = team_git_inputs(project)
+
+    monkeypatch.undo()
+    assert stats == [index]
+    head = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert key.split(b"|")[1] == head.encode()
+    assert (project / ".git" / "index").exists()
