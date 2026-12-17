@@ -166,3 +166,89 @@ class UnionRules(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _owners(*rows: dict) -> dict:
+    return {"version": 1, "owners": list(rows)}
+
+
+def _row(rid: str = "r", **fields: object) -> dict:
+    row = {"id": rid, "decision": "d", "owner": "o", "selectors": ["a.py", "b.py"], "guards": ["g"]}
+    row.update(fields)
+    return row
+
+
+class OwnersMode(unittest.TestCase):
+    """--owners: three-way removals honoured, rows matched by id (OPS, QL condition f)."""
+
+    def run_owners(self, base, ours, theirs):
+        merged, conflicts = lu.union(base, ours, theirs, owners=True)
+        return merged, conflicts
+
+    def test_a_selector_the_member_drops_stays_dropped(self) -> None:
+        merged, conflicts = self.run_owners(
+            _owners(_row()), _owners(_row()), _owners(_row(selectors=["a.py"]))
+        )
+        self.assertEqual(conflicts, [])
+        self.assertEqual(merged["owners"][0]["selectors"], ["a.py"])
+
+    def test_a_row_one_side_removed_and_the_other_edited_is_kept(self) -> None:
+        edited = _row(selectors=["a.py", "b.py", "c.py"])
+        merged, conflicts = self.run_owners(_owners(_row()), _owners(), _owners(edited))
+        self.assertEqual(conflicts, [])
+        self.assertEqual(merged["owners"], [edited])
+        merged, _ = self.run_owners(_owners(_row()), _owners(), _owners(_row()))
+        self.assertEqual(merged["owners"], [])  # removed and untouched: stays removed
+
+    def test_additions_on_both_sides_dedupe_in_ours_order(self) -> None:
+        merged, conflicts = self.run_owners(
+            _owners(_row()),
+            _owners(_row(selectors=["a.py", "b.py", "x.py"]), _row("new")),
+            _owners(_row(selectors=["a.py", "y.py", "b.py", "x.py"]), _row("new")),
+        )
+        self.assertEqual(conflicts, [])
+        self.assertEqual(merged["owners"][0]["selectors"], ["a.py", "b.py", "x.py", "y.py"])
+        self.assertEqual([r["id"] for r in merged["owners"]], ["r", "new"])
+
+    def test_an_owner_sentence_both_sides_changed_fails(self) -> None:
+        files = _Files(self)
+        code, stdout, out = files.run(
+            _owners(_row()), _owners(_row(owner="ours")), _owners(_row(owner="theirs")), "--owners"
+        )
+        self.assertEqual(code, 1)
+        self.assertFalse(out.exists())
+        self.assertTrue(stdout.startswith("CONFLICT $.owners[r].owner "), stdout)
+
+    def test_the_6635_owners_merge_matches_its_declared_resolution_but_the_owner(self) -> None:
+        """Real case (fixtures/owners-6635/SOURCE.txt): the one field both sides changed,
+        the owner sentence, fails; every other field unions as the approved c9303851."""
+        d = FIXTURES / "owners-6635"
+        load = lambda name: json.loads((d / name).read_text(encoding="utf-8"))  # noqa: E731
+        base, ours, theirs, resolved = (
+            load(n) for n in ("base.json", "ours.json", "theirs.json", "c9303851.json")
+        )
+        merged, conflicts = lu.union(base, ours, theirs, owners=True)
+
+        self.assertEqual(
+            [c.split(" base=")[0] for c in conflicts],
+            ["CONFLICT $.owners[deployment-provenance-state].owner"],
+        )
+        rows = {r["id"]: r for r in merged["owners"]}
+        ref = {r["id"]: r for r in resolved["owners"]}
+        mine = {r["id"]: r for r in ours["owners"]}
+        row = "deployment-provenance-state"
+        self.assertEqual(set(rows[row]["selectors"]), set(ref[row]["selectors"]))
+        self.assertEqual(rows[row]["guards"], mine[row]["guards"])
+        self.assertEqual([i for i in mine if i != row and rows[i] != mine[i]], [])
+
+    def test_an_unchanged_owners_file_round_trips_and_a_change_rewrites_only_its_row(self) -> None:
+        raw = (FIXTURES / "owners-6635" / "ours.json").read_bytes()
+        ours = json.loads(raw)
+        self.assertEqual(lu.render_owners(ours, raw), raw)
+        changed = json.loads(raw)
+        changed["owners"][0]["guards"] = [*changed["owners"][0]["guards"], "extra-guard"]
+        out = lu.render_owners(changed, raw).decode("utf-8")
+        self.assertEqual(json.loads(out), changed)
+        first_id = ours["owners"][0]["id"]
+        rest = raw.decode("utf-8").split(f'"id": "{first_id}"', 1)[1].split("\n    },\n", 1)[1]
+        self.assertTrue(out.endswith(rest), "rows after the changed one keep their bytes")

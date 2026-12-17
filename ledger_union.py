@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Three-way union of one lifecycle bug-ledger file (tests/fixtures/lifecycle_bug_ledger/bugs/*.json).
 
-Usage: python3 ledger_union.py BASE|- OURS THEIRS OUT [--strict-scalars]
+Usage: python3 ledger_union.py BASE|- OURS THEIRS OUT [--strict-scalars] [--owners]
 
 BASE, OURS and THEIRS are the merge-base, tip and member versions (git index
 stages :1:, :2:, :3:); pass ``-`` for BASE on an add/add. Exit 0 writes the
@@ -21,6 +21,18 @@ Field-wise rules, deterministic and idempotent:
 - Output: when the union equals OURS, OURS' bytes are written unchanged;
   otherwise the repo writer's format (scripts/lifecycle_ledger._dump:
   indent 2, ASCII, trailing newline).
+
+``--owners`` merges an .apm/architecture/owners/*.json file instead:
+- String lists (selectors, guards) are three-way: an entry either side removed
+  since BASE stays removed; either side's additions are kept, OURS' order
+  first, then THEIRS' additions. A member removal is honoured, not a conflict.
+- Row lists are matched by their "id": OURS' rows in order, then THEIRS' new
+  rows. A row one side removed stays removed unless the other side edited it
+  (then the edited row is kept); rows both sides kept merge field by field.
+- Scalars as above: a one-sided change wins, two different changes fail.
+- Output keeps OURS' bytes for every row whose value did not change (the files
+  are hand-formatted); a changed or added row is written with its string lists
+  inline when the line fits 100 columns, else one entry per line.
 
 Python 3 standard library only: no apm_cli import, no network, no subprocess.
 """
@@ -120,14 +132,131 @@ class _Union:
         return out
 
 
+class _OwnersUnion(_Union):
+    """Three-way union for an owners file: removals honoured, rows matched by id."""
+
+    def _lists(self, path: str, base: list, ours: list, theirs: list) -> list:
+        if any(isinstance(row, dict) and "id" in row for row in (*ours, *theirs)):
+            return self._rows(path, base, ours, theirs)
+        base_keys = {_key(x) for x in base}
+        ours_keys = {_key(x) for x in ours}
+        theirs_keys = {_key(x) for x in theirs}
+        out, seen = [], set()
+        for row in ours:
+            key = _key(row)
+            if (key in theirs_keys or key not in base_keys) and key not in seen:
+                out.append(row)
+                seen.add(key)
+        for row in theirs:
+            key = _key(row)
+            if key not in base_keys and key not in ours_keys and key not in seen:
+                out.append(row)
+                seen.add(key)
+        return out
+
+    def _rows(self, path: str, base: list, ours: list, theirs: list) -> list:
+        by_id = lambda rows: {row.get("id"): row for row in rows if isinstance(row, dict)}  # noqa: E731
+        b, o, t = by_id(base), by_id(ours), by_id(theirs)
+        out = []
+        for row in ours:
+            rid = row.get("id") if isinstance(row, dict) else None
+            at = f"{path}[{rid}]"
+            if rid in b and rid not in t:
+                if not _same(row, b[rid]):
+                    out.append(row)  # THEIRS removed it, OURS edited it: kept
+                continue  # THEIRS removed it: honoured
+            if rid in t:
+                out.append(self.merge(at, b.get(rid, _MISSING), row, t[rid]))
+            else:
+                out.append(row)
+        for row in theirs:
+            rid = row.get("id") if isinstance(row, dict) else None
+            if rid in o:
+                continue
+            if rid not in b or not _same(row, b[rid]):
+                out.append(row)  # added by THEIRS, or OURS removed what THEIRS edited
+        return out
+
+
+def _emit(value: object, indent: int, prefix: str = "", width: int = 100) -> str:
+    pad = " " * indent
+    if isinstance(value, dict):
+        if not value:
+            return prefix + "{}"
+        lines = [prefix + "{"]
+        items = list(value.items())
+        for index, (key, item) in enumerate(items):
+            comma = "," if index < len(items) - 1 else ""
+            head = " " * (indent + 2) + json.dumps(key, ensure_ascii=False) + ": "
+            lines.append(_emit(item, indent + 2, head, width) + comma)
+        return "\n".join([*lines, pad + "}"])
+    if isinstance(value, list):
+        if not value:
+            return prefix + "[]"
+        if all(not isinstance(x, (dict, list)) for x in value):
+            inline = prefix + "[" + ", ".join(json.dumps(x, ensure_ascii=False) for x in value) + "]"
+            if len(inline) + 1 <= width:
+                return inline
+        lines = [prefix + "["]
+        for index, item in enumerate(value):
+            comma = "," if index < len(value) - 1 else ""
+            lines.append(_emit(item, indent + 2, " " * (indent + 2), width) + comma)
+        return "\n".join([*lines, pad + "]"])
+    return prefix + json.dumps(value, ensure_ascii=False)
+
+
+def _row_spans(text: str, key: str) -> list[tuple[int, int]] | None:
+    """The (start, end) text span of each object in the top-level *key* array."""
+    start = text.find(f'"{key}": [')
+    if start < 0:
+        return None
+    decoder, spans, at = json.JSONDecoder(), [], text.index("[", start) + 1
+    while True:
+        while text[at] in " \t\r\n,":
+            at += 1
+        if text[at] == "]":
+            return spans
+        _, end = decoder.raw_decode(text, at)
+        spans.append((at, end))
+        at = end
+
+
+def render_owners(merged: dict, ours_bytes: bytes) -> bytes:
+    """OURS' bytes for each unchanged row; changed or added rows are emitted."""
+    text = ours_bytes.decode("utf-8")
+    ours = json.loads(text)
+    if _key(merged) == _key(ours) and merged == ours:
+        return ours_bytes
+    key = next((k for k, v in ours.items() if isinstance(v, list)), None)
+    spans = _row_spans(text, key) if key else None
+    others_same = key is not None and all(
+        merged.get(k) == v for k, v in ours.items() if k != key
+    ) and list(merged) == list(ours)
+    if spans is None or not others_same or len(spans) != len(ours[key]):
+        return (_emit(merged, 0) + "\n").encode("utf-8")
+    original = {
+        row.get("id"): text[a:b] for row, (a, b) in zip(ours[key], spans) if isinstance(row, dict)
+    }
+    by_id = {row.get("id"): row for row in ours[key] if isinstance(row, dict)}
+    rows = [
+        original[row["id"]] if by_id.get(row.get("id")) == row else _emit(row, 4)
+        for row in merged[key]
+    ]
+    head = text[: spans[0][0]] if spans else text[: text.index("[", text.find(f'"{key}": [')) + 1] + "\n    "
+    tail = text[spans[-1][1] :] if spans else "\n  ]\n}\n"
+    return (head + ",\n    ".join(rows) + tail).encode("utf-8")
+
+
 def dump(value: object) -> str:
     """The repo writer's format (scripts/lifecycle_ledger._dump)."""
     return json.dumps(value, indent=2, ensure_ascii=True) + "\n"
 
 
-def union(base: object, ours: object, theirs: object, *, strict_scalars: bool = False):
+def union(
+    base: object, ours: object, theirs: object, *, strict_scalars: bool = False, owners: bool = False
+):
     """Return (merged, conflicts). *base* is None for an add/add."""
-    runner = _Union(strict_scalars)
+    runner = (_OwnersUnion if owners else _Union)(strict_scalars)
     merged = runner.merge("$", {} if base is None else base, ours, theirs)
     return merged, runner.conflicts
 
@@ -140,8 +269,9 @@ def render(merged: object, ours_bytes: bytes) -> bytes:
 
 
 def main(argv: list[str]) -> int:
-    args = [a for a in argv if a != "--strict-scalars"]
-    strict = len(args) != len(argv)
+    strict = "--strict-scalars" in argv
+    owners = "--owners" in argv
+    args = [a for a in argv if a not in ("--strict-scalars", "--owners")]
     if len(args) != 4:
         print(__doc__.splitlines()[2], file=sys.stderr)
         return 2
@@ -154,11 +284,11 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError) as exc:
         print(f"[x] {exc}", file=sys.stderr)
         return 2
-    merged, conflicts = union(base, ours, theirs, strict_scalars=strict)
+    merged, conflicts = union(base, ours, theirs, strict_scalars=strict, owners=owners)
     if conflicts:
         print("\n".join(conflicts))
         return 1
-    Path(out_path).write_bytes(render(merged, ours_bytes))
+    Path(out_path).write_bytes((render_owners if owners else render)(merged, ours_bytes))
     return 0
 
 
