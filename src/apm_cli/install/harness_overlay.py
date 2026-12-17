@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apm_cli.install.overlay_hints import _read_hinted, _write_hinted, new_harness_hints
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     is_personal_target,
     policy_decision,
@@ -69,11 +70,9 @@ from apm_cli.install.overlay_state import (  # noqa: F401  (the overlay's public
 )
 from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's public surface)
     _name_import_withholds,
-    _read_hinted,
     _record_hint,
     _record_withheld,
     _withhold_imported_hooks,
-    _write_hinted,
     kept_render,
     local_remedy,
     merged_config_files,
@@ -81,7 +80,6 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     name_kept_personal,
     name_personal_mcp,
     name_stated_override,
-    new_harness_hints,
     note_personal_changes,
     note_withheld_hooks,
     planned_harness,
