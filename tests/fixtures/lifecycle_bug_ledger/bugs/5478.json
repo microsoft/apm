@@ -1,0 +1,31 @@
+{
+  "issue": 5478,
+  "pr": 6787,
+  "fixed_in": "Unreleased",
+  "summary": "apm install refused a user's Claude MCP entry that matched its declaration as a conflict when the entry omitted type (Claude runs it over stdio, the type APM writes), and once that entry was declared and locked without a write receipt, the install preflight compared it as owned and refused a converged reinstall; at Copilot user scope the entry copilot mcp add writes (env: {}, no APM id) was refused the same way.",
+  "why_missed": "every native-collision cell wrote its foreign entry from APM's own render, which carries type: stdio, and the preflight cells covered either unrecorded servers or receipted ones; no cell installed twice over a declared, unreceipted entry that is equal to the declaration only by a harness default. The 2b preflight change was not run against a lockless first install before push.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_mcp_ownership.py::test_only_an_unowned_entry_may_omit_claude_s_stdio_type",
+    "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_leaves_the_identical_adopted_entry_the_users",
+    "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_refuses_an_entry_that_is_not_the_adopted_connection",
+    "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_removing_the_adopted_server_leaves_the_users_entry",
+    "tests/unit/install/test_collision_preflight.py::test_a_first_install_without_a_lockfile_projects_unowned_collisions",
+    "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_keeps_an_adopted_entry_holding_a_secret_value",
+    "tests/unit/install/test_mcp_ownership.py::test_a_copilot_user_entry_omits_only_apm_s_id_and_an_empty_env",
+    "tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_a_literal_credential_in_harness_settings_never_leaves_the_native_file",
+    "tests/unit/install/test_mcp_ownership.py::test_an_adapter_never_inherits_copilot_s_user_scope_defaults",
+    "tests/unit/adopt/test_harness_reads.py::test_a_project_scope_link_is_not_followed",
+    "tests/unit/adopt/test_harness_findings.py::test_a_server_defined_differently_in_two_files_is_not_adopted",
+    "tests/unit/adopt/test_harness_findings.py::test_one_alias_naming_two_marketplace_sources_adopts_nothing",
+    "tests/unit/adopt/test_harness_findings.py::test_a_server_the_manifest_would_reject_is_not_adopted",
+    "tests/unit/adopt/test_harness_findings.py::test_apply_refuses_a_manifest_install_would_reject"
+  ],
+  "negative_control": "mutation: src/apm_cli/install/mcp/collision_preflight.py ownerships = (name in recorded,) (the pre-fix single managed compare) -> tests/integration/test_init_adopts_harness_settings_lifecycle.py::test_install_leaves_the_identical_adopted_entry_the_users 'reinstall' fails with 'MCP server 'fs' conflicts with the existing claude connection' (observed locally before 5341951a)"
+}

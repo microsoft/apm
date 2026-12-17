@@ -882,3 +882,106 @@ def test_a_replay_backed_audit_binds_the_live_package_root(tmp_path) -> None:
     (check,) = audit("/usr/bin/personal")
     assert check.name == "native-mcp-drift" and not check.passed
     assert "'root-srv'" in check.details[0]
+
+
+_ADOPTED = {
+    "name": "managed",
+    "registry": False,
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "pkg", "."],
+}
+
+
+@pytest.mark.parametrize(
+    ("managed", "native_type", "expected"),
+    [
+        (False, "absent", NativeMcpConnectionState.MATCHING_FOREIGN),
+        (False, None, NativeMcpConnectionState.CONFLICT),
+        (True, "absent", NativeMcpConnectionState.CONFLICT),
+    ],
+    ids=["unowned-absent", "unowned-null", "owned-absent"],
+)
+def test_only_an_unowned_entry_may_omit_claude_s_stdio_type(
+    tmp_path: Path, managed: bool, native_type: object, expected: NativeMcpConnectionState
+) -> None:
+    """A user's Claude command entry without ``type`` is the connection APM renders with
+    ``type: stdio`` (#5478); an explicit null, or an entry APM owns, compares as written."""
+    client = ClaudeClientAdapter(project_root=tmp_path)
+    native = client.render_server_config(
+        MCPIntegrator._build_self_defined_info(MCPDependency.from_dict(_ADOPTED))
+    )
+    assert native.pop("type") == "stdio"
+    if native_type != "absent":
+        native["type"] = native_type
+
+    result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=managed)
+
+    assert result is expected
+    written = json.loads(Path(client.get_config_path()).read_text(encoding="utf-8"))
+    assert written["mcpServers"]["managed"] == native
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, NativeMcpConnectionState.MATCHING_FOREIGN),
+        ({"id": "registry-uuid"}, NativeMcpConnectionState.CONFLICT),
+        ({"env": {"KEEP": "value"}}, NativeMcpConnectionState.CONFLICT),
+        ({"env": None}, NativeMcpConnectionState.CONFLICT),
+    ],
+    ids=["absent-id-empty-env", "present-id", "non-empty-env", "null-env"],
+)
+def test_a_copilot_user_entry_omits_only_apm_s_id_and_an_empty_env(
+    tmp_path: Path, monkeypatch, extra: dict, expected: NativeMcpConnectionState
+) -> None:
+    """The entry ``copilot mcp add`` writes (``env: {}``, no APM ``id``) is the unowned
+    connection APM renders at user scope (#5478); a present id or a set or null env
+    compares as written."""
+    from apm_cli.adapters.client.copilot import CopilotClientAdapter
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    client = CopilotClientAdapter(project_root=tmp_path, user_scope=True)
+    Path(client.get_config_path()).parent.mkdir(parents=True, exist_ok=True)
+    native = {"type": "local", "command": "npx", "args": ["-y", "pkg", "."], "tools": ["*"]}
+    native.update({"env": {}, **extra})
+
+    result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=False)
+
+    assert result is expected
+    written = json.loads(Path(client.get_config_path()).read_text(encoding="utf-8"))
+    assert written["mcpServers"]["managed"] == native
+
+
+@pytest.mark.parametrize("module_name", ["cursor", "gemini", "kiro"])
+def test_an_adapter_never_inherits_copilot_s_user_scope_defaults(
+    tmp_path: Path, monkeypatch, module_name: str
+) -> None:
+    """Cursor, Gemini and Kiro subclass the Copilot adapter but declare no unowned defaults:
+    their own rendered entry stays matching at user scope (QL: keyed by target AND scope)."""
+    import importlib
+
+    from apm_cli.adapters.client.copilot import CopilotClientAdapter
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    module = importlib.import_module(f"apm_cli.adapters.client.{module_name}")
+    (adapter,) = [
+        cls
+        for cls in vars(module).values()
+        if isinstance(cls, type)
+        and issubclass(cls, CopilotClientAdapter)
+        and cls.__module__ == module.__name__
+    ]
+    client = adapter(project_root=tmp_path, user_scope=True)
+    Path(client.get_config_path()).parent.mkdir(parents=True, exist_ok=True)
+    native = client.render_server_config(
+        MCPIntegrator._build_self_defined_info(MCPDependency.from_dict(_ADOPTED))
+    )
+
+    result = _compare_managed_claude(client, _ADOPTED, native, _ADOPTED, managed=False)
+
+    assert result is NativeMcpConnectionState.MATCHING_FOREIGN
+    written = json.loads(Path(client.get_config_path()).read_text(encoding="utf-8"))
+    assert written[client.mcp_servers_key]["managed"] == native

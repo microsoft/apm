@@ -22,7 +22,15 @@ def _record(report: dict[str, Any], root: Path, manifest: Path) -> dict[str, Any
     if current["additions"] and current["scope"] == "project":
         # The pin commits first (see pin_in_place), so an interrupted apply converges.
         pin_in_place(manifest.parent, root, current["additions"], data)
-    current["applied"] = write_manifest(manifest, root, data, current["additions"], original)
+    current["applied"] = write_manifest(
+        manifest,
+        root,
+        data,
+        current["additions"],
+        original,
+        mcp=current["mcp_additions"],
+        marketplaces=current["marketplace_additions"],
+    )
     return current
 
 
@@ -32,7 +40,7 @@ def apply_report(report: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             "Unsafe paths or install identity collisions found. Repair them and rediscover."
         )
-    if not report["additions"]:
+    if not (report["additions"] or report["mcp_additions"] or report["marketplace_additions"]):
         return report
     root = Path(report["root"])
     manifest = Path(report["manifest"])

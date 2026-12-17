@@ -51,6 +51,8 @@ class CopilotProjectClientAdapter(ClaudeClientAdapter):
 
     _client_label: str = "Copilot (.mcp.json)"
     target_name: str = "copilot"
+    # Only Claude documents the omitted-type default (#5478); Copilot is measured apart.
+    omitted_command_type: str | None = None
     _runtime_config_label: ClassVar[str] = "the project .mcp.json"
     _runtime_launch_command: ClassVar[str] = "copilot"
 

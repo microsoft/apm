@@ -418,6 +418,7 @@ STATUS_WORDS = {
 PERSONAL = "personal"
 NOT_CHECKED = "not checked"
 NO_PACKAGE = "no APM package"
+DECLARED_YOURS = "declared and locked; the entry stays yours"
 _APM_STATUSES = ("locked", PERSONAL, "modified", "missing", "orphaned", "edits not tracked")
 
 
@@ -518,7 +519,7 @@ def package_cell(item: Item) -> str:
     if src.layer == "apm-profile" and src.profile:
         return src.profile if src.profile.startswith("personal:") else f"personal:{src.profile}"
     if src.layer not in APM_LAYERS:
-        return NO_PACKAGE
+        return DECLARED_YOURS if item.kind == "mcp" and src.declared_in else NO_PACKAGE
     if src.personal:
         inner = package_cell(replace(item, source=replace(src, personal=False)))
         return PERSONAL if inner == "this project" else f"{PERSONAL}:{inner}"
@@ -1296,7 +1297,7 @@ def _copy_json(cp) -> dict:
     targets = [t for t in cp.loc.targets if t != "legacy"] if locked else []
     return {
         "status": cp.status,
-        "package": None if cp.package == _NO_PACKAGE else cp.package,
+        "package": None if cp.package in (_NO_PACKAGE, DECLARED_YOURS) else cp.package,
         "files": cp.files,
         "lock_target": targets or None,
         "origin": "apm-lock-record" if locked else "unknown",

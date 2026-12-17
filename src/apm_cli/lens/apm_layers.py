@@ -66,6 +66,8 @@ class ApmLayer:
     lock_path: str | None = None
     roots: tuple[str, ...] = field(default_factory=tuple)
     mcp: tuple[McpClaim, ...] = ()
+    declared_mcp: frozenset[str] = frozenset()
+    declared_in: str = ""
     plugins: tuple[PluginClaim, ...] = ()
 
 
@@ -783,6 +785,7 @@ def read_layer(scope_ctx: ScopeContext, *, max_walk_entries: int = MAX_WALK_ENTR
         unclassified,
     )
     declared_in = _declared_in(scope_ctx)
+    mcp = _mcp_claims(mcp_rows, lockfile, scope_ctx.scope, str(lock_path), declared_in)
     items = build_items(
         entries,
         lockfile,
@@ -798,9 +801,22 @@ def read_layer(scope_ctx: ScopeContext, *, max_walk_entries: int = MAX_WALK_ENTR
         lock="read",
         lock_path=str(lock_path),
         roots=tuple(sorted({str(entry.base) for entry in entries})),
-        mcp=_mcp_claims(mcp_rows, lockfile, scope_ctx.scope, str(lock_path), declared_in),
+        mcp=mcp,
+        declared_mcp=_declared_mcp(lockfile),
+        declared_in=declared_in,
         plugins=_plugin_claims(lockfile, scope_ctx, str(lock_path), declared_in),
     )
+
+
+def _declared_mcp(lockfile) -> frozenset[str]:
+    """Servers the lock records as declared (``mcp_servers``) (#5478).
+
+    Inventory applies this only to native entries no write receipt claimed, so
+    those entries stay the user's: ``apm list`` names the declaration, never an
+    APM claim, and nothing here grants removal.
+    """
+    names = getattr(lockfile, "mcp_servers", None) or ()
+    return frozenset(_printable(name) for name in names if isinstance(name, str))
 
 
 def _is_mcp_row(record) -> bool:

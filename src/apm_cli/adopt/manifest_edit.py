@@ -58,19 +58,54 @@ def write_manifest(
     path: Path,
     root: Path,
     data: Any,
-    additions: list[dict[str, object]],
+    additions: list[Any],
     original: bytes | None,
+    *,
+    mcp: list[dict[str, object]] = (),
+    marketplaces: list[dict[str, str]] = (),
 ) -> bool:
     """Commit only missing dependency entries, atomically, after revalidation."""
-    if not additions:
+    if not (additions or mcp or marketplaces):
         return False
     checked_path(path, root)
     current = path.read_bytes() if path.exists() else None
     if current != original:
         raise ValueError("apm.yml changed during discovery. Review and retry.")
-    data.setdefault("dependencies", {}).setdefault("apm", []).extend(additions)
+    if marketplaces:
+        if data.get("marketplaces") is None:
+            data["marketplaces"] = []  # ``marketplaces: null`` is the accepted empty form
+        data["marketplaces"].extend(marketplaces)
+    _extend_group(data, "apm", additions)
+    _extend_group(data, "mcp", mcp)
+    _accepted_by_install(data, path)
     content = yaml_roundtrip_for(path, data)
     checked_path(path.parent, root)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_yaml_text_atomic(path, content)
     return True
+
+
+def _accepted_by_install(data: Any, path: Path) -> None:
+    """Refuse to write a merged manifest the next ``apm install`` would reject."""
+    try:
+        APMPackage.from_mapping(
+            data,
+            package_path=path.parent,
+            manifest_path=path,
+            create_config=False,
+            warning_handler=lambda *_: None,
+            warn_deprecated=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"The merged apm.yml would not install: {exc}") from exc
+
+
+def _extend_group(data: Any, kind: str, entries: list[Any]) -> None:
+    """Append *entries* to ``dependencies.<kind>``; a null group is the empty list."""
+    if not entries:
+        return
+    if data.get("dependencies") is None:
+        data["dependencies"] = {}
+    if data["dependencies"].get(kind) is None:
+        data["dependencies"][kind] = []
+    data["dependencies"][kind].extend(entries)

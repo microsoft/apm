@@ -165,6 +165,15 @@ def project_native_mcp_conflicts(
                 or render_refusal(client, info) is not None
             ):
                 continue
+            # A declared server with no write receipt on this runtime may settle as
+            # the user's (#5478): it conflicts only when that comparison does too.
+            ownerships = (
+                (False,)
+                if name not in recorded
+                else (True,)
+                if name in ((lockfile.mcp_target_servers or {}).get(runtime) or ())
+                else (True, False)
+            )
             try:
                 states = {
                     compare_native_mcp_connection(
@@ -172,13 +181,14 @@ def project_native_mcp_conflicts(
                         name,
                         requested_info=info,
                         stored_config=stored,
-                        managed=name in recorded,
-                        native_hash=baseline,
+                        managed=managed and name in recorded,
+                        native_hash=baseline if managed else None,
                         registry_request=registry,
                         env_overrides=env,
                         runtime_vars={} if registry else None,
                     )
-                    for baseline in baselines
+                    for managed in ownerships
+                    for baseline in (baselines if managed else [None])
                 }
             except (OSError, TypeError, ValueError):
                 continue  # an unreadable config is reported by the MCP stage itself
