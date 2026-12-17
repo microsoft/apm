@@ -298,6 +298,66 @@ steps:
     exit: 0
     env: {CI: "true"}
     note: catalog step 13
+  - n: 35
+    run: [mkdir ../agents-team]
+    exit: 0
+    chdir: ../agents-team
+    note: >-
+      #6981: a team that declares codex commits an APM-managed block in its
+      hand-written AGENTS.md (compilation.agents_md.mode managed_section)
+  - n: 36
+    files: [apm.lock.yaml, apm_modules/, .agents/*, .claude/*, .gitignore, .gitattributes, AGENTS.md]
+    edit:
+      - {append: apm.yml, text: "name: agents-team\nversion: 1.0.0\ntargets: [codex]\ncompilation:\n  agents_md:\n    mode: managed_section\ndependencies:\n  apm:\n    - acme/team-kit#v1.0.0\n"}
+      - {append: AGENTS.md, text: "# Team agents\n\nHand-written by the team.\n\n<!-- apm:start -->\n<!-- apm:end -->\n\n## Review\n\nTwo approvals.\n"}
+      - {append: .apm/instructions/local.instructions.md, text: "---\ndescription: Local rules\napplyTo: \"**\"\n---\nPrefer small commits.\n"}
+    run:
+      - git init -q --initial-branch=main
+      - git remote add origin https://github.com/policy-explicit-targets/consumer.git
+      - apm install
+      - apm compile
+      - git add -A
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qm "team compiles its managed AGENTS.md block"
+    exit: 0
+    git_clean: true
+    file_lines: {AGENTS.md: [Hand-written by the team., Prefer small commits., Two approvals.]}
+    note: "#6981 (a): the team's compiled, committed AGENTS.md block"
+  - n: 37
+    files: []
+    edit:
+      - {replace: .apm/instructions/local.instructions.md, old: Prefer small commits., new: Prefer small reviewed commits.}
+    run: ["git -c maintenance.auto=false -c gc.auto=0 commit -qam \"edit an instruction, no recompile\""]
+    exit: 0
+    note: "#6981 (b): an instruction changes and nobody recompiles"
+  - n: 38
+    files: []
+    run: [apm audit --ci]
+    exit: 1
+    key_lines:
+      - agents-md-current
+      - "AGENTS.md is out of date with its sources. Run 'apm compile' to update AGENTS.md."
+    note: "#6981 (c): the stale APM-owned block fails audit --ci and prints the compile remedy"
+  - n: 39
+    files: [AGENTS.md]
+    run: [apm compile, "git -c maintenance.auto=false -c gc.auto=0 commit -qam \"recompile AGENTS.md\""]
+    exit: 0
+    git_clean: true
+    file_lines: {AGENTS.md: [Hand-written by the team., Prefer small reviewed commits., Two approvals.]}
+    note: >-
+      #6981 (d): the remedy step 38 prints, run as printed (a hint link once #7001
+      prints it); the block carries the edited rule and the hand text is unchanged
+  - n: 40
+    files: []
+    run: [apm audit --ci]
+    exit: 0
+    note: "#6981 (e): the remedy converges"
+  - n: 41
+    files: []
+    edit:
+      - {replace: AGENTS.md, old: Two approvals., new: Two approvals for anything under src/.}
+    run: ["git -c maintenance.auto=false -c gc.auto=0 commit -qam \"edit the hand-written part\"", apm audit --ci]
+    exit: 0
+    note: "#6981 (b'): a hand edit outside the managed block never trips agents-md-current"
 known_cells:
   # S7, I9 cosmetic, 1.0.x card
   - id: migration-names-the-kept-skill-twice
@@ -401,3 +461,14 @@ known_cells:
     tracking: "#6976"
     step: 6
     match: 'CLAUDE\.md'
+  # #6981 (c): agents-md-current lands with #7001 (G-COMPILE-DETERMINISM)
+  - id: audit-ci-passes-a-stale-managed-agents-md-block
+    law: O5
+    tracking: "#6981"
+    step: 38
+    match: "'apm audit --ci' exited 0"
+  - id: audit-ci-names-no-stale-agents-md-remedy
+    law: KEY
+    tracking: "#6981"
+    step: 38
+    match: 'agents-md-current|out of date'
