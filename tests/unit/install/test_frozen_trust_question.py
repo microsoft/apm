@@ -488,3 +488,80 @@ def test_a_commit_saves_only_its_approval_and_keeps_a_deny_saved_meanwhile(
         assert "acme/hooks" not in saved["allow"]
     else:
         assert saved["allow"]["acme/hooks"] == {"hooks": True}
+
+
+def test_an_approval_revoked_while_the_question_is_open_stays_revoked(
+    a_terminal, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6802 (#6940 review, executables:1759): the commit's baseline is the consent the
+    question was seeded from, read before it was asked. Another process that revokes
+    an unrelated approval while the question is open is not undone by the commit,
+    while the new approval is saved."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.trust_question import persist_staged_trust
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    unrelated = {"acme/other": {"hooks": True}}
+    config.write_text(
+        json.dumps({"executables": {"allow": unrelated, "deny": {}}}), encoding="utf-8"
+    )
+
+    def answer_yes_while_another_process_revokes(_pending, *, allow_executables, **_kw):
+        config.write_text(json.dumps({"executables": {"allow": {}, "deny": {}}}), encoding="utf-8")
+        return {**allow_executables, **_APPROVED}
+
+    ctx = _frozen_ctx()
+    ctx.frozen = False
+    with (
+        invocation_scope(),
+        patch(
+            "apm_cli.install.exec_gate.check_executable_approval",
+            side_effect=lambda *a, **k: ctx.blocked_executables.append(_DECL),
+        ),
+        patch(
+            "apm_cli.security.executables.prompt_executable_approval",
+            side_effect=answer_yes_while_another_process_revokes,
+        ),
+        patch("apm_cli.install.template.effective_allow_map", return_value=_APPROVED),
+    ):
+        ask_trust_before_deploying(ctx, "acme/hooks", SimpleNamespace(), {}, read_only=False)
+        persist_staged_trust()  # what the commit runs
+
+    saved = json.loads(config.read_text(encoding="utf-8"))["executables"]["allow"]
+    assert saved == _APPROVED
+
+
+@pytest.mark.parametrize("meanwhile", ["alias-unchanged", "alias-edited-control"])
+def test_a_re_approval_that_replaces_a_versioned_key_drops_the_stale_alias(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, meanwhile: str
+) -> None:
+    """#6802 (#6940 review, executables:1782): a re-approval that replaces a versioned
+    stored key removes that alias at the commit, so the next install never reads its
+    stale pin. Control: an alias whose saved value changed meanwhile is kept."""
+    import json
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.trust_question import persist_staged_trust, record_user_trust
+
+    config = tmp_path / "config.json"
+    monkeypatch.setattr("apm_cli.security.executables._user_config_file", lambda: config)
+    alias = {"acme/hooks#1.0.0": {"hooks": {"guard.json": "sha256:" + "1" * 64}}}
+    config.write_text(json.dumps({"executables": {"allow": alias, "deny": {}}}), encoding="utf-8")
+    renewed = {"acme/hooks": {"hooks": {"guard.json": "sha256:" + "2" * 64}}}
+    edited = {"acme/hooks#1.0.0": {"hooks": {"guard.json": "sha256:" + "3" * 64}}}
+    with invocation_scope():
+        assert record_user_trust(renewed, {}) is True
+        if meanwhile == "alias-edited-control":
+            config.write_text(
+                json.dumps({"executables": {"allow": edited, "deny": {}}}), encoding="utf-8"
+            )
+        persist_staged_trust()
+
+    saved = json.loads(config.read_text(encoding="utf-8"))["executables"]["allow"]
+    if meanwhile == "alias-unchanged":
+        assert saved == renewed
+    else:
+        assert saved == {**edited, **renewed}
