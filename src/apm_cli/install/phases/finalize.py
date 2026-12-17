@@ -366,10 +366,11 @@ def _dep_instruction_scopes(apm_modules: Path, files: frozenset[str]) -> Iterato
 def _claude_pending(apm_modules: Path, files: frozenset[str], project_root: Path) -> bool:
     """Whether a compile would add one of *files* to what Claude reads (G4/G9 S3).
 
-    True for an instruction install routes to AGENTS.md that no compiled AGENTS.md
-    Claude loads carries yet, whichever install deployed it; never when a
-    hand-authored root keeps every instruction in ``.claude/rules/``. An unreadable
-    one counts. cost: one frontmatter read per dependency instruction, only when a
+    True when a root ``AGENTS.md`` (any author) has no ``CLAUDE.md`` beside it yet:
+    compile writes one that imports it. Otherwise true for an instruction install
+    routes to AGENTS.md that no compiled AGENTS.md Claude loads carries yet,
+    whichever install deployed it; never when a hand-authored root keeps every
+    instruction in ``.claude/rules/``. An unreadable one counts. cost: one frontmatter read per dependency instruction, only when a
     Claude target is active.
     """
     from apm_cli.compilation.claude_agents_md import (
@@ -378,6 +379,11 @@ def _claude_pending(apm_modules: Path, files: frozenset[str], project_root: Path
         routes_to_agents_md,
     )
 
+    claude_md = project_root / "CLAUDE.md"
+    if (project_root / "AGENTS.md").is_file() and not (
+        claude_md.is_symlink() or claude_md.exists()
+    ):
+        return True  # compile writes the CLAUDE.md that imports it (J34 step 2)
     cache: dict = {}
     if claude_agents_md_blocker(project_root, cache) is not None:
         return False
