@@ -274,6 +274,7 @@ def test_profile_apply_names_the_refused_switch(monkeypatch, tmp_path) -> None:
 #: fails here until it is classified.
 _SWITCH_READERS = {
     ("commands/_helpers.py", "refuse_no_policy_with_selected_source"): "refuses",
+    ("commands/_helpers.py", "note_ignored_policy_variable"): "refuses",
     ("install/phases/policy_gate.py", "_is_policy_disabled"): "refuses",
     ("personal/plan.py", "_project_policy"): "refuses",
     ("policy/install_preflight.py", "enforced_entry_policy"): "install refuses at entry",

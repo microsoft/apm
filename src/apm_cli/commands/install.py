@@ -1895,11 +1895,12 @@ def _install_apm_packages(ctx, outcome):
     _check_insecure_dependencies(
         project_manifest_dependencies(apm_package), ctx.allow_insecure, logger
     )
+    from apm_cli.core.scope import is_user_scope, manifest_root
     from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
 
-    enforce_explicit_policy_without_deps(
-        ctx.project_root, apm_package, logger, no_policy=ctx.no_policy
-    )
+    # -g checks the source at the scope manifest root ($APM_HOME), never the deploy root.
+    policy_root = manifest_root(ctx.project_root, user_scope=is_user_scope(ctx.scope))
+    enforce_explicit_policy_without_deps(policy_root, apm_package, logger, no_policy=ctx.no_policy)
     apm_count = 0
 
     reject_manifest_before_write(  # before hooks, scripts or the lock
