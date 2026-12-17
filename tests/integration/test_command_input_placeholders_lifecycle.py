@@ -18,7 +18,12 @@ import pytest
 
 from tests.integration._target_compile_kit import Scenario, output, write, write_project
 
-pytestmark = [pytest.mark.integration, pytest.mark.requires_apm_binary, pytest.mark.e2e]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.e2e,
+    pytest.mark.promise("P-LAW-outcome.diagnostics_once"),
+]
 
 INSTALL = ("install",)
 
