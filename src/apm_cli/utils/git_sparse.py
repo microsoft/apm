@@ -279,7 +279,11 @@ class _LinkResolver:
         try:
             return self._expand(link, link, ())
         except _Unresolvable as outcome:
-            text = self._text(link)
+            from .diagnostics import printable_ascii_text
+
+            # A repository or archive names its own links: never let one forge a line.
+            text = printable_ascii_text(self._text(link))
+            link = printable_ascii_text(link)
             if outcome.kind in {"escape", "unsafe"}:
                 where = (
                     "resolves outside the repository's checked-out commit"

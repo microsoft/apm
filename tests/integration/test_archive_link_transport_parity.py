@@ -34,14 +34,15 @@ from tests.lifecycle.oracles import (
 )
 
 pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.promise("P-OWN-archive-extraction-limits", "req-sc-004", "req-sc-002"),
+    pytest.mark.component,
+    pytest.mark.promise("req-sc-004", "req-sc-002", "P-OWN-archive-extraction-limits"),
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks build the fixture"),
     pytest.mark.skipif(shutil.which("git") is None, reason="git required"),
 ]
 
 # Path -> bytes (a file), ("x", bytes) (an executable), ("->", target) (a
-# link) or ("=>", target) (a hard link: a copy in Git, a link member in tar).
+# link) or ("=>", target) (a hard link, named from the archive root: a tar
+# hard-link member, and in Git the link that climbs to the root and back).
 _BASE: dict[str, object] = {
     "CLAUDE.md": b"# agents\n",
     "docs/a.md": b"a\n",
@@ -55,6 +56,8 @@ SHAPES: dict[str, dict[str, object]] = {
     "executable-link": {"run": ("->", "bin/run.sh")},
     "link-through-dir-link": {"guide": ("->", "docs"), "b.md": ("->", "guide/deep/b.md")},
     "hard-link": {"AGENTS.md": ("=>", "CLAUDE.md")},
+    "hard-link-in-dir": {"sub/AGENTS.md": ("=>", "CLAUDE.md")},
+    "hard-link-escape": {"sub/AGENTS.md": ("=>", "../CLAUDE.md")},
     "escape": {"AGENTS.md": ("->", "../outside.md")},
     "absolute": {"AGENTS.md": ("->", "/etc/passwd")},
     "broken": {"AGENTS.md": ("->", "missing.md")},
@@ -87,7 +90,7 @@ def _commit(root: Path, shape: dict[str, object], env: dict[str, str]) -> Path:
         elif spec[0] == "->":
             os.symlink(spec[1], file)
         else:
-            file.write_bytes(_BASE[spec[1]])
+            os.symlink("../" * path.count("/") + spec[1], file)
     _git(env, "add", "-A", cwd=repo)
     _git(env, "commit", "-q", "-m", "shape", cwd=repo)
     return repo
@@ -144,7 +147,12 @@ def _hard_links_as_members(data: bytes, shape: dict[str, object]) -> bytes:
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_every_transport_lands_the_same_package(tmp_path: Path, shape: str) -> None:
+def test_every_transport_lands_the_same_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    # From "/", a resolver that normalized against the working directory
+    # would clamp an escaping hard link into the archive.
+    monkeypatch.chdir("/")
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
@@ -172,11 +180,50 @@ def test_every_transport_lands_the_same_package(tmp_path: Path, shape: str) -> N
     }
 
     assert transport_parity(outcomes) == []
-    expected = {"escape", "absolute", "broken", "loop"}
+    expected = {"escape", "absolute", "broken", "loop", "hard-link-escape"}
     assert (outcomes["git"].refusal is not None) == (shape in expected), outcomes["git"]
-    if shape == "absolute":
+    if shape in {"absolute", "hard-link-escape"}:
         assert outcomes["git"].refusal == "escape"
     if shape == "file-link":
         assert outcomes["zip"].files["AGENTS.md"] == (b"# agents\n", False)
     if shape == "executable-link":
         assert outcomes["tar.gz"].files["run"][1] is True
+
+
+SUBFOLDER = {
+    "real/y.md": b"y\n",
+    "shared": ("->", "real"),
+    "pkg/own.md": b"own\n",
+    "pkg/x.md": ("->", "../shared/y.md"),
+    "AGENTS.md": ("->", "missing.md"),
+}
+
+
+def test_a_selected_subfolder_lands_the_same_package(tmp_path: Path) -> None:
+    """A link in the folder resolves through a link outside it; a broken one elsewhere is moot."""
+    from apm_cli.utils.archive import link_outside_subtree
+
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    repo = _commit(tmp_path, SUBFOLDER, env)
+    git_root = tmp_path / "git"
+    _git(env, *git_symlink_pin_args(), "clone", "-q", str(repo), str(git_root), cwd=tmp_path)
+    materialize_tracked_symlinks("git", git_root, ["pkg"], env=env)
+    zipped = _git(env, "archive", "--format=zip", "HEAD", cwd=repo)
+    zip_root = tmp_path / "zip"
+    with zipfile.ZipFile(io.BytesIO(zipped)) as zf:
+        safe_extract_zip(
+            zf,
+            zip_root,
+            error_type=ArchiveError,
+            skip_link=link_outside_subtree("pkg"),
+            materialize_links=True,
+        )
+
+    outcomes = {"git": _observe(git_root / "pkg", None), "zip": _observe(zip_root / "pkg", None)}
+    assert transport_parity(outcomes) == []
+    assert outcomes["zip"].files["x.md"] == (b"y\n", False)

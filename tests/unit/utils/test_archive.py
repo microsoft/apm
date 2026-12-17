@@ -898,3 +898,60 @@ def test_a_duplicate_link_member_is_refused(tmp_path: Path) -> None:
             zf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
         )
     assert not (tmp_path / "out").exists()
+
+
+def test_tar_link_copies_decompress_the_archive_once(tmp_path: Path) -> None:
+    """Fifty links to one member read that member from the archive once."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        info = tarfile.TarInfo("big.bin")
+        info.size = 1 << 16
+        tf.addfile(info, io.BytesIO(b"x" * info.size))
+        for i in range(50):
+            link = tarfile.TarInfo(f"l{i}")
+            link.type, link.linkname = tarfile.SYMTYPE, "big.bin"
+            tf.addfile(link)
+    reads: list[str] = []
+    real = tarfile.TarFile.extractfile
+
+    def counted(self, member):
+        reads.append(getattr(member, "name", member))
+        return real(self, member)
+
+    with (
+        patch.object(tarfile.TarFile, "extractfile", counted),
+        tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf,
+    ):
+        archive_mod.safe_extract_tar(
+            tf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    assert reads == ["big.bin"]
+    assert (tmp_path / "out" / "l49").read_bytes() == b"x" * (1 << 16)
+
+
+def test_a_duplicate_tar_link_member_is_refused(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for target in ("a", "b"):
+            link = tarfile.TarInfo("x")
+            link.type, link.linkname = tarfile.SYMTYPE, target
+            tf.addfile(link)
+    with (
+        tarfile.open(fileobj=io.BytesIO(buf.getvalue()), mode="r:gz") as tf,
+        pytest.raises(ArchiveError, match="duplicate entry"),
+    ):
+        archive_mod.safe_extract_tar(
+            tf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_link_target_cannot_forge_an_output_line(tmp_path: Path) -> None:
+    zf = _linked_zip({"a.md": b"a\n"}, {"x.md": "\x1b[2K\n[+] Installed"})
+    with pytest.raises(ArchiveError) as refused:
+        archive_mod.safe_extract_zip(
+            zf, tmp_path / "out", error_type=ArchiveError, materialize_links=True
+        )
+    message = str(refused.value)
+    assert "\x1b" not in message and "\n" not in message
+    assert "targets '?[2K?[+] Installed'" in message

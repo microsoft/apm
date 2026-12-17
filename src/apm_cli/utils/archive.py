@@ -424,23 +424,34 @@ class _LinkTable:
 
     def __init__(self) -> None:
         self.modes: dict[str, str] = {}
-        self.sources: dict[str, tuple[Callable[[], IO[bytes] | None], int]] = {}
+        self.sources: dict[str, tuple[Path, int]] = {}
         self.links: dict[str, Callable[[], bytes]] = {}
+        self.planned: list[str] = []
 
-    def file(self, name: str, opener: Callable[[], IO[bytes] | None], size: int, mode: int) -> None:
+    def file(self, name: str, target: Path, size: int, mode: int) -> None:
         path = _tree_path(name)
         self.modes[path] = "100755" if mode & 0o111 else "100644"
-        self.sources[path] = (opener, size)
+        self.sources[path] = (target, size)
 
     def directory(self, name: str) -> None:
         self.modes[_tree_path(name)] = "040000"
 
-    def link(self, name: str, read: Callable[[], bytes], error_type: type[_ErrorT]) -> None:
+    def link(
+        self,
+        name: str,
+        read: Callable[[], bytes],
+        error_type: type[_ErrorT],
+        *,
+        planned: bool = True,
+    ) -> None:
+        """Record a link member; one left out of the extraction still resolves others."""
         path = _tree_path(name)
         if path in self.links:
             _raise(error_type, f"Refusing to extract duplicate entry: {name}")
         self.modes[path] = "120000"
         self.links[path] = read
+        if planned:
+            self.planned.append(path)
 
     def expand(
         self,
@@ -457,12 +468,12 @@ class _LinkTable:
 
         *limits* is (entries so far, entry limit, declared bytes so far, size limit).
         """
-        if not self.links:
+        if not self.planned:
             return
         from .git_sparse import LinkMemberError, plan_member_links
 
         try:
-            plans = plan_member_links(self.modes, list(self.links), lambda p: self.links[p]())
+            plans = plan_member_links(self.modes, self.planned, lambda p: self.links[p]())
         except LinkMemberError as exc:
             shown = describe(exc.member) if describe else "Refusing to extract symlink"
             _raise(error_type, f"{shown}: {exc.reason}")
@@ -481,7 +492,9 @@ class _LinkTable:
                 if write.source is None:
                     dirs.append(target)
                     continue
-                opener, size = self.sources[write.source]
+                # Copy the source's extracted bytes: the archive is decompressed once.
+                source, size = self.sources[write.source]
+                opener = functools.partial(open, source, "rb")
                 declared += size
                 if declared > max_bytes:
                     _raise(
@@ -568,9 +581,8 @@ def safe_extract_tar(
             table.directory(member.name)
             dirs.append(target)
             continue
-        opener = functools.partial(tar.extractfile, member)
-        table.file(member.name, opener, member.size, member.mode)
-        plan.append((target, member.name, opener, member.mode))
+        table.file(member.name, target, member.size, member.mode)
+        plan.append((target, member.name, functools.partial(tar.extractfile, member), member.mode))
     limits = (count, entry_limit, declared_total, size_limit)
     table.expand(dest_root, claims, dirs, plan, limits, error_type=error_type, describe=None)
     dest_root.mkdir(parents=True, exist_ok=True)
@@ -665,8 +677,17 @@ def safe_extract_zip(
         if file_type == _ZIP_SYMLINK:
             skipped = _skipped_link(info.filename, member_name_transform, skip_link)
             if skipped is not None:
-                # A left-out link still passes every name check; it is never written.
+                # A left-out link still passes every name check and is never
+                # written, but a selected link may resolve through it.
                 _archive_member_target(skipped, dest_root, error_type=error_type)
+                if materialize_links:
+                    read = functools.partial(zf.open, info, "r")
+                    table.link(
+                        skipped,
+                        lambda o=read: _bounded_link_text(o(), error_type),
+                        error_type,
+                        planned=False,
+                    )
                 continue
             if not materialize_links:
                 _raise(
@@ -698,7 +719,7 @@ def safe_extract_zip(
             dirs.append(target)
             continue
         declared += info.file_size
-        table.file(member_name, opener, info.file_size, unix_mode)
+        table.file(member_name, target, info.file_size, unix_mode)
         plan.append((target, member_name, opener, unix_mode))
     limits = (len(members), max_entries, declared, max_uncompressed)
     table.expand(
