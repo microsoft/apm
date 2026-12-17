@@ -419,6 +419,11 @@ def remove_receipt_orphans(
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)
     orphans = _untracked(deploy_root, user_scope, orphans)
+    if orphans and not user_scope:
+        # A receipt-proven personal file (a policy-withheld harness's, under a shared
+        # root) is the overlay owner's to retire, never a team orphan (#5955 clause 8).
+        personal = _personal_or_all(deploy_root, [orphan.path for orphan in orphans])
+        orphans = [orphan for orphan in orphans if orphan.path not in personal]
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root
@@ -442,3 +447,14 @@ def remove_receipt_orphans(
     )
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
+
+
+def _personal_or_all(project_root: Path, paths: list[str]) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims; all of them when it is unreadable."""
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        return frozenset(load_receipt(project_root)).intersection(paths)
+    except OverlayStateUnreadable:  # nothing proves a path is not personal: delete none
+        return frozenset(paths)

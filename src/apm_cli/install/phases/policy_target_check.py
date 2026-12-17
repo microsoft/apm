@@ -54,8 +54,11 @@ def run(ctx: InstallContext) -> None:
     #    apm config target, or auto-detect) through its canonical projection.
     # ------------------------------------------------------------------
     from apm_cli.install.harness_overlay import policy_decision
+    from apm_cli.install.overlay_policy import withhold_refused_personal
 
-    # A personal harness is judged exactly like a team one (S4).
+    # A detected personal harness a blocking rule refuses is withheld before any write
+    # (#5955 clause 8); a stated one is judged exactly like a team one (S4).
+    withhold_refused_personal(ctx, ctx.policy_fetch.policy)
     target_decision = policy_decision(ctx, ctx.target_decision)
     if target_decision is None or target_decision.canonical_targets is None:
         return  # no target to check -- trivially passes
