@@ -253,14 +253,11 @@ def current_exec_decision(
     """
     from apm_cli.security.trust import package_exec_decision
 
-    pkg_key, install, native, exec_types = _declared_exec_types(
-        package_info, package_name, whole=whole
-    )
-    if not exec_types:
+    key, install, native, types = _declared_exec_types(package_info, package_name, whole=whole)
+    if not types:
         return None, ()
-    return package_exec_decision(
-        trust_ctx_provider(), tuple(_candidate_keys(pkg_key)), install, exec_types, native=native
-    )
+    trust, keys = trust_ctx_provider(), tuple(_candidate_keys(key))
+    return package_exec_decision(trust, keys, install, types, native=native)
 
 
 _ORG_DENY_LAYERS = frozenset({"org-deny-all", "org-deny"})
@@ -521,7 +518,7 @@ def locked_hooks_retired(
     too. A package that cannot be read is left to install, which reports it.
     """
     from apm_cli.install.drift import _build_package_info
-    from apm_cli.install.plan_admission import locked_exec_decision
+    from apm_cli.native_plugins.scopes import replays_whole
     from apm_cli.security.executables import (
         EXEC_TYPE_HOOKS,
         TRUST_ABSENT,
@@ -543,7 +540,8 @@ def locked_hooks_retired(
             continue
         try:
             package_info = _build_package_info(dep, install_path)
-            status, allowed = locked_exec_decision(trust_ctx, package_info, dep, targets)
+            row, whole = dep.get_unique_key(), replays_whole(dep, package_info, targets, key)
+            status, allowed = current_exec_decision(trust_ctx, package_info, row, whole=whole)
         except (ExecPolicyUnavailable, OSError, ValueError):
             continue
         if _strip_version(resolve_package_key(package_info, dep.get_unique_key())) in pinned:

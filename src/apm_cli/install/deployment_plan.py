@@ -361,16 +361,15 @@ def prepare_package_deployment(  # noqa: PLR0913
     )
     from .exec_gate import bin_deploy_denial, hook_file_admission, native_plugin_verdict
 
-    verdicts: list = []  # ONE whole-plugin verdict (a seal hash) for the question and plan
+    verdicts: list = []  # ONE whole-plugin verdict (a seal hash) per approval map
 
-    def native_verdict() -> Any:
-        if not verdicts:
-            verdicts.append(
-                native_plugin_verdict(package_name, package_info, allow_executables, ctx=ctx)
-            )
-        return verdicts[0]
+    def native_verdict(allow_executables: Any) -> Any:
+        # A "yes" returns a new map: only then is the plugin judged again (#6825 review).
+        if not verdicts or verdicts[0][0] is not allow_executables:
+            verdict = native_plugin_verdict(package_name, package_info, allow_executables, ctx=ctx)
+            verdicts[:] = [(allow_executables, verdict)]
+        return verdicts[0][1]
 
-    asked_with = allow_executables
     allow_executables = ask_trust_before_deploying(
         ctx,
         package_name,
@@ -380,8 +379,6 @@ def prepare_package_deployment(  # noqa: PLR0913
         native=native_route,
         native_verdict=native_verdict,
     )
-    if allow_executables is not asked_with:
-        verdicts.clear()  # a "yes" changed the approvals: judge them again (#6825 review)
     approvals = check_executable_approval(package_name, package_info, allow_executables, ctx=ctx)
     hooks, bin_approved, mcp, canvas, lsp = approvals
 
@@ -439,7 +436,7 @@ def prepare_package_deployment(  # noqa: PLR0913
             targets=list(selection.targets),
             scope=InstallScope.USER if native_claude_user_scope else scope,
             skill_subset=native_subset,
-            admit=native_verdict,
+            admit=lambda: native_verdict(allow_executables),
             # The whole-plugin verdict approves bin/; only the run's posture applies.
             skip_bin=resolve_bin_skip(True, trust_bin, non_interactive=not stdout_is_interactive())[
                 0

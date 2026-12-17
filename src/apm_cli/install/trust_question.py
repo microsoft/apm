@@ -75,7 +75,7 @@ def ask_trust_before_deploying(
         return allow_executables
     # An approved whole plugin whose pin still matches is not asked again (#6825); the
     # plan's own verdict (*native_verdict*, computed once and reused) decides it.
-    verdict = native_verdict() if native and native_verdict is not None else None
+    verdict = native_verdict(allow_executables) if native and native_verdict else None
     if verdict is not None and verdict.allowed:
         return allow_executables
     asked.add(package_name)

@@ -176,8 +176,10 @@ def manifest_targets(apm_package: Any, project_root: Path, *, user_scope: bool) 
     """The targets install deploys this manifest to, for a path without install's
     target phase (update, uninstall); ``None`` when they cannot be resolved."""
     from apm_cli.integration.targets import resolve_targets
+    from apm_cli.models.apm_package import package_target_declaration
 
-    explicit = getattr(apm_package, "targets", None) or getattr(apm_package, "target", None)
+    declared = package_target_declaration(apm_package).restriction()
+    explicit = sorted(declared) if declared else None
     try:
         return resolve_targets(
             project_root, user_scope=user_scope, explicit_target=explicit, create_config=False

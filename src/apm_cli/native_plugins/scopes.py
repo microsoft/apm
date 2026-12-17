@@ -99,9 +99,12 @@ def replays_whole(dep: Any, package_info: Any, targets: Any, key: str) -> bool:
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.target_filter import resolve_effective_package_targets
 
-    subset = effective_dependency_selection(dep.to_dependency_ref()).target_subset
     effective = resolve_effective_package_targets(
-        list(targets or ()), subset, package_info, None, key
+        list(targets or ()),
+        effective_dependency_selection(dep.to_dependency_ref()).target_subset,
+        package_info,
+        None,
+        key,
     )
     return loads_whole(
         [target.name for target in effective.targets],
