@@ -149,6 +149,7 @@ def run_service_integrations(  # noqa: PLR0913
             existing_lock=existing_lock,
             prepared_lsp=prepared_lsp,
             target_context=(apm_config, target_decision, ctx.scope),
+            runtime=runtime,
         )
     prepared_mcp = None
     resolved_mcp_targets = None

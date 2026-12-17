@@ -3337,6 +3337,76 @@ def test_a_lone_personal_runtime_writes_no_mcp_into_the_team_lock(
     assert ".cursor/mcp.json" not in lock and "target: cursor" not in lock, args
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [("--target", "claude"), ("--target", "claude", "--runtime", "claude")],
+    ids=["target", "target-and-runtime"],
+)
+def test_a_services_only_personal_runtime_meets_the_unmanaged_files_policy(
+    tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    # #6907 Copilot service_integration:104 (QL FOLD): team kiro, only a root MCP server
+    # (a services-only install), and a hand-written file in the MCP write's governed
+    # directory. `--target claude --runtime claude` lands the MCP write on kiro like
+    # `--target claude` alone, so `unmanaged_files: deny` judges that landing the same
+    # way: the install refuses and kiro's MCP config is never written.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [kiro]\ndependencies:\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0, _args(ana, ana.apm("install"))
+    ana.commit_push("team setup with only an MCP server")
+    bob = world.dev("bob", harness="claude")
+    stray = bob.project / ".kiro" / "settings" / "notes.md"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_text("mine\n", encoding="utf-8")
+    mcp = bob.project / ".kiro" / "settings" / "mcp.json"
+    before = mcp.read_bytes() if mcp.exists() else None
+    policy = tmp_path / "deny.yml"
+    policy.write_text(
+        'name: deny\nversion: "1.0"\nenforcement: block\nunmanaged_files:\n  action: deny\n'
+        "  directories: [.kiro]\n",
+        encoding="utf-8",
+    )
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+
+    result = bob.apm("install", *flags)
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert "unmanaged_files" in result.stdout + result.stderr, args
+    assert (mcp.read_bytes() if mcp.exists() else None) == before, args
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [("--target", "intellij"), ("--target", "intellij", "--runtime", "intellij")],
+    ids=["target", "target-and-runtime"],
+)
+def test_a_personal_service_only_runtime_installs_the_team_lsp_like_the_target(
+    tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    # #6907 Copilot overlay_services:185 (QL FOLD): intellij is a service-only target
+    # deploying through the copilot profile. With team claude and a root LSP server,
+    # `--target intellij --runtime intellij` sets the runtime filter aside like
+    # `--target intellij` alone (the removed profile is copilot, not intellij): the
+    # team's claude serves the server, never a false capability refusal.
+    world = TeamWorld(tmp_path)
+    _lsp_team(world, "claude")
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install", *flags)
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "no effective target supports LSP" not in result.stdout + result.stderr, args
+    assert (bob.project / ".claude" / "skills" / "apm-lsp").is_dir(), args
+
+
 def test_a_target_policy_judges_where_the_team_lsp_write_lands(tmp_path: Path) -> None:
     # #6608 QL FPpH4 (security): with team copilot, --target claude is personal and the
     # LSP write falls back to copilot (.github/lsp.json); a claude-only policy judges

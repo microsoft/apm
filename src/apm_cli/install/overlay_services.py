@@ -182,7 +182,9 @@ def team_service_runtime(runtime: str | None, before, after, logger=None) -> str
     if runtime is None or before is None or after is None or after is before:
         return runtime
     removed = set(before.canonical_targets or ()) - set(after.canonical_targets or ())
-    if runtime not in removed:
+    # A service-only runtime (intellij) is judged through its primitive profile (copilot),
+    # as team_service_decision judges it (Copilot overlay_services:185).
+    if runtime not in removed and _profile(runtime) not in removed:
         return runtime
     if logger is not None:
         team = ", ".join(after.canonical_targets or ())

@@ -279,6 +279,7 @@ def refuse_unmanaged_service_writes(
     prepared_lsp: Any,
     target_context: tuple[Any, Any, Any],
     dry_run: bool = False,
+    runtime: str | None = None,
 ) -> None:
     """Judge ``unmanaged_files`` on a services-only install before it writes (#4956).
 
@@ -287,7 +288,9 @@ def refuse_unmanaged_service_writes(
     to write are judged here as one projection, with the files already in the
     governed directories, under the policy of the root the install writes to.
     An install that writes no config file is not judged; *dry_run* previews
-    the verdict without stopping.
+    the verdict without stopping. *runtime* is the service write's own filter
+    (team_service_runtime), never the raw ``--runtime`` (Copilot
+    service_integration:104).
     """
     from apm_cli.constants import InstallMode
     from apm_cli.core.scope import get_deploy_root, is_user_scope, manifest_root
@@ -306,7 +309,7 @@ def refuse_unmanaged_service_writes(
         projected += projected_mcp_config_files(
             project_root=ctx.project_root,
             user_scope=user_scope,
-            runtime=ctx.runtime,
+            runtime=runtime,
             exclude=ctx.exclude,
             apm_config=apm_config,
             explicit_target=target_decision.value,
@@ -370,7 +373,7 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         )
         if not (declared or recorded):
             return
-        decision = resolve_package_target_decision(
+        requested = resolve_package_target_decision(
             ctx.project_root,
             package=package,
             explicit_target=ctx.target or ctx.runtime,
@@ -378,6 +381,11 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         )
     except Exception:  # the real install reports an unreadable manifest, lock or target
         return
+    from apm_cli.install.overlay_services import team_service_decision, team_service_runtime
+
+    # The preview judges the service write's own projection and runtime filter.
+    decision = team_service_decision(ctx, requested, package)
+    runtime = team_service_runtime(ctx.runtime, requested, decision)
     apm_config = lsp_target_config(package)
     prepared_lsp = prepare_lsp_integration(
         apm_package=package,
@@ -388,7 +396,7 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         logger=_Silent(),
         existing_lock=existing_lock,
         user_scope=user_scope,
-        runtime=ctx.runtime,
+        runtime=runtime,
         exclude=ctx.exclude,
         target_context=(apm_config, decision.value, ctx.scope),
         target_decision=decision,
@@ -401,4 +409,5 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         prepared_lsp=prepared_lsp,
         target_context=(apm_config, decision, ctx.scope),
         dry_run=True,
+        runtime=runtime,
     )
