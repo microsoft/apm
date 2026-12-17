@@ -343,6 +343,39 @@ def test_a_folder_swapped_for_a_link_mid_retirement_never_deletes_outside(
         assert set(overlay.load_receipt(project)) == {target}, result
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink stands in for a junction")
+def test_a_project_root_swapped_for_a_link_mid_retirement_never_deletes_outside(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6608 C3i (security, pinned_delete:73): the project root itself renamed and
+    replaced by a link after the receipt and containment checks. The root open never
+    follows it, so a same-named file of the same bytes outside survives; the project's
+    own file is kept and named. Cost: none (the root open only gains O_NOFOLLOW)."""
+    project = _repo(tmp_path / "p")
+    target = ".cursor/rules/a.mdc"
+    overlay.save_receipt(project, {target: _written(project, target)})
+    outside = tmp_path / "outside"
+    _written(outside, target)
+    real_open, swapped = os.open, [False]
+
+    def swapping_open(path, *args, **kwargs):
+        if not swapped[0] and os.fsdecode(path) == str(project):
+            swapped[0] = True
+            project.rename(tmp_path / "p.moved")
+            project.symlink_to(outside, target_is_directory=True)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swapping_open)
+
+    result = overlay.retire_personal(project, keep=[])
+
+    monkeypatch.undo()
+    assert swapped[0], result
+    assert (outside / target).read_text(encoding="utf-8") == "mine\n", result
+    assert target not in result.deleted, result
+    assert [*result.kept_edited, *result.kept_moved] == [target], result
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX unlinkat through a held folder")
 @pytest.mark.parametrize(
     "change",
