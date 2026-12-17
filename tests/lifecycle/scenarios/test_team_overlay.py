@@ -4697,3 +4697,63 @@ def test_a_regular_file_at_the_state_folder_never_hangs_the_install(
     assert command[:2] == ["mv", str(state_dir)], (command, warned)
     assert command[2] == f"{state_dir}.bak", (command, warned)
     assert not (bob.project / ".agents" / "skills" / "review" / "SKILL.md").exists(), args
+
+
+_MCP_DEP = (
+    "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+    "      command: /bin/true\n"
+)
+
+
+def _team_with_mcp(world: TeamWorld, *, package: bool) -> None:
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    apm = ""
+    if package:
+        ana.write("packages/review/SKILL.md", _SKILL)
+        apm = "  apm:\n    - path: ./packages/review\n"
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n{apm}{_MCP_DEP}",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+
+
+def test_an_unreadable_record_never_aborts_the_dry_run(tmp_path: Path) -> None:
+    # #6926 review (dry_run.py:332): an MCP-only team has no package preview, so the
+    # dry run's personal selection was the first reader of a malformed record and
+    # aborted the command. The record is checked through its owner: named once, the
+    # personal selection skipped, and the team plan still renders.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=False)
+    bob = world.dev("bob", harness="cursor")
+    state = _corrupt_record(bob, _CORRUPT["invalid-json"])
+
+    result = bob.apm("install", "--dry-run")
+
+    args = _args(bob, result)
+    warned = _warned(result)
+    assert result.returncode == 0, args
+    assert len(warned) == 1 and "harness-overlay.json" in warned[0], (warned, args)
+    assert "lit" in result.stdout, args
+    assert "MCP servers are not configured" not in result.stdout + result.stderr, args
+    assert state.read_bytes() == _CORRUPT["invalid-json"], args
+
+
+@pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "unfrozen"])
+def test_a_frozen_dry_run_promises_no_withholding_the_frozen_run_skips(
+    tmp_path: Path, frozen: bool
+) -> None:
+    # #6926 review (dry_run.py:337): --frozen detects no personal harness (T7), so its
+    # preview must not name MCP withheld from one; the unfrozen preview still does.
+    world = TeamWorld(tmp_path)
+    _team_with_mcp(world, package=True)
+    bob = world.dev("bob", harness="cursor")
+
+    result = bob.apm("install", "--dry-run", *(["--frozen"] if frozen else []))
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    text = " ".join((result.stdout + result.stderr).split())
+    assert text.count("MCP servers are not configured for cursor:") == (0 if frozen else 1), args
