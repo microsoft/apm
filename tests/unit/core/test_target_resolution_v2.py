@@ -190,7 +190,8 @@ def test_target_singular_with_yaml_list_whitespace_tolerated():
 
 def test_target_singular_with_empty_list_falls_through_to_autodetect():
     """'target: []' under SINGULAR key returns [] (auto-detect upstream),
-    matching 'target:' with no value. Only PLURAL 'targets: []' raises."""
+    matching 'target:' with no value. PLURAL 'targets: []' is the declared
+    empty team (req-mf-030), told apart by declares_empty_team()."""
     out = parse_targets_field({"target": []})
     assert out == []
 
