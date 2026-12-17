@@ -315,14 +315,19 @@ def absolute_claims(
     def absolute(entry: str) -> str:
         return posixpath.normpath((project_root / entry).as_posix())
 
+    real_parents: dict[str, str] = {}  # one realpath per distinct parent, per scan
+
     def physical(label: str) -> str:
         head, leaf = posixpath.split(label)
-        return posixpath.join(Path(os.path.realpath(head)).as_posix(), leaf)
+        if head not in real_parents:
+            real_parents[head] = Path(os.path.realpath(head)).as_posix()
+        return posixpath.join(real_parents[head], leaf)
 
     claimed = {absolute(entry) for entry in deployed}
     claimed |= {physical(entry) for entry in claimed}
     roots = {absolute(prefix) for prefix in dir_prefixes}
-    prefixes = tuple(sorted({root + "/" for root in roots | {physical(r) for r in roots}}))
+    roots |= {Path(os.path.realpath(root)).as_posix() for root in roots}
+    prefixes = tuple(sorted(root + "/" for root in roots))
     return {
         rel
         for rel in wanted
