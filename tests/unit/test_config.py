@@ -174,6 +174,17 @@ class TestInstallTargetConfig:
         with pytest.raises(UnknownTargetError, match=r"apm config set target copilot"):
             config_mod.get_install_target()
 
+    def test_an_invalid_target_lists_only_values_config_accepts(self, isolated_config):
+        """'Choose from:' never recommends the removed 'agents', and every listed
+        choice is one `apm config set target <choice>` accepts."""
+        with pytest.raises(ValueError) as caught:
+            config_mod.set_install_target("oops")
+        message = str(caught.value)
+        choices = [c.strip() for c in message.split("Choose from:", 1)[1].split(",")]
+        assert "agents" not in choices, message
+        for choice in choices:
+            config_mod.set_install_target(choice)
+
 
 class TestSelfUpdateInstallerConfig:
     """get/set/unset for non-secret self-update installer preferences."""

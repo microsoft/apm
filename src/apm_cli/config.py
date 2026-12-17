@@ -307,13 +307,24 @@ def set_install_target(target: str) -> str | list[str]:
         UnknownTargetError: If *target* names an alias removed in v1.0.0.
         ValueError: If *target* is not a valid target expression.
     """
+    from apm_cli.core.target_catalog import target_error_values
     from apm_cli.core.target_detection import (
+        UnknownTargetValueError,
         parse_target_field,
         refuse_removed_flag_target_alias,
     )
 
     refuse_removed_flag_target_alias(target, flag=_SET_TARGET_COMMAND)
-    parsed = parse_target_field(target)
+    try:
+        parsed = parse_target_field(target)
+    except UnknownTargetValueError as exc:
+        # The CLI vocabulary (no removed alias), not the manifest's: every value
+        # listed is one this command accepts.
+        choices = ", ".join(target_error_values("config"))
+        raise UnknownTargetValueError(
+            exc.token,
+            f"Invalid target: '{exc.token}' is not a valid target. Choose from: {choices}",
+        ) from exc
     if parsed is None:
         raise ValueError("Invalid target: target value must not be empty")
     update_config({_INSTALL_TARGET_KEY: parsed})
