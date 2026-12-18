@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -57,8 +58,14 @@ def _digest(data: bytes) -> str:
 def _record_path(workspace: Path) -> Path:
     from apm_cli.core.scope import get_apm_home
 
-    key = _digest(str(Path(os.path.abspath(workspace))).encode("utf-8"))[:32]
-    return get_apm_home() / "install-snapshots" / f"{_PREFIX}{key}.json"
+    return get_apm_home() / "install-snapshots" / _record_name(os.path.abspath(workspace))
+
+
+@functools.lru_cache(maxsize=64)
+def _record_name(workspace: str) -> str:
+    """The record file name of an absolute *workspace* path: one sha256 per path per
+    process, since replay, settle and the journal each ask (a pure function)."""
+    return f"{_PREFIX}{_digest(str(Path(workspace)).encode('utf-8'))[:32]}.json"
 
 
 def manifest_record_path(workspace: Path) -> Path:
