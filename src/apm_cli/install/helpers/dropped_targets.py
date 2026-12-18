@@ -33,12 +33,21 @@ def released_team_edits(
     dropped = dropped_target_of(
         active_targets=active_targets, declared_targets=declared_targets, user_scope=False
     )
-    edits = {path for path in cleanup.skipped_user_edit if dropped(path) is not None}
+    # Only a filesystem path a dropped harness reads is released: a URI row (a
+    # cowork:// skill) keeps its existing provenance, as every other URI cleanup outcome
+    # does (the '://' -> LocatorKind.URI rule of manifest_reconcile).
+    edits = {
+        path
+        for path in cleanup.skipped_user_edit
+        if "://" not in path and dropped(path) is not None
+    }
     # The skill folder holding a released edit is released with it.
     folders = {
         path
         for path in cleanup.retained
-        if dropped(path) is not None and any(e.startswith(path.rstrip("/") + "/") for e in edits)
+        if "://" not in path
+        and dropped(path) is not None
+        and any(e.startswith(path.rstrip("/") + "/") for e in edits)
     }
     return frozenset(edits | folders)
 
