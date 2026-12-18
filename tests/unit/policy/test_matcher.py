@@ -303,3 +303,72 @@ def test_a_legacy_azure_devops_path_naming_another_organization_is_refused(decla
 
     assert f"'{_LEGACY}/contoso/<project>/<repo>[/<path>]'" in str(raised.value)
     assert f"'{_LEGACY}/<project>/_git/<repo>[/<path>]'" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        f"https://{_LEGACY}/zz/P/R",
+        f"https://{_LEGACY}/zz/P/R.git",
+        {"git": f"https://{_LEGACY}/zz/P/R", "path": "skills/lint"},
+    ],
+    ids=["https", "https-dot-git", "object-git-path"],
+)
+def test_a_legacy_azure_devops_url_naming_another_organization_is_refused(declared) -> None:
+    parse = (
+        DependencyReference.parse_from_dict
+        if isinstance(declared, dict)
+        else DependencyReference.parse
+    )
+
+    with pytest.raises(ValueError, match=r"serves the Azure DevOps organization 'contoso'"):
+        parse(declared)
+
+
+@pytest.mark.parametrize(
+    ("declared", "identity"),
+    [
+        (f"{_LEGACY}/DefaultCollection/P/R", "contoso/P/R"),
+        (f"{_LEGACY}/defaultcollection/P/R/skills/lint", "contoso/P/R/skills/lint"),
+        (f"https://{_LEGACY}/DefaultCollection/P/_git/R", "contoso/P/R"),
+        (f"https://{_LEGACY}/DefaultCollection/P/R", "contoso/P/R"),
+    ],
+    ids=["shorthand", "shorthand-subpath", "url-git", "url"],
+)
+def test_the_legacy_default_collection_segment_names_the_hosts_organization(
+    declared: str, identity: str
+) -> None:
+    reference = DependencyReference.parse(declared)
+
+    assert reference.get_canonical_dependency_string() == identity
+    allowed, _ = check_dependency_allowed(reference, DependencyPolicy(deny=("contoso/P/R",)))
+    assert not allowed
+
+
+@pytest.mark.parametrize(
+    ("repo_url", "virtual_path"),
+    [("zz/P/R", None), ("zz/P/R", "skills/lint"), ("DefaultCollection/P/R", None)],
+    ids=["other-org", "other-org-subpath", "default-collection"],
+)
+def test_an_old_legacy_lock_row_is_judged_by_the_repository_it_clones(
+    repo_url: str, virtual_path: str | None
+) -> None:
+    """A lock row written before the organization check names the repository the
+    clone reads by the host's organization; install --frozen and audit --ci judge it
+    as that repository, with no reinstall."""
+    from apm_cli.deps.lockfile import LockedDependency
+
+    row = LockedDependency(
+        repo_url=repo_url,
+        host=_LEGACY,
+        resolved_commit="a" * 40,
+        depth=2,
+        virtual_path=virtual_path,
+        is_virtual=virtual_path is not None,
+    )
+
+    allowed, reason = check_dependency_allowed(
+        row.to_dependency_ref(), DependencyPolicy(deny=("contoso/P/R",))
+    )
+
+    assert not allowed, reason
