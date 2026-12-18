@@ -645,6 +645,30 @@ class TestRenderBundleResult:
         assert f"\n    - {entry}\n" in f"\n{block}\n", block  # the scalar is one unbroken line
         assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
 
+    def test_the_imperative_share_line_stays_one_line_on_a_narrow_terminal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#6826 Copilot (pack.py:956, round 2): the manifest-less share command was
+        hard-wrapped at COLUMNS=40, so a pasted copy split the command or its path."""
+        import io
+
+        from rich.console import Console
+
+        from apm_cli.core.command_logger import CommandLogger
+
+        monkeypatch.setenv("COLUMNS", "40")
+        buffer = io.StringIO()
+        narrow = Console(file=buffer, force_terminal=True, color_system=None)
+        long_path = "build/" + "a-very-long-folder-name/" * 4 + "my-bundle"
+        result = _pack_result(files=["skills/s/SKILL.md"], bundle_path=long_path)
+        with patch("apm_cli.utils.console._get_console", return_value=narrow):
+            _render_bundle_result(
+                CommandLogger("pack"), result, BundleFormat.CLAUDE_PLUGIN, None, False
+            )
+        entry = str(Path(long_path).resolve())
+        lines = [line for line in buffer.getvalue().splitlines() if "Share with:" in line]
+        assert len(lines) == 1 and lines[0].rstrip().endswith(f"apm install {entry}"), lines
+
     @pytest.mark.parametrize("archive", ["build/my-bundle.zip", "build/my-bundle.tar.gz"])
     def test_an_archive_share_line_extracts_before_it_declares(self, archive: str) -> None:
         """The declared route reads a folder, so an archive is never printed as an entry (#6823)."""

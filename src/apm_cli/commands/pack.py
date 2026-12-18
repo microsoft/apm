@@ -953,7 +953,8 @@ def _render_bundle_result(
                 # (#6823 FfeAw); the imperative install deploys it loose at either scope.
                 # Absolute, like the declared block: it runs from any consumer folder.
                 bundle_path = _literal_shell_arg(str(share.resolve()))
-                logger.info(f"Share with: apm install {bundle_path}")
+                # Soft-wrapped like the declared block: pasted as printed (#6826).
+                logger.info(f"Share with: apm install {bundle_path}", soft_wrap=True)
             elif fmt == BundleFormat.CLAUDE_PLUGIN and archive:
                 # The declared route reads a folder, never an archive (#6823).
                 logger.info(
