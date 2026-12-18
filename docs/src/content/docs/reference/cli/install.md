@@ -106,7 +106,9 @@ installs. If Git works in your terminal but `apm doctor` reports
 to check whether executable discovery is the cause.
 
 File primitives resolve targets in this order: `--target`, manifest
-`targets:`, `apm config set target ...`, then auto-detection. MCP resolves
+`targets:`, the saved `apm config set target ...` (deprecated), then, in a
+git checkout, the team inferred from `apm.lock.yaml` and git-tracked harness
+folders, then auto-detection. MCP resolves
 `--runtime` / `--target`, then manifest targets, saved config, then
 auto-detection only when `apm.yml` declares no targets.
 
@@ -245,7 +247,7 @@ still cleans up its managed files, subject to the usual user-edit protections.
 - **Package target narrowing.** A package `targets:` list narrows the active targets. Packages declaring `agent-skills` are also accepted by the `grok-bot` target. With an explicit `--target`, the install fails only when no dependency has a compatible target, or when a package named on the command line and its whole subtree have none; other filtered dependencies warn. For targets from `apm.yml`, config, or auto-detect, filtering only warns.
 - **Primitives a target cannot carry.** When a package ships agents, prompts, instructions or hooks that a target has no place for, install prints one `[!]` line per target and package naming those kinds, for example `pi target does not support these primitives; my-pkg (agents, hooks) will not deploy them`. Prompts count as carried where the target has commands, and instructions where it compiles a context file (`apm compile`). Nothing is written for those kinds, and the install still exits 0.
 - **Grok Bot installs.** For a live Grok Bot, use `apm install --target grok-bot --global`. Grok Bot reads skills from `~/agent-data/workflows/`; a project-scope install only lands in `./agent-data/workflows/` under the current folder.
-- **One effective target.** Package primitives, MCP servers, and LSP servers consume one target decision per invocation: `--target` > `apm.yml targets:` > `apm config set target ...` > auto-detect. A saved target therefore applies to `apm install`, `apm install --mcp`, and later `apm update` runs without another flag.
+- **One effective target.** Package primitives, MCP servers, and LSP servers consume one target decision per invocation: `--target` > `apm.yml targets:` > `apm config set target ...` (deprecated) > (git checkout) the inferred team > auto-detect. A saved target therefore applies to `apm install`, `apm install --mcp`, and later `apm update` runs without another flag.
 - **Narrowed MCP cleanup.** An install narrowed with `--target` keeps a skipped runtime's MCP entry while the server is still declared and admitted there and the manifest still selects that runtime. Undeclared servers, and servers whose `targets:` exclude the runtime, are still removed.
 - **Claude LSP discovery.** Project installs write the APM-managed plugin at
   `.claude/skills/apm-lsp/.claude-plugin/plugin.json`; global installs write
