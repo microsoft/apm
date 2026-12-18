@@ -82,9 +82,27 @@ def _shared_linter_session() -> Iterator[LinterSession]:
         ),
         pytest.param(
             "src/apm_cli/deps/registry/extractor.py",
-            "    safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError)",
+            "    safe_extract_tar(tar, dest_root, error_type=UnsafeTarballError, materialize_links=True)",
             "    tar.extractall(dest_root)",
             id="registry-tar-extractall",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "                plan.append((target, write.dest, opener, mode))\n",
+            "                os.symlink(write.source, target)\n",
+            id="archive-link-written-as-an-os-link",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "                if declared > max_bytes:\n",
+            "                if False:\n",
+            id="archive-link-copies-skip-the-size-cap",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "            plans = plan_member_links(\n",
+            "            plans = _own_link_plans(\n",
+            id="archive-links-bypass-the-git-resolver",
         ),
         pytest.param(
             "src/apm_cli/deps/download_strategies.py",
