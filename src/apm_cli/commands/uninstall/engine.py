@@ -1834,12 +1834,12 @@ def _remove_stale_mcp_from_recorded_targets(
     user_scope: bool,
     scope: object | None,
     target_servers: dict[str, set[str]] | None = None,
-    kept: dict[str, set[str]] | None = None,
+    kept: dict[str, set[tuple[str, str]]] | None = None,
 ) -> dict[str, set[str]]:
     """Clean only runtimes recorded in the deployment ledger, without fail-fast.
 
-    An entry the user edited is kept in their file and released (#4864); its name
-    is added to *kept* under its runtime, and the caller refuses naming it.
+    An entry the user edited is kept in their file and released (#4864); its
+    (name, file) is added to *kept* under its runtime, and the caller refuses naming it.
     """
     if target_servers is None:
         from ...install.mcp.ownership import resolve_mcp_target_servers
@@ -1879,8 +1879,8 @@ def _remove_stale_mcp_from_recorded_targets(
                     native_hashes=native_hashes,
                 )
             if kept is not None:
-                for _runtime, name in edited:
-                    kept.setdefault(runtime, set()).add(name)
+                for _runtime, name, where in edited:
+                    kept.setdefault(runtime, set()).add((name, where))
         except Exception as exc:
             # A kept, user-edited entry names the kept-entry remedy, as install does (#4864 R-U).
             failures.append((runtime, _kept_refusal(exc, user_scope=user_scope)))
@@ -1954,7 +1954,7 @@ def _cleanup_stale_mcp(
     )
     stale_retired = {runtime: names & stale_servers for runtime, names in retired.names.items()}
     retained_unowned: set[str] = set()
-    kept: dict[str, set[str]] = {}
+    kept: dict[str, set[tuple[str, str]]] = {}
     if stale_servers:
         _remove_stale_mcp_from_recorded_targets(
             stale_servers,

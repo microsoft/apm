@@ -21,7 +21,7 @@ def _remover(scoped: dict, edited_on: str | None = None):
         collector = mcp_integrator._KEEP_EDITED.get()
         scoped[runtime] = collector is not None
         if collector is not None and runtime == edited_on:
-            collector.update((runtime, name) for name in names)
+            collector.update((runtime, name, f"{runtime}.json") for name in names)
 
     return remove
 
@@ -47,7 +47,10 @@ def test_only_stale_runs_enter_the_release_scope() -> None:
 def test_a_stale_edit_is_recorded_then_refused_once_naming_it() -> None:
     scoped: dict = {}
     refusals: list = []
-    with pytest.raises(MCPEditsReleasedError, match="Kept your edited MCP server 'gone'"):
+    with pytest.raises(
+        MCPEditsReleasedError,
+        match=r"Kept your edited MCP server 'gone' entry in the stale config \(stale\.json\)",
+    ):
         retire_mcp_claims(
             {"deselected": {"declared"}},
             ({"gone"}, {"stale": {"gone"}}, None),

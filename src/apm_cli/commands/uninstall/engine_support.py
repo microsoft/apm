@@ -25,10 +25,10 @@ if TYPE_CHECKING:
 class KeptEditedMcpEntries(RuntimeError):
     """User-edited MCP entries a removal kept in their file and released (#4864)."""
 
-    def __init__(self, runtime: str, names: set[str]) -> None:
+    def __init__(self, runtime: str, entries: set[tuple[str, str]]) -> None:
         from apm_cli.install.mcp.retirement import kept_edits_note
 
-        super().__init__(kept_edits_note(runtime, names).rstrip("."))
+        super().__init__(kept_edits_note(runtime, entries).rstrip("."))
 
 
 class MCPUninstallCleanupError(RuntimeError):

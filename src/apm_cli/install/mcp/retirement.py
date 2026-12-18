@@ -65,18 +65,29 @@ def retire_mcp_claims(
         raise released_edits_refusal(released)
 
 
-def kept_edits_note(runtime: str, names: builtins.set) -> str:
-    """The kept line for user-edited MCP entries released from APM's claim (#4864)."""
+def kept_edits_note(runtime: str, entries: builtins.set) -> str:
+    """The kept line for user-edited MCP entries released from APM's claim (#4864).
+
+    *entries* holds ``(name, file)`` pairs; each file gets one line naming it.
+    """
     from apm_cli.core.remediation import kept_note
 
-    many = len(names) > 1
-    shown = ", ".join(f"'{name}'" for name in sorted(names))
-    return kept_note(
-        f"your edited MCP server{'s' if many else ''} {shown} "
-        f"entr{'ies' if many else 'y'} in the {runtime} config",
-        f"{'they are' if many else 'it is'} yours now and APM no longer manages "
-        f"{'them' if many else 'it'}",
-    )
+    by_file: dict[str, set[str]] = {}
+    for name, where in entries:
+        by_file.setdefault(where, set()).add(name)
+    notes = []
+    for where, names in sorted(by_file.items()):
+        many = len(names) > 1
+        shown = ", ".join(f"'{name}'" for name in sorted(names))
+        notes.append(
+            kept_note(
+                f"your edited MCP server{'s' if many else ''} {shown} "
+                f"entr{'ies' if many else 'y'} in the {runtime} config ({where})",
+                f"{'they are' if many else 'it is'} yours now and APM no longer manages "
+                f"{'them' if many else 'it'}",
+            )
+        )
+    return " ".join(notes)
 
 
 def released_edits_refusal(released: builtins.set) -> Exception:
@@ -86,11 +97,13 @@ def released_edits_refusal(released: builtins.set) -> Exception:
     """
     from apm_cli.install.errors import MCPEditsReleasedError
 
-    by_runtime: dict[str, set[str]] = {}
-    for runtime, name in released:
-        by_runtime.setdefault(runtime, set()).add(name)
+    by_runtime: dict[str, set[tuple[str, str]]] = {}
+    for runtime, name, where in released:
+        by_runtime.setdefault(runtime, set()).add((name, where))
     return MCPEditsReleasedError(
-        " ".join(kept_edits_note(runtime, names) for runtime, names in sorted(by_runtime.items()))
+        " ".join(
+            kept_edits_note(runtime, entries) for runtime, entries in sorted(by_runtime.items())
+        )
     )
 
 

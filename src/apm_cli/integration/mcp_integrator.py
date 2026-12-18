@@ -525,7 +525,7 @@ _KEEP_EDITED: ContextVar[builtins.set | None] = ContextVar("keep_edited_mcp_entr
 
 @contextmanager
 def keeping_edited_mcp_entries() -> Iterator[builtins.set]:
-    """Collect ``(runtime, name)`` of each user-edited entry a stale removal keeps."""
+    """Collect ``(runtime, name, file)`` of each user-edited entry a stale removal keeps."""
     edited: builtins.set = builtins.set()
     token = _KEEP_EDITED.set(edited)
     try:
@@ -564,8 +564,9 @@ def _owner_check(
         )
         edited: builtins.set = builtins.set()
         collector = _KEEP_EDITED.get()
-        if collector is not None:  # the user's edit stays theirs, kept and released (#4864)
+        if collector is not None and remove:  # kept and released, not deleted (#4864)
             # Only a recorded native hash proves an edit; an unverifiable claim still refuses.
+            # A file nothing is removed from never blocks, so it releases nothing.
             edited = {
                 name
                 for name in mcp_removal_conflicts(
@@ -573,7 +574,10 @@ def _owner_check(
                 )
                 if (hashes or {}).get(name)
             }
-            collector.update((runtime, name) for name in edited)
+            from apm_cli.utils.diagnostics import printable_ascii_text
+
+            where = printable_ascii_text(path or str(client.get_config_path()))
+            collector.update((runtime, name, where) for name in edited)
         if kept is not None:
             kept.update(unrecorded | edited)
         if not remove:
