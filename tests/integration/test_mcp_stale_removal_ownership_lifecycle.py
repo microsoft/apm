@@ -7,10 +7,9 @@ https://github.com/microsoft/apm/issues/4792#issuecomment-7660616902
 CELL: OP=install (stale: the server leaves apm.yml | deselect: its ``targets:``
 drops the runtime) SRC=self-defined http MCP PRIM=mcp SCOPE=project|user
 TGT=every MCP target. An entry the user edited after APM wrote it (a header
-added, its type changed) is kept byte for byte and the install exits 1: a
-deselect says "Preserved MCP connection(s)"; a server no longer declared is
-named "Kept your edited MCP server" and released, so the next install exits 0
-(#4864 M1). An unedited entry is removed and the install exits 0. The baseline
+added, its type changed) is kept byte for byte: a deselect exits 1 and says
+"Preserved MCP connection(s)"; a server no longer declared is named "Kept your
+edited MCP server" and released, and the install exits 0 (#4864 M1, QL (1)). An unedited entry is removed and the install exits 0. The baseline
 is the lock's existing record; the lock format is unchanged.
 """
 
@@ -214,8 +213,8 @@ def test_an_edited_entry_is_preserved_and_an_unedited_one_removed(
         assert f"Preserved MCP connection(s) {NAME}" in output, output
         assert config.read_bytes() == before, output
     else:
-        # No longer declared: the proven edit is kept, named, released (#4864 M1).
-        assert result.returncode == 1, output
+        # No longer declared: the proven edit is kept, named, released (#4864 M1, QL (1)).
+        assert result.returncode == 0, output
         assert f"Kept your edited MCP server '{NAME}' entry in the {target} config" in output
         assert config.read_bytes() == before, output
         converged = world.install()
@@ -300,7 +299,7 @@ def test_an_edited_legacy_copy_the_owner_view_hides_is_preserved(
     result = world.install()
     output = result.stdout + result.stderr
 
-    assert result.returncode == 1, output
+    assert result.returncode == 0, output  # converged: a warning (QL (1))
     lines = [line for line in output.splitlines() if "Kept your edited MCP server" in line]
     (line,) = lines
     assert f"{NAME}' entry in the {target} config ({legacy})" in " ".join(output.split()), output

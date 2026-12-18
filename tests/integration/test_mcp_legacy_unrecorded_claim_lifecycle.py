@@ -284,8 +284,8 @@ def test_one_install_while_declared_records_the_baseline_the_owner_then_reads(
 
     assert not _kept_lines(result), describe(result)
     if edited:
-        # The backfilled hash proves the edit: refused once, released (#4864 M1).
-        assert result.returncode == 1, describe(result)
+        # The backfilled hash proves the edit: kept, named and released (#4864 M1, QL (1)).
+        assert result.returncode == 0, describe(result)
         assert "Kept your edited MCP server" in flat(result.stdout + result.stderr), describe(
             result
         )

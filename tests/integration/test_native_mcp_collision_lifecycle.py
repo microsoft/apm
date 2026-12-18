@@ -349,9 +349,9 @@ def test_managed_connection_user_edits_block_replay_and_removal(
         assert (scenario.root / "apm.lock.yaml").read_bytes() == original_lock
     scenario.declare([])
     removed = scenario.install(targets=modified_target)
-    assert removed.returncode != 0, removed.stdout + removed.stderr
+    # The proven edit is released, never deleted: the install converged (#4864 M1, QL (1)).
+    assert removed.returncode == 0, removed.stdout + removed.stderr
     assert scenario.path(modified_target).read_bytes() == before
-    # The proven edit is released, never deleted: the next install converges (#4864 M1).
     assert scenario.lock().mcp_target_servers == {}
     _success(scenario.install(targets=modified_target))
     assert scenario.path(modified_target).read_bytes() == before
@@ -500,7 +500,7 @@ def test_partial_install_retains_deferred_names_in_active_target(
     # The refusal kept the edited claim, so retiring it releases the entry.
     scenario.declare([{**_http(), "name": "new"}])
     kept = scenario.install(targets=target)
-    assert kept.returncode == 1, kept.stdout + kept.stderr
+    assert kept.returncode == 0, kept.stdout + kept.stderr  # converged (QL (1))
     kept_output = " ".join((kept.stdout + kept.stderr).split())
     assert f"Kept your edited MCP server 'notes' entry in the {target} config" in kept_output
     assert set(scenario.servers(target)) == {"new", "notes"}
@@ -540,7 +540,7 @@ def test_a_refused_retirement_records_the_entry_it_wrote(
     refused = scenario.install(targets=target)
 
     output = " ".join((refused.stdout + refused.stderr).split())
-    assert refused.returncode == 1, output
+    assert refused.returncode == 0, output  # converged: a warning (QL (1))
     assert f"Kept your edited MCP server 'notes' entry in the {target} config" in output, output
     assert set(scenario.servers(target)) == {"new", "notes"}
     assert scenario.servers(target)["notes"] == personal
@@ -584,7 +584,7 @@ def test_a_refused_legacy_cleanup_keeps_the_runtime_it_did_not_clean(
     refused = scenario.install()
 
     output = " ".join((refused.stdout + refused.stderr).split())
-    assert refused.returncode == 1, output
+    assert refused.returncode == 0, output  # converged: a warning (QL (1))
     assert "Kept your edited MCP server 'notes' entry in the codex config" in output, output
     assert "notes" not in scenario.servers("claude")
     assert scenario.lock().mcp_target_servers["codex"] == ["new"]
@@ -768,7 +768,9 @@ def test_claude_managed_env_removal_repeats_and_retires(
     scenario.declare([])
     retired = scenario.install(targets="claude")
     if cwd_mode == "native-only":
-        assert retired.returncode == 1
+        # The user's own cwd proves an edit: kept, named, released (#4864 M1, QL (1)).
+        assert retired.returncode == 0, retired.stdout + retired.stderr
+        assert "Kept your edited MCP server 'notes'" in " ".join(retired.stdout.split())
         assert scenario.path("claude").read_bytes() == before
     else:
         _success(retired)
@@ -1158,7 +1160,12 @@ def test_registry_receipt_never_adopts_or_deletes_unverified_native_state(
             assert DeploymentLedgerCodec.mcp_native_hashes(scenario.lock()) == {}
     scenario.declare([])
     result = scenario.install(targets=target)
-    assert result.returncode == (1 if evidence == "edited" else 0)
+    # No longer declared: a proven edit is kept, named and released (#4864 M1, QL (1)).
+    assert result.returncode == 0, result.stdout + result.stderr
+    if evidence == "edited":
+        assert "Kept your edited MCP server 'io.example/registered'" in " ".join(
+            result.stdout.split()
+        )
     assert scenario.path(target).read_bytes() == before
 
 
@@ -1975,7 +1982,7 @@ def test_removing_the_last_server_names_the_kept_remedy_when_refused(
     refused = scenario.install()
 
     output = " ".join((refused.stdout + refused.stderr).split())
-    assert refused.returncode == 1, output
+    assert refused.returncode == 0, output  # converged: a warning (QL (1))
     assert "Kept your edited MCP server 'notes' entry in the claude config" in output, output
     assert "retry the same command" not in output, output
     assert scenario.servers("claude")["notes"]["url"] == _PERSONAL

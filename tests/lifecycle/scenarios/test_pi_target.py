@@ -1084,22 +1084,53 @@ def _leftover_edited_claim(scene: PiWorld, config: Path) -> bytes:
 def test_pi_mcp_install_releases_a_proven_edit_left_by_a_partial_uninstall(
     lifecycle_world: World, scope: str
 ) -> None:
-    """#4864 M1: a claim no declaration backs, on an entry its recorded hash proves the
-    user edited, is kept and released by install: refused once and named, then the
-    next install converges with the entry untouched and unclaimed."""
+    """#4864 M1 (QL ruling (1)): a claim no declaration backs, on an entry its recorded
+    hash proves the user edited, is kept and released by install. The install has
+    converged: it exits 0 naming the entry and its file once; the next install exits 0
+    with no line, the entry untouched and unclaimed."""
     scene, roots = _mcp_scene(lifecycle_world, scope)
     config = _mcp_path(roots, scope)
     edited = _leftover_edited_claim(scene, config)
 
     first = driver.run(lifecycle_world, ("install",), scope=scope)
     output = " ".join(f"{first.stdout}\n{first.stderr}".split())
-    assert first.returncode == 1, output
-    assert f"Kept your edited MCP server '{MCP_SERVER}'" in output, output
+    assert first.returncode == 0, output
+    kept = (
+        f"[!] Kept your edited MCP server '{MCP_SERVER}' entry in the pi config ({config}): "
+        "it is yours now and APM no longer manages it."
+    )
+    assert output.count(kept) == 1, output
+    assert output.count("Kept your edited MCP server") == 1, output
+    assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
     second = driver.run(lifecycle_world, ("install",), scope=scope)
     output = " ".join(f"{second.stdout}\n{second.stderr}".split())
     assert second.returncode == 0, output
+    assert "Kept your edited MCP server" not in output, output
     assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
     assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_frozen_install_never_releases_a_leftover_proven_edit(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 M1 (QL ruling (1) b): a frozen install cannot change the lock, so it never
+    releases the claim: it refuses (exit 1), writes nothing, and names the plain
+    install that converges."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    edited = _leftover_edited_claim(scene, config)
+    before = scene.snapshot()
+
+    frozen = driver.run(lifecycle_world, ("install", "--frozen"), scope=scope)
+    output = " ".join(f"{frozen.stdout}\n{frozen.stderr}".split())
+    assert frozen.returncode == 1, output
+    assert "Frozen install refused (kept-mcp-entries): nothing was written." in output, output
+    command = "apm install -g" if scope == "user" else "apm install"
+    assert f"then run '{command}' to confirm no kept MCP entry remains" in output, output
+    assert scene.snapshot().snapshots == before.snapshots
+    assert config.read_bytes() == edited
+    assert MCP_SERVER in _pi_claims(scene), _pi_claims(scene)
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
