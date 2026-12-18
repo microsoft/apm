@@ -1904,12 +1904,14 @@ def materialize_project_target_profiles(
 def make_target_root(path: Path, created: list[Path] | None = None) -> None:
     """Create target root *path* through the write seam, the one creator of target roots.
 
-    *created* gains *path* and every ancestor this call made (#6403): a refused or
-    failed install removes each one it left empty, so an APM-made ``~/.pi`` above
-    ``~/.pi/agent`` never outlives the run and reads as a harness the user has. A
-    directory that already existed is never recorded, so it is never removed.
+    Each missing component is created on its own, exclusively, and *created* gains
+    it as soon as it exists (#6403): a refused or failed install removes each one
+    it left empty, an APM-made ``~/.pi`` above ``~/.pi/agent`` included, even when
+    a later component fails. A directory that already existed, or that another
+    process created first, is never recorded, so it is never removed.
 
-    cost: one lstat per missing ancestor plus one for the first that exists.
+    cost: one lstat per missing ancestor plus one for the first that exists, and
+    one mkdir per missing component.
     """
     import os
 
@@ -1918,9 +1920,17 @@ def make_target_root(path: Path, created: list[Path] | None = None) -> None:
     while not os.path.lexists(probe) and probe.parent != probe:
         missing.append(probe)
         probe = probe.parent
-    write_seam.mkdir(path, parents=True, exist_ok=True)
-    if created is not None:
-        created.extend(missing)
+    for directory in reversed(missing):
+        try:
+            write_seam.mkdir(directory)
+        except FileExistsError:
+            if not directory.is_dir():
+                raise
+            continue  # another actor made it: theirs, never removed by this run
+        if created is not None:
+            created.append(directory)
+    if not missing:
+        write_seam.mkdir(path, exist_ok=True)
 
 
 class AuditTargetDisabledError(ClickException):
