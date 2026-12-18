@@ -25,7 +25,6 @@ from ..core.remediation import (
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
 from .attribution import RuleHit, allow_hit, entry_hit, value_hit, value_hits
-from .compilation_target import _check_compilation_target
 from .models import (
     CheckResult,
     CIAuditResult,
@@ -1775,6 +1774,8 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         mcp_checks.append(check_mcp_pinned_version(list(root_mcp_deps), policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
+    from .compilation_target import _check_compilation_target
+
     if effective_target is not None or effective_personal_targets:
         remaining_checks.append(
             _check_compilation_target(
@@ -1986,6 +1987,7 @@ def run_policy_checks(
     # declares, through the same projection the install gate uses.
     from ..core.target_detection import EffectiveTargetDecision
     from ..models.apm_package import package_target_selection
+    from .compilation_target import _check_compilation_target
 
     manifest_decision = EffectiveTargetDecision(package_target_selection(manifest), "apm.yml")
     if (
