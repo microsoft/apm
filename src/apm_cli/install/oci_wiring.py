@@ -213,6 +213,8 @@ def stage_oci_dependency(
 
 def _write_receipts(ctx: Any, ref: Any, fetched: Any) -> dict[str, Any] | None:
     """Record the override (required) and any mirror fetch; return the override object."""
+    from ..deps.oci.install import SERVED_FROM_CACHE
+
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     override = None
     if fetched.override is not None:
@@ -236,7 +238,9 @@ def _write_receipts(ctx: Any, ref: Any, fetched: Any) -> dict[str, Any] | None:
             },
             fail_code=fetched.override.code,
         )
-    if fetched.served_by.split("://", 1)[-1] != ref.registry:
+    if fetched.served_by not in (SERVED_FROM_CACHE, ref.registry) and (
+        fetched.served_by.split("://", 1)[-1] != ref.registry
+    ):
         write_receipt(
             ctx,
             {

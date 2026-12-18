@@ -73,7 +73,11 @@ a token service that such a host names. A missing or refused login fails with
 ## Replay in CI, and use a mirror
 
 `apm install --frozen` fetches each OCI dependency by its locked digest and
-never reads the tag. To pull through an internal mirror, add it to
+never reads the tag. Verified bytes are cached by digest (see
+[`apm cache`](../../reference/cli/cache/)), so a repeat install downloads
+nothing, and `apm install --frozen --offline` replays from the cache with no
+network request: the signature is verified again and status reads `unknown`
+(`offline`). To pull through an internal mirror, add it to
 `$APM_HOME/oci.yml`; the project and its lockfile do not change:
 
 ```yaml

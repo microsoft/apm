@@ -15,6 +15,7 @@ from scripts.architecture_linter.models import Rule, Violation
 
 _RULE_ID = "transport-platform-deploy-store-verified-reads"
 _OWNER = "src/apm_cli/cache/deploy_store.py"
+_OCI_OWNER = "src/apm_cli/cache/oci_blob_store.py"
 
 
 def _check_deploy_store(provider: FactsProvider) -> tuple[Violation, ...]:
@@ -33,6 +34,30 @@ def _check_deploy_store(provider: FactsProvider) -> tuple[Violation, ...]:
         )
     )
     findings.extend(
+        _forbid_scan(
+            provider,
+            inventory,
+            _RULE_ID,
+            _src_python(provider, exclude={_OCI_OWNER}),
+            re.compile(r"[\"']oci_v1[\"']"),
+            "The OCI blob bucket must be addressed only through cache/oci_blob_store.py",
+            exempt=False,
+        )
+    )
+    findings.extend(
+        _require_subs(
+            provider,
+            inventory,
+            _RULE_ID,
+            _OCI_OWNER,
+            (
+                "class OciBlobStore(DeployStore):",
+                "        return hashlib.sha256(data).hexdigest()",
+            ),
+            "The OCI blob store must inherit the verifying store and key by the raw digest",
+        )
+    )
+    findings.extend(
         _require_subs(
             provider,
             inventory,
@@ -42,7 +67,8 @@ def _check_deploy_store(provider: FactsProvider) -> tuple[Violation, ...]:
                 "_KEY_RE.fullmatch(key)",
                 "os.O_RDONLY | _NOFOLLOW",
                 "if not stat.S_ISREG(info.st_mode)",
-                "if data is None or canonical_digest(data) != key:",
+                "if data is None or self._digest(data) != key:",
+                "        return canonical_digest(data)",
                 "tempfile.mkstemp(dir=entry.parent",
                 "os.replace(temp, entry)",
             ),

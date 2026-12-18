@@ -44,10 +44,15 @@ def info() -> None:
 
     deploy_stats = DeployStore(root).get_stats()
 
+    from ..cache.oci_blob_store import OciBlobStore
+
+    oci_stats = OciBlobStore(root).get_stats()
+
     total_bytes = (
         git_stats["total_size_bytes"]
         + http_stats["total_size_bytes"]
         + deploy_stats["total_size_bytes"]
+        + oci_stats["total_size_bytes"]
     )
 
     click.echo()
@@ -55,6 +60,7 @@ def info() -> None:
     _rich_echo(f"  Git checkouts:            {git_stats['checkout_count']}", symbol="list")
     _rich_echo(f"  HTTP cache entries:       {http_stats['entry_count']}", symbol="list")
     _rich_echo(f"  Deployed file entries:    {deploy_stats['entry_count']}", symbol="list")
+    _rich_echo(f"  OCI blob entries:         {oci_stats['entry_count']}", symbol="list")
     click.echo()
     _rich_echo(f"  Total size:               {_format_size(total_bytes)}", symbol="list")
     _rich_echo(
@@ -67,13 +73,16 @@ def info() -> None:
         f"    Deployed files:         {_format_size(deploy_stats['total_size_bytes'])}",
         symbol="list",
     )
+    _rich_echo(
+        f"    OCI blobs:              {_format_size(oci_stats['total_size_bytes'])}", symbol="list"
+    )
 
 
 @cache.command(help="Remove all cached content")
 @click.option("--force", "-f", is_flag=True, help="Skip confirmation prompt")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
 def clean(force: bool, yes: bool) -> None:
-    """Remove all cache content (git repos, checkouts, HTTP responses, deployed bytes)."""
+    """Remove all cache content (git repos, checkouts, HTTP responses, deployed and OCI bytes)."""
     from ..cache.paths import get_cache_root
     from ..core.command_logger import CommandLogger
 
@@ -95,9 +104,10 @@ def clean(force: bool, yes: bool) -> None:
     from ..cache.deploy_store import DeployStore
     from ..cache.git_cache import GitCache
     from ..cache.http_cache import HttpCache
+    from ..cache.oci_blob_store import OciBlobStore
 
     failures: list[str] = []
-    for cache_type in (GitCache, HttpCache, DeployStore):
+    for cache_type in (GitCache, HttpCache, DeployStore, OciBlobStore):
         try:
             failures.extend(cache_type(root).clean_all())
         except OSError as exc:

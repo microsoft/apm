@@ -126,8 +126,8 @@
     {
       "id": "deploy-store",
       "decision": "Content-addressed store of deployed file bytes: hex-digest keys, verify on every read, no symlink following, atomic owner-only writes",
-      "owner": "cache/deploy_store.py (DeployStore); install/phases/lockfile_deploy_records.py stages the lockfile phase's deployed bytes and package records through it",
-      "selectors": ["src/apm_cli/cache/deploy_store.py", "src/apm_cli/install/phases/lockfile_deploy_records.py"],
+      "owner": "cache/deploy_store.py (DeployStore); install/phases/lockfile_deploy_records.py stages the lockfile phase's deployed bytes and package records through it; cache/oci_blob_store.py (OciBlobStore, #6989) is the same store keyed by the raw sha256 OCI digest under its own bucket, read only through deps/oci/cached_source.py (CachedSource: content from the cache, evidence discovery live unless offline, commit only after verification)",
+      "selectors": ["src/apm_cli/cache/deploy_store.py", "src/apm_cli/cache/oci_blob_store.py", "src/apm_cli/install/phases/lockfile_deploy_records.py"],
       "guards": ["transport-platform-deploy-store-verified-reads"]
     },
     {
