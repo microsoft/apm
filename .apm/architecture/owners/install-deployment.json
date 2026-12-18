@@ -127,6 +127,7 @@
         "src/apm_cli/install/manifest_reconcile.py",
         "src/apm_cli/install/target_governance.py",
         "src/apm_cli/install/helpers/absence_observation.py",
+        "src/apm_cli/install/helpers/dropped_targets.py",
         "src/apm_cli/install/helpers/reconciliation_scope.py",
         "src/apm_cli/core/deployment_state.py"
       ],
