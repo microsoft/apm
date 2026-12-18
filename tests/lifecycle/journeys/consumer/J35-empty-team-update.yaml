@@ -119,7 +119,7 @@ steps:
     exit: 0
     git_clean: true
     files: [apm.yml, apm.lock.yaml, .claude/rules/live.md]
-    key_lines: ["[!] Kept .claude/skills/live/SKILL.md: edited since APM deployed it."]
+    key_lines: ["[!] Kept your edited personal file .claude/skills/live/SKILL.md: edited since APM deployed it."]
     forbidden_lines: ["APM did not write its bytes"]
   - n: 13
     run: [git clone -q . ../ci]
@@ -137,34 +137,9 @@ steps:
 # detection without that CI gate, so the run is neither lock-only nor deploying: it
 # prints a blank team line and "Updated 1 APM dependency." while the lock stays put.
 known_cells:
-  - id: ci-runner-with-a-home-harness-prints-a-blank-team-line
-    law: KEY
-    tracking: "#6977"
-    step: 4
-    match: "Targets: none, the team commits no harness files"
-  - id: ci-runner-with-a-home-harness-names-no-target
-    law: FORBID
-    tracking: "#6977"
-    step: 4
-    match: "Targets:   \\("
-  - id: ci-runner-with-a-home-harness-reports-an-update-it-never-locks
-    law: O9
-    tracking: "#6977"
-    step: 4
-    match: 'expected change (apm\.lock\.yaml|apm_modules/) did not happen'
 # Strict until fixed (J2 SUSPECT 4, #6972): with another dependency left, retiring a dropped
 # dependency's personal outputs deletes the unedited one unnamed ("Updated 1 personal
 # file") and names the kept edited one twice, once with a false reason.
-  - id: personal-retirement-deletes-an-unnamed-file
-    law: O6
-    tracking: "#6972"
-    step: 12
-    match: '\.claude/rules/live\.md changed but no output line announces it'
-  - id: personal-retirement-names-a-kept-edit-twice-with-a-false-reason
-    law: FORBID
-    tracking: "#6972"
-    step: 12
-    match: APM did not write its bytes
 # Strict until fixed (J2 SUSPECT 6, #6968): a CI clone of an empty team installs nothing under
 # --frozen (right), but audit --ci replays into an auto-detected skills root and fails
 # drift on files the team never deploys, so the pair disagrees (I3) and its remedy
