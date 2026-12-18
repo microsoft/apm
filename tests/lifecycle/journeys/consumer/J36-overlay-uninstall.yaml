@@ -171,33 +171,3 @@ steps:
     note: the team state A committed after the uninstall passes the CI gate, with no personal trace
 known_cells:
   # Group (triage deputy): #6972 G-PERSONAL-DEAD-OWNER (F1b #6985).
-  - id: overlay-edit-withholds-harness-skips-retire
-    law: O9
-    tracking: "#6972"
-    step: 6
-    match: 'expected change \.claude/(rules/live\.md|skills/live/SKILL\.md) did not happen'
-  - id: overlay-edit-withholds-whole-harness
-    law: FORBID
-    tracking: "#6972"
-    step: 6
-    match: Not deploying your claude
-  - id: uninstall-retires-another-packages-personal-orphan
-    law: O9
-    tracking: "#6972"
-    step: 7
-    match: 'unexpected change \.claude/(rules/live\.md|skills/live/SKILL\.md)'
-  - id: uninstall-retires-another-packages-personal-orphan-unannounced
-    law: O6
-    tracking: "#6972"
-    step: 7
-    match: '\.claude/(rules/live\.md|skills/live/SKILL\.md) changed but no output line announces it'
-  - id: list-shows-a-kept-file-as-a-removed-packages-copy
-    law: KEY
-    tracking: "#6972"
-    step: 9
-    match: 'key line not printed: ''(- \(was release-kit\)|\[\+\] 0 copies from APM packages checked|\[i\] 1 edited file kept from a removed package)'
-  - id: list-shows-a-kept-file-as-a-removed-packages-copy-forbidden
-    law: FORBID
-    tracking: "#6972"
-    step: 9
-    match: "forbidden '(personal:release-kit|1 copy from APM packages)' printed"
