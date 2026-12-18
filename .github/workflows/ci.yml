@@ -410,6 +410,50 @@ jobs:
         finally:
             source.write_bytes(original)
 
+  # #7056: the OS default LongPathsEnabled=0. Hosted runners enable long paths,
+  # so the job disables them before any Python process starts, then installs a
+  # git: + path: dependency whose cache checkout holds 260+ character paths.
+  windows-long-paths-disabled:
+    name: Windows Long Paths Disabled (#7056)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        persist-credentials: false
+
+    - name: Disable Windows long paths (the OS default)
+      shell: pwsh
+      run: >-
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
+        -Name LongPathsEnabled -Value 0 -Type DWord
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+
+    - name: Install dependencies
+      run: uv sync --frozen --extra dev
+
+    - name: Install a dependency whose cache checkout passes MAX_PATH
+      shell: pwsh
+      run: ./scripts/windows_long_paths_repro.ps1
+
+    - name: Prove the long-path copy cells with long paths disabled
+      run: >-
+        uv run --frozen --extra dev pytest -p no:cacheprovider -v
+        tests/unit/utils/test_extended_length_path.py
+
   # Separate the two unchanged workloads so setup and cleanup fit each cap.
   # The contract corpus grew past 5 minutes; a job that hits its cap ends as
   # "cancelled", hiding the ratchet result, so the cap keeps ample headroom.
