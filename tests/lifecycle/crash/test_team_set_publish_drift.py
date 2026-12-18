@@ -20,9 +20,9 @@ from tests.lifecycle.crash.seam import (
     _env,
     _run,
     build,
-    candidate_command,
     require_setup,
 )
+from tests.utils.apm_launcher import apm_command
 
 pytestmark = [
     pytest.mark.integration,
@@ -33,7 +33,7 @@ pytestmark = [
 
 def _remove_under_a_save(tmp_path: Path, save: Callable[[bytes], bytes]):
     """Run the last-harness removal with *save* applied to apm.yml before it publishes."""
-    command = candidate_command()
+    command = apm_command(instrumented=True)
     hook = tmp_path / "hook"
     hook.mkdir()
     (hook / "sitecustomize.py").write_text(_PREAMBLE, encoding="utf-8")
