@@ -187,19 +187,45 @@ def test_detect_weak_signals_never_select(world: World) -> None:
     assert not _state(world).exists()
 
 
+def _hermetic_path(world: World, *programs: str) -> None:
+    """PATH holds only git and the named harness CLIs (fake), nothing from the host."""
+    import shutil
+
+    bin_dir = world.home / "hermetic-bin"
+    bin_dir.mkdir()
+    git = shutil.which("git")
+    if git:
+        (bin_dir / "git").symlink_to(git)
+    for program in programs:
+        tool = bin_dir / program
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(0o755)
+    world.env("PATH", str(bin_dir))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake CLIs are POSIX shell scripts")
 def test_detect_weak_signals_are_named_in_the_refusal(world: World) -> None:
-    """#5955: the refusal names each weak signal it found, by path, exactly once."""
-    _weak_world(world)
+    """#5955: the refusal names each weak signal it found, by path and harness CLI on
+    PATH, exactly once."""
+    for relative in _WEAK:
+        world.file(relative)
+    _hermetic_path(world, "claude", "codex", "cursor")
     with pytest.raises(NoHarnessError) as refusal:
         resolve_targets(world.project)
-    message = str(refusal.value)
-    named = "It found .github/, AGENTS.md, .mcp.json, .agents/, which never select a harness"
+    message = " ".join(str(refusal.value).split())
+    named = (
+        "It found .github/, AGENTS.md, .mcp.json, .agents/, claude on PATH, codex on PATH, "
+        "cursor on PATH, which never select a harness on their own."
+    )
     assert message.count(named) == 1, message
     assert message.isascii(), message
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the hermetic PATH is a POSIX directory")
 def test_detect_a_refusal_without_weak_signals_names_none(world: World) -> None:
-    """#5955 control: with no weak signal in the project, the refusal lists none."""
+    """#5955 control: with no weak signal in the project and no harness CLI on PATH,
+    the refusal lists none."""
+    _hermetic_path(world)
     with pytest.raises(NoHarnessError) as refusal:
         resolve_targets(world.project)
     message = str(refusal.value)
