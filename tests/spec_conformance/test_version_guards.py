@@ -16,6 +16,7 @@ import yaml
 from tests.spec_conformance.release_ledger import REPO_ROOT, load_ledger
 from tests.spec_conformance.version_guards import (
     amendment_class_violations,
+    coverage_violations,
     requirement_id_violations,
     schema_compat_violations,
     url_violations,
@@ -202,6 +203,29 @@ def test_a_minor_that_names_no_verdict_class_is_named() -> None:
     ]
 
 
+V1_MANIFEST = "docs/public/specs/manifests/openapm-v1.0.0.requirements.yml"
+V1 = _cut("1.0.0", [(PROSE, "prose"), (V1_MANIFEST, "requirements-manifest")])
+
+
+def test_the_run_of_the_one_published_version_covers_it() -> None:
+    assert coverage_violations([V1], PROSE, V1_MANIFEST, "OpenAPM 1.0.0") == []
+
+
+def test_a_published_version_the_suite_does_not_run_is_named() -> None:
+    later = _cut(
+        "1.1.0", [("s/openapm-v1.1.0.md", "prose"), ("m/1.1.0.yml", "requirements-manifest")]
+    )
+
+    assert coverage_violations([V1, later], PROSE, V1_MANIFEST, "OpenAPM 1.0.0") == [
+        "1.1.0: published in major 1, but no version-qualified run covers it (the suite reads "
+        f"{PROSE} and {V1_MANIFEST}; the statement attests 'OpenAPM 1.0.0')."
+    ]
+
+
+def test_a_statement_attesting_another_version_is_named() -> None:
+    assert coverage_violations([V1], PROSE, V1_MANIFEST, "OpenAPM v0.1") != []
+
+
 @pytest.fixture(scope="module")
 def ledger() -> list[dict]:
     return load_ledger(REPO_ROOT)
@@ -232,3 +256,21 @@ def test_the_repository_amendments_declare_their_class() -> None:
     }
 
     assert amendment_class_violations(draft, "## Proposed for OpenAPM 1.1", published) == []
+
+
+def test_the_repository_suite_runs_every_published_version_of_its_major(ledger: list[dict]) -> None:
+    from tests.spec_conformance._manifest import MANIFEST_PATH, SPEC_PATH
+
+    attested = json.loads((REPO_ROOT / "CONFORMANCE.json").read_text(encoding="utf-8"))[
+        "spec_version"
+    ]
+
+    assert (
+        coverage_violations(
+            ledger,
+            SPEC_PATH.relative_to(REPO_ROOT).as_posix(),
+            MANIFEST_PATH.relative_to(REPO_ROOT).as_posix(),
+            attested,
+        )
+        == []
+    )
