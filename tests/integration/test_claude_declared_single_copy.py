@@ -106,6 +106,7 @@ def test_each_instruction_reaches_claude_exactly_once_at_every_step(
     for step in ("install", "compile", "install", "compile"):
         args = ("install", "--no-policy") if step == "install" else ("compile",)
         result = output(scenario.run(*args, cwd=project))
+        assert "[x]" not in result, (step, result)
         assert _copies(project, _MARKERS) == once, (step, result)
 
 
@@ -155,6 +156,7 @@ def test_a_mixed_team_keeps_agents_md_complete(tmp_path: Path, apm_binary_path: 
     for step in ("install", "compile", "install", "compile"):
         args = ("install", "--no-policy") if step == "install" else ("compile",)
         result = output(scenario.run(*args, cwd=project))
+        assert "[x]" not in result, (step, result)
         if step == "compile":
             text = _agents_md_text(project)
             assert all(marker in text for marker in _MARKERS), (step, result, text)
@@ -187,7 +189,8 @@ def test_clones_of_one_commit_compile_the_same_files_whatever_their_harness_fold
     write(teammate / ".claude/rules/someone-else.md", "# not ours\n")
 
     for root in (author, teammate):
-        scenario.run("compile", cwd=root)
+        compiled = output(scenario.run("compile", cwd=root))
+        assert "[x]" not in compiled, compiled
     assert _context_files(author) == _context_files(teammate)
     assert not any(marker in _agents_md_text(author) for marker in _MARKERS)
 

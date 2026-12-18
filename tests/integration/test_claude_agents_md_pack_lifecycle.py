@@ -524,3 +524,6 @@ def test_a_compiled_claude_only_producer_packs_the_legacy_bundle(
 
     assert shipped == expected
     assert any(path.endswith("guard.md") for path in expected), sorted(expected)
+    # The producer keeps its Claude rule through compile and reinstall (#7014).
+    kept = (producer.root / _RULE).read_text(encoding="utf-8")
+    assert kept == (legacy.root / _RULE).read_text(encoding="utf-8"), kept

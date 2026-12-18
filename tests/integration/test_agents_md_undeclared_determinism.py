@@ -178,6 +178,9 @@ def test_a_committed_team_change_changes_agents_md_the_same_way_on_every_clone(
         name: {path: len(body) for path, body in files.items()} for name, files in outputs.items()
     }
     assert outputs["codex-user"] != without, sorted(without)
+    # Claude's directory placement: the src/** rule sits in exactly src/AGENTS.md.
+    placed = (compiled["codex-user"] / "src" / "AGENTS.md").read_text("utf-8")
+    assert "Src rule." in placed, placed
 
 
 def test_outside_git_an_undeclared_project_keeps_the_released_rule_dedup(
@@ -227,3 +230,5 @@ def test_an_inferred_claude_team_keeps_agents_md_complete(
     text = "".join(outputs["claude-user"].values())
     for line in ("Src rule.", "Type every function."):
         assert line in text, text
+    root_text = (clones["claude-user"] / "AGENTS.md").read_text("utf-8")
+    assert "Type every function." in root_text, root_text
