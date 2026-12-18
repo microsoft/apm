@@ -149,25 +149,9 @@ To trace one file back to its package, run `apm find PATH`.
 
 ## Install for your user account
 
-`-g` installs into your home folder so the packages follow you into every
-project:
-
-```bash frame="terminal"
-apm install -g microsoft/apm-sample-package#v1.0.0 --target copilot,claude
-```
-
-APM keeps the user manifest and lockfile in `~/.apm/` (or `$APM_HOME`) and
-writes files where each harness reads user settings: `~/.copilot/`,
-`~/.claude/`, `~/.cursor/`, `~/.codex/`. Skills go to `~/.claude/skills/` for Claude Code
-and to `~/.agents/skills/` for GitHub Copilot, Codex and Cursor.
-Point a harness at another profile with `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`,
-`CODEX_HOME` or `PI_CODING_AGENT_DIR`; the value must be an absolute path. A selection with no
-harness that supports user scope exits 2 before changing anything. Details:
-[Environment variables](../../reference/environment-variables/#harness-home-variables).
-
-Your own primitives and hooks deploy at `-g` only from `~/.apm/` (for example
-`~/.apm/prompts/`, `~/.apm/agents/` or `~/.apm/hooks/`), never from files or a
-`hooks/` folder at the top level of your home folder.
+`apm install -g` installs into your home folder for every project. Where the
+files land and how to undo a change:
+[Install for every project](../personal-setup/#install-for-every-project).
 
 ## Compiled outputs
 

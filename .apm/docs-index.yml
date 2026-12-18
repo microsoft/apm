@@ -274,6 +274,14 @@ pages:
     cli: [apm compile, apm install, apm list, apm profile, apm targets, apm targets add, apm targets remove]
     flags: [--frozen, --local]
     schemas: [CLAUDE.local.md, apm.lock.yaml, apm.yml]
+- path: docs/src/content/docs/consumer/personal-setup.mdx
+  title: "Use your own skills alongside the team's"
+  persona: consumer
+  promise: 1
+  documents_symbols:
+    cli: [apm install, apm list, apm policy status, apm profile, apm profile apply, apm profile delete, apm profile reset, apm profile save, apm targets add, apm uninstall, apm update]
+    flags: [--dry-run, --global, --local, --target]
+    schemas: [SKILL.md, apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/consumer/run-in-ci.mdx
   title: Run in CI
   persona: consumer
