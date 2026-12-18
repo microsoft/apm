@@ -1586,8 +1586,12 @@ adopted in 1.0.0".
   local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
   disclosure, and PR #6818 (landed) made a frozen install compare a
   parent-pinned same-repository child's locked commit with its parent's
-  (clause (e)(2)), so they carry no deviation text and no conformance gap
-  remains open.
+  (clause (e)(2)), so they carry no deviation text. Each conformance gap
+  still open at the cut is listed as: "APM does not yet meet req-mf-016 as
+  amended by 0.1.93:" followed by the open items among these:
+  - a frozen install does not recompute a local entry's anchor from its
+    declaring_parent and fail closed, naming the entry, when it differs
+    from the recorded anchored_local_path (clause (h)).
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
