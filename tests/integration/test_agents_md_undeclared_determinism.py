@@ -89,6 +89,11 @@ def _compile(root: Path, flag: str | None) -> Path:
     return root
 
 
+def _agents_md_files(root: Path) -> dict[str, str]:
+    """Every AGENTS.md under *root*, keyed by its project-relative path."""
+    return {p.relative_to(root).as_posix(): p.read_text("utf-8") for p in root.rglob("AGENTS.md")}
+
+
 def _personal_cursor(root: Path) -> None:
     (root / ".cursor" / "rules").mkdir(parents=True)
     (root / ".cursor" / "rules" / "mine.mdc").write_text("my rule\n", encoding="utf-8")
@@ -134,12 +139,7 @@ def test_undeclared_clones_compile_the_same_agents_md_whatever_their_personal_ha
     retargeted = tmp_path / "codex-user-target"
     shutil.copytree(clones["codex-user"], retargeted)
     compiled["codex-user --target claude"] = _compile(retargeted, "claude")
-    outputs = {
-        name: {
-            p.relative_to(root).as_posix(): p.read_text("utf-8") for p in root.rglob("AGENTS.md")
-        }
-        for name, root in compiled.items()
-    }
+    outputs = {name: _agents_md_files(root) for name, root in compiled.items()}
 
     first = outputs["claude-user"]
     assert all(files == first for files in outputs.values()), {
@@ -168,23 +168,19 @@ def test_a_committed_team_change_changes_agents_md_the_same_way_on_every_clone(
     then takes Claude's directory placement, identically on both clones."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     before = _compile(_clones(tmp_path / "before", {})["codex-user"], None)
-    without = {
-        p.relative_to(before).as_posix(): p.read_text("utf-8") for p in before.rglob("AGENTS.md")
-    }
+    without = _agents_md_files(before)
     clones = _clones(tmp_path / "after", {".claude/settings.json": "{}\n"})
 
     compiled = {name: _compile(root, None) for name, root in clones.items()}
-    outputs = {
-        name: {
-            p.relative_to(root).as_posix(): p.read_text("utf-8") for p in root.rglob("AGENTS.md")
-        }
-        for name, root in compiled.items()
-    }
+    outputs = {name: _agents_md_files(root) for name, root in compiled.items()}
 
     assert outputs["claude-user"] == outputs["codex-user"], {
         name: {path: len(body) for path, body in files.items()} for name, files in outputs.items()
     }
     assert outputs["codex-user"] != without, sorted(without)
+    # Claude's directory placement: the src/** rule sits in exactly src/AGENTS.md.
+    placed = (compiled["codex-user"] / "src" / "AGENTS.md").read_text("utf-8")
+    assert "Src rule." in placed, placed
 
 
 def test_outside_git_an_undeclared_project_keeps_the_released_rule_dedup(
@@ -213,3 +209,26 @@ def test_outside_git_an_undeclared_project_keeps_the_released_rule_dedup(
 
     assert "Type every function." not in text, text
     assert "Src rule." in text, text
+
+
+def test_an_inferred_claude_team_keeps_agents_md_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7014 omits rule-delivered instructions only for a DECLARED [claude] team. An
+    undeclared project whose inferred team is Claude (a tracked .claude/ and a
+    committed lock recording the rule) keeps every instruction in AGENTS.md."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    lock = (
+        "lockfile_version: '4'\napm_version: 0.42.0\ndependencies: []\n"
+        "local_deployed_files:\n- .claude/rules/py.md\n- .claude/rules/srcdir.md\n"
+    )
+    clones = _clones(tmp_path, {".claude/settings.json": "{}\n", "apm.lock.yaml": lock})
+
+    outputs = {name: _agents_md_files(_compile(root, None)) for name, root in clones.items()}
+
+    assert outputs["claude-user"] == outputs["codex-user"] == outputs["cursor-user"]
+    text = "".join(outputs["claude-user"].values())
+    for line in ("Src rule.", "Type every function."):
+        assert line in text, text
+    root_text = (clones["claude-user"] / "AGENTS.md").read_text("utf-8")
+    assert "Type every function." in root_text, root_text

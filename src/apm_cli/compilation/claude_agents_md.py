@@ -411,6 +411,87 @@ def without_claude_rule_instructions(primitives, base_dir: Path, warn_fn):
     return filtered
 
 
+def _locked_claude_rules(base_dir: Path) -> dict[Path, set[str]]:
+    """Map each package root to the ``.claude/rules/`` names the committed lock records.
+
+    The lock is the team's record (personal deployments live in a per-clone
+    receipt), so every clone of one commit reads the same answer. No lock, or an
+    unreadable one, records nothing.
+    """
+    from ..deps.lockfile import LockFile, get_lockfile_path
+
+    try:
+        lock = LockFile.read(get_lockfile_path(base_dir))
+    except Exception:
+        return {}
+    if lock is None:
+        return {}
+    prefix = ".claude/rules/"
+    recorded: dict[Path, set[str]] = {}
+    for key, dependency in lock.dependencies.items():
+        names = {
+            path[len(prefix) :]
+            for path in dependency.deployed_files
+            if path.startswith(prefix) and "/" not in path[len(prefix) :]
+        }
+        if not names:
+            continue
+        root = _locked_package_root(base_dir, key, dependency)
+        if root is not None:
+            recorded.setdefault(root, set()).update(names)
+    return recorded
+
+
+def _locked_package_root(base_dir: Path, key: str, dependency) -> Path | None:
+    """Where a locked package's sources sit; None when the entry does not say (kept)."""
+    from ..constants import APM_MODULES_DIR
+
+    if key == ".":
+        return base_dir.resolve()
+    try:
+        return Path(
+            dependency.to_dependency_ref().get_install_path(base_dir / APM_MODULES_DIR)
+        ).resolve()
+    except Exception:
+        return None
+
+
+def without_team_claude_rules(primitives, base_dir: Path):
+    """Leave out of AGENTS.md the instructions a declared Claude-only team reads as rules.
+
+    Under exactly ``targets: [claude]`` (#7014) Claude is AGENTS.md's only reader,
+    and install keeps every instruction it renders as a ``.claude/rules/`` file.
+    An instruction is left out when it is such a source (``<package>/.apm/
+    instructions/``) and the committed lock records its package's rule, so Claude
+    reads it exactly once. Everything else stays: a compile-only instruction, one
+    install did not deploy (a same-named rule another package won, a path holding
+    a file APM does not manage), and every instruction before the first install.
+    The verdict reads the sources and the lock, never rule files on disk.
+    """
+    import copy
+
+    recorded = _locked_claude_rules(base_dir)
+    if not recorded:
+        return primitives
+
+    def delivered(instruction) -> bool:
+        source = Path(instruction.file_path).resolve()
+        name = source.name
+        if not name.endswith(".instructions.md") or source.parent.name != "instructions":
+            return False
+        if source.parent.parent.name != ".apm":
+            return False
+        stem = name.removesuffix(".instructions.md")
+        return f"{stem}.md" in recorded.get(source.parent.parent.parent, ())
+
+    kept = [instruction for instruction in primitives.instructions if not delivered(instruction)]
+    if len(kept) == len(primitives.instructions):
+        return primitives
+    filtered = copy.copy(primitives)
+    filtered.instructions = kept
+    return filtered
+
+
 def pin_directory_placements(
     placement_map: dict, base_dir: Path, warn_fn, source_dir: Path | None = None
 ) -> dict:

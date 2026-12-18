@@ -117,6 +117,25 @@ def team_compile_families(base_dir: Path) -> frozenset[str] | None:
     return frozenset(families or {"agents"})
 
 
+def declares_claude_only_team(base_dir: Path) -> bool:
+    """Whether apm.yml declares exactly ``targets: [claude]`` (#7014).
+
+    Only this declared team reads AGENTS.md through Claude alone, so only it may
+    leave out of AGENTS.md what ``.claude/rules/`` delivers. An inferred team, a
+    ``--target`` or local folders never count.
+    """
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
+        if declaration is None or not declaration.explicit or declaration.empty_team:
+            return False
+        return declaration.restriction() == ["claude"]
+    except Exception:
+        return False
+
+
 _TEAM_MEMO = "compile-team"
 _NAMED_UNKNOWN: set[str] = set()
 
