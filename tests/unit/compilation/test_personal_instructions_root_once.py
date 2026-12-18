@@ -52,3 +52,28 @@ def test_the_record_resolves_the_project_root_once_per_command(
     assert first == second == {"moved/CLAUDE.local.md"}
     assert after_render > 0
     assert len(calls) == after_render, calls[after_render:]
+
+
+def test_a_project_without_a_personal_record_resolves_no_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The -g journey and every project with no personal record: nothing to rehome, so
+    the exclude render resolves neither the worktree root nor the folder identity."""
+    project = tmp_path / "proj"
+    (tmp_path / ".git" / "apm").mkdir(parents=True)
+    project.mkdir()
+    real = os.path.realpath
+    calls: list[str] = []
+
+    def counted(path, *args, **kwargs):
+        calls.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", counted)
+    with invocation_scope():
+        rehomed = personal_instructions._rehomed_keys(project, {})
+        excluded = personal_instructions.excluded_paths(project, {})
+
+    assert rehomed == {}
+    assert excluded == set()
+    assert calls == []

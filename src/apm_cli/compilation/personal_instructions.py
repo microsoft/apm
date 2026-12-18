@@ -548,6 +548,8 @@ def _owned_rows(project_root: Path, state: Mapping | None = None) -> dict:
 def _rehomed_keys(project_root: Path, state: Mapping | None = None) -> dict[str, str]:
     """``{recorded worktree key: key at this project's current folder}`` for every row
     this project owns: its record follows it by identity, as its receipt rows do."""
+    if not _all_rows(project_root, state):
+        return {}  # no record: nothing to rehome, and no root resolve (the -g journey)
     prefix = _prefix(project_root)
     return {key: prefix + name for name, (key, _row) in _owned_rows(project_root, state).items()}
 
