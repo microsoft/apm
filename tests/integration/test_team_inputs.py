@@ -600,7 +600,11 @@ def test_the_verdict_git_key_follows_a_symbolic_branch_ref(tmp_path: Path) -> No
     _commit(project, "apm.lock.yaml")
 
     def out(*args: str) -> str:
-        done = subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True)
+        done = subprocess.run(
+            ["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            capture_output=True,
+            text=True,
+        )
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
@@ -636,7 +640,11 @@ def test_a_symlinked_loose_branch_ref_never_keys_a_replay_from_packed_refs(
     _commit(project, "apm.lock.yaml")
 
     def out(*args: str) -> str:
-        done = subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True)
+        done = subprocess.run(
+            ["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            capture_output=True,
+            text=True,
+        )
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
