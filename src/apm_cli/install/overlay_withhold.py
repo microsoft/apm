@@ -765,11 +765,14 @@ def personal_replay_refusal(
 
 def _team_notice_due(project_root: Path, manifest) -> bool:
     """An inferred run whose clone has not printed its team-set line yet (#6616): one
-    full run per clone, once; a claimed notice costs one state-file read."""
+    full run per clone, once; a claimed notice costs one state-file read. CI never
+    claims it (a fresh clone each run), so a notice CI cannot show never blocks a
+    replay there (S111)."""
     from apm_cli.core.team_inputs import team_notice_pending
     from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.lens.ci_scope import is_ci
 
-    if is_previewing() or not team_notice_pending(project_root):
+    if is_previewing() or is_ci() or not team_notice_pending(project_root):
         return False
     if manifest is None:
         from apm_cli.core.scope import manifest_file

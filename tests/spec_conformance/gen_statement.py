@@ -139,7 +139,8 @@ PARTIAL_CONFORMANCE = {
         "team target set comes from the committed lockfile and git-tracked root markers, not "
         "detection (0.1.103); its clauses that a marker git does not track never adds a team "
         "target and that an empty derived set is authoritative are pending #6607 (an untracked "
-        "harness folder still refuses as ambiguous)"
+        "harness folder still counts as a root marker, and several root harnesses select their "
+        "union)"
     ),
 }
 
