@@ -94,6 +94,23 @@ _builtins.open = _io.open = _open
 """
 
 
+# The lockfile commit fails (ENOSPC), as the team_shape axis' lock-write fault does.
+LOCK_WRITE_FAULT = """
+import os as _os
+
+_real_replace = _os.replace
+
+
+def _replace(src, dst, *args, **kwargs):
+    if _os.path.basename(_os.fspath(dst)) == "apm.lock.yaml":
+        raise OSError(28, "No space left on device", _os.fspath(dst))
+    return _real_replace(src, dst, *args, **kwargs)
+
+
+_os.replace = _replace
+"""
+
+
 def _manifest(team: str, packages=PACKAGES) -> str:
     deps = "".join(f"    - path: ./packages/{name}\n" for name in packages)
     return f"name: team\nversion: 1.0.0\n{TEAMS[team]}dependencies:\n  apm:\n{deps}"
@@ -198,3 +215,45 @@ def test_a_first_install_whose_personal_state_cannot_be_created_still_installs(
     assert again.returncode == 0, (again.stdout[-1500:], again.stderr[-1500:])
     assert ".git/apm" not in again.stdout + again.stderr, again.stdout[-1500:]
     assert _state(ana) == state, again.stdout[-1500:]
+
+
+def _personal_files(out: str) -> list[str]:
+    """The personal files an install names ("|-- 2 personal files -> a, b")."""
+    named = []
+    for line in out.splitlines():
+        if "personal file" in line and "->" in line:
+            named += [path.strip() for path in line.split("->", 1)[1].split(",")]
+    return sorted(named)
+
+
+@pytest.mark.parametrize("team", sorted(set(TEAMS) - {"explicit"}))
+def test_a_failed_install_restores_the_exclude_block_it_wrote_for_rolled_back_files(
+    tmp_path: Path, team: str
+) -> None:
+    """S-H2-3 (#6980): the personal layer covers its files in .git/info/exclude before
+    their bytes are written (Law C). When the lockfile commit then fails, the journal
+    rolls those files back, and it restores the exclude block too: the failed install
+    leaves .git/info/exclude byte-identical. Negative control: the same install without
+    the fault excludes every personal file it wrote, so none is ever stageable."""
+    ana = _project(tmp_path, team)
+    exclude = ana.project / ".git" / "info" / "exclude"
+    before = exclude.read_bytes() if exclude.is_file() else None
+
+    failed = driver.run(ana, ("install",), preload=LOCK_WRITE_FAULT)
+    out = failed.stdout + failed.stderr
+    args = (team, failed.returncode, out[-2500:])
+
+    assert failed.returncode == 1, args
+    assert "No space left on device" in out, args
+    rolled_back = _personal_files(out)
+    assert rolled_back, args  # the failed install did write personal files first
+    assert not any((ana.project / path).exists() for path in rolled_back), args
+    assert (exclude.read_bytes() if exclude.is_file() else None) == before, args
+
+    done = ana.apm("install")
+    assert done.returncode == 0, (done.stdout[-1500:], done.stderr[-1500:])
+    written = _personal_files(done.stdout)
+    assert written, done.stdout[-1500:]
+    assert all((ana.project / path).is_file() for path in written), done.stdout[-1500:]
+    block = exclude.read_text(encoding="utf-8")
+    assert all(f"/{path}" in block.splitlines() for path in written), (written, block)
