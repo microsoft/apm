@@ -1687,6 +1687,7 @@ _TARGET_SOURCES = (
     "apm-yml",
     "apm-yml-empty",
     "apm-yml-intellij",
+    "apm-yml-grok-build",
     "config-target",
     "config-intellij",
     "auto-detect",
@@ -1708,6 +1709,8 @@ def _select_runtimes_by(scenario: _Scenario, source: str) -> None:
         manifest["targets"] = []
     elif source == "apm-yml-intellij":
         manifest["targets"] = ["intellij"]
+    elif source == "apm-yml-grok-build":
+        manifest["targets"] = ["grok-build"]  # a harness that takes no MCP config (#7092)
     dump_yaml(manifest, scenario.root / "apm.yml")
     if source.startswith("config-"):
         value = "intellij" if source == "config-intellij" else "claude,codex"
@@ -3497,3 +3500,48 @@ def test_an_empty_map_still_retires_a_fingerprinted_row_the_lock_no_longer_lists
     assert "notes" not in scenario.servers("claude"), retired.stdout + retired.stderr
     _success(scenario.install())
     assert "notes" not in scenario.servers("claude")
+
+
+@pytest.mark.parametrize("world", ["declared", "empty-team", "no-mcp-declared"])
+def test_audit_forecasts_install_s_refusal_when_no_target_takes_mcp(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    world: str,
+) -> None:
+    """#7092: claude's pending ``notes`` row restored to APM's render, without this
+    machine's receipts, then apm.yml retargeted. ``declared``: targets [grok-build], which
+    takes no MCP config, with the MCP declaration kept; install refuses before any cleanup,
+    so audit promises no removal and nothing changes. Controls: the empty team
+    (``targets: []``) and grok-build with no MCP declaration both remove the entry, and
+    audit forecasts it."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if world == "empty-team" and scenario.user_scope:
+        pytest.skip("install refuses 'targets: []' at user scope: a team is a project's")
+    original = _refuse_deselection(scenario, {"url": _PERSONAL})
+    scenario.edit("claude", "notes", original)
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = [] if world == "empty-team" else ["grok-build"]
+    if world == "no-mcp-declared":
+        manifest["dependencies"]["mcp"] = []
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    _pin_path(scenario)
+    files = (scenario.path("claude"), scenario.path("codex"), scenario.root / "apm.lock.yaml")
+    before = [path.read_bytes() for path in files]
+
+    audit = scenario.audit("--no-fail-fast")
+    install = scenario.run("install", "--no-policy")
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    output = " ".join((install.stdout + install.stderr).split())
+    if world == "declared":
+        assert _REMOVES not in reported, reported
+        assert install.returncode == 1, output
+        assert "no effective target can accept their configuration" in output, output
+        assert [path.read_bytes() for path in files] == before, output
+        return
+    claude = scenario.servers("claude")
+    assert install.returncode == 0, output
+    assert (_REMOVES in reported) is ("notes" not in claude), (reported, output)
+    assert "notes" not in claude, output

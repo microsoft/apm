@@ -32,7 +32,6 @@ def audit_claims(
     user_scope: bool,
     prepared_replay: Any = None,
     no_policy: bool = False,
-    selected_runtimes: Any = None,  # the run's mcp_runtime_selection; None: every runtime
 ) -> ClaimVerdict:
     """The claim verdict for the declarations audit judges (the same view config-consistency reads)."""
     from ..install.mcp.kept_verdict import ClaimVerdict, claim_verdict, undecided_servers
@@ -41,6 +40,17 @@ def audit_claims(
 
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
+    from ..install.mcp.mcp_destinations import (
+        UNRESOLVED_RUNTIMES,
+        held_everywhere,
+        mcp_runtime_selection,
+    )
+
+    # The runtimes install selects, from the one source both read (#6655); with MCP
+    # declared and no target that takes it, install refuses: nothing is promised (#7092).
+    selected_runtimes = mcp_runtime_selection(
+        project_root, user_scope=user_scope, manifest=manifest, declares_mcp=bool(view.configs)
+    )
     # A pending row's config that cannot be read is reported, never read as absence;
     # an entry a current declaration selects is held, as the next install holds it.
     unreadable: list[tuple[str, str, str, str]] = []
@@ -66,8 +76,6 @@ def audit_claims(
         manifest_targets=lock.manifest_targets,
         declared_configs=view.configs,
     )
-    from ..install.mcp.mcp_destinations import UNRESOLVED_RUNTIMES, held_everywhere
-
     if selected_runtimes is UNRESOLVED_RUNTIMES:
         held = held_everywhere  # that install refuses before any cleanup (#6655)
     if not lock.mcp_target_servers:
