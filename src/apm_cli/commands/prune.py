@@ -990,6 +990,7 @@ def _retire_personal_outputs(project_root: Path, lockfile, logger) -> None:
             lambda: retire_uninstalled(project_root, lockfile),
             logger,
             what="this clone's personal file records",
+            after="APM will retry on the next command",
         )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
