@@ -24,7 +24,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
-from tests.lifecycle import law_c
+from tests.lifecycle import law_a, law_c
 from tests.utils.apm_launcher import apm_command, guarded_env, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 
@@ -162,6 +162,7 @@ def run(
     runner = ApmLifecycleRunner(entry_point or driver_command(), timeout_seconds=TIMEOUT_SECONDS)
     roots = law_c.world_roots(world) if law_c.enabled() else {}
     before = law_c.capture(roots) if roots else None
+    owned = law_a.observe(world) if law_a.enabled() else None
     result = runner.run(
         args,
         cwd=command_cwd(world, scope),
@@ -173,6 +174,9 @@ def run(
         hook(args, result, scope)
     if before is not None and law_c.refused(result):
         _judge_law_c(args, result, before, law_c.capture(roots), actor_paths)
+    if owned is not None and (later := law_a.observe(world)) is not None:
+        if found := law_a.judge(owned, later, tuple(args)):
+            raise law_a.LawAViolation(law_a.message(" ".join(args), found))
     return result
 
 
