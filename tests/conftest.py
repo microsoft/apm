@@ -97,7 +97,9 @@ os.environ.pop("APM_HOME", None)
 # A lifecycle law switched off in CI credits nothing; read before CI is dropped below.
 try:  # a copied mini-tree without the lifecycle laws (a mutation harness) has none to arm
     from tests.lifecycle.law_c import disabled_in_ci as _laws_off_in_ci
-except ModuleNotFoundError:
+except ModuleNotFoundError as missing:
+    if missing.name not in ("tests.lifecycle", "tests.lifecycle.law_c"):
+        raise  # a broken law, never a silently disarmed one
     _LAWS_OFF_IN_CI: list[str] = []
 else:
     _LAWS_OFF_IN_CI = _laws_off_in_ci(os.environ)
