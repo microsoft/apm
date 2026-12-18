@@ -925,11 +925,11 @@ def _confirm_retained_patch(effective, source, intent, trust, approval_key, *, n
     _rich_echo(f"{record.package} patched image {record.image_hash}")
     _rich_echo(f"Patch artifact: {intent.path} ({intent.digest})")
     _rich_echo(f"Executable types: {', '.join(sorted(types)) or 'none detected'}")
-    if not click.confirm("Approve executable content for this exact patched image?"):
+    if not interactive.confirm("Approve executable content for this exact patched image?"):
         return False
     if payload is not None:
         _rich_echo(f"Native payload fingerprint: {payload}")
-        if not click.confirm("Approve this exact native payload separately?"):
+        if not interactive.confirm("Approve this exact native payload separately?"):
             return False
     return payload
 

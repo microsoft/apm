@@ -20,7 +20,7 @@ from apm_cli.utils.atomic_io import atomic_write_text
 from apm_cli.utils.yaml_io import (
     load_yaml_roundtrip_str,
     write_yaml_text_atomic,
-    yaml_roundtrip_to_str,
+    yaml_roundtrip_for,
 )
 
 
@@ -116,7 +116,7 @@ class PatchPublication:
             return
         if not proposed:
             return
-        rendered = yaml_roundtrip_to_str(self.manifest)
+        rendered = yaml_roundtrip_for(self._assert_manifest_current(), self.manifest)
         for path, content in proposed.items():
             _publish_artifact(self.root, path, content)
         for path, content in proposed.items():
