@@ -36,6 +36,7 @@ From 1.0.0 on, an amendment is numbered against the version it targets, as
 | Number | Issue | Class (OpenAPM 1.0.0 Section 9.1) | Requirement IDs affected | Status |
 |--------|-------|-----------------------------------|--------------------------|--------|
 | 1.1-01 | [#5952](https://github.com/microsoft/apm/issues/5952) | Minor: accepts more outside the guaranteed domain. Verdict class changed: a `target:` or `targets:` token `agy` moves from rejected ([req-tg-008](/apm/specs/openapm-v100/#req-tg-008), [req-mf-005](/apm/specs/openapm-v100/#req-mf-005)) to accepted as `antigravity`. No verdict on a document that conforms to 1.0.0 changes. | [req-tg-008](/apm/specs/openapm-v100/#req-tg-008) and [req-mf-005](/apm/specs/openapm-v100/#req-mf-005) (alias admitted; no count change); Section 4.2.1 alias paragraph; Appendix E.5 | Proposed for 1.1; Section 9.3 panel and comment period pending |
+| 1.1-03 | [#3203](https://github.com/microsoft/apm/issues/3203) (PR #7045) | Minor: accepts more outside the guaranteed domain. Verdict classes changed: a `skills:` object `{exclude: [...]}` moves from rejected to accepted; a lockfile with `lockfile_version: "5"` moves from refused ([req-lk-004](/apm/specs/openapm-v100/#req-lk-004)) to accepted. The new refusal of an unknown `source` value changes no verdict on a 1.0.0-conforming lockfile, whose `source` is always `local`, `registry` or absent (lockfile-v0.1.68 enum). | New req-mf-031 (exclusion form), req-lk-026 (version `"5"`), req-lk-027 (unknown `source` value); [req-rs-018](/apm/specs/openapm-v100/#req-rs-018) (exclusion edges); Section 5.4; +3 MUST | Proposed for 1.1; pending maintainer design decision (CARD 7045-DESIGN) and the Section 9.3 panel |
 
 ### 1.1-01 (proposed): `agy` is an alias of `antigravity`
 
@@ -93,6 +94,91 @@ outside this specification.
 | Version | Date | Change |
 |---------|------|--------|
 | 1.1-01 | 2026-12-18 | Amendment for issue #5952. Section 4.2.1 registers `agy` as an alias of `antigravity` under `target:` and `targets:`, treated exactly as `antigravity` and recorded as `antigravity` in lock state; [req-tg-008](/apm/specs/openapm-v100/#req-tg-008) admits it under `targets:`; Appendix E.5 updated. Minor (Section 9.1): accepts more outside the guaranteed domain. No statement is added; the count is unchanged. |
+
+### 1.1-03 (proposed): skill exclusion and lockfile version "5"
+
+Amendment for issue #3203 (scope record
+https://github.com/microsoft/apm/issues/3203#issuecomment-6318359544), from
+PR #7045. Status: proposed for OpenAPM 1.1.0, pending the maintainer's design
+decision on items (a) to (f) of the #7045 brief; the lockfile rule follows
+the QL ruling of 2026-12-18. It amends
+[OpenAPM 1.0.0](/apm/specs/openapm-v100/); 1.0.0 keeps its bytes. Adds three
+consumer MUST statements (158 to 161).
+
+**Section 4.3.2**, the `skills` row: `skills` is a list of skill names (the
+positive form) or an object with exactly one key, `exclude`, whose value is a
+list of skill names (the exclusion form).
+
+<a id="req-mf-031"></a>
+**[req-mf-031]** A conforming **consumer** implementation that supports
+per-dependency skill selection MUST accept the exclusion form
+`skills: {exclude: [...]}` and MUST resolve it, once per resolution, into the
+positive selection of every selectable skill the package ships except the
+named ones. A name in `exclude` matches exactly what a name in the positive
+form matches. The consumer MUST reject, before any write and with a
+diagnostic naming the dependency: any other key; a malformed value; `*`; a
+name the package does not ship; and an exclusion on a package whose skills
+are not individually selectable. `exclude: []` excludes nothing; excluding
+every selectable skill deliberately selects none and is not an error; the
+positive `skills: []` remains invalid. Edges to one package that mix the
+positive and exclusion forms, or carry different exclusion lists, MUST fail
+with a diagnostic; the consumer MUST NOT invent a precedence. In this
+version, an exclusion combined with a dependency-entry `targets:` subset MUST
+be rejected. An exclusion that would filter an intact native plugin MUST fail
+truthfully; where the positive form deploys a plugin's skills loose, the
+exclusion form does too.
+
+**Section 5.2** gains a row: `skill_exclude` -- the normalized exclusion list
+of an entry declared with the exclusion form (absent otherwise); recorded
+beside the resolved `skill_subset`, which keeps the meaning of
+[req-rs-018](/apm/specs/openapm-v100/#req-rs-018). An entry whose resolved
+selection is deliberately empty records `skill_subset: []`.
+
+**Section 5.4** heading reads "Lockfile versions (1, 2, 4, 5) and bumping
+rules" and gains:
+
+Version `"5"` admits every field of version `"4"` and changes nothing else;
+its `content_hash` byte stream is the version `"4"` stream of
+[req-lk-016](/apm/specs/openapm-v100/#req-lk-016).
+
+<a id="req-lk-026"></a>
+**[req-lk-026]** A conforming **consumer** implementation MUST write
+`lockfile_version: "5"` when the lockfile holds content a version `"4"`
+lockfile cannot carry: an entry whose resolved skill selection is
+deliberately empty, or an entry whose `source` value a later amendment
+admits only from version `"5"` on (for example `oci`, amendment 1.1-02).
+Otherwise it MUST NOT write `"5"` and writes the version the earlier rules
+select; when no such content remains, it MAY demote a version `"5"` lockfile
+to `"4"`.
+
+<a id="req-lk-027"></a>
+**[req-lk-027]** A conforming **consumer** implementation MUST refuse,
+before any write, a lockfile in which any entry's `source` value is not one
+it implements, with a diagnostic naming the entry and the value. It MUST NOT
+skip or reinterpret such an entry.
+
+Note (informative): "before any write" means the project, the user's home
+and the consumer's own state directory are byte-identical after the refusal.
+A 1.0.0 consumer refuses a version `"5"` lockfile under
+[req-lk-004](/apm/specs/openapm-v100/#req-lk-004), so it never reads
+`skill_subset: []` as "all skills". A 1.1 consumer that does not provide an
+Experimental source capability refuses its entries under req-lk-027.
+
+**Appendix A**: OpenAPM 1.1.0 selects new versioned manifest and lockfile
+resources that admit the exclusion form, `skill_exclude` and version `"5"`;
+every published resource keeps its `$id` and bytes.
+
+Conformance evidence (Done when): the version matrix {none, deliberate zero,
+`source: oci`, both} x {install, uninstall the last such entry} yields the
+expected `"4"` or `"5"`; a 1.0.0 reader refuses a `"5"` file; a `"5"` file
+with `source: futuresource` is refused, naming the entry and the value, with
+no write; unresolved, empty and non-empty exclusions are distinguished.
+
+**Appendix D** gains this row in the 1.1.0 revision history:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 1.1-03 | 2026-12-18 | Amendment for issue #3203 (PR #7045). Added [req-mf-031](#req-mf-031) (Section 4.3.2, the `skills: {exclude: [...]}` form), [req-lk-026](#req-lk-026) (Section 5.4, lockfile version `"5"`, written only when needed) and [req-lk-027](#req-lk-027) (an unknown `source` value refuses the lockfile); Section 5.2 `skill_exclude`. Minor: accepts more outside the guaranteed domain. Statement count 158 to 161 (155 MUST, 6 SHOULD). |
 
 ## Proposed amendments
 
