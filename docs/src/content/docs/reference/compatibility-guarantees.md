@@ -183,7 +183,5 @@ Current and planned checks:
 - [Compatibility](../compatibility/): lockfile versions, newer OpenAPM
   manifests and upgrade order.
 - [Experimental](../experimental/): what is not frozen.
-- [Published JSON schemas](../../specs/schemas/): which schema to pin and its
-  status.
 - [Performance budget](../performance-budget/): each stable release is
   benched against the previous one.

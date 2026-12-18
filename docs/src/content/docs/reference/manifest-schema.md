@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-> **Contract:** this page states the `apm.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/). To validate a manifest, pick a schema from [Published JSON schemas](../../specs/schemas/).
+> **Contract:** this page states the `apm.yml` format that APM 1.x keeps stable; see [Compatibility guarantees](../compatibility-guarantees/).
 
 <dl>
 <dt>Status</dt><dd>Stable for APM 1.x</dd>

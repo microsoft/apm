@@ -418,14 +418,6 @@ pages:
     cli: [apm cache, apm cache clean, apm self-update, apm update]
     flags: [--check, --source, --version]
     schemas: []
-- path: docs/src/content/docs/getting-started/upgrade-to-1-0.md
-  title: Upgrade to APM 1.0
-  persona: consumer
-  promise: 1
-  documents_symbols:
-    cli: [apm audit, apm config set, apm init, apm install, apm targets add, apm targets remove, apm uninstall, apm update]
-    flags: [--dry-run, --global, --local, --mcp, --no-policy, --policy, --runtime, --target, --yes]
-    schemas: [apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/index.mdx
   title: Agent Package Manager
   persona: cross
@@ -978,14 +970,6 @@ pages:
     cli: [apm audit, apm compile, apm install, apm pack, apm run, apm update]
     flags: [--ci, --dry-run, --frozen, --policy, --refresh, --skill, --target, --trust-bin]
     schemas: [.agent.md, .instructions.md, .prompt.md, SKILL.md, apm-policy.yml, apm.lock.yaml, apm.yml, marketplace.json, plugin.json, settings.local.json]
-- path: docs/src/content/docs/specs/schemas.md
-  title: Published JSON schemas
-  persona: enterprise
-  promise: 3
-  documents_symbols:
-    cli: [apm audit, apm install]
-    flags: [--ci, --format, --output]
-    schemas: [apm-policy.yml, apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/troubleshooting/common-errors.md
   title: Common Errors
   persona: cross
