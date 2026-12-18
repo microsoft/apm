@@ -305,6 +305,34 @@ def _block(*lines: str) -> bytes:
             (),
             "A1 rewrote dual-owned CLAUDE.local.md",
         ),
+        # Full apm.yml by value (QL in-tag): targets add owns only targets.
+        (
+            _state({}, manifest="name: team\ntargets: [claude]\n"),
+            _state({}, manifest="name: renamed\ntargets: [claude, cursor]\n"),
+            ("targets", "add", "cursor"),
+            "A4 apm.yml changed keys it was not asked to: ['name']",
+        ),
+        # A personal target change never edits the team's apm.yml.
+        (
+            _state({}, manifest="name: team\ntargets: [claude]\n"),
+            _state({}, manifest="name: team\ntargets: [claude, cursor]\n"),
+            ("targets", "add", "cursor", "--local"),
+            "A4 apm.yml changed keys it was not asked to: ['targets']",
+        ),
+        # uninstall owns only dependencies.
+        (
+            _state({}, manifest="name: t\ntargets: [claude]\ndependencies: {apm: [a]}\n"),
+            _state({}, manifest="name: t\ndependencies: {apm: []}\n"),
+            ("uninstall", "a"),
+            "A4 apm.yml changed keys it was not asked to: ['targets']",
+        ),
+        # No command deletes apm.yml.
+        (
+            _state({}, manifest="name: t\n"),
+            _state({}),
+            ("uninstall", "a"),
+            "A4 apm.yml was removed",
+        ),
         # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
         (
             _state({".github/apm-hooks.json.bak": b"{}"}),
@@ -343,6 +371,10 @@ def _block(*lines: str) -> bytes:
         "crlf-copy-edited-after-raw-record",
         "local-block-plus-user-bytes-removed",
         "dual-managed-block-rewritten",
+        "manifest-targets-add-renames",
+        "manifest-local-target-edits-team",
+        "manifest-uninstall-drops-targets",
+        "manifest-removed",
         "sidecar-lookalike",
     ],
 )
@@ -463,6 +495,12 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         # #6761: promoting claude to the team takes out a CLAUDE.local.md that holds
         # only APM's managed block (APM's whole file).
         (_state({"CLAUDE.local.md": _LOCAL_BLOCK}), _state({}), ()),
+        # targets remove owns targets (and the legacy target key).
+        (
+            _state({}, manifest="name: t\ntarget: claude\ntargets: [claude, cursor]\n"),
+            _state({}, manifest="name: t\ntargets: [claude]\n"),
+            ("targets", "remove", "cursor"),
+        ),
         # The user's declared lifecycle script appends to its log.
         (
             _state({"lifecycle-user.log": b"user\n"}, scripts="echo user >> lifecycle-user.log"),
@@ -529,6 +567,7 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "merged-lsp-config",
         "crlf-copy-raw-record",
         "local-block-only-removed",
+        "manifest-targets-remove",
         "declared-lifecycle-script",
         "claimed-skill-folder",
         "hook-sidecar",

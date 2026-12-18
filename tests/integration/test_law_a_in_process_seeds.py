@@ -189,3 +189,29 @@ def test_a_config_whose_write_record_retired_is_still_judged(tmp_path: Path) -> 
         f"A6 removed the user's MCP entry 'mine' in {os.path.realpath(config)}"
     ], found
     assert not config.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need privileges on Windows")
+@pytest.mark.parametrize("deleted", [True, False], ids=["link-deleted", "link-kept"])
+def test_a_users_symlinked_folder_is_in_the_ownership_snapshot(
+    tmp_path: Path, deleted: bool
+) -> None:
+    """QL in-tag (review thread): os.walk never follows a symlink to a folder, so the
+    link itself is recorded; deleting a user's linked skill folder fires A1."""
+    project = tmp_path / "p"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    link = project / ".claude" / "skills" / "mine"
+    link.parent.mkdir(parents=True)
+    os.symlink(shared, link)
+    world = SimpleNamespace(project=project, env={}, home=None, apm_home=None)
+    before = law_a.observe(world)
+    if deleted:
+        os.unlink(link)
+
+    found = law_a.judge(before, law_a.observe(world, since=before), ("uninstall", "x"))
+
+    assert found == (["A1 removed user-owned .claude/skills/mine"] if deleted else []), found
+    assert link.is_symlink() is not deleted

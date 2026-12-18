@@ -168,6 +168,12 @@ def _walk(project: Path) -> dict[str, bytes]:
         rel_dir = os.path.relpath(dirpath, project)
         if rel_dir == ".":
             dirnames[:] = [d for d in dirnames if d not in _SKIPPED_TOP]
+        prefix = "" if rel_dir == "." else f"{Path(rel_dir).as_posix()}/"
+        for name in dirnames:
+            # os.walk lists a symlink to a folder here and never follows it: record
+            # the link itself, or deleting it is unseen (review thread, QL in-tag).
+            if (Path(dirpath) / name).is_symlink():
+                files[prefix + name] = b"symlink:" + os.readlink(Path(dirpath) / name).encode()
         for name in filenames:
             path = Path(dirpath) / name
             rel = name if rel_dir == "." else f"{Path(rel_dir).as_posix()}/{name}"
@@ -651,6 +657,38 @@ def _scaffold_comments() -> frozenset[str]:
     return frozenset(_comments(text.replace("{{", "{").replace("}}", "}")))
 
 
+def _manifest_keys(args: tuple[str, ...]) -> frozenset[str] | None:
+    """The apm.yml keys *args* may change (None: not judged by value here)."""
+    if args[:1] == ("targets",) and args[1:2] in (("add",), ("remove",)):
+        # A personal (--local) target change never edits the team's apm.yml.
+        return frozenset() if "--local" in args else frozenset({"targets", "target"})
+    if args[:1] == ("uninstall",):
+        return frozenset({"dependencies"})
+    return None
+
+
+def _manifest_findings(before: str | None, after: str | None, args: tuple[str, ...]) -> list[str]:
+    """A4 by value: an apm.yml edit owns only the keys it was asked to change
+    (QL; modelled on E2's designed-edit oracle in test_team_empty.py)."""
+    import yaml
+
+    if before is None:
+        return []
+    if after is None:
+        return ["A4 apm.yml was removed"]
+    keys = _manifest_keys(args)
+    if keys is None:
+        return []
+    try:
+        old, new = yaml.safe_load(before) or {}, yaml.safe_load(after) or {}
+    except yaml.YAMLError:
+        return ["A4 apm.yml no longer parses"]
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return []
+    changed = sorted(k for k in set(old) | set(new) if k not in keys and old.get(k) != new.get(k))
+    return [f"A4 apm.yml changed keys it was not asked to: {changed}"] if changed else []
+
+
 def _ordered(before: list[str], after: list[str]) -> bool:
     kept = [key for key in before if key in after]
     return kept == [key for key in after if key in kept]
@@ -768,6 +806,7 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
                 found.append(f"A9 retired the {kind} record of team {path}")
     if malformed(before.record) and after.record != before.record:
         found.append("A7 rewrote a personal receipt record holding a malformed row")
+    found += _manifest_findings(before.manifest, after.manifest, args)
     if before.manifest is not None and after.manifest is not None:
         scaffold = _scaffold_comments()
         lost = [
