@@ -34,7 +34,7 @@ version:       <string>                    # REQUIRED -- semver (e.g. 1.0.0)
 description:   <string>                    # optional
 author:        <string>                    # optional
 license:       <string>                    # optional -- SPDX (e.g. MIT)
-targets:       <list<enum>>                  # optional -- canonical; includes copilot|claude|grok-build|...
+targets:       <list<enum>>                  # optional -- canonical; the team's harnesses (copilot|claude|grok-build|...); [] = team commits no harness files; edit with apm targets add|remove
 target:        <string | list>               # legacy compatibility; prefer targets:
 type:          <enum>                      # optional -- instructions|skill|hybrid|prompts
 scripts:       <map<string, string>>       # optional -- named commands
@@ -74,6 +74,14 @@ targets: [claude, copilot]
 
 CLI equivalent: `--target claude,copilot` (comma-separated).
 
+`targets:` is the team set: every clone and CI run deploys it and
+`apm.lock.yaml` records it. Edit it with `apm targets add|remove <harness>`.
+In a git checkout, a harness only you use is personal: `apm targets add
+<harness> --local` saves it for this clone, keeps its files out of git and
+never records it in `apm.lock.yaml`. `targets: []` means the team commits no
+harness files: `apm install` still locks dependencies and each developer's
+harness is personal.
+
 Signals include recognized `.github/` Copilot files and subdirectories for
 `copilot`, `.claude/` or `CLAUDE.md` for `claude`, `.grok/` for stable
 `grok-build`, `.cursor/` or legacy `.cursorrules` for `cursor`, `.codex/` for
@@ -93,6 +101,7 @@ manifest rejects it as an unknown target.
 | `target: ""` or `target: []` (empty) | parse error -- remove the field to auto-detect |
 | `target: [all, claude]` (`all` mixed with other targets) | parse error -- use `all` alone |
 | `target: opencode,claude,copilot` (CSV string in YAML) | accepted; parses identically to the list form |
+| `targets: []` (empty list) | accepted -- the team commits no harness files; dependencies are still locked |
 | Both fields omitted | auto-detect from the signals above; every detected harness is deployed, and in a git checkout only harnesses `apm.lock.yaml` records or git tracks are the team's (others stay personal) |
 
 ## What to commit
