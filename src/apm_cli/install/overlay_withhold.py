@@ -483,14 +483,18 @@ def personal_writes_withheld(ctx) -> bool:
 
 
 def _probe_writable(folder: Path) -> None:
-    """Raise ``OSError`` unless the publish's staged write can land in *folder*."""
+    """Raise ``OSError`` unless the publish's staged write can land in *folder*. The
+    probe is created exclusively under a random name (never a user file) and is always
+    removed, so a run that stops after it leaves no state behind (Law C)."""
     import tempfile
 
     from apm_cli.utils.atomic_io import STAGING_PREFIX
 
     handle, staged = tempfile.mkstemp(prefix=STAGING_PREFIX, dir=folder)
-    os.close(handle)
-    os.unlink(staged)
+    try:
+        os.close(handle)
+    finally:
+        os.unlink(staged)
 
 
 def publish_established(ctx) -> None:
