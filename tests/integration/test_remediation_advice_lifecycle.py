@@ -768,8 +768,10 @@ def _orphan_removed(world: _World, result) -> None:
 def _claude_blocked_world(tmp_path: Path, apm_binary_path: Path) -> _World:
     scenario = _new_scenario(tmp_path / "remediation", apm_binary_path)
     source = _publish(scenario, "advice-kit", instruction="advice")
+    # A team that shares AGENTS.md with another harness routes always-on instructions
+    # to it; a declared Claude-only team keeps every rule and never needs the route (#7014).
     consumer = scenario.consumers.create(
-        "claude-consumer", dependencies=(source.dependency,), targets=("claude",)
+        "claude-consumer", dependencies=(source.dependency,), targets=("claude", "codex")
     )
     return _World(scenario=scenario, source=source, consumer=consumer)
 
