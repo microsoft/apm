@@ -56,12 +56,16 @@ def team_service_decision(ctx, decision, package):
     personal = {name for name in names if name in outside or _profile(name) in outside}
     if split.mode == "legacy" or not personal:
         return decision
+    chosen = set(getattr(ctx, "personal_targets", ()) or ())
+    personal_only = all(name in chosen or _profile(name) in chosen for name in names)
     if split.mode == "inferred" and (
-        not _team_recorded(root, split) or (decision.from_flag and not split.declared)
+        not _team_recorded(root, split)
+        or (decision.from_flag and not split.declared and not personal_only)
     ):
         # A new project: an explicit --target selects the team (P01). An empty team (an
         # MCP-only lock) has no runtime to fall back to: the stated --target selects the
-        # services' runtimes, judged by policy as stated (QL 04:20).
+        # services' runtimes, judged by policy as stated (QL 04:20), unless every stated
+        # target is this run's personal harness: those fall back to the team (QL 07:20).
         return decision
     kept = [name for name in names if name not in personal]
     if kept:
