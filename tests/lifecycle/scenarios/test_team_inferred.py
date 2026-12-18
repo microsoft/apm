@@ -436,3 +436,38 @@ def test_a_named_config_target_with_an_empty_team_installs_as_yours(tmp_path: Pa
     assert result.returncode == 0, args
     oracles.harness_receives(ana, "cursor", ["review"], args=args)
     assert "target:" not in _lock_rows(ana), (_lock_rows(ana), args)
+
+
+_MCP_MANIFEST = (
+    "name: team\nversion: 1.0.0\ndependencies:\n  mcp:\n    - name: local-echo\n"
+    "      registry: false\n      transport: stdio\n      command: echo\n      args: [hi]\n"
+)
+
+
+@pytest.mark.parametrize("stated", [False, True], ids=["detected", "stated-target"])
+def test_an_empty_team_gives_a_personal_harness_no_shared_mcp_file(
+    tmp_path: Path, stated: bool
+) -> None:
+    """D4 (QL): with an empty inferred team, a detected personal claude gets the
+    package's files but no shared .mcp.json and no team lock row, and the run says so.
+    Control: a stated --target claude selects claude, so its MCP config is written."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana")
+    ana.write("apm.yml", _MCP_MANIFEST)
+    ana.write(".apm/instructions/rule.instructions.md", "---\napplyTo: '**'\n---\n# rule\n")
+    ana.git("add", "apm.yml", ".apm")
+    ana.git("commit", "--quiet", "-m", "team")
+    (ana.project / ".claude").mkdir()
+
+    result = ana.apm("install", *(("--target", "claude") if stated else ()))
+
+    args = _args(ana, result)
+    assert result.returncode == 0, args
+    lock = (ana.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    if stated:
+        assert (ana.project / ".mcp.json").is_file(), args
+        return
+    assert not (ana.project / ".mcp.json").exists(), args
+    assert "target: mcp" not in lock, (lock, args)
+    assert "MCP servers are not configured for claude" in result.stdout, args
+    assert "Targeting specific" not in result.stdout, args

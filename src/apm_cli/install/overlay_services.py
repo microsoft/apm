@@ -37,6 +37,11 @@ def team_service_decision(ctx, decision, package):
         names = [*(decision.canonical_targets or ()), *(n for n in names if n != "all")]
     # The run's team (declared, or inferred for this run) through its one owner (#6616).
     split = split_against_team(ctx, package, names or None, from_flag=decision.from_flag)
+    if split.mode == "inferred" and not names and not split.declared:
+        # Nothing stated and an empty team: the services get no runtime, never
+        # re-detection, which would give a personal (or, in CI, an untracked) harness a
+        # shared MCP file and a team lock row (D4, D3).
+        return EffectiveTargetDecision([], split.source)
     if split.mode == "inferred" and not decision.from_flag and _team_recorded(root, split):
         # Config, detection or a service-only re-resolution gives way to the whole
         # inferred team, possibly an explicit empty set (#6616): never unrestricted. A
@@ -50,7 +55,7 @@ def team_service_decision(ctx, decision, package):
     personal = {name for name in names if name in outside or _profile(name) in outside}
     if split.mode == "legacy" or not personal:
         return decision
-    if split.mode == "inferred" and not _team_recorded(root, split):
+    if split.mode == "inferred" and decision.from_flag and not _team_recorded(root, split):
         return decision  # a new project: an explicit --target selects the team (P01)
     if split.mode == "inferred" and decision.from_flag and not split.declared:
         # An empty team (an MCP-only lock) has no runtime to fall back to: the stated

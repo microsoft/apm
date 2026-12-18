@@ -1159,6 +1159,8 @@ def _resolve_target_runtimes(
 
     if selection_source is _TargetSelectionSource.RUNTIME:
         logger.progress(f"Targeting specific runtime: {', '.join(target_runtimes)}")
+    elif selection_source is _TargetSelectionSource.TARGET and not target_runtimes:
+        pass  # an empty team: no runtime to name, and the run says why elsewhere (D4)
     elif selection_source is _TargetSelectionSource.TARGET:
         runtime_label = "runtime" if len(target_runtimes) == 1 else "runtimes"
         logger.progress(f"Targeting specific {runtime_label}: {', '.join(target_runtimes)}")
@@ -1830,6 +1832,10 @@ def run_mcp_install(  # noqa: PLR0913
         )
     ).runtime_list()
     if target_runtimes is None:
+        if target_decision is not None and target_decision.value == []:
+            # No team target (an empty team): MCP config goes to the team's targets
+            # only, so there is nothing to configure, and the run says so (D4).
+            return 0
         if fail_on_write_error:
             raise RequiredIntegrationError(
                 "MCP dependencies are declared, but no effective target can accept "
