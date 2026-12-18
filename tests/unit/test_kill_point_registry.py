@@ -97,7 +97,7 @@ def _overlay(rendered_root: list, stamp: int, receipt: dict) -> bytes:
 def test_two_worlds_overlay_records_differ_only_in_meaning_not_identity() -> None:
     """The overlay record is compared semantically (QL triage deputy, G8): device and
     inode stamps of two separate worlds never differ the crash law; a missing receipt
-    row (G8 B, #6982), another content key or another choice still does."""
+    row (G8 B, #7007), another content key or another choice still does."""
     row = {".cursor/rules/rules.mdc": ("fixture-org/pkg", "sha-1")}
     key = "project/.git/apm/harness-overlay.json"
     mine = {key: _overlay([16777233, [753654887, 1]], 753654887, row)}

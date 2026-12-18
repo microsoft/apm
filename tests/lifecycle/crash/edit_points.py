@@ -23,7 +23,7 @@ from tests.lifecycle.crash.kill_points import KILL_POINTS
 # The deferred commit every lockfile writer ends with: apm.yml publishes with it.
 DEFERRED_COMMIT = "apm_cli.deps.lockfile_write_authority:_commit"
 # apm targets add/remove: the one team-set writer of apm.yml.
-TEAM_SET_WRITE = "apm_cli.core.team_targets:_write"
+TEAM_SET_WRITE = "apm_cli.core.team_targets:publish_team_set"
 # apm approve: the project consent store is apm.yml's executables block.
 CONSENT_WRITE = "apm_cli.security.executables:write_project_executables"
 # Scenarios that commit no lockfile: no injected commit failure reaches them.
@@ -40,7 +40,9 @@ WRITER_SEAMS: dict[str, str] = {
     # lockfile commit (#6966): its seam is the deferred commit.
     "apm_cli.commands.uninstall.manifest_commit:stage_manifest": DEFERRED_COMMIT,
     "apm_cli.commands.uninstall.manifest_commit:write_manifest": DEFERRED_COMMIT,
-    "apm_cli.core.team_targets:_write": TEAM_SET_WRITE,
+    # #6998: the team-set edit renders here and publishes through publish_team_set,
+    # directly or with the lockfile commit when a removal migrates the lock.
+    "apm_cli.core.team_targets:_render": TEAM_SET_WRITE,
     # update's revision pins are journaled and published at its deferred commit.
     "apm_cli.deps.revision_pins:apply_revision_pin_updates": DEFERRED_COMMIT,
     "apm_cli.install.manifest_helpers:_merge_packages_into_yml": _PUBLISH,
