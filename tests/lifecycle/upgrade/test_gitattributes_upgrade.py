@@ -81,9 +81,17 @@ def test_an_upgraded_project_gets_no_gitattributes_write(tmp_path: Path) -> None
     assert len(hints) <= 1, hints
 
 
-def test_a_new_project_is_still_marked(tmp_path: Path) -> None:
-    """Negative control: this build creating the first lock writes the block."""
+@pytest.mark.parametrize("ci", [False, True], ids=["dev", "ci"])
+def test_a_new_project_is_still_marked(tmp_path: Path, ci: bool) -> None:
+    """Negative control: this build creating the first lock writes the block for the
+    team's generated files. The committed CLAUDE.md makes claude the team (D2), in a
+    developer's clone and in CI alike."""
     project, env = _project(tmp_path)
+    _git(project, "add", "CLAUDE.md")
+    _git(project, "commit", "-q", "-m", "team harness")
+    env = {k: v for k, v in env.items() if k not in ("CI", "GITHUB_ACTIONS")}
+    if ci:
+        env["CI"] = "true"
 
     result = _install(candidate_engine().command, project, env)
 
@@ -91,3 +99,32 @@ def test_a_new_project_is_still_marked(tmp_path: Path) -> None:
     assert attributes.startswith("# BEGIN apm generated files: /\n"), attributes
     assert "/.claude/skills/review/SKILL.md linguist-generated" in attributes
     assert "generated-marking off" in result.stdout + result.stderr
+
+
+def test_a_personal_only_first_install_writes_no_mark(tmp_path: Path) -> None:
+    """[dev-personal-only] (QL): the mark is written iff the run deploys the team's
+    (committable) generated files. An untracked .claude/ only, outside CI: the skill
+    deploys as Bob's personal file, git excludes it, and no .gitattributes is written."""
+    project, env = _project(tmp_path)
+    env = {k: v for k, v in env.items() if k not in ("CI", "GITHUB_ACTIONS")}
+
+    result = _install(candidate_engine().command, project, env)
+
+    output = result.stdout + result.stderr
+    assert (project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), output
+    assert not (project / ".gitattributes").exists(), output
+    exclude = (project / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert "/.claude/skills/review/SKILL.md" in exclude.splitlines(), exclude
+
+
+def test_ci_with_no_team_deploys_nothing_and_writes_no_mark(tmp_path: Path) -> None:
+    """Contract row (QL D3/D4 under D2, targets.md:71-74): CI, a new project, and only
+    an untracked .claude/ (no team): nothing deploys, so no .gitattributes is written.
+    Old (RC3): the untracked folder deployed as the team's and was marked."""
+    project, env = _project(tmp_path)
+    env = {**{k: v for k, v in env.items() if k not in ("CI", "GITHUB_ACTIONS")}, "CI": "true"}
+
+    result = _install(candidate_engine().command, project, env)
+
+    assert not (project / ".gitattributes").exists(), result.stdout + result.stderr
+    assert not (project / ".claude" / "skills").exists(), result.stdout + result.stderr

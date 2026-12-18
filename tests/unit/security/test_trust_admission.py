@@ -42,6 +42,7 @@ from apm_cli.security.trust_fingerprint import (
     hook_file_fingerprint,
     mcp_definition_fingerprint,
 )
+from tests.utils.ci_markers import NON_INTERACTIVE_ENV
 
 pytestmark = pytest.mark.component
 
@@ -509,8 +510,10 @@ def test_a_trust_answer_for_a_native_plugin_with_hooks_is_its_whole_plugin_pin(
     assert not admit_native_plugin(materialize_exec_map(_ctx()), (PKG,), plugin).allowed
     asked: list[str] = []
     # A terminal session: the prompt owner's own interactivity check passes.
-    monkeypatch.delenv("CI", raising=False)
-    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    # [interactive]: a developer terminal, so every CI marker a runner sets is cleared;
+    # its [ci] pair: tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_ci_runner_without_ci_set_never_waits_for_a_trust_answer.
+    for name in NON_INTERACTIVE_ENV:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
     monkeypatch.setattr("click.confirm", lambda text, **_: asked.append(text) or answer)
