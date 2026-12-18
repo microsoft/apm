@@ -1,5 +1,6 @@
 {
   "issue": 7034,
+  "pr": 7037,
   "fixed_in": "Unreleased",
   "summary": "A receipt-less install (a CI clone) refused to update committed skill files of a registry dependency on a version bump ('no trustworthy local deployment baseline'), because the #3625 adoption fetched only Git sources: skill_adoption.locked_skill_sources returned no locked source for source: registry. The locked registry version is now fetched from the lock's resolved_url and must hash to the lock's resolved_hash before it renders the baseline; committed files byte-equal to that render (or to their receipt) are adopted and updated, edited files still refuse, and a substituted or moved archive yields no baseline.",
   "failure_modes": [
