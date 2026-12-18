@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.generator import team_shape as ts
-from tests.lifecycle.generator.team_shape_exec import execute, policy_refuses
+from tests.lifecycle.generator.team_shape_exec import execute
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
 
@@ -54,13 +54,6 @@ _UNINSTALL_LOCK_COMMIT = KnownFailure(
     "a failed uninstall lockfile commit names no remedy and prints Uninstall complete",
     r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
     r"names no remedy)|exit 1 but printed '\[\*\] Uninstall complete",
-)
-# A declared targets: [] passes enforce, and allow is never judged once enforce is set
-# (policy_checks._check_compilation_target).
-_TARGET_POLICY = KnownFailure(
-    "#6968",
-    "compilation.target passes a declared [] under enforce and skips allow under enforce",
-    r"POLICY=enforce(-and-allow)? with TEAM=\S+ exited 0, not refused",
 )
 
 
@@ -110,8 +103,6 @@ def _known(row: ts.TsRow) -> KnownFailure | None:
         return _PRUNE_LOCK_COMMIT
     if (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS:
         return _PERSONAL_SAVE_AFTER_COMMIT
-    if policy_refuses(row):
-        return _TARGET_POLICY
     return None
 
 
