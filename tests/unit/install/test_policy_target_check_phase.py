@@ -307,11 +307,12 @@ class TestTargetOverride:
         with pytest.raises(PolicyViolationError):
             run(ctx)
 
-        # Verify effective_target passed to checks is the CLI override
+        # enforce judges the team declaration; allow judges the --target set (#6968)
         mock_checks.assert_called_once()
         call_kwargs = mock_checks.call_args
-        assert call_kwargs[1]["effective_target"] == ("claude",)
-        assert call_kwargs[1]["effective_target_source"] == "--target flag"
+        assert call_kwargs[1]["effective_target"] == ("copilot",)
+        assert call_kwargs[1]["effective_target_source"] == "apm.yml"
+        assert call_kwargs[1]["effective_deployed_targets"] == ("claude",)
 
     @patch(_PATCH_CHECKS)
     def test_cli_override_fixes_disallowed_manifest_target(self, mock_checks):
@@ -330,10 +331,11 @@ class TestTargetOverride:
 
         run(ctx)  # should NOT raise
 
-        # Verify effective_target passed to checks is the CLI override
+        # enforce judges the team declaration; allow judges the --target set (#6968)
         mock_checks.assert_called_once()
         call_kwargs = mock_checks.call_args
-        assert call_kwargs[1]["effective_target"] == ("copilot",)
+        assert call_kwargs[1]["effective_target"] == ("claude",)
+        assert call_kwargs[1]["effective_deployed_targets"] == ("copilot",)
 
         ctx.logger.policy_violation.assert_not_called()
 
