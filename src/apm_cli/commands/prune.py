@@ -840,15 +840,7 @@ def prune(ctx, dry_run):
                     remove_lockfile(lockfile_path)
             except Exception as e:
                 _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
-                logger.error(f"Failed to update apm.lock.yaml: {e}")
-                if removed_packages:
-                    logger.error_detail(
-                        f"Package directories already removed: {', '.join(removed_packages)}."
-                    )
-                logger.error_detail(
-                    f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}"
-                )
-                sys.exit(1)
+                _exit_partial(logger, f"Failed to update apm.lock.yaml: {e}", removed_packages)
 
         receipt_cleaned = (
             0
@@ -914,12 +906,13 @@ def prune(ctx, dry_run):
         if lsp_cleanup_error is not None:
             sys.exit(1)
         if failed_count:
-            logger.error(
+            _exit_partial(
+                logger,
                 f"Prune incomplete: removed {removed_count} orphaned package(s); "
-                f"failed to remove {failed_count} package(s)."
+                f"failed to remove {failed_count} package(s).",
+                [],
+                PRUNE_INCOMPLETE,
             )
-            logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_INCOMPLETE.sentence()}")
-            sys.exit(1)
 
         _report_prune(
             logger, removed_count, pruned_keys, owner_violations, unclaimed, receipt_cleaned
@@ -959,21 +952,33 @@ def _apply_ledger_and_rekey(
         # The moves were undone and the lock never written, but the orphan
         # directories are already gone: say so, never "every file is kept" (I7).
         logger.render_summary()
-        logger.error(
+        _exit_partial(
+            logger,
             f"The re-keyed package's apm_modules directory could not be moved {cause}; "
-            "apm.lock.yaml was not changed."
+            "apm.lock.yaml was not changed.",
+            removed_packages,
         )
-        if removed_packages:
-            logger.error_detail(
-                f"Package directories already removed: {', '.join(removed_packages)}."
-            )
-        logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}")
-        sys.exit(1)
 
     moved = _move_reanchored_dirs(
         SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger, on_failure=move_failed
     )
     return (*rekey, moved)
+
+
+def _exit_partial(logger, failure: str, removed_packages: list[str], remedy=PRUNE_PARTIAL) -> None:
+    """Report a prune that failed after removing directories, then exit 1.
+
+    What already went and the catalog *remedy* (PRUNE_PARTIAL, or PRUNE_INCOMPLETE
+    for a failed removal) follow the ``[x]`` line on its stream (stderr), so the
+    failure's next step comes right after it, never a stdout line printed before it.
+    """
+    from ..utils.console import _rich_echo
+
+    logger.error(failure)
+    if removed_packages:
+        _rich_echo(f"Package directories already removed: {', '.join(removed_packages)}.", err=True)
+    _rich_echo(f"Filesystem cleanup may be partial. {remedy.sentence()}", err=True)
+    sys.exit(1)
 
 
 def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
@@ -1007,15 +1012,22 @@ def _retire_personal_outputs(project_root: Path, lockfile, logger, *, skip: bool
     """A pruned package's personal-harness files go too, as uninstall's (#5955 S4)."""
     from ..install.overlay_retire import retire_uninstalled
     from ..install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+    from ..install.post_commit_state import unfailing_state_write
 
     if skip:  # a dry run, or a failed removal: nothing personal changes either
         return
     try:
-        notes = retire_uninstalled(project_root, lockfile, named=logger.progress)
+        notes = unfailing_state_write(
+            project_root,
+            lambda: retire_uninstalled(project_root, lockfile, named=logger.progress),
+            logger,
+            what="this clone's personal file records",
+            after="APM will retry on the next command",
+        )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
         return
-    for note in notes:
+    for note in notes or ():
         logger.warning(note)
 
 

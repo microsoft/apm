@@ -19,6 +19,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 from ..utils.path_security import PathTraversalError, validate_path_segments
+from ..utils.yaml_io import drop_sequence_items
 from ._io import atomic_write
 from .errors import MarketplaceYmlError
 from .yml_schema import (
@@ -298,7 +299,10 @@ def remove_plugin_entry(yml_path: Path, name: str) -> None:
         raise MarketplaceYmlError(f"Package '{name}' not found")
 
     idx = _find_entry_index(packages, name)
-    del packages[idx]
+    removed = packages[idx]
+    # ruamel stores the comment lines after an item on that item: drop only the
+    # entry, never the user's text that follows it (#6993, the S1 owner).
+    drop_sequence_items(container, "packages", keep=lambda entry: entry is not removed)
 
     # --- write + validate ---
     _write_and_validate(yml_path, data, original_text)

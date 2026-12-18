@@ -120,6 +120,7 @@ POLICY_VARIANTS = (
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
+    "deny-marketplaces",
 )
 DENIED_PACKAGE = "p-exec"
 # allow-list: only this package is allowed; ``**/`` also matches a bundle named after it.
@@ -172,6 +173,8 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "dependencies": {"deny": [f"**/{DENIED_PACKAGE}", f"{ORG}/{DENIED_PACKAGE}"]},
         },
         "exec-deny-all": {"name": "exec-deny-all", **base, "executables": {"deny_all": True}},
+        # No marketplace origin is allowed (marketplace.allow: []), Law C's control.
+        "deny-marketplaces": {"name": "deny-marketplaces", **base, "marketplace": {"allow": []}},
         "mcp-deny": {"name": "mcp-deny", **base, "mcp": {"deny": ["*"]}},
         # ``*`` stays within one segment (policy/matcher.py); ``**`` also denies
         # namespaced registry servers such as io.github.lifecycle/p-registry.

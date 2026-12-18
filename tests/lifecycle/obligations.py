@@ -46,7 +46,7 @@ OBLIGATION_ORACLE = "OBLIGATION"
 PROMISE_CATALOG_PATH = QUALITY_DIR / "promise-catalog.json"
 PROMISE_PREFIX = "P-INV-"
 # The I7 promise is about failed commands, so only a refusal witnesses it.
-_REFUSAL_LAWS = frozenset({"I7"})
+_REFUSAL_LAWS = frozenset({"I7", "C"})
 # I3 is an agreement between two commands; the paired probe witnesses both.
 _PAIRED_LAWS = frozenset({"I3"})
 

@@ -43,6 +43,7 @@ from apm_cli.core.remediation import (
     LOCKFILE_UNMANAGED_PATHS,
     MCP_ENTRY_STALE,
     PROJECT_MANIFEST_MISSING,
+    UNINSTALL_LOCK_UNSAVED,
 )
 from apm_cli.deps.lockfile import lockfile_parent_identity as lockfile_parent_identity
 
@@ -98,6 +99,12 @@ from .local_reanchor import (
     _rename_reanchored_receipts,
     _undo_reanchor,
     discard_set_aside_copies,
+)
+from .manifest_commit import (
+    bind_to_lock_commit,
+    drop_unbound_edit,
+    drops_unbound_manifest,
+    stage_manifest,
 )
 from .profile_scope import report_selected_profile_packages as _report_selected_profile_packages
 from .selection_shrink import (
@@ -229,6 +236,14 @@ def _report_still_needed_packages(
             logger.progress(f"{label} stays installed because {needed_by}")
 
 
+def _report_complete_once_committed(logger: CommandLogger, line: str) -> None:
+    """Print the success *line* only once the lockfile commit lands: a failed or
+    discarded commit never claims the uninstall is complete (#6966)."""
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+    after_lockfile_commit(lambda: logger.success(line))
+
+
 def _report_uninstall_outcome(
     logger: CommandLogger,
     summary: str,
@@ -257,7 +272,7 @@ def _report_uninstall_outcome(
         logger.error(f"Uninstall incomplete: {package_failures} {noun} failed (see above).")
     elif not mcp_cleanup_fatal and lsp_cleanup_error is None and not integration_incomplete:
         if integration_cleanup_error is None:
-            logger.success(f"Uninstall complete: {summary}")
+            _report_complete_once_committed(logger, f"Uninstall complete: {summary}")
         else:
             logger.warning("Package removal finished, but integration cleanup is incomplete.")
     elif integration_incomplete:
@@ -351,13 +366,16 @@ def _persist_uninstall_lockfile(
         else:
             ensure_lockfile_writable(lockfile_path)
             remove_lockfile(lockfile_path)
+        bind_to_lock_commit(logger)  # apm.yml goes to disk with this lockfile (#6966)
         # Survivors are durable before native registrations change.
         flush_lockfile_writes()
     except LockfileSymlinkError:
         raise
     except Exception:
+        drop_unbound_edit()  # no lockfile was staged: apm.yml stays as it was
         logger.warning(
-            "Failed to update lockfile -- it may be out of sync with uninstalled packages."
+            "Failed to update lockfile -- it may be out of sync with uninstalled packages. "
+            f"{UNINSTALL_LOCK_UNSAVED.sentence()}"
         )
         saved = False
     else:
@@ -371,15 +389,22 @@ def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger, bef
     """A removed package's personal-harness files go too (#5955 S4); edits are kept."""
     from ...install.overlay_retire import retire_uninstalled
     from ...install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+    from ...install.post_commit_state import unfailing_state_write
 
     try:
-        notes = retire_uninstalled(
-            lockfile_path.parent, lockfile, before=before, named=logger.progress
+        notes = unfailing_state_write(
+            lockfile_path.parent,
+            lambda: retire_uninstalled(
+                lockfile_path.parent, lockfile, before=before, named=logger.progress
+            ),
+            logger,
+            what="this clone's personal file records",
+            after="APM will retry on the next command",
         )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
         return
-    for note in notes:
+    for note in notes or ():
         logger.warning(note)
 
 
@@ -459,6 +484,8 @@ def _persist_lock_then_resync_native(
     """
     saved = None
     moved = ()
+    if not (lock_changed and persist_allowed):
+        bind_to_lock_commit(logger)  # no lockfile to commit: apm.yml is written now
     if lock_changed and persist_allowed:
         moved = _move_reanchored_dirs(still_needed_repairs, modules_dir, logger)
         saved = _persist_reanchored_lockfile(
@@ -1117,9 +1144,10 @@ def _finish_selected_profile_uninstall(
             lockfile, lockfile_path, logger, persisted.before
         ):
             sys.exit(1)
-    logger.success(
+    _report_complete_once_committed(
+        logger,
         f"Uninstall complete: removed {_count_noun(retained_count, 'package')} "
-        "from the selected profile only"
+        "from the selected profile only",
     )
     _fire_uninstall_scripts(
         "post-uninstall",
@@ -1148,6 +1176,18 @@ def _select_packages_or_exit(packages, current_deps, lockfile, *, logger, auth_r
         logger.error("No packages were selected; no changes were made.")
         sys.exit(1)
     return packages_to_remove
+
+
+def _replay_interrupted(scope, *, dry_run: bool, logger) -> None:
+    """Replay what a killed install, update or uninstall left before apm.yml is read,
+    as install and update do (G8 D, #6966): a rerun after a kill converges."""
+    from ...install.errors import InstallFailureAlreadyRendered
+    from ...install.transaction import replay_before_install_entry
+
+    try:
+        replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
+    except InstallFailureAlreadyRendered:
+        sys.exit(1)
 
 
 @click.command(
@@ -1181,6 +1221,7 @@ def _select_packages_or_exit(packages, current_deps, lockfile, *, logger, auth_r
 @serialized_lifecycle
 @keeps_generated_marking
 @lockfile_writer(LockfileWriter.UNINSTALL)
+@drops_unbound_manifest
 def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     """Remove APM packages from apm.yml and apm_modules (like npm uninstall).
 
@@ -1220,6 +1261,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     )
 
     logger = CommandLogger("uninstall", verbose=verbose, dry_run=dry_run)
+    _replay_interrupted(scope, dry_run=dry_run, logger=logger)
     staged_local_refreshes = {}
     apm_package = None
     registration_token = _publish_native_registration(deploy_root, scope, manifest_path)
@@ -1247,7 +1289,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
 
         # Read current apm.yml
         from ...models.manifest_io import load_manifest_roundtrip
-        from ...utils.yaml_io import dump_yaml_roundtrip
 
         apm_yml_path = manifest_path
         try:
@@ -1598,7 +1639,13 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             if not data["devDependencies"] and not had_dev_section:
                 del data["devDependencies"]
         try:
-            dump_yaml_roundtrip(data, apm_yml_path)
+            stage_manifest(
+                apm_yml_path,
+                data,
+                modules_dir,
+                user_scope=scope is InstallScope.USER,
+                packages=packages,
+            )
             logger.success(f"Updated {manifest_display}")
         except Exception as e:
             logger.error(f"Failed to write {manifest_display}: {e}")
