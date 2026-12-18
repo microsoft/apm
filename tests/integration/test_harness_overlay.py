@@ -3123,6 +3123,44 @@ def _narrowed_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return project, ctx
 
 
+def test_a_dropped_lock_harness_is_recorded_as_left_only_once_the_install_commits(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E08 step 5 (Copilot review): the manifest genuinely drops a harness the lock
+    records (copilot), so the run has a left harness to remember. Before the commit
+    actions run (a refused install never runs them) the overlay state keeps its bytes;
+    once the install commits, copilot is recorded as left."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+    from apm_cli.models.apm_package import APMPackage
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", *CI_ENV_VARS):
+        monkeypatch.delenv(name, raising=False)
+    project = _repo(tmp_path / "p")
+    (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: [claude]\n", "utf-8")
+    _lock_claiming(project, ".github/copilot-instructions.md")
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    before = state.read_bytes() if state.exists() else None
+    ctx = SimpleNamespace(
+        project_root=project,
+        apm_package=APMPackage.from_apm_yml(project / "apm.yml"),
+        target_override=None,
+        scope=InstallScope.PROJECT,
+        frozen=False,
+        logger=None,
+    )
+
+    overlay.select_personal_targets(ctx, user_scope=False)
+
+    assert (state.read_bytes() if state.exists() else None) == before
+    for action in getattr(ctx, "personal_publish", None) or ():
+        action()  # the lockfile commits
+    recorded = json.loads(state.read_text(encoding="utf-8"))
+    assert "copilot" in recorded.get("left_team", ()), recorded
+
+
 def test_a_refused_narrowed_install_never_records_the_team_as_left(
     tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
