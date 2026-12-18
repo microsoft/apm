@@ -6045,8 +6045,8 @@ conformance statement identifying:
    agree across repository identity and policy matching, except for a
    deny-only widening under [req-pl-018](#req-pl-018) clause (b), which
    this section MUST then state. In 1.0.0 this
-   information is a named prose section; a machine-readable carrier is
-   reserved in [Section 12.6](#126-machine-readable-conformance-manifest-reserved-for-a-later-version).
+   information is a named prose section; a machine-readable carrier for it
+   is reserved for a later version (see [Section 12.6](#126-machine-readable-conformance-manifest)).
 
 ### 11.3 Enumerated requirements by class
 
@@ -6281,13 +6281,12 @@ A single CI job named `Spec conformance` is RECOMMENDED. The job:
 
 1. Treats the HTML requirement anchors (`<a id="req-XXX"></a>`) in the
    spec body as the canonical statement list, and treats both the
-   informative machine-readable manifest at
-   [`docs/public/specs/manifests/openapm-v0.1.requirements.yml`](/apm/specs/manifests/openapm-v0.1.requirements.yml)
-   (see [Section 12.6](#126-machine-readable-conformance-manifest-reserved-for-a-later-version))
+   requirements manifest at
+   [`docs/public/specs/manifests/openapm-v1.0.0.requirements.yml`](/apm/specs/manifests/openapm-v1.0.0.requirements.yml)
+   (see [Section 12.6](#126-machine-readable-conformance-manifest))
    and the [Appendix C](#appendix-c-index-of-normative-statements)
    table as derived projections that MUST agree with the canonical
-   anchors. The later-version promotion will move the manifest from informative
-   to normative.
+   anchors.
 2. Walks the conformance suite for ID references (docstrings,
    markers, or fixture directory names) and builds the set of
    referenced IDs.
@@ -6381,37 +6380,26 @@ extension entries (per [req-ext-001](#req-ext-001),
 [req-lk-014](#req-lk-014)), and fields the implementation does
 not understand MUST be preserved verbatim across round-trip.
 
-### 12.6 Machine-readable conformance manifest (reserved for a later version)
+### 12.6 Machine-readable conformance manifest
 
-> **OpenAPM 1.0.0.** The requirements manifest of this version,
-> [`openapm-v1.0.0.requirements.yml`](/apm/specs/manifests/openapm-v1.0.0.requirements.yml),
-> is normative: it enumerates every requirement anchor of this document
-> with its keyword, section and class, and a conformance claim names it
-> (see [Citing this specification](#citing-this-specification)). The
-> fixture-path shape and result aggregation described below remain
-> reserved for a later version.
+The requirements manifest of this version,
+[`openapm-v1.0.0.requirements.yml`](/apm/specs/manifests/openapm-v1.0.0.requirements.yml),
+is normative. It enumerates every requirement anchor of this document
+with its keyword, section and class (`conformance_class`), and a
+conformance claim names it (see
+[Citing this specification](#citing-this-specification)). It is a
+projection of the anchors, as the
+[Appendix C](#appendix-c-index-of-normative-statements) table is: where
+either disagrees with the anchors, the anchors are authoritative. The
+manifest validates against
+[`requirements-v0.1.schema.json`](/apm/specs/schemas/requirements-v0.1.schema.json).
+A per-requirement fixture-path shape and cross-implementation result
+aggregation are reserved for a later version.
 
-A machine-readable manifest enumerating every normative
-requirement, its keyword (MUST/SHOULD/MAY), its class, and its
-associated fixture path is **reserved for a later version**. The shape will
-permit a conformance-suite runner to enumerate requirements
-without parsing the prose, and will permit cross-implementation
-result aggregation. 1.0.0 implementations satisfy the
-"enumerable requirements" property via the prose anchors and the
-[Appendix C](#appendix-c-index-of-normative-statements) index
-table.
-
-As of v0.1.1 an **informative** companion manifest ships at
-[`docs/public/specs/manifests/openapm-v0.1.requirements.yml`](/apm/specs/manifests/openapm-v0.1.requirements.yml)
-with the shape sketched above (id, keyword, section,
-conformance_class, plus optional fixture/oracle paths and
-round-trip carve-outs). The companion is informative and exists
-to seed the later-version normative promotion; it is also the trip wire the
-spec-conformance CI job uses to detect silent drift between the
-canonical spec anchors, the Appendix C reader-aid table, and the
-test marker coverage. Implementations MAY consume it in 1.0.0 but
-MUST NOT depend on its presence for normative conformance until
-a later version lifts the reservation.
+The OpenAPM v0.1 companion manifest,
+[`openapm-v0.1.requirements.yml`](/apm/specs/manifests/openapm-v0.1.requirements.yml),
+keeps its bytes. It was informative for the v0.1 Working Draft and is not
+part of this version's file set.
 
 ---
 
