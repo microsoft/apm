@@ -750,7 +750,7 @@ def test_a_refusal_may_only_re_cover_an_exposed_personal_file(
     a cover for a missing file or a new block stays a Law C write, as does any .git/apm write."""
     info = tmp_path / ".git" / "info"
     info.mkdir(parents=True)
-    (info / "exclude").write_text(after, encoding="utf-8")
+    (info / "exclude").write_bytes(after.encode("utf-8"))
     if exists:
         (tmp_path / "moved").mkdir()
         (tmp_path / "moved" / "CLAUDE.local.md").write_text("mine\n", encoding="utf-8")
