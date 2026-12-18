@@ -45,20 +45,19 @@ class _RecordedSkills(TypedDict):
 def _recorded_skills(source: Any, *, from_reference: bool = False) -> _RecordedSkills:
     """``skill_subset`` and ``skill_exclude`` of a lock row.
 
-    *source* is a parsed lock mapping, or with *from_reference* a ``DependencyReference``,
-    whose explicit-zero sentinel (an exclusion that removed every skill) is not recorded.
+    *source* is a parsed lock mapping, or with *from_reference* a ``DependencyReference``.
+    An exclusion that removed every skill keeps its ``<no-skills>`` name in
+    ``skill_subset``: an APM that predates ``skill_exclude`` cannot match it, so it
+    refuses the row instead of reading an absent subset as "every skill".
     """
     if not from_reference:
         return {
             "skill_subset": list(source.get("skill_subset") or []),
             "skill_exclude": _exclude_list(source.get("skill_exclude")),
         }
-    from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
-
     subset = getattr(source, "skill_subset", None)
-    names = sorted(subset) if isinstance(subset, list) else []
     return {
-        "skill_subset": [name for name in names if name != SKILL_SELECT_NONE],
+        "skill_subset": sorted(subset) if isinstance(subset, list) else [],
         "skill_exclude": _exclude_list(getattr(source, "skill_exclude", None), sort=True),
     }
 

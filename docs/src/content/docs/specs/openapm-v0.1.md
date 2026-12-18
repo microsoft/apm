@@ -2929,7 +2929,9 @@ skill, and excluding every skill selects none on purpose; the positive
 with a positive list or with an omitted `skills:`, or that carry different
 exclusion lists, MUST fail rather than be merged, and no precedence is chosen.
 The lock entry records the declared names as `skill_exclude` next to the
-resolved `skill_subset` (omitted when the exclusion left no skill); the same
+resolved `skill_subset`; when the exclusion left no skill, `skill_subset` is
+the single name `<no-skills>`, so a consumer that does not know `skill_exclude`
+fails to match it instead of reading an absent subset as every skill. The same
 resolved selection governs deployment, frozen replay, audit, pack and cleanup.
 A consumer that does not know `skill_exclude` ignores it and replays
 `skill_subset`.
