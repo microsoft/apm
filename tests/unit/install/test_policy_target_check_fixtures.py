@@ -239,7 +239,8 @@ class TestWithFixtures:
 
         # Verify the override was passed through
         call_kwargs = mock_checks.call_args
-        assert call_kwargs[1]["effective_target"] == ("copilot",)
+        assert call_kwargs[1]["effective_target"] == ("claude",)  # the team (#6968)
+        assert call_kwargs[1]["effective_deployed_targets"] == ("copilot",)
 
 
 # =====================================================================

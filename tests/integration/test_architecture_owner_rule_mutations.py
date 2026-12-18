@@ -8616,7 +8616,7 @@ def test_host_credential_guard_rejects_proxy_route_bypass(path: str, old: str, n
     [
         pytest.param(
             "src/apm_cli/install/phases/policy_target_check.py",
-            "effective_target=target_decision.canonical_targets,",
+            "effective_target=team.canonical_targets,",
             'effective_target=getattr(ctx.apm_package, "target", None),',
             id="install-gate-raw-manifest",
         ),

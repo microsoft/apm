@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.generator import team_shape as ts
-from tests.lifecycle.generator.team_shape_exec import execute, policy_refuses
+from tests.lifecycle.generator.team_shape_exec import execute
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
 
@@ -46,48 +46,24 @@ def _smoke() -> frozenset[str]:
 
 
 SMOKE = _smoke()
-# A declared targets: [] passes enforce, and allow is never judged once enforce is set
-# (policy_checks._check_compilation_target).
-_TARGET_POLICY = KnownFailure(
-    "#6968",
-    "compilation.target passes a declared [] under enforce and skips allow under enforce",
-    r"POLICY=enforce(-and-allow)? with TEAM=\S+ exited 0, not refused",
-)
-
-
-# A personal-layer state write that fails after the lockfile commit (the state folder
-# cannot be created on a first install, or its receipt cannot be rewritten by
-# uninstall or prune) fails the command and keeps its writes.
+# An uninstall or prune whose personal receipt save is refused after the lockfile commit
+# exits 0 (#6982), but leaves the personal retirement to the next command: one run does
+# not converge (#7029, 1.0.1). The install rows pass since #6980.
 _PERSONAL_SAVE_AFTER_COMMIT = KnownFailure(
-    "#6982",
-    "a personal-layer save failure after the lockfile commit fails the command, keeps writes",
-    r"failed_command_preserves_state: |personal_failure_never_aborts_team: ",
+    "#7029",
+    "a refused personal receipt save leaves an uninstall or prune's retirement to the next run",
+    r"I2: rerun \('(install|prune)',\) exited 0 and changed ",
 )
 _PERSONAL_AFTER_COMMIT_CELLS = {
-    ("install", "personal-init"),
     ("uninstall", "personal-save"),
     ("prune", "personal-save"),
 }
 
 
-# A failed install keeps the personal .git/info/exclude block it wrote for the files
-# its journal rolled back (G-OVERLAY-STATE-WRITES, triage S-H2-3).
-_EXCLUDE_AFTER_FAILED_INSTALL = KnownFailure(
-    "#6980",
-    "a failed install keeps the personal exclude block for files it rolled back",
-    r"failed_command_preserves_state: (exit 1 but changed \.git/info/exclude|"
-    r"\(i\) changed \.git/info/exclude|\(ii\) the failure output names no remedy)",
-)
-
-
 def _known(row: ts.TsRow) -> KnownFailure | None:
     cell = row.cell
-    if (cell["OP"], cell["FAULT"]) == ("install", "lock-write") and cell["TEAM"] != "explicit":
-        return _EXCLUDE_AFTER_FAILED_INSTALL
     if (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS:
         return _PERSONAL_SAVE_AFTER_COMMIT
-    if policy_refuses(row):
-        return _TARGET_POLICY
     return None
 
 

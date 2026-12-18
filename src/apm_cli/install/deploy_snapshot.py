@@ -42,6 +42,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 from apm_cli.install import deploy_replay_state as _links
+from apm_cli.install import deploy_undo
 from apm_cli.install import journal_modes as _modes
 from apm_cli.install.deploy_replay_state import LedgerUnavailable as LedgerUnavailable
 from apm_cli.install.deploy_replay_state import lockfile_identity as lockfile_identity
@@ -318,6 +319,7 @@ class DeployJournal:
             except OSError as exc:
                 issues.append((unit.path, f"could not restore: {exc}"))
         remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
+        deploy_undo.run_undo(self.token)  # after the paths they cover (S-H2-3, Law C)
         if issues and self.store is not None:
             issues.append((self._retain(), RETAINED_COPIES_REASON))
         elif not keep:
@@ -372,6 +374,7 @@ class DeployJournal:
 
     def discard(self) -> None:
         """Delete the stored copies and the empty store parent."""
+        deploy_undo.drop_undo(self.token)
         _modes.close_held(self)
         store, self.store = self.store, None
         if store is None:

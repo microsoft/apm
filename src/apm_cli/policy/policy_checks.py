@@ -915,83 +915,6 @@ def mcp_policy_restricts(policy: ApmPolicy) -> bool:
     )
 
 
-def _check_compilation_target(
-    targets: tuple[str, ...] | None,
-    policy: CompilationPolicy,
-    *,
-    source: str = "apm.yml",
-) -> CheckResult:
-    """Check 11: the selected target profiles match compilation-target policy.
-
-    *targets* must be an :attr:`EffectiveTargetDecision.canonical_targets`
-    projection: aliases resolved, ``all`` expanded, MCP-only targets mapped to
-    their primitive profile. ``None`` or empty means nothing is selected.
-    """
-    from ..core.target_detection import (
-        EffectiveTargetDecision,
-        canonical_policy_target_name,
-        canonical_policy_target_names,
-    )
-
-    enforce = canonical_policy_target_name(policy.target.enforce)
-    allow = canonical_policy_target_names(policy.target.allow)
-
-    if not enforce and allow is None:
-        return CheckResult(
-            name="compilation-target",
-            passed=True,
-            message="No compilation target restrictions configured",
-        )
-
-    if not targets:
-        return CheckResult(
-            name="compilation-target",
-            passed=True,
-            message="No compilation target set in manifest",
-        )
-
-    target_list = list(targets)
-    if enforce:
-        required = (
-            EffectiveTargetDecision("all", "policy").canonical_targets or ()
-            if enforce == "all"
-            else (enforce,)
-        )
-        missing = [name for name in required if name not in target_list]
-        if missing:
-            return CheckResult(
-                name="compilation-target",
-                passed=False,
-                message=f"Enforced target '{enforce}' not present in {target_list}",
-                details=[f"targets: {target_list} (source: {source}), enforced: {enforce}"],
-                rule_hits=(value_hit(0, "compilation.target.enforce", policy.target.enforce),),
-            )
-    elif allow is not None:
-        disallowed = [name for name in target_list if name not in allow]
-        if disallowed:
-            return CheckResult(
-                name="compilation-target",
-                passed=False,
-                message=f"Target(s) {disallowed} not in allowed list {sorted(allow)}",
-                details=[f"targets: {target_list} (source: {source}), allowed: {sorted(allow)}"],
-                rule_hits=(
-                    allow_hit(
-                        0,
-                        "compilation.target.allow",
-                        lambda listed: bool(
-                            set(disallowed) - set(canonical_policy_target_names(listed) or ())
-                        ),
-                    ),
-                ),
-            )
-
-    return CheckResult(
-        name="compilation-target",
-        passed=True,
-        message="Compilation target compliant",
-    )
-
-
 def _check_compilation_strategy(
     raw_yml: dict | None,
     policy: CompilationPolicy,
@@ -1645,6 +1568,8 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     mcp_brought_in_by: Mapping[str, str] | None = None,
     effective_target: tuple[str, ...] | None = None,
     effective_target_source: str = "effective target",
+    effective_personal_targets: tuple[str, ...] = (),
+    effective_deployed_targets: tuple[str, ...] | None = None,
     fetch_outcome: str | None = None,
     fail_fast: bool = True,
     manifest_includes=_INCLUDES_NOT_PROVIDED,
@@ -1696,6 +1621,12 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     effective_target_source:
         Where the target selection came from (``apm.yml``, ``--target flag``,
         ...), named in compilation-target violation details.
+    effective_personal_targets:
+        This run's personal harnesses, judged by ``allow`` only, never by
+        ``enforce`` (#6968).
+    effective_deployed_targets:
+        The set this run deploys, which ``allow`` judges; ``None`` judges the
+        effective target plus the personal harnesses.
     fetch_outcome:
         Human-readable label for diagnostic context (e.g.
         ``"cached"``, ``"fetched"``).  Currently informational only.
@@ -1843,12 +1774,16 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         mcp_checks.append(check_mcp_pinned_version(list(root_mcp_deps), policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
-    if effective_target is not None:
+    from .compilation_target import _check_compilation_target
+
+    if effective_target is not None or effective_personal_targets:
         remaining_checks.append(
             _check_compilation_target(
                 effective_target,
                 policy.compilation,
                 source=effective_target_source,
+                personal=effective_personal_targets,
+                deployed=effective_deployed_targets,
             )
         )
     if manifest_includes is not _INCLUDES_NOT_PROVIDED:
@@ -2052,6 +1987,7 @@ def run_policy_checks(
     # declares, through the same projection the install gate uses.
     from ..core.target_detection import EffectiveTargetDecision
     from ..models.apm_package import package_target_selection
+    from .compilation_target import _check_compilation_target
 
     manifest_decision = EffectiveTargetDecision(package_target_selection(manifest), "apm.yml")
     if (
