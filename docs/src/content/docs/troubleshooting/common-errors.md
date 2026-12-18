@@ -318,7 +318,7 @@ Target-resolution errors print with `Error:` or `[x]` in front, depending on the
 
 Cause: the project has no harness markers (`.github/copilot-instructions.md`, `.claude/`, `.cursor/`, ...), no `targets:` block in `apm.yml`, and no targets recorded in `apm.lock.yaml`. APM no longer defaults to copilot.
 
-Fix: pass `--target <harness>` on the command, or declare `targets:` in `apm.yml`. Run `apm targets` to list supported harnesses.
+Fix: run `apm targets add <harness>` to declare the team's harnesses in `apm.yml` (add `--local` for a harness only you use), or pass `--target <harness>` on the command. Run `apm targets` to list supported harnesses.
 
 See also: [`apm targets` reference](../../reference/cli/targets/), [Targets matrix](../../reference/targets-matrix/)
 

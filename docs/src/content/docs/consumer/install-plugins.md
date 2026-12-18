@@ -49,7 +49,7 @@ Exact paths per harness: [Targets matrix](../../reference/targets-matrix/).
 
 ## Native plugins
 
-New in 0.37. APM installs a plugin whole for Claude Code and GitHub Copilot,
+APM installs a plugin whole for Claude Code and GitHub Copilot,
 in your project or, with `-g`, for your user account:
 
 ```bash frame="terminal"
