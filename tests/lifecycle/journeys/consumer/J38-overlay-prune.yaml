@@ -1,0 +1,144 @@
+# J38 Personal overlay x apm prune after a teammate removes a dependency, nightly (G9, NEW-4).
+# Schema: test_journeys.py. The team commits claude outputs of acme/release-kit
+# (review, triage) and acme/live-kit (live skill, live instruction); A adds
+# cursor for themself only. Teammate B drops live-kit from apm.yml by hand (no
+# apm uninstall), installs and commits; A pulls and runs no install, so only
+# prune can clean what live-kit left (#3188). B shares A's HOME (one HOME per yaml
+# journey); the multi-HOME cells are test_overlay_uninstall_prune_team.py.
+schema: 1
+id: J38
+persona: consumer
+title: Personal overlay x prune after a teammate removes a dependency
+docs: [reference/cli/targets.md, reference/cli/prune.md]
+world:
+  project: empty
+  git: init
+  policy: deny-pkg
+  setup:
+    - "apm init -y --target claude"
+    - apm install acme/release-kit#v1.1.0
+    - apm install acme/live-kit#main
+    - git add -A
+    - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: claude with release-kit and live-kit"'
+steps:
+  - n: 1
+    run: [apm targets add cursor --local, apm install]
+    exit: 0
+    git_clean: true
+    files: [.agents/skills/live/SKILL.md, .agents/skills/review/SKILL.md, .agents/skills/triage/SKILL.md, .cursor/rules/live.mdc]
+    file_lines:
+      .git/info/exclude: [/.agents/skills/live/SKILL.md, /.cursor/rules/live.mdc]
+    key_lines:
+      - "[!] Policy: org:policy-deny-pkg/.github"
+      - "[i] Targets: claude, cursor  (source: claude from apm.yml; cursor yours, saved for this clone, not in apm.lock.yaml)"
+      - "|-- 2 personal files -> .agents/skills/live/SKILL.md, .cursor/rules/live.mdc"
+    forbidden_lines: ["[x]", Not deploying, Could not determine org]
+  - n: 2
+    edit:
+      - {append: .cursor/rules/live.mdc, text: "\nMy personal live rule note.\n"}
+    run: [git status --porcelain]
+    exit: 0
+    git_clean: true
+    files: []
+    note: A edits a personal notes output; the exclude block keeps it out of git
+  - n: 3
+    run: [git clone -q . ../teammate, git -C ../teammate remote set-url origin https://github.com/policy-deny-pkg/consumer.git]
+    exit: 0
+    chdir: ../teammate
+  - n: 4
+    run:
+      - "python -c \"from pathlib import Path as P; m = P('apm.yml'); m.write_text(''.join(l for l in m.read_text().splitlines(True) if 'acme/live-kit' not in l))\""
+      - apm install
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: drop live-kit by hand"'
+    exit: 0
+    git_clean: true
+    files: [apm.yml, apm.lock.yaml, .gitattributes, apm_modules/, .claude/rules/live.md, .claude/skills/live/SKILL.md]
+    key_lines: ["[i] Cleaned 2 paths from packages no longer in apm.yml:"]
+    forbidden_lines: ["[x]", .cursor, personal, Could not determine org]
+    note: B (no personal harness) drops live-kit by hand; install retires the team copies and B commits
+  - n: 5
+    run: [git -C ../project pull -q --ff-only ../teammate main]
+    exit: 0
+    chdir: ../project
+  - n: 6
+    run: [apm prune --dry-run]
+    exit: 0
+    files: []
+    key_lines:
+      - "[!]   - acme/live-kit (would be removed)"
+      - .agents/skills/live/SKILL.md
+      - .cursor/rules/live.mdc
+      - "[*] Dry run complete - no changes made"
+    note: the preview names the orphaned package and the personal outputs it would retire, and writes nothing
+  - n: 7
+    run: [apm prune]
+    exit: 0
+    files: [apm_modules/, .agents/skills/live/SKILL.md]
+    key_lines:
+      - "[i] Removed acme/live-kit"
+      - "Kept your edited personal file .cursor/rules/live.mdc"
+      - "[*] Pruned 1 orphaned package(s)"
+    forbidden_lines: ["[x]", Instructions removed for claude]
+    note: >-
+      prune removes the orphan and its unedited personal output, keeps the edited one
+      and names it once; it never touches a file git tracks (O9 exact set). It prints
+      no compile remedy: no compiled file carries the pruned instruction (#6976)
+  - n: 8
+    run: [apm install]
+    exit: 0
+    converged: true
+    files: []
+    forbidden_lines: ["[x]", "Not deploying your cursor"]
+  - n: 9
+    run: [git clone -q ../project ../ci, git -C ../ci remote set-url origin https://github.com/policy-deny-pkg/consumer.git]
+    exit: 0
+    chdir: ../ci
+    fresh_home: true
+    cold_cache: true
+  - n: 10
+    run: [apm install, apm audit --ci]
+    exit: 0
+    env: {CI: "true"}
+    git_clean: true
+    files: [apm_modules/]
+    key_lines: ["[i] Deployed files verified against apm.lock.yaml.", "[+] No drift detected"]
+    forbidden_lines: ["[x]", .cursor, Could not determine org]
+    note: CI on A's state passes the gate; no personal cursor output reached the team commit
+known_cells:
+  # Groups (triage deputy): #6972 G-PERSONAL-DEAD-OWNER (F1b #6985); #6976 G-REMEDIES (C2).
+  - id: prune-after-pull-skips-personal-outputs-preview
+    law: KEY
+    tracking: "#6972"
+    step: 6
+    match: 'key line not printed: ''(\.agents/skills/live/SKILL\.md|\.cursor/rules/live\.mdc)'''
+  - id: prune-after-pull-skips-personal-outputs
+    law: O9
+    tracking: "#6972"
+    step: 7
+    match: 'expected change \.agents/skills/live/SKILL\.md did not happen'
+  - id: prune-after-pull-skips-personal-outputs-kept-note
+    law: KEY
+    tracking: "#6972"
+    step: 7
+    match: 'key line not printed: ''Kept your edited personal file \.cursor/rules/live\.mdc'''
+  - id: prune-after-pull-leaves-install-unconverged
+    law: I2
+    tracking: "#6972"
+    step: 8
+    match: 'converged install rewrote files: .*\.agents/skills/live/SKILL\.md'
+  - id: prune-after-pull-leaves-install-unconverged-delta
+    law: O9
+    tracking: "#6972"
+    step: 8
+    match: 'unexpected change \.agents/skills/live/SKILL\.md'
+  - id: prune-after-pull-leaves-install-unconverged-unannounced
+    law: O6
+    tracking: "#6972"
+    step: 8
+    match: '\.agents/skills/live/SKILL\.md changed but no output line announces it'
+  - id: false-compile-remedy-after-prune
+    law: FORBID
+    tracking: "#6976"
+    step: 7
+    match: Instructions removed for claude
