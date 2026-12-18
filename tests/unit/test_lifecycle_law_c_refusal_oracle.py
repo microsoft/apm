@@ -679,3 +679,78 @@ def test_switching_law_c_off_stops_the_driver_and_the_oracles_alike(
 
     assert law_c.judges(result, {}) is not off
     assert (found is None) is off, found
+
+
+def test_a_subproject_world_watches_its_worktrees_apm_state(tmp_path: Path) -> None:
+    """Law C roots follow the git worktree, not world.project (#7032): a project below
+    the worktree root also has that worktree's .git/apm and .git/info watched; a
+    root-level project's roots are unchanged; a linked worktree resolves its gitdir."""
+    checkout = tmp_path / "checkout"
+    (checkout / ".git" / "apm").mkdir(parents=True)
+    (checkout / "moved").mkdir()
+    linked = tmp_path / "linked"
+    (linked / "sub").mkdir(parents=True)
+    (linked / ".git").write_text(f"gitdir: {checkout / '.git'}\n", encoding="utf-8")
+
+    def roots(project: Path) -> dict[str, Path]:
+        return law_c.world_roots(type("W", (), {"project": project, "env": {}})())
+
+    assert roots(checkout) == {"project": checkout}
+    assert roots(checkout / "moved") == {
+        "project": checkout / "moved",
+        "git-apm": checkout / ".git" / "apm",
+        "git-info": checkout / ".git" / "info",
+    }
+    assert roots(linked / "sub")["git-apm"] == (checkout / ".git" / "apm").resolve()
+    assert roots(tmp_path / "elsewhere") == {"project": tmp_path / "elsewhere"}
+
+
+@pytest.mark.parametrize(
+    ("root_id", "path", "judged"),
+    [("git-info", "exclude", True), ("git-info", "attributes", False), ("git-apm", "x.json", True)],
+)
+def test_only_apms_files_under_the_worktree_git_are_judged(
+    root_id: str, path: str, judged: bool
+) -> None:
+    assert law_c.exempt(root_id, path) is not judged
+
+
+_BLOCK = (
+    "# >>> APM-managed personal harness files: /w\n"
+    "/sub/CLAUDE.local.md\n"
+    "# <<< APM-managed personal harness files: /w\n"
+)
+_USER = "# my own line\n/mine.txt\n"
+_COVER = "/moved/CLAUDE.local.md\n"
+
+
+@pytest.mark.parametrize(
+    ("after", "exists", "repaired"),
+    [
+        (_BLOCK.replace("/sub/", _COVER + "/sub/", 1) + _USER, True, True),
+        (_BLOCK.replace("/sub/", _COVER + "/sub/", 1) + "/mine.txt\n", True, False),
+        (_BLOCK.replace("/sub/", _COVER + "/sub/", 1) + _USER, False, False),
+        (_BLOCK + _USER + _BLOCK.replace("/sub/CLAUDE", "/moved/CLAUDE"), True, False),
+    ],
+    ids=["re-cover-an-existing-file", "user-line-changed", "cover-for-a-missing-file", "new-block"],
+)
+def test_a_refusal_may_only_re_cover_an_exposed_personal_file(
+    tmp_path: Path, after: str, exists: bool, repaired: bool
+) -> None:
+    """QL's carve-out (#7040): after a subproject moved, a refusal may add, inside APM's own
+    exclude block, a line covering a personal file that exists there. A changed user line,
+    a cover for a missing file or a new block stays a Law C write, as does any .git/apm write."""
+    info = tmp_path / ".git" / "info"
+    info.mkdir(parents=True)
+    (info / "exclude").write_text(after, encoding="utf-8")
+    if exists:
+        (tmp_path / "moved").mkdir()
+        (tmp_path / "moved" / "CLAUDE.local.md").write_text("mine\n", encoding="utf-8")
+    roots = {"git-info": info, "git-apm": tmp_path / ".git" / "apm"}
+    found = ["git-info:exclude", "git-apm:harness-overlay.json"]
+
+    left = law_c.without_cover_repair(found, roots, _BLOCK + _USER, after)
+
+    assert ("git-info:exclude" not in left) is repaired, left
+    assert "git-apm:harness-overlay.json" in left
+    assert law_c.exclude_text(roots) == after

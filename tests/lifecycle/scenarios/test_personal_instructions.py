@@ -1222,12 +1222,13 @@ def test_an_unmoved_subproject_keeps_its_exclude_byte_for_byte(tmp_path: Path) -
     assert _staged_personal(bob) == [], (bob.status(), args)
 
 
-def test_a_refused_install_in_a_moved_subproject_writes_nothing(
+def test_a_refused_install_in_a_moved_subproject_only_re_covers_its_personal_file(
     tmp_path: Path, lifecycle_world
 ) -> None:
-    """Law C: the moved project's record is re-keyed only once an install commits. A
-    policy-refused install there writes nothing (the driver judges Law C); the next
-    install that succeeds records the moved path."""
+    """Law C with QL's carve-out (#7040): after the move the personal file is already
+    exposed, so a policy-refused install there may re-cover it inside APM's own exclude
+    block, and writes nothing else: the user's exclude lines stay byte for byte and the
+    record is re-keyed only once an install commits (the next one that succeeds)."""
     import yaml
 
     from tests.lifecycle import driver
@@ -1246,10 +1247,16 @@ def test_a_refused_install_in_a_moved_subproject_writes_nothing(
     hand.parent.mkdir(parents=True)
     hand.write_text('---\napplyTo: "**"\n---\n\nWritten by hand.\n', encoding="utf-8")
 
+    exclude = bob.project / ".git" / "info" / "exclude"
+    mine = "# my own line\n/mine.txt\n"
+    exclude.write_bytes(exclude.read_bytes() + mine.encode("utf-8"))
+
     refused = driver.run(_In(bob, "moved"), ("install",))
 
     args = _args(bob, refused)
     assert refused.returncode == 1, args
+    assert exclude_pattern(f"moved/{_LOCAL}") in _exclude_block(bob), args
+    assert exclude.read_bytes().decode("utf-8").endswith(mine), args
     assert "hand.instructions.md" in refused.stdout + refused.stderr, args
     assert _recorded(bob) == {f"sub/{_LOCAL}"}, args
     hand.unlink()
