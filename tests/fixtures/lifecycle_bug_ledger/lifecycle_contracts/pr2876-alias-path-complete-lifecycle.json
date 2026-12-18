@@ -562,6 +562,18 @@
       "disposition": "semantic_na",
       "reason": "Edits the team set in a project apm.yml; this fixture's lifecycle declares no team targets."
     },
+    "trust": {
+      "disposition": "semantic_na",
+      "reason": "Group dispatcher for OCI trust anchors; the direct Git fixture has no oci:// dependency."
+    },
+    "trust add": {
+      "disposition": "semantic_na",
+      "reason": "Pins OCI trust anchors under APM_HOME; the direct Git fixture has no oci:// dependency."
+    },
+    "trust list": {
+      "disposition": "semantic_na",
+      "reason": "Lists OCI trust anchors, not deployed package revisions."
+    },
     "uninstall": {
       "disposition": "applicable",
       "reason": "Removes globally owned bytes, permits clean audit and fresh reinstall.",

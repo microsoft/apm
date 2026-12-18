@@ -21,7 +21,7 @@ _OMS_WARNING = (
 )
 
 
-@click.group(help="Pin the keys and roots that may sign OCI (oci://) dependencies.")
+@click.group(help="Pin the keys and roots that may sign OCI dependencies.")
 def trust() -> None:
     """Manage OCI trust anchors."""
 

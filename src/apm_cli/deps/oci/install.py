@@ -188,6 +188,7 @@ def check_withdrawal(
 
 def _open_first(ref: OciReference, settings: OciSettings) -> tuple[OciClient, bytes, str]:
     failures: list[str] = []
+    outcomes: set[OciOutcome] = set()
     for authority in endpoints_for(ref, settings):
         client = OciClient(
             _endpoint(authority),
@@ -203,7 +204,10 @@ def _open_first(ref: OciReference, settings: OciSettings) -> tuple[OciClient, by
             if exc.outcome in (OciOutcome.DIGEST_MISMATCH, OciOutcome.INSECURE_TRANSPORT):
                 raise
             failures.append(f"{authority}: {exc}")
-    raise OciError(OciOutcome.NETWORK, "; ".join(failures) or "no endpoint")
+            outcomes.add(exc.outcome)
+    # One shared cause (auth-required, not-found, tls...) stays itself; mixed causes are network.
+    code = outcomes.pop() if len(outcomes) == 1 else OciOutcome.NETWORK
+    raise OciError(code, "; ".join(failures) or "no endpoint")
 
 
 def fetch_verified(

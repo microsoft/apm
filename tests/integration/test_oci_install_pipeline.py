@@ -43,7 +43,7 @@ SKILL_DIRS = (".agents/skills/openfold3-nim", ".claude/skills/openfold3-nim")
 class FakeRegistry:
     """Loopback OCI distribution subset serving the NGC fixture by digest."""
 
-    def __init__(self, *, tamper_layer: bool = False):
+    def __init__(self, *, tamper_layer: bool = False, basic: str | None = None):
         manifest = (FIXTURE / "manifest.json").read_bytes()
         layer = bytearray((FIXTURE / "payload.tar.gz").read_bytes())
         if tamper_layer:
@@ -56,6 +56,8 @@ class FakeRegistry:
         }
         self.manifests = {DIGEST: manifest, "0.1.0": manifest}
         self.requests: list[str] = []
+        self.basic = basic  # when set, every /v2/<name>/ read needs this Authorization
+        self.authorized = 0
         registry = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -80,6 +82,10 @@ class FakeRegistry:
                 if not m:
                     return self._send(404)
                 kind, ref = m.groups()
+                if registry.basic is not None:
+                    if self.headers.get("Authorization") != registry.basic:
+                        return self._send(401, b"", {"WWW-Authenticate": 'Basic realm="fake"'})
+                    registry.authorized += 1
                 if kind == "referrers":
                     index = {
                         "schemaVersion": 2,
@@ -499,3 +505,55 @@ def test_status_endpoint_refused_by_policy_is_a_hard_block_no_override_lifts(
     (entry,) = _outcomes(project)
     assert (entry["pilot_code"], entry["decision"], entry["override"]) == ("unknown", "block", None)
     assert entry["status"] == {"result": "unknown", "problem": "policy-rejected-endpoint"}
+
+
+def test_registry_credentials_come_from_the_docker_config(tmp_path, monkeypatch):
+    secret = "Basic " + base64.b64encode(b"robot:s3cret").decode()
+    registry = FakeRegistry(basic=secret)
+    docker = tmp_path / "docker"
+    docker.mkdir()
+    authority = f"127.0.0.1:{registry.port}"
+    auths = {"auths": {authority: {"auth": base64.b64encode(b"robot:s3cret").decode()}}}
+    (docker / "config.json").write_text(json.dumps(auths))
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    try:
+        monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "nowhere"))
+        refused = _apm("install", "--target", "copilot,claude")
+        (entry,) = _outcomes(project)
+        monkeypatch.setenv("DOCKER_CONFIG", str(docker))
+        allowed = _apm("install", "--target", "copilot,claude")
+    finally:
+        registry.close()
+
+    assert refused.exit_code == 1
+    assert "auth-required:" in refused.output
+    assert "s3cret" not in refused.output
+    assert (entry["outcome"], entry["decision"]) == ("auth-required", "block")
+    assert allowed.exit_code == 0, allowed.output
+    assert registry.authorized > 0
+    assert all((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
+
+
+def test_offline_install_makes_no_request_and_reports_status_offline(
+    tmp_path, monkeypatch, registry
+):
+    assert _trust(tmp_path).exit_code == 0
+    key, fp = _operator_key()
+    status = StatusServer(_envelope(key, "active"))
+    _status_config(
+        f"status:\n  operator_keys: [{fp}]\n  sources:\n"
+        f"    - match: '127.0.0.1:*/nvidia/skills/*'\n      url: '{status.url}'\n"
+    )
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    try:
+        result = _apm("install", "--target", "copilot,claude", "--offline")
+    finally:
+        status.close()
+
+    assert (status.requests, registry.requests) == ([], [])
+    assert result.exit_code == 1  # nothing cached yet: an offline OCI fetch cannot succeed
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+    (entry,) = _outcomes(project)
+    assert entry["status"] == {"result": "unknown", "problem": "offline"}
+    assert entry["decision"] == "block"
