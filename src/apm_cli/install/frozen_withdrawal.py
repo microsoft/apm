@@ -274,7 +274,27 @@ def withdraw_unrecorded_deployments(
             dict.fromkeys((p for p in result.skipped_unmanaged if p not in outcome.kept), "adopted")
         )
     _remove_created_directories(deleted, deploy_root, journal, BaseIntegrator)
+    if not user_scope:
+        _unkeep_tracked(outcome.kept, deploy_root)
     return outcome
+
+
+def _unkeep_tracked(kept: dict[str, str], deploy_root: Path) -> None:
+    """Drop each pre-existing file git tracks from *kept*: it is the team's committed
+    copy, never one to delete (Law A). It stays in place, and the refusal's tip says to
+    record it and commit apm.lock.yaml. cost: one batched ``git ls-files``, on the
+    refusal path only."""
+    from apm_cli.install.overlay_state import TrackingUnknownError, tracked_paths
+
+    adopted = [path for path, reason in kept.items() if reason == "adopted"]
+    if not adopted:
+        return
+    try:
+        tracked = tracked_paths(deploy_root, adopted)
+    except TrackingUnknownError:
+        return  # unknown is never "tracked": the generic advice stays
+    for path in tracked:
+        del kept[path]
 
 
 def _remove_created_directories(

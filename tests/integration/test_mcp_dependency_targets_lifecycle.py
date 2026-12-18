@@ -505,14 +505,43 @@ def test_a_named_dry_run_previews_exactly_what_the_named_install_configures(
 
 _INFERRED_TEAM_LINE = "Team harnesses inferred from apm.lock.yaml (team): codex."
 
+
+def _session(chain: Chain, session: str) -> Chain:
+    """Run as a developer's clone (``dev``) or a CI runner (``ci``) on every runner.
+
+    Only the once-per-clone team notice differs: CI prints none and claims no clone
+    state (#7008; test_team_inferred.py::test_ci_frozen_of_an_inferred_team_prints_no_team_notice).
+    """
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:
+        chain.env.pop(name, None)
+    if session == "ci":
+        chain.env["CI"] = "true"
+    return chain
+
+
+def _team_notice(session: str, refused) -> None:
+    """Assert the leg's team notice: a developer's clone names the inferred team, CI
+    names none. A refused run claims no clone state in either (Law C, #6980)."""
+    if session == "ci":
+        assert _INFERRED_TEAM_LINE not in refused.stdout + refused.stderr, refused.stdout
+        return
+    assert _INFERRED_TEAM_LINE in refused.stdout, refused.stdout
+
+
+_SESSIONS = pytest.mark.parametrize("session", ["dev", "ci"])
+
+
 _DENY_ROOT_POLICY = (
     "name: acme\nversion: 1.0.0\nenforcement: block\n"
     "mcp:\n  deny: ['root-*']\n  transport:\n    allow: [stdio]\n  self_defined: allow\n"
 )
 
 
+@_SESSIONS
 def test_a_named_install_judges_only_the_named_servers_against_org_policy(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, session: str
 ) -> None:
     """#5555 (QL T1): a policy-denied unlocked root server never blocks ``apm install <pkg>``.
 
@@ -520,7 +549,7 @@ def test_a_named_install_judges_only_the_named_servers_against_org_policy(
     like the commit gate: a plain install and a named package that brings a
     denied server are still refused (I4).
     """
-    chain = Chain(tmp_path / "policy", apm_binary_path, dirs=(".codex",))
+    chain = _session(Chain(tmp_path / "policy", apm_binary_path, dirs=(".codex",)), session)
     chain.seed_org_policy(_DENY_ROOT_POLICY)
     chain.write_manifest([stdio_server("root-srv", "root")])
     pkgs = chain.isolated.work_root / "pkgs"
@@ -572,12 +601,13 @@ def test_a_named_install_judges_only_the_named_servers_against_org_policy(
     refused = chain.run("install", str(denied), "--target", "codex", "--trust-transitive-mcp")
     assert refused.returncode == 1, (refused.stdout, refused.stderr)
     assert "root-pkg" in refused.stdout + refused.stderr, refused.stdout
-    assert _INFERRED_TEAM_LINE in refused.stdout, refused.stdout
+    _team_notice(session, refused)
     assert _changed(installed, _tree(chain.project)) == set()
 
 
+@_SESSIONS
 def test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_server(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, session: str
 ) -> None:
     """#5555 (regent ruling, I4): the policy gate stays project-wide and fail-closed.
 
@@ -585,7 +615,7 @@ def test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_s
     it brings a server the org policy now denies; the refusal names that
     dependency and the remedy, and nothing changes.
     """
-    chain = Chain(tmp_path / "unnamed", apm_binary_path, dirs=(".codex",))
+    chain = _session(Chain(tmp_path / "unnamed", apm_binary_path, dirs=(".codex",)), session)
     pkgs = chain.isolated.work_root / "pkgs"
     other = _skill_package(pkgs / "other", "other", [stdio_server("bad-srv", "pkg")])
     plain = _skill_package(pkgs / "plain", "plain")
@@ -608,9 +638,10 @@ def test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_s
     assert "Policyviolation:bad-srv" in flat, text
     assert f"Remove`{other}`(itbringsin`bad-srv`)fromapm.yml" in flat, text
     assert "contactyourpolicyadmin" in flat, text
-    # No byte changes: the inferred team (codex, from the lock) is named, but a
-    # refused run claims nothing in the clone's state (Law C, #6980).
-    assert _INFERRED_TEAM_LINE in refused.stdout, refused.stdout
+    # No byte changes: the inferred team (codex, from the lock) is named on a
+    # developer's clone, but a refused run claims nothing in the clone's state
+    # (Law C, #6980).
+    _team_notice(session, refused)
     assert _changed(before, _tree(chain.project)) == set()
 
 

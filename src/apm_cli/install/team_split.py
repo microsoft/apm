@@ -253,7 +253,8 @@ def untracked_only_resolution(ctx):
 def announce_inferred_team(ctx) -> None:
     """Print the one ``[i]`` line about the inferred team, once per clone.
 
-    Silent under ``--dry-run`` and ``apm lock``: neither claims the clone's line.
+    Silent under ``--dry-run`` and ``apm lock``: neither claims the clone's line. Silent
+    in CI too: a CI clone is fresh each run and shares nothing, so the line is noise.
     """
     inferred = getattr(ctx, "inferred_team", None)
     logger = getattr(ctx, "logger", None)
@@ -262,6 +263,10 @@ def announce_inferred_team(ctx) -> None:
         return
     quiet = getattr(ctx, "dry_run", False) or getattr(ctx, "lockfile_only", False)
     if inferred is None or quiet or logger is None:
+        return
+    from apm_cli.lens.ci_scope import is_ci
+
+    if is_ci():
         return
     from apm_cli.core.team_inputs import inferred_team_notice, uncommitted_harness_hint
     from apm_cli.install.harness_overlay import _after_commit

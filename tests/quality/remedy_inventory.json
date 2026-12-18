@@ -3320,22 +3320,23 @@
       "outcome": "apm.yml targets: gains cursor"
     },
     {
-      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add <harness>",
-      "command": "apm targets add <harness>",
-      "placeholders": [
-        "<harness>"
-      ],
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm install",
+      "command": "apm install",
+      "placeholders": [],
       "catalog": [
-        "team-targets-declare"
+        "team-harness-share"
       ],
-      "step": "J15:16",
-      "outcome": "apm.yml targets: gains cursor"
+      "step": "J15:9",
+      "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
     },
     {
-      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add {names[0]}",
-      "command": "apm targets add {names[0]}",
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add {harnesses}",
+      "command": "apm targets add {harnesses}",
       "placeholders": [
-        "{names[0]}"
+        "{harnesses}"
+      ],
+      "catalog": [
+        "team-harness-share"
       ],
       "step": "J15:16",
       "outcome": "apm.yml targets: gains cursor"

@@ -199,15 +199,15 @@ def uncommitted_harness_hint(
     )
     if not names or not _claim_notice(root, _project_key(root, _UNCOMMITTED_KEY), defer=defer):
         return None
-    from apm_cli.core.remediation import TEAM_TARGETS_DECLARE
+    from apm_cli.core.remediation import TEAM_HARNESS_SHARE
 
-    share = TEAM_TARGETS_DECLARE.with_command(f"apm targets add {names[0]}")
+    share = TEAM_HARNESS_SHARE.bind(harnesses=" ".join(names))
     one = len(names) == 1
     return (
         f"{', '.join(names)} {'stays' if one else 'stay'} yours: "
         f"{'its folder is' if one else 'their folders are'} not committed and this project "
-        f"has no apm.lock.yaml yet. To share {'it' if one else 'them'} with the team, commit "
-        f"the {'folder' if one else 'folders'}, or {share.clause()}."
+        f"has no apm.lock.yaml yet. To share {'it' if one else 'them'} with the team, "
+        f"{share.clause()}."
     )
 
 
