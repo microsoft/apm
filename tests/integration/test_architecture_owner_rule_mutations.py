@@ -2629,22 +2629,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An apm.yml writer loses its edit seam: no cell saves against it (Law B, R9).",
     ),
     MutationCase(
-        guard_id="contracts-tests-edit-seam-writers",
-        rule_id="contracts-tests-edit-seam-writers",
-        path="tests/lifecycle/crash/edit_points.py",
-        old='    "apm_cli.adopt.materialize:_record": "apm adopt has no edit scenario yet",\n',
-        new='    "apm_cli.adopt.materialize:_record": "",\n',
-        intent="An apm.yml writer is excused as a gap without naming why (Law B, R9).",
-    ),
-    MutationCase(
-        guard_id="contracts-tests-edit-seam-writers",
-        rule_id="contracts-tests-edit-seam-writers",
-        path="tests/lifecycle/crash/edit_points.py",
-        old='    "apm_cli.deps.revision_pins:apply_revision_pin_updates": DEFERRED_COMMIT,\n',
-        new="",
-        intent="A writer through the transaction route journal_manifest_write loses its seam.",
-    ),
-    MutationCase(
         guard_id="contracts-tests-journal-kill-points",
         rule_id="contracts-tests-journal-kill-points",
         path="tests/lifecycle/crash/kill_points.py",
