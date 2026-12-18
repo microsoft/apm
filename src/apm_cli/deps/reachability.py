@@ -1299,12 +1299,11 @@ def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
                 if identity in gone or identity in rekeyed_gone:
                     # Another row shares this parent identity: which one a child names is unknown.
                     return anchors, key
-                if declared and holder is None:
+                if declared:  # a nested promotion too: its parent's re-key never vouches for it
                     index = index or _IdentityIndex.build(lockfile, removed_keys)
-                    # A row it draws under it that prune cannot re-parent blocks it (#6435).
-                    if row.resolved_by not in index.gone and (
-                        _drawn_rows(lockfile, walk, key, removed_keys, index) is None
-                    ):
+                    # A row it draws under it that prune cannot re-parent blocks it (#6435),
+                    # whether its own recorded parent stays or goes (#6875).
+                    if _drawn_rows(lockfile, walk, key, removed_keys, index) is None:
                         return anchors, key
                 rekeys[key] = kind
                 rekeyed_gone[identity] = key
@@ -1352,8 +1351,7 @@ def _drawn_rows(lockfile, walk, promoted, removed_keys, index: _IdentityIndex) -
     one exactly as install would: the promotion is then blocked (fail closed).
     """
     keys_by_identity, gone = index.keys, index.gone
-    renamed = walk.root_keys.get(promoted)
-    if renamed is None:
+    if promoted not in walk.root_keys:
         return None
     drawn: set[str] = set()
     seen, pending = {promoted}, [promoted]
@@ -1362,11 +1360,16 @@ def _drawn_rows(lockfile, walk, promoted, removed_keys, index: _IdentityIndex) -
             if child in seen or child in removed_keys or child not in lockfile.dependencies:
                 continue
             seen.add(child)
-            pending.append(child)
             row = lockfile.dependencies[child]
             nearest = _nearest_parent_keys(walk, child)
-            # Ranked as reparent_rows ranks it: the promoted survivor by its new key.
-            winner = min(nearest, key=lambda key: renamed if key == promoted else key, default=None)
+            # Ranked as install ranks it: every parent apm.yml declares by its key after
+            # the promotions, not only this one (#6875).
+            winner = min(nearest, key=lambda key: walk.root_keys.get(key, key), default=None)
+            if winner != promoted and _transitive_root(lockfile, walk, winner):
+                # Another promotion's draw, or its blocked chain's: that row and all it
+                # reaches are settled there, never vetoing this promotion (#6875).
+                continue
+            pending.append(child)
             if (
                 winner is None
                 or row.resolved_by in gone
@@ -1383,6 +1386,13 @@ def _drawn_rows(lockfile, walk, promoted, removed_keys, index: _IdentityIndex) -
                 return None
             drawn.add(child)
     return drawn
+
+
+def _transitive_root(lockfile, walk, key) -> bool:
+    """Whether apm.yml now declares *key*, which the lock records beneath a parent: a
+    promotion or a blocked chain. An already-direct parent draws nothing (#6875)."""
+    row = lockfile.dependencies.get(key) if key in walk.root_keys else None
+    return row is not None and row.resolved_by is not None
 
 
 def _drawn_tie_differs(walk, key, nearest, winner, alias) -> bool:
@@ -1405,13 +1415,14 @@ def _drawn_tie_differs(walk, key, nearest, winner, alias) -> bool:
 
 
 def drawn_under_promoted(lockfile, walk, standing, removed_keys) -> set[str]:
-    """Rows prune re-parents under the promoted survivors whose parent it keeps (#6435)."""
+    """Rows prune re-parents under its promoted survivors (#6435): a promoted survivor
+    is a nearer parent whether its own recorded parent stays or goes (#6875)."""
     if walk is None or lockfile is None or "promoted" not in standing.values():
         return set()
     index = _IdentityIndex.build(lockfile, removed_keys)
     drawn: set[str] = set()
     for key, kind in standing.items():
-        if kind == "promoted" and lockfile.dependencies[key].resolved_by not in index.gone:
+        if kind == "promoted":
             drawn |= _drawn_rows(lockfile, walk, key, removed_keys, index) or set()
     return drawn
 
