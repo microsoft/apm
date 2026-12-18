@@ -163,6 +163,10 @@ A 1.0.0 consumer refuses a version `"5"` lockfile under
 [req-lk-004](/apm/specs/openapm-v100/#req-lk-004), so it never reads
 `skill_subset: []` as "all skills". A 1.1 consumer that does not provide an
 Experimental source capability refuses its entries under req-lk-027.
+Unlike version `"2"`, which [req-lk-002](/apm/specs/openapm-v100/#req-lk-002)
+keeps monotonic to protect readers that accept only `"2"`, version `"5"`
+demotes only to `"4"`, which every 1.0.0 reader accepts; demotion widens the
+set of readers and never narrows it.
 
 **Appendix A**: OpenAPM 1.1.0 selects new versioned manifest and lockfile
 resources that admit the exclusion form, `skill_exclude` and version `"5"`;
