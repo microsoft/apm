@@ -429,6 +429,7 @@ class _Replay:
     prior: dict[str, Any] = field(default_factory=lambda: dict(_ABSENT))
     # The verified recorded mode replay gives the restored path (#5111).
     mode: int | dict[str, int] | None = None
+    link: Path | None = None  # a -g link's unit: restored in its judged directory (#5578)
 
 
 def _read_manifest(
@@ -598,7 +599,8 @@ def _validate_unit(
     if mode is None:
         raise _Unproven(rel, "the journal does not record a verifiable mode")
     prior = _modes.with_recorded_mode(_state(copy), mode)
-    return _Replay(rel, path, kind, copy, expected, ancestors, prior=prior, mode=mode)
+    link = _links.journaled_link(line, bases.root, _inside)
+    return _Replay(rel, path, kind, copy, expected, ancestors, prior=prior, mode=mode, link=link)
 
 
 def _check_vouched(
@@ -735,6 +737,8 @@ def _apply(unit: _Replay) -> None:
         return
     if unit.copy is None:
         raise OSError("no journal copy to restore from")
+    if unit.link is not None:
+        return _links.apply_through_link(unit, _read_no_follow(unit.copy))
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.parent / f".apm-replay-{secrets.token_hex(8)}"  # moded before the rename
     try:

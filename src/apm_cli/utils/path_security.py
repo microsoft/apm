@@ -385,6 +385,175 @@ def owned_link_target(link: Path) -> Path | None:
     return Path(os.path.realpath(text))
 
 
+# What a write through a link calls with ``dir_fd`` (``os.replace`` is renameat,
+# listed as ``rename``). Read per call by name, so a wrapped ``os.open`` still
+# counts. Without all of them a followed link is refused; other writes are not.
+_SITE_DIR_FD_CALLS = frozenset({"open", "stat", "rename", "link", "unlink"})
+
+
+def publish_sites_supported() -> bool:
+    """Whether a write through a link can be bound to an open directory here."""
+    if os.name == "nt" or not hasattr(os, "getuid") or not hasattr(os, "fchmod"):
+        return False
+    if not (getattr(os, "O_DIRECTORY", 0) and getattr(os, "O_NOFOLLOW", 0)):
+        return False
+    names = {getattr(call, "__name__", "") for call in os.supports_dir_fd}
+    nofollow = {getattr(call, "__name__", "") for call in os.supports_follow_symlinks}
+    return names >= _SITE_DIR_FD_CALLS and "stat" in nofollow
+
+
+class PublishSite:
+    """The directory of the file a link's verdict judged, held open (#5578).
+
+    *dir_fd* is that directory, opened after the verdict and checked against
+    it: the entry *name* in it is the judged regular file (device, inode) and
+    the directory belongs to the current user. A writer stages, re-checks and
+    renames through *dir_fd*, so the bytes land in that directory whatever any
+    path on the link's route names by then. *target* is the file's real path
+    when it was bound, for the journal and for messages. Close it after use.
+    """
+
+    __slots__ = ("_holders", "dir_fd", "identity", "link", "name", "target")
+
+    def __init__(self, dir_fd: int, name: str, target: Path, identity: tuple, link: str) -> None:
+        self.dir_fd, self.name, self.target = dir_fd, name, target
+        self.identity, self.link = identity, link
+        self._holders = 1
+
+    def borrow(self) -> PublishSite:
+        """This same site for one more holder; each holder closes it once."""
+        self._holders += 1
+        return self
+
+    def rebind(self, identity: tuple) -> None:
+        """The judged entry is now the file this site's own write published there."""
+        self.identity = identity
+
+    def holds_judged(self) -> bool:
+        """Whether *name* in the held directory is still the judged regular file."""
+        try:
+            entry = os.stat(self.name, dir_fd=self.dir_fd, follow_symlinks=False)
+        except OSError:
+            return False
+        return S_ISREG(entry.st_mode) and (entry.st_dev, entry.st_ino) == self.identity
+
+    def refusal(self) -> OSError:
+        """The error a writer raises when the held entry is no longer the judged file."""
+        return _changed_link_refusal(self.link)
+
+    def close(self) -> None:
+        self._holders -= 1
+        if self._holders == 0:
+            with contextlib.suppress(OSError):
+                os.close(self.dir_fd)
+
+    def __enter__(self) -> PublishSite:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+def open_publish_site(link: Path, *, followed: bool = True) -> PublishSite:
+    """Judge *link* and bind the write through it to the judged file's directory.
+
+    *followed*: judged as :func:`followed_user_link` (an active ``-g`` command);
+    otherwise as :func:`owned_link_target` (replay and hook cleanup, no roots).
+    The verdict's key names the final file; its real path's directory is then
+    opened and must hold that very file, owned by the current user. A link
+    that changes in between (an editor replacing the file) is judged once
+    more; still not the judged file, or refused, raises ``OSError`` naming
+    the link. Where descriptors cannot pin the write, a link is refused.
+    Cost: one directory open, one ``fstat``, one ``fstatat`` and a close per
+    followed link write, on top of the (memoized) verdict.
+    """
+    text = os.path.abspath(link)
+    if not publish_sites_supported():
+        raise OSError(
+            f"Refusing to replace the link {_shown_link(text)}: this platform cannot hold the "
+            "link's directory open while writing. Replace the link with a regular file, then retry."
+        )
+    for _attempt in range(2):
+        allowed, key = _site_verdict(text, followed=followed)
+        if not allowed:
+            if key is not None and _link_identity(text) != key:
+                continue  # it changed while it was judged: judge it again
+            raise _not_owned_refusal(text)
+        if key is None or not S_ISREG(key[2][2]):
+            raise _not_regular_refusal(text)
+        site = _bound_site(text, key)
+        if site is not None:
+            return site
+    raise _changed_link_refusal(text)
+
+
+def _site_verdict(text: str, *, followed: bool) -> tuple[bool, tuple | None]:
+    """(the verdict on the link at *text*, the :func:`_link_identity` it judged)."""
+    if followed:
+        roots = _USER_LINK_ROOTS.get()
+        if not roots or not _on_root_path(text, roots):
+            return False, None
+        return _judged_link(text, roots)
+    key = _link_identity(text)
+    if key is None:
+        return False, None
+    allowed = _user_owned_link_keyed(Path(text), key) and not _reaches_apm_or_package_source(
+        text, key
+    )
+    return allowed and _link_identity(text) == key, key
+
+
+def _bound_site(text: str, key: tuple) -> PublishSite | None:
+    """Open the directory of *text*'s real path; ``None`` unless it holds *key*'s file."""
+    real = os.path.realpath(text)
+    parent, name = os.path.split(real)
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(parent or os.sep, flags)
+    except OSError:
+        return None
+    site = PublishSite(fd, name, Path(real), key[2][:2], text)
+    try:
+        if site.holds_judged() and os.fstat(fd).st_uid == os.getuid():
+            return site
+    except OSError:
+        pass
+    site.close()
+    return None
+
+
+def _shown_link(text: str) -> str:
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        return printable_ascii_text(f"{text} -> {os.readlink(text)}")
+    except OSError:
+        return printable_ascii_text(text)
+
+
+def _not_owned_refusal(text: str) -> OSError:
+    from apm_cli.core.remediation import LINK_NOT_FOLLOWED_REMEDY
+
+    return OSError(
+        f"Refusing to replace the link {_shown_link(text)}: -g writes through only links you "
+        f"own under a harness root. {LINK_NOT_FOLLOWED_REMEDY}"
+    )
+
+
+def _not_regular_refusal(text: str) -> OSError:
+    return OSError(
+        f"Refusing to replace the link {_shown_link(text)}: it does not resolve to a regular "
+        "file. Point it at a file or remove it, then retry."
+    )
+
+
+def _changed_link_refusal(text: str) -> OSError:
+    return OSError(
+        f"Refusing to replace the link {_shown_link(text)}: it changed while it was being "
+        "written through, so nothing was written. Retry."
+    )
+
+
 def _reaches_apm_or_package_source(link: str, key: tuple | None = None) -> bool:
     """Whether *link* resolves into APM's home or cache, an ``apm_modules`` tree or a package.
 

@@ -11,14 +11,22 @@ backward compatibility with existing tests) and
 ``apm_cli.compilation.output_writer`` route through here.
 """
 
+from __future__ import annotations
+
 import contextlib
+import contextvars
+import errno
 import os
 import re
 import secrets
 import stat
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import IO, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from apm_cli.utils.path_security import PublishSite
 
 # Name prefix of the staging file an atomic write creates beside its target.
 # A process killed before ``os.replace`` leaves it behind; deploy journal
@@ -55,44 +63,301 @@ def umask_file_mode(path: Path) -> int | None:
             os.unlink(probe)
 
 
-def publish_target(path: Path, *, walk: bool = True) -> Path:
-    """The file an atomic write to *path* replaces (#5578).
+def _link_site(path: Path, *, walk: bool = True) -> PublishSite | None:
+    """The bound :class:`PublishSite` of a ``-g`` write through the link *path*, else None.
 
     A user-scope (``-g``) command writes through a link the user owns at or
     below a harness root or the Claude profile config (the roots
     ``user_scope_link_policy`` enters): the staged file replaces the link's
     regular-file target and the link stays. APM's own state is never a root.
     Any other link a ``-g`` write meets is refused and named, never replaced.
-    Outside ``-g`` the path is returned unchanged; callers keep their refusal.
-    A link above *path* that another user owns is refused the same way.
+    Outside ``-g`` (or for a non-link) there is no site; callers keep their
+    refusal. A link above *path* that another user owns is refused the same way.
     """
     from apm_cli.utils.path_security import refuse_foreign_user_link
 
     if walk:  # the check closest to the write; walk=False only asks where it lands
         refuse_foreign_user_link(path.parent)
+    held = _held_site(path)
+    if held is not None:
+        return held.borrow()
     if not path.is_symlink():
-        return path
-    from apm_cli.utils.diagnostics import printable_ascii_text
-    from apm_cli.utils.path_security import followed_user_link, user_link_policy_active
+        return None
+    from apm_cli.utils.path_security import open_publish_site, user_link_policy_active
 
     if not user_link_policy_active():
-        return path
+        return None
+    return open_publish_site(path)
+
+
+# The sites a caller holds open for a link, so the journal record, the write and
+# its provenance all use the one directory that was verified (absolute link path).
+_HELD_SITES: contextvars.ContextVar[tuple[tuple[str, PublishSite], ...]] = contextvars.ContextVar(
+    "apm_held_link_sites", default=()
+)
+
+
+def _held_site(path: Path) -> PublishSite | None:
+    held = _HELD_SITES.get()
+    if not held:
+        return None
+    text = os.path.abspath(path)
+    return next((site for link, site in held if link == text), None)
+
+
+@contextlib.contextmanager
+def holding_link_site(path: Path, *, walk: bool = False) -> Iterator[PublishSite | None]:
+    """Hold the bound site of a ``-g`` write through the link *path* for this block.
+
+    ``None`` when *path* is no followed link. Every write, record and read of
+    *path* inside the block reuses that site, so they agree on one verified
+    directory; a link that cannot be followed is refused here, naming it.
+    """
+    site = _link_site(path, walk=walk)
+    if site is None:
+        yield None
+        return
+    token = _HELD_SITES.set((*_HELD_SITES.get(), (os.path.abspath(path), site)))
     try:
-        shown = printable_ascii_text(f"{path} -> {os.readlink(path)}")
-    except OSError:
-        shown = printable_ascii_text(str(path))
-    if not followed_user_link(path):
-        raise OSError(
-            f"Refusing to replace the link {shown}: -g writes through only links you own "
-            "under a harness root. Replace the link with a regular file, then retry."
-        )
-    resolved = Path(os.path.realpath(path))
-    if not resolved.is_file() or resolved.is_symlink():
-        raise OSError(
-            f"Refusing to replace the link {shown}: it does not resolve to a regular file. "
-            "Point it at a file or remove it, then retry."
-        )
-    return resolved
+        yield site
+    finally:
+        _HELD_SITES.reset(token)
+        site.close()
+
+
+# The sites opened by :func:`hold_link_site` for the enclosing
+# :func:`link_site_scope` (None: no scope is open).
+_SITE_SCOPE: contextvars.ContextVar[list[PublishSite] | None] = contextvars.ContextVar(
+    "apm_link_site_scope", default=None
+)
+
+
+@contextlib.contextmanager
+def link_site_scope() -> Iterator[None]:
+    """A block in which :func:`hold_link_site` keeps each link's site open.
+
+    One merge reads a linked config, decides and writes it back: holding the
+    site for the whole block makes the read, the journal record and the write
+    agree on one verified file. Every site is closed when the block ends.
+    """
+    opened: list[PublishSite] = []
+    held = _HELD_SITES.set(_HELD_SITES.get())
+    scope = _SITE_SCOPE.set(opened)
+    try:
+        yield
+    finally:
+        _SITE_SCOPE.reset(scope)
+        _HELD_SITES.reset(held)
+        for site in opened:
+            site.close()
+
+
+def hold_link_site(path: Path, *, followed: bool = True) -> None:
+    """Judge the link *path* and, inside a :func:`link_site_scope`, hold its site.
+
+    *followed* as :func:`open_publish_site`. Raises its refusal (``OSError``)
+    when the link cannot be written through. Outside a scope the site is only
+    verified; each later read or write binds its own.
+    """
+    if _held_site(path) is not None:
+        return
+    from apm_cli.utils.path_security import open_publish_site
+
+    site = open_publish_site(path, followed=followed)
+    scope = _SITE_SCOPE.get()
+    if scope is None:
+        site.close()
+        return
+    scope.append(site)
+    _HELD_SITES.set((*_HELD_SITES.get(), (os.path.abspath(path), site)))
+
+
+def borrowed_link_site(path: Path, *, followed: bool = True) -> PublishSite:
+    """The held site of the link *path*, or a newly bound one; the caller closes it."""
+    held = _held_site(path)
+    if held is not None:
+        return held.borrow()
+    from apm_cli.utils.path_security import open_publish_site
+
+    return open_publish_site(path, followed=followed)
+
+
+def write_in_place(site: PublishSite, data: bytes) -> None:
+    """Overwrite the judged file of *site* in place (an in-place write through a link).
+
+    The entry is opened by name in the held directory without following a link
+    and must be the judged regular file before it is truncated.
+    """
+    flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(site.name, flags, dir_fd=site.dir_fd)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != site.identity:
+            raise site.refusal()
+        os.ftruncate(fd, 0)
+        _stage_bytes(data, fd)
+    finally:
+        os.close(fd)
+
+
+def open_at_site(site: PublishSite, mode: str = "w", **kwargs: object) -> IO:
+    """``open(link, mode)`` for writing, in the directory *site*'s verdict judged.
+
+    The judged file is opened by name without following a link and must still
+    be that regular file before it is truncated; the handle owns its descriptor.
+    """
+    if not any(flag in mode for flag in "wa") or "+" in mode:
+        raise ValueError(f"open_at_site writes only ('w' or 'a'), not {mode!r}")
+    flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    flags |= os.O_APPEND if "a" in mode else 0
+    fd = os.open(site.name, flags, dir_fd=site.dir_fd)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != site.identity:
+            raise site.refusal()
+        if "w" in mode:
+            os.ftruncate(fd, 0)
+        os.set_blocking(fd, True)
+        return os.fdopen(fd, mode, **kwargs)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_at_site(site: PublishSite) -> bytes:
+    """The bytes of *site*'s judged file, read in the held directory."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(site.name, flags, dir_fd=site.dir_fd)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != site.identity:
+            raise site.refusal()
+        chunks = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def publish_target(path: Path, *, walk: bool = True) -> Path:
+    """The file an atomic write to *path* replaces (#5578): see :func:`_link_site`.
+
+    Outside ``-g`` the path is returned unchanged. A writer must publish through
+    the bound site (``atomic_write_text``, ``atomic_copy``), not this path.
+    """
+    site = _link_site(path, walk=walk)
+    if site is None:
+        return path
+    with site:
+        return site.target
+
+
+def _open_staging_at(site: PublishSite, prefix: str, suffix: str) -> tuple[int, str]:
+    """Create a new staging file in the site's directory; never follows a link."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    for _attempt in range(100):
+        name = f"{prefix}{secrets.token_hex(4)}{suffix}"
+        try:
+            return os.open(name, flags, 0o600, dir_fd=site.dir_fd), name
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "no free staging name", str(site.target.parent))
+
+
+def _publish_at_site(
+    site: PublishSite,
+    stage: Callable[[int, str], None],
+    *,
+    prefix: str = STAGING_PREFIX,
+    suffix: str = "",
+    create_only: bool = False,
+    before_publish: Callable[[], bool] | None = None,
+) -> bool:
+    """Stage through *stage* in the site's directory and publish over its judged entry.
+
+    The entry is re-checked to be the judged file right before the rename (or
+    exclusive link); a changed entry is refused naming the link, never replaced.
+    """
+    fd, tmp_name = _open_staging_at(site, prefix, suffix)
+    try:
+        try:
+            stage(fd, tmp_name)
+            staged = os.fstat(fd)
+        finally:
+            os.close(fd)
+        if before_publish is not None and not before_publish():
+            os.unlink(tmp_name, dir_fd=site.dir_fd)
+            return False
+        if not site.holds_judged():
+            raise site.refusal()
+        if create_only:
+            os.link(tmp_name, site.name, src_dir_fd=site.dir_fd, dst_dir_fd=site.dir_fd)
+            os.unlink(tmp_name, dir_fd=site.dir_fd)
+        else:
+            os.replace(tmp_name, site.name, src_dir_fd=site.dir_fd, dst_dir_fd=site.dir_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name, dir_fd=site.dir_fd)
+        raise
+    site.rebind((staged.st_dev, staged.st_ino))
+    return True
+
+
+def publish_bytes_at_site(site: PublishSite, data: bytes, mode: int) -> None:
+    """Atomically replace *site*'s judged file with *data*, given *mode*."""
+
+    def stage(fd: int, _tmp_name: str) -> None:
+        _stage_bytes(data, fd)
+        os.fchmod(fd, mode)
+
+    _publish_at_site(site, stage)
+
+
+def _held_mode(site: PublishSite) -> int:
+    return stat.S_IMODE(os.stat(site.name, dir_fd=site.dir_fd, follow_symlinks=False).st_mode)
+
+
+def _copy_at_site(site: PublishSite, source: Path, *, metadata: bool, data: bytes | None) -> None:
+    """:func:`atomic_copy` over the judged file of a followed link, through its site."""
+    source_stat = os.stat(source)
+    mode = stat.S_IMODE(source_stat.st_mode) if metadata else _held_mode(site)
+
+    def stage(fd: int, tmp_name: str) -> None:
+        if data is None:
+            _stage_copy(source, fd)
+        else:
+            _stage_bytes(data, fd)
+        _stage_metadata(fd, tmp_name, mode, source_stat if metadata else None)
+
+    _publish_at_site(site, stage)
+
+
+def _write_text_at_site(
+    site: PublishSite,
+    encoded: bytes,
+    *,
+    mode: int | None,
+    written: Callable[[os.stat_result], None] | None,
+    **publish: object,
+) -> bool:
+    """:func:`atomic_write_text` over the judged file of a followed link, through its site."""
+    wrote: list[os.stat_result] = []
+
+    def stage(fd: int, _tmp_name: str) -> None:
+        if mode is not None:
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, mode)
+        _stage_bytes(encoded, fd)
+        if written is not None:
+            wrote.append(os.fstat(fd))
+
+    try:
+        published = _publish_at_site(site, stage, **publish)
+    finally:
+        if wrote:
+            _report_written(Path(site.name), wrote[0], encoded, written, dir_fd=site.dir_fd)
+    return published
 
 
 def _replace_atomic_file(source: str, destination: Path) -> None:
@@ -121,7 +386,12 @@ def atomic_copy(
     is *source*'s content already read (and checked) by the caller: those exact
     bytes are written and the source is not read again.
     """
-    target = publish_target(destination)
+    site = _link_site(destination)
+    if site is not None:
+        with site:
+            _copy_at_site(site, source, metadata=metadata, data=data)
+        return destination
+    target = destination
     if target.is_symlink():
         target = Path(os.path.realpath(destination))
     source_stat = os.stat(source)
@@ -347,8 +617,12 @@ def _report_written(
     wrote: os.stat_result | None,
     data: bytes,
     written: Callable[[os.stat_result], None] | None,
+    *,
+    dir_fd: int | None = None,
 ) -> None:
     """Report the published file to *written* while *path* still holds what was written.
+
+    *dir_fd*: *path* is a name in that open directory (a followed link's site).
 
     Read after the rename, which changes the change time on some filesystems. The
     file is opened once and judged on that descriptor: identical status before and
@@ -366,7 +640,7 @@ def _report_written(
         return
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
+        fd = os.open(path, flags | getattr(os, "O_BINARY", 0), dir_fd=dir_fd)
     except OSError:
         return
     try:
@@ -440,11 +714,24 @@ def atomic_write_text(
     On any failure, the temp file is removed and the original target
     file (if any) remains untouched.
     """
-    path = publish_target(path)
-    existed = path.exists()
-    existing_mode = stat.S_IMODE(path.stat().st_mode) if existed else None
     _validate_temp_name_fragment(temp_prefix, "temp_prefix")
     _validate_temp_name_fragment(temp_suffix, "temp_suffix")
+    site = _link_site(path)
+    if site is not None:
+        text = normalize_crlf_to_lf(data) if normalize_line_endings else data
+        with site:
+            return _write_text_at_site(
+                site,
+                text.encode("utf-8", errors),
+                mode=file_mode if file_mode is not None else _held_mode(site),
+                written=written,
+                prefix=temp_prefix,
+                suffix=temp_suffix,
+                create_only=create_only,
+                before_publish=before_publish,
+            )
+    existed = path.exists()
+    existing_mode = stat.S_IMODE(path.stat().st_mode) if existed else None
     fd, tmp_name = tempfile.mkstemp(
         prefix=temp_prefix,
         suffix=temp_suffix,
