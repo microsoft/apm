@@ -6277,40 +6277,6 @@ _RELEASE_NONFATAL = KnownFailure(
 )
 
 
-@pytest.mark.parametrize(
-    ("line", "matches"),
-    [
-        (
-            "Law C: refused uninstall (exit 1) wrote ['project:.claude/skills', "
-            "'project:.claude/skills/review', 'project:.claude/skills/review/SKILL.md', "
-            "'project:.gitattributes', 'project:apm_modules/_local', "
-            "'project:apm_modules/_local/review', 'project:apm_modules/_local/review/SKILL.md', "
-            "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
-            f"'project:apm.yml', 'home:.apm/deployment-receipts/{'0' * 64}.json']",
-            True,
-        ),
-        # One more write (the team's .claude/rules) is a different failure.
-        (
-            "Law C: refused uninstall (exit 1) wrote ['project:.claude/rules', "
-            "'project:.claude/skills', 'project:.claude/skills/review', "
-            "'project:.claude/skills/review/SKILL.md', 'project:.gitattributes', "
-            "'project:apm_modules/_local', 'project:apm_modules/_local/review', "
-            "'project:apm_modules/_local/review/SKILL.md', "
-            "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
-            f"'project:apm.yml', 'home:.apm/deployment-receipts/{'0' * 64}.json']",
-            False,
-        ),
-        ("Law C: refused uninstall (exit 1) wrote ['project:apm.yml']", False),
-        ("Integration cleanup did not finish", False),
-    ],
-    ids=["exact", "one-more-write", "other-writes", "old-signature"],
-)
-def test_the_7029_known_cell_matches_only_its_exact_refusal(line: str, matches: bool) -> None:
-    """QL 13:09: #7029 stays a strict known cell keyed to its exact Law C line; any other
-    write list (or the pre-Law-C message) fails the cell instead of passing as known."""
-    assert bool(re.search(_RELEASE_NONFATAL.match, line)) is matches, line
-
-
 @_RELEASE_NONFATAL.mark()
 def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path: Path) -> None:
     """C3i: personal failures never abort. Bob's personal claim on a path the team now

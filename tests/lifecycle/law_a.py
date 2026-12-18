@@ -594,11 +594,17 @@ def owner(state: Ownership, path: str) -> str:
     data = state.files.get(path, b"")
     if path in state.personal:
         if path in state.tracked:
-            # QL t5a: the lock wins. A tracked path the team lock claims with its recorded
-            # bytes is a TEAM record even when the personal receipt also claims it.
-            return "team" if _team_owned(state, path, data) else "dual"
+            # QL t5a: the lock wins. A tracked path a lock ROW claims with its recorded
+            # bytes is a TEAM record even when the personal receipt also claims it; no
+            # header, receipt or folder claim counts here (QL 13:15).
+            return "team" if _lock_row_holds(state, path, data) else "dual"
         return "personal" if _same(data, state.personal[path]) else "user"
     return "team" if _team_owned(state, path, data) else "user"
+
+
+def _lock_row_holds(state: Ownership, path: str, data: bytes) -> bool:
+    """A lock row claims *path* and records exactly *data* (QL 13:15: the lock alone)."""
+    return path in state.team and bool(_same(data, state.team[path]))
 
 
 def _user_lines(data: bytes) -> list[str]:
@@ -832,7 +838,8 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
         # the team lock then claims (QL #6608 F-E: a team target's --force, as on main);
         # a forced removal of a tracked file is never released.
         released = forced and (
-            path not in before.tracked or (later is not None and owner(after, path) == "team")
+            path not in before.tracked
+            or (later is not None and _lock_row_holds(after, path, later))
         )
         if who == "dual" or (who == "user" and not released):
             verb = "removed" if later is None else "rewrote"

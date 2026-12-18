@@ -782,3 +782,41 @@ def test_a_preload_crash_is_a_refusal_unless_it_declares_its_fault(
     crashed = CommandResult(("apm", "install"), 3, "", "", tmp_path)
 
     assert law_c.judged(crashed, law_c.injected_fault(env)) is refusal
+
+
+@pytest.mark.parametrize(
+    ("line", "matches"),
+    [
+        (
+            "Law C: refused uninstall (exit 1) wrote ['project:.claude/skills', "
+            "'project:.claude/skills/review', 'project:.claude/skills/review/SKILL.md', "
+            "'project:.gitattributes', 'project:apm_modules/_local', "
+            "'project:apm_modules/_local/review', 'project:apm_modules/_local/review/SKILL.md', "
+            "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
+            f"'project:apm.yml', 'home:.apm/deployment-receipts/{'0' * 64}.json']",
+            True,
+        ),
+        # One more write (the team's .claude/rules) is a different failure.
+        (
+            "Law C: refused uninstall (exit 1) wrote ['project:.claude/rules', "
+            "'project:.claude/skills', 'project:.claude/skills/review', "
+            "'project:.claude/skills/review/SKILL.md', 'project:.gitattributes', "
+            "'project:apm_modules/_local', 'project:apm_modules/_local/review', "
+            "'project:apm_modules/_local/review/SKILL.md', "
+            "'project:.git/apm/harness-overlay.json', 'project:apm.lock.yaml', "
+            f"'project:apm.yml', 'home:.apm/deployment-receipts/{'0' * 64}.json']",
+            False,
+        ),
+        ("Law C: refused uninstall (exit 1) wrote ['project:apm.yml']", False),
+        ("Integration cleanup did not finish", False),
+    ],
+    ids=["exact", "one-more-write", "other-writes", "old-signature"],
+)
+def test_the_7029_known_cell_matches_only_its_exact_refusal(line: str, matches: bool) -> None:
+    """QL 13:09: #7029 stays a strict known cell keyed to its exact Law C line; any other
+    write list (or the pre-Law-C message) fails the cell instead of passing as known."""
+    import re
+
+    from tests.lifecycle.scenarios.test_team_overlay import _RELEASE_NONFATAL
+
+    assert bool(re.search(_RELEASE_NONFATAL.match, line)) is matches, line
