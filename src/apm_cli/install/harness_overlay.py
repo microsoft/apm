@@ -742,8 +742,7 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     dropped: dict[str, list[str]] = {}
     collided: dict[str, list[str]] = {}
     for conflict in conflicts:
-        # A conflict lists every skill target of the plan; only those whose
-        # folders hold the path write it.
+        # A conflict lists every plan skill target; only folders holding the path write it.
         writers = {
             name
             for name in conflict.targets
@@ -888,14 +887,12 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     def publish() -> None:
         previous = load_receipt(root)
         alive = committed_live_owners(root)
-        # Only outputs of packages this run reconciled, or of removed packages, can be
-        # stale: a named install never retires another package's personal files.
+        # Only reconciled or removed packages' outputs are stale, never another package's.
         keep = {
             path
             for path, entry in previous.items()
             if not entry.consumers <= personal | gone
-            # The project's own .apm/ outputs are reconciled every run (kept via
-            # `local` while produced), so a removed local source is retired.
+            # Own .apm/ outputs reconcile every run (`local`): a removed source is retired.
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
