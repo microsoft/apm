@@ -131,8 +131,9 @@ ROWS: dict[str, GateRow] = {
         {"targets": ["cursor"]}, {"enforce": "claude"}, passes=False, names=frozenset({"claude"})
     ),
     # Outside git (legacy, no personal harness): the auto-detected cursor is the run's
-    # deploy candidate, judged and refused rc 1 as in v0.42 (QL, Group B). Audit judging
-    # only the manifest here is the released D6 gap (late batch), not this row.
+    # deploy candidate, judged and refused rc 1 as in v0.42 (QL, Group B). The row PINS
+    # the released D6 divergence (v0.42 has the same split): audit judges only the
+    # manifest and passes (rc 0) while install refuses (rc 1); either side drifting fails.
     "auto-detected-target-is-judged-by-install-only": GateRow(
         {}, CLAUDE_COPILOT, passes=True, install_passes=False, dirs=(".cursor",)
     ),
