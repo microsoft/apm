@@ -39,6 +39,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.100 | #6299, #6626 | Substantive, not behavior-neutral (Section 9.2) | New [req-sid-001](#req-sid-001), [req-sid-002](#req-sid-002) (MUST) and [req-sid-003](#req-sid-003) (SHOULD), proposed Section 9.6 | Proposed, not adopted |
 | 0.1.101 | #6797 | Substantive, not behavior-neutral (Section 9.2) | [req-rs-001](/apm/specs/openapm-v01/#req-rs-001) (clauses 1 and 2 revised in place; its Cycles rule revised after adoption, #6891, PR #6908); [req-rs-010](/apm/specs/openapm-v01/#req-rs-010) (consequential: every range named); [req-lk-009](/apm/specs/openapm-v01/#req-lk-009) and [req-rs-004](/apm/specs/openapm-v01/#req-rs-004) (consequential: multi-chain replay); no count change | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-16; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.103 | #6616 (#5955) | Substantive, not behavior-neutral (Section 9.2) | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (revised in place: the team target set of a project without `targets:`) | Adopted for OpenAPM 1.0.0 final by maintainer decision (D2), 2026-12-17; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.105 | #6981 (epic #6609) | Substantive clarification of a proposed requirement (Section 9.2); no requirement ID, keyword or statement count changes | [req-mf-030](#req-mf-030) as proposed by 0.1.89 (one sentence appended; clarifies req-mf-030 as proposed by 0.1.89) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-17, together with 0.1.89; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 
 ## Amendment text
 
@@ -1484,6 +1485,47 @@ Appendix D at the cut.
 Version skew: a consumer built to v0.1 auto-detects from the registered
 predicates; for a project whose committed lockfile and tracked markers
 name the same harnesses that detection finds, both select the same team.
+
+### 0.1.105: `AGENTS.md` content stays team content under an empty `targets:` list
+
+Amendment for issue #6981 (scope record
+https://github.com/microsoft/apm/issues/6981#issuecomment-7831882433; part of
+epic #6609). Status: adopted for OpenAPM 1.0.0 final by maintainer decision
+of 2026-12-17, together with 0.1.89. Review panels are not run before 1.0,
+so no Section 9.3 panel or public comment period was held for it. It
+appends one sentence to [req-mf-030](#req-mf-030) as 0.1.89 proposes it, in this
+draft only: OpenAPM v0.1 keeps its bytes, and the cut that adopts 0.1.89 carries
+this sentence with it. No requirement ID, keyword or statement count changes.
+
+**Section 4.2.1, [req-mf-030](#req-mf-030)**, gains this sentence after clause (g):
+
+The consumer-owned content of the project-root `AGENTS.md` (the whole file
+when the consumer generated it, otherwise the section between its start and
+end markers) is harness-neutral team content, not deployed harness output:
+under the empty list, a compile the developer does not restrict to a harness
+(no `--target`) MUST write it to the project root as team content, and
+clauses (b) and (e) do not apply to it, while every harness-native file stays
+personal output under clause (e).
+
+> **Rationale (non-normative).** The consumer-owned `AGENTS.md` content is
+> derived only from the project's instruction sources (its own and its declared
+> dependencies'), is the same for every developer and is read by more than one
+> harness, so it is shared project content like `apm.yml`. Harness-native files
+> are the output of a harness the developer selects, so under the empty list
+> install and frozen install still deploy none as team output (clauses (b) and
+> (e)).
+
+> **Note (non-normative).** A hand-written `AGENTS.md` without markers holds
+> no consumer-owned content, so this sentence never lets a consumer overwrite
+> it. The content does not depend on `--target` or on the developer's local
+> harness folders, so two teammates compiling from the same sources produce
+> the same bytes.
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.105 | 2026-12-17 | Amendment for accepted issue #6981 (part of epic #6609). Adopted for OpenAPM 1.0.0 final by maintainer decision, together with 0.1.89; no Section 9.3 panel (review panels are not run before 1.0). Appended one sentence to [req-mf-030](#req-mf-030): under `targets: []`, the consumer-owned content of the project-root `AGENTS.md` is harness-neutral team content that a compile without `--target` MUST write; harness-native files stay personal output under clause (e). No requirement ID, keyword or statement count changes. |
 
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 

@@ -1,9 +1,10 @@
 """A printed ``apm compile`` remedy runs as printed and has work to do (#6976).
 
-G1/J34 S4: under ``targets: []`` a plain ``apm compile`` exits 2, so every compile
-remedy names the developer's harness. G4/G9 S3: Claude loads a path-scoped
-instruction from its ``.claude/rules/`` copy, so the hint names Claude only when a
-compile would change what Claude reads.
+G1/J34 S4: under ``targets: []`` a plain ``apm compile`` writes only the team's
+AGENTS.md (#6981), so a remedy whose outputs are a personal harness file names that
+harness, and every other compile remedy keeps the plain command. G4/G9 S3: Claude
+loads a path-scoped instruction from its ``.claude/rules/`` copy, so the hint names
+Claude only when a compile would change what Claude reads.
 """
 
 from __future__ import annotations
@@ -44,19 +45,7 @@ def _registry_project(root: Path, *, declared: bool) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "entry_name", ["ROOT_CONTEXT_COMPILE", "BUNDLE_INSTRUCTIONS_STAGED", "ORPHANED_AGENTS_MD"]
-)
-def test_a_compile_remedy_under_an_empty_team_names_the_harness_and_runs(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, entry_name: str
-) -> None:
-    """G1/J34 S4: under ``targets: []`` a plain ``apm compile`` exits 2, so every
-    printed compile remedy names the developer's harness, and running it as printed
-    exits 0. Control: the plain command still exits 2."""
-    from apm_cli import core
-    from apm_cli.cli import cli
-    from apm_cli.core.remediation import runnable_compile
-
+def _empty_team_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     project = tmp_path / "project"
     (project / ".apm" / "instructions").mkdir(parents=True)
     (project / "apm.yml").write_text("name: p\nversion: 1.0.0\ntargets: []\n", encoding="utf-8")
@@ -65,15 +54,121 @@ def test_a_compile_remedy_under_an_empty_team_names_the_harness_and_runs(
     )
     subprocess.run(["git", "init", "-q", str(project)], check=True)
     _isolate(tmp_path, monkeypatch, project, claude=True)
+    return project
+
+
+def _printed_command(sentence: str) -> list[str]:
+    """The quoted 'apm ...' command of a printed remedy sentence, as argv after 'apm'."""
+    start = sentence.find("'apm ")
+    end = sentence.find("'", start + 1)
+    assert start != -1 and end != -1, sentence
+    return sentence[start + 1 : end].split()[1:]
+
+
+_ORPHAN = "docs/AGENTS.md"
+_USERS = "notes/AGENTS.md"
+_STAGED = "Use the agreed team glossary."
+
+
+def _stage_team_work(project: Path, entry_name: str) -> None:
+    """The AGENTS.md work each remedy promises: an orphan a distributed compile wrote
+    (beside a user's own AGENTS.md it must keep), or staged instructions to merge."""
+    if entry_name == "ORPHANED_AGENTS_MD":
+        from apm_cli.compilation.constants import DISTRIBUTED_AGENTS_MD_GENERATED_MARKER
+
+        (project / "docs").mkdir()
+        (project / _ORPHAN).write_text(
+            f"{DISTRIBUTED_AGENTS_MD_GENERATED_MARKER}\n# old\n", encoding="utf-8"
+        )
+        (project / "notes").mkdir()
+        (project / _USERS).write_text("# Ours\n\nHand-written.\n", encoding="utf-8")
+    if entry_name == "BUNDLE_INSTRUCTIONS_STAGED":
+        staged = project / "apm_modules" / "acme" / "tools" / ".apm" / "instructions"
+        staged.mkdir(parents=True)
+        (staged.parent.parent / "apm.yml").write_text(
+            "name: tools\nversion: 1.0.0\n", encoding="utf-8"
+        )
+        (staged / "glossary.instructions.md").write_text(
+            f"---\napplyTo: '**'\n---\n{_STAGED}\n", encoding="utf-8"
+        )
+        manifest = project / "apm.yml"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8") + "dependencies:\n  apm:\n    - acme/tools\n",
+            encoding="utf-8",
+        )
+
+
+@pytest.mark.parametrize(
+    "entry_name", ["ROOT_CONTEXT_COMPILE", "BUNDLE_INSTRUCTIONS_STAGED", "ORPHANED_AGENTS_MD"]
+)
+def test_a_team_agents_md_remedy_under_an_empty_team_runs_as_printed(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, entry_name: str
+) -> None:
+    """#6981 x G1/J34 S4 (QL): under ``targets: []`` a plain ``apm compile`` writes the
+    team's AGENTS.md, so a remedy whose work is that file keeps the plain command. The
+    printed remedy, run verbatim, exits 0 and does what it promised."""
+    from apm_cli import core
+    from apm_cli.cli import cli
+    from apm_cli.core.remediation import runnable_compile
+
+    project = _empty_team_project(tmp_path, monkeypatch)
+    _stage_team_work(project, entry_name)
     entry = getattr(core.remediation, entry_name)
 
-    remedy = runnable_compile(entry, project, ["claude"]).bind(outputs="AGENTS.md")
-    printed = CliRunner().invoke(cli, list(remedy.argv()[1:]))
-    plain = CliRunner().invoke(cli, list(entry.bind(outputs="AGENTS.md").argv()[1:]))
+    printed = runnable_compile(entry, project, ["claude"]).bind(outputs="AGENTS.md").sentence()
+    argv = _printed_command(printed)
+    result = CliRunner().invoke(cli, argv)
 
-    assert remedy.argv()[1:4] == ("compile", "--target", "claude"), remedy.command
-    assert printed.exit_code == 0, printed.output
-    assert plain.exit_code == 2, plain.output
+    assert "--target" not in argv, printed
+    assert result.exit_code == 0, (printed, result.output)
+    agents_md = project / "AGENTS.md"
+    if entry_name == "ORPHANED_AGENTS_MD":
+        assert not (project / _ORPHAN).exists(), (printed, result.output)
+        assert (project / _USERS).read_text(encoding="utf-8") == "# Ours\n\nHand-written.\n"
+    elif entry_name == "BUNDLE_INSTRUCTIONS_STAGED":
+        assert _STAGED in agents_md.read_text(encoding="utf-8"), (printed, result.output)
+    else:
+        assert "Be kind." in agents_md.read_text(encoding="utf-8"), (printed, result.output)
+    assert not (project / "CLAUDE.local.md").exists(), (printed, result.output)
+
+
+def test_a_personal_file_remedy_under_an_empty_team_names_the_harness(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G1/J34 S4: a remedy whose outputs are the developer's personal harness file names
+    that harness; run as printed it writes CLAUDE.local.md and no team file."""
+    from apm_cli.cli import cli
+    from apm_cli.core.remediation import ROOT_CONTEXT_COMPILE, runnable_compile
+
+    project = _empty_team_project(tmp_path, monkeypatch)
+
+    remedy = runnable_compile(ROOT_CONTEXT_COMPILE, project, ["claude"], personal_outputs=True)
+    printed = remedy.bind(outputs="CLAUDE.local.md").sentence()
+    argv = _printed_command(printed)
+    result = CliRunner().invoke(cli, argv)
+
+    assert argv[:3] == ["compile", "--target", "claude"], printed
+    assert result.exit_code == 0, (printed, result.output)
+    assert "Be kind." in (project / "CLAUDE.local.md").read_text(encoding="utf-8")
+    assert not (project / "AGENTS.md").exists(), (printed, result.output)
+    assert not (project / "CLAUDE.md").exists(), (printed, result.output)
+
+
+def test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control (#6981 amendment): under ``targets: []`` a plain ``apm compile`` exits 0
+    and writes the team's AGENTS.md and no harness file."""
+    from apm_cli.cli import cli
+
+    project = _empty_team_project(tmp_path, monkeypatch)
+
+    result = CliRunner().invoke(cli, ["compile"])
+
+    assert result.exit_code == 0, result.output
+    assert "Be kind." in (project / "AGENTS.md").read_text(encoding="utf-8")
+    for harness_file in ("CLAUDE.md", "CLAUDE.local.md", "GEMINI.md"):
+        assert not (project / harness_file).exists(), (harness_file, result.output)
 
 
 def test_removal_hint_under_an_empty_team_names_the_harness(

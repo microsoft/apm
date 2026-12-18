@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
 def _warn_staged_instructions(logger, staged, targets, project_root, global_: bool) -> None:
     """Issue #1207 D2.b: the compile hint for a bundle's staged instructions, a command
-    that runs (under an empty team it names the harness, G1/J34 S4)."""
+    that runs (its work is the team's AGENTS.md, so under an empty team it stays plain)."""
     names = sorted({t.name for t in targets})
     remedy = (
         BUNDLE_INSTRUCTIONS_STAGED

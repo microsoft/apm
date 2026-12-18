@@ -8,7 +8,8 @@ import os
 from collections.abc import Callable, MutableSequence, MutableSet
 from pathlib import Path
 
-from apm_cli.core.remediation import ROOT_CONTEXT_HAND_AUTHORED
+from apm_cli.core.remediation import AGENTS_MD_HAND_AUTHORED, ROOT_CONTEXT_HAND_AUTHORED
+from apm_cli.core.target_detection import get_dedup_rules_dir
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.primitives.models import Instruction, PrimitiveCollection
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within, open_regular_file
@@ -98,6 +99,173 @@ def _build_expected_rule_filenames(
         for instruction in source_instructions
         if (filename := _instruction_rule_filename(target_key, instruction)) is not None
     }
+
+
+def team_compile_families(base_dir: Path) -> frozenset[str] | None:
+    """The compile families of the team's harnesses, or ``None`` when no team is known.
+
+    AGENTS.md takes its shape from this set alone, never from local folders or
+    ``--target``, so every clone of one commit compiles the same bytes (#6981). An
+    empty team compiles AGENTS.md only (amendment 0.1.105), and so does a team git
+    cannot tell (never guessed from local folders). ``None`` (outside git) keeps the
+    compile target's shape.
+    """
+    names = team_target_names(base_dir)
+    if names is None:
+        return None
+    families = {_compile_family(name) for name in names} - {None}
+    return frozenset(families or {"agents"})
+
+
+_TEAM_MEMO = "compile-team"
+_NAMED_UNKNOWN: set[str] = set()
+
+
+def team_target_names(base_dir: Path) -> tuple[str, ...] | None:
+    """The team's harness names: apm.yml's declared ``targets:``, else the set inferred
+    from what git shares (the committed lock and git-tracked harness markers, the one
+    owner in ``core/team_inference``; #6981, INT 7831882433). ``()`` is an empty team,
+    and also a team git cannot tell (said once; :func:`team_unknown`): compile then
+    writes only the harness-neutral AGENTS.md, never a guess from this checkout's
+    folders. ``None`` means no team exists to infer (outside git). Read once per command.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo(_TEAM_MEMO)
+    key = Path(base_dir).resolve().as_posix()
+    if memo is not None and key in memo:
+        return memo[key]
+    names = _read_team_names(Path(base_dir))
+    if memo is not None:
+        memo[key] = names
+    return names
+
+
+def _read_team_names(base_dir: Path) -> tuple[str, ...] | None:
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
+    except Exception:
+        return None
+    if declaration is not None and declaration.explicit:
+        return () if declaration.empty_team else tuple(declaration.restriction() or ())
+    from apm_cli.core.team_inference import infer_team_set
+    from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
+
+    try:
+        inferred = infer_team_set(*gather_team_inputs(base_dir))
+    except TeamInputsUnknown as unknown:
+        _name_unknown_team(base_dir, str(unknown))
+        return ()
+    return None if inferred is None else tuple(sorted(inferred.team))
+
+
+def _name_unknown_team(base_dir: Path, reason: str) -> None:
+    """Say once per project and process that compile falls back (targets.md, D2)."""
+    key = base_dir.resolve().as_posix()
+    if key in _NAMED_UNKNOWN:
+        return
+    _NAMED_UNKNOWN.add(key)
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"The team's harnesses could not be inferred ({reason}), so compile writes only "
+        "the harness-neutral AGENTS.md from your sources. Declare the team in apm.yml "
+        "targets:, or let git read the checkout, then compile again.",
+        symbol="warning",
+    )
+
+
+def team_unknown(base_dir: Path) -> bool:
+    """Whether this process found the team of *base_dir* unreadable in git (named once)."""
+    return Path(base_dir).resolve().as_posix() in _NAMED_UNKNOWN
+
+
+def _compile_family(name: str) -> str | None:
+    from apm_cli.core.target_catalog import get_target_capability
+
+    try:
+        return get_target_capability(name).compile_family
+    except KeyError:
+        return None
+
+
+def compile_outside_declared_team(base_dir: Path, target: object) -> bool:
+    """Whether *target* compiles for a harness outside the team (#6975).
+
+    Such a compile serves your personal harness, so it never deletes team files.
+    With no known team (:func:`team_compile_families`), it is the team's compile.
+    """
+    team = team_compile_families(base_dir)
+    if team is None:
+        return False
+    names = target if isinstance(target, (frozenset, set, list, tuple)) else (target,)
+    return not {_compile_family(str(name)) or str(name) for name in names} <= team
+
+
+def _detect_deployed_instructions(
+    rules_dir: Path,
+    base_dir: Path,
+    warn_fn: Callable[[str], None],
+    expected_filenames: set[str] | None = None,
+) -> bool:
+    """Return True when rules_dir contains at least one rule file safely inside base_dir.
+
+    Shared by the Claude, Copilot, and Antigravity compile paths: each passes
+    its own target-specific rules directory (.claude/rules/, .github/instructions/,
+    or .agents/rules/) so the detection logic stays in one place (R0801 guard).
+    """
+    if not rules_dir.is_dir():
+        return False
+    try:
+        ensure_path_within(rules_dir, base_dir)
+    except PathTraversalError:
+        warn_fn(f"{rules_dir} is a symlink outside the project root -- ignoring")
+        return False
+
+    if expected_filenames is not None:
+        return any((rules_dir / name).is_file() for name in expected_filenames)
+    return any(rules_dir.glob("*.md"))
+
+
+def dedup_rule_instructions(
+    base_dir: Path,
+    config,
+    primitives: PrimitiveCollection,
+    *,
+    info: Callable[[str], None],
+    warn: Callable[[str], None],
+    team_known: bool,
+) -> tuple[PrimitiveCollection, bool, str]:
+    """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
+
+    A team's AGENTS.md never omits instructions (:func:`team_compile_families`,
+    #6981); a project with no known team keeps the check of the rules directory on disk.
+    """
+    dedup_coverage = "deployed rules already cover this target"
+    if config.no_dedup:
+        info("Including instructions in AGENTS.md (--force-instructions overrides deduplication)")
+        return primitives, False, dedup_coverage
+    dedup_rules = get_dedup_rules_dir(config.target)
+    if dedup_rules is None or team_known:
+        return primitives, False, dedup_coverage
+    rules_dir_rel, target_key = dedup_rules
+    log_dep_dir = f"{rules_dir_rel}/"
+    dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
+    skip_instructions = _detect_deployed_instructions(
+        base_dir / rules_dir_rel,
+        base_dir,
+        warn,
+        expected_filenames=_build_expected_rule_filenames(target_key, primitives),
+    )
+    if skip_instructions:
+        info(
+            f"Instructions already in {log_dep_dir} -- omitting from"
+            " AGENTS.md to avoid duplicate context"
+        )
+    return primitives, skip_instructions, dedup_coverage
 
 
 def root_context_filename(compile_family: str | None) -> str | None:
@@ -281,8 +449,38 @@ def hand_authored_root_context_blocks_write(
     if has_generated_marker_header(prefix, accepted_markers):
         return False
     protected_paths.add(path)
+    if canonical_name == "AGENTS.md":
+        # Law A: never advise deleting the team's own AGENTS.md; name the opt-in instead.
+        from .claude_agents_md import _managed_section_markers
+
+        start, end = _managed_section_markers(base_dir)
+        opt_in = AGENTS_MD_HAND_AUTHORED.bind(start=start, end=end)
+        note = InfoNotice(
+            f"Protected {rel_path}: hand-authored file will not be overwritten. "
+            f"To keep your text, {opt_in.clause()}."
+        )
+        if note not in warnings:
+            warnings.append(note)
+        return True
     warnings.append(
         f"Protected {rel_path}: hand-authored file will not be overwritten. "
         f"{ROOT_CONTEXT_HAND_AUTHORED.sentence()}"
     )
     return True
+
+
+class InfoNotice(str):
+    """A compile notice that is information, not a warning: rendered as one ``[i]``.
+
+    It travels in the result's ``warnings`` list (callers that read that list keep
+    working) but its type, not its wording, decides how it renders (#6981).
+    """
+
+
+def is_agents_md_protection_note(text: str) -> bool:
+    """Whether *text* is the hand-written AGENTS.md notice: information, not a warning.
+
+    The user's file is safe and nothing is wrong, so compile renders it as one
+    ``[i]`` line instead of a ``[!]`` that would repeat on every compile (#6981).
+    """
+    return isinstance(text, InfoNotice)

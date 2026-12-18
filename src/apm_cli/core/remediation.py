@@ -1359,6 +1359,14 @@ ROOT_CONTEXT_HAND_AUTHORED = _entry(
     "regenerate it",
     before="delete or rename the file",
 )
+# A hand-written AGENTS.md is the team's file: name the opt-in, never deletion (#6981).
+AGENTS_MD_HAND_AUTHORED = _entry(
+    "agents-md-hand-authored",
+    "apm compile",
+    "write the team's section into it",
+    before="add '{start}' and '{end}' where APM should write and set "
+    "'compilation.agents_md.mode: managed_section' in apm.yml",
+)
 NESTED_REPOSITORY_SKIPPED = _entry(
     "nested-repository-skipped",
     "apm compile",
@@ -1413,11 +1421,13 @@ CLAUDE_AGENTS_MD_BLOCKED = _entry(
     "retire the .claude/rules/ copies a compiled AGENTS.md already carries",
     before="{fix}",
 )
-CLAUDE_DIRECTORY_INSTRUCTION_SINGLE_FILE = _entry(
-    "claude-directory-instruction-single-file",
-    "apm install",
-    "keep it in .claude/rules/",
-    before="set 'compilation.strategy: single-file' in apm.yml",
+# AGENTS.md omits nothing a .claude/rules/ copy carries (#6981): only a distributed
+# compile writes a directory instruction.
+CLAUDE_DIRECTORY_INSTRUCTION_DISTRIBUTED = _entry(
+    "claude-directory-instruction-distributed",
+    "apm compile",
+    "write it to the AGENTS.md of its directory",
+    before="drop --single-agents and any 'compilation.strategy: single-file' in apm.yml",
 )
 
 # PROXY_REGISTRY_ONLY refuses a direct MCP registry lookup (registry/client.py, #6745).
@@ -1652,18 +1662,24 @@ GITHUB_GITLAB_HOST_CONFLICT = _entry(
 
 
 def runnable_compile(
-    entry: Remediation, project_root: Path, harnesses: Iterable[str] = ()
+    entry: Remediation,
+    project_root: Path,
+    harnesses: Iterable[str] = (),
+    *,
+    personal_outputs: bool = False,
 ) -> Remediation:
-    """*entry* as a project compile command that runs in *project_root* (G1/J34 S4).
+    """*entry* as a project compile command that does its work in *project_root*.
 
-    Under an empty team (apm.yml ``targets: []``) a plain ``apm compile`` exits 2:
-    the team compiles no harness file. Its remedy then names the developer's own
-    harness, ``apm compile --target <harness>``: the first of *harnesses* (the
-    personal targets the caller resolved), else the ``<harness>`` placeholder. Any
-    other remedy (``-g``, an explicit ``--target``, a non-compile command) is kept.
+    Under an empty team (apm.yml ``targets: []``) a plain ``apm compile`` writes only
+    the team's harness-neutral AGENTS.md (#6981). A remedy whose outputs are a
+    developer's personal harness files (*personal_outputs*) names that harness,
+    ``apm compile --target <harness>``: the first of *harnesses*, else the
+    ``<harness>`` placeholder (G1/J34 S4). Every other remedy keeps the plain command,
+    which does its AGENTS.md work; so does ``-g``, an explicit ``--target`` or a
+    non-compile command.
     """
     words = entry.command.split(" ")
-    if words[1:2] != ["compile"] or "--target" in words or "-g" in words:
+    if not personal_outputs or words[1:2] != ["compile"] or "--target" in words or "-g" in words:
         return entry
     from ..models.manifest_targets import read_manifest_target_declaration
     from .scope import manifest_file

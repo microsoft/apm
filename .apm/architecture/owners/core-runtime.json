@@ -104,6 +104,9 @@
       "owner": "compilation/agents_compiler.py with compilation/root_context_protection.py and compilation/build_id.py",
       "selectors": [
         "src/apm_cli/compilation/agents_compiler.py",
+        "src/apm_cli/compilation/agents_md_check.py",
+        "src/apm_cli/commands/compile/check.py",
+        "src/apm_cli/commands/audit_ci_checks.py",
         "src/apm_cli/compilation/config_file.py",
         "src/apm_cli/compilation/root_context_protection.py",
         "src/apm_cli/compilation/user_root_context.py",

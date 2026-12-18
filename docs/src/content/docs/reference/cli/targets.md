@@ -63,7 +63,10 @@ apm targets remove copilot       # remove from apm.yml targets:
   while APM's header and Build ID still match; an edited or hand-written one
   is kept and named. The `.gitattributes` block follows the lockfile, so APM's
   marking goes too. Editing `apm.yml` to `targets: []` by hand changes no file
-  until you run this.
+  until you run this. `AGENTS.md` is not a harness file: under `targets: []`,
+  a plain `apm compile` still writes the team's `AGENTS.md` (and no
+  `CLAUDE.md`, `GEMINI.md` or Copilot file); `apm compile --target <harness>`
+  writes only your personal file.
 - With no `targets:` declared there is nothing to remove (exit 2).
 
 ### Team targets and `--target`

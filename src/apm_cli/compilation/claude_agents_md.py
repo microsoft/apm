@@ -379,6 +379,10 @@ def without_claude_rule_instructions(primitives, base_dir: Path, warn_fn):
     instruction without a deployed rule of its own scope (always-on,
     directory-scoped, a compile-only project, or a same-named rule another
     source deployed) stays, so nothing is dropped.
+
+    Only for a project with no known team (outside git, or git cannot tell): a
+    team's AGENTS.md omits nothing and never depends on which rule files sit on
+    disk (#5393, #6981), so the caller skips this for it.
     """
     import copy
 
@@ -441,12 +445,13 @@ def pin_directory_placements(
 def without_directory_instructions(primitives, warn_fn):
     """Keep directory instructions out of a single-file ``AGENTS.md``.
 
-    A single root file would load them for every file. Declaring
-    ``compilation.strategy: single-file`` keeps them in ``.claude/rules/``.
+    A single root file would load them for every file, and AGENTS.md omits
+    nothing a ``.claude/rules/`` copy carries (#6981), so only a distributed
+    compile writes them.
     """
     import copy
 
-    from ..core.remediation import CLAUDE_DIRECTORY_INSTRUCTION_SINGLE_FILE
+    from ..core.remediation import CLAUDE_DIRECTORY_INSTRUCTION_DISTRIBUTED
 
     kept = [i for i in primitives.instructions if directory_scope(i.apply_to) is None]
     if len(kept) == len(primitives.instructions):
@@ -455,7 +460,7 @@ def without_directory_instructions(primitives, warn_fn):
         if directory_scope(instruction.apply_to) is not None:
             warn_fn(
                 f"{instruction.file_path.name} applies to one directory and is not written "
-                f"to a single-file AGENTS.md; {CLAUDE_DIRECTORY_INSTRUCTION_SINGLE_FILE.clause()}"
+                f"to a single-file AGENTS.md; {CLAUDE_DIRECTORY_INSTRUCTION_DISTRIBUTED.clause()}"
             )
     filtered = copy.copy(primitives)
     filtered.instructions = kept

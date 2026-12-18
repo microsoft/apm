@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import (
-    ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_COMPILE,
     USER_ROOT_CONTEXT_DECLARE,
 )
@@ -248,8 +247,12 @@ def _project_compile_hint(
 
     targets = ", ".join(target_names)
     outputs = " / ".join(personal_files or _root_context_outputs(families))
-    remedy = runnable_compile(ROOT_CONTEXT_COMPILE, project_root, target_names)
-    advice = remedy.bind(outputs=outputs).sentence()
+    from apm_cli.compilation.agents_md_check import root_context_compile_remedy
+
+    remedy = runnable_compile(
+        root_context_compile_remedy(outputs), project_root, target_names, personal_outputs=True
+    )
+    advice = remedy.sentence()
     if personal_files:
         return f"Instructions {verb} for {targets}; {outputs} may be stale. {advice}"
     return f"Instructions {verb} for {targets}. {advice}"
