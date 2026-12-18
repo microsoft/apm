@@ -170,6 +170,16 @@ def _allowed_harnesses(locked: Any) -> frozenset[str]:
     return harnesses
 
 
+def native_row_harnesses(locked: Any) -> frozenset[str]:
+    """Harnesses APM declared a native lock row for (#6826 GSPzD).
+
+    What APM last wrote (``native_declared``); for an older row without it, the
+    harnesses its format, scope and ``targets:`` allow.
+    """
+    wrote = locked.native_declared
+    return _allowed_harnesses(locked) if wrote is None else frozenset(wrote)
+
+
 def retired_native_plugins(
     lockfile: Any, active_targets: Iterable[TargetProfile], declared_targets: Any
 ) -> dict[str, tuple[str, str]]:

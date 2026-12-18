@@ -30,6 +30,7 @@ from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
 from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
+from .receipt_orphan_audit import _lockless_receipt_drift, _receipt_orphan_findings
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
 
 if TYPE_CHECKING:
@@ -1294,55 +1295,6 @@ def _group_vcs_findings(findings: list) -> list:
     return list(grouped.values())
 
 
-def _receipt_orphan_findings(
-    deployment_root: Path,
-    lockfile: LockFile,
-    reported: Sequence[DriftFinding],
-    user_scope: bool,
-    targets: Sequence[Any],
-) -> list[DriftFinding]:
-    """Read-only: receipted files no lock entry claims that install or prune would remove (#3188)."""
-    from ..core.receipt_orphans import held_orphan_paths
-    from ..install.drift import DriftFinding
-
-    seen = {finding.path for finding in reported}
-    return [
-        DriftFinding(path=path, kind="orphaned", package="")
-        for path in held_orphan_paths(deployment_root, user_scope, lockfile, targets)
-        if path not in seen
-    ]
-
-
-def _lockless_receipt_drift(
-    apm_yml_path: Path, deployment_root: Path, *, user_scope: bool, targets: Sequence[Any]
-) -> list[CheckResult]:
-    """Named, never failed: leftovers no lockfile proves APM owns (#3188), as --frozen keeps them."""
-    from ..core.receipt_orphans import lockless_leftovers
-    from ..core.scope import InstallScope
-    from ..models.apm_package import APMPackage
-    from ..utils.diagnostics import printable_ascii_text
-
-    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
-    try:
-        package = APMPackage.from_apm_yml(apm_yml_path)
-        leftovers = lockless_leftovers(deployment_root, scope, package, targets)
-    except Exception:
-        return []
-    if not leftovers:
-        return []
-    return [
-        CheckResult(
-            name="unowned-leftovers",
-            passed=True,
-            message=(
-                f"{len(leftovers)} file(s) APM deployed here are no longer declared, and no "
-                "apm.lock.yaml proves APM still owns them: delete them if you no longer need them"
-            ),
-            details=[printable_ascii_text(leftover.path) for leftover in leftovers],
-        )
-    ]
-
-
 def _check_drift(
     project_root: Path,
     lockfile: LockFile,
@@ -1617,13 +1569,46 @@ def _check_local_bundle_hooks(
         return CheckResult(name="local-bundle-hooks", passed=False, message=str(exc))
     if problems:
         return _bundle_hook_ownership_result(problems)
-    if not unadmitted and not canvas:
+    natives = _unadmitted_natives(deployment_root, allow_provider, user_scope=user_scope)
+    if not unadmitted and not canvas and not natives:
         return CheckResult(
             name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
         )
+    return _unadmitted_bundle_result(
+        {
+            "hooks": [f"{item.slug}: {item.reason}" for item in unadmitted],
+            "canvas extensions": [f"{item.slug}: canvas: {item.reason}" for item in canvas],
+            "native plugins": natives,
+        }
+    )
+
+
+def _lockless_natives(deployment_root: Path, manifest: APMPackage, user_scope, no_policy):
+    """:func:`_unadmitted_natives` for a scope with no lockfile (a native-only bundle)."""
+    from ..security.executables import resolve_project_exec_allow_map
+
+    def allow_provider():
+        return resolve_project_exec_allow_map(
+            deployment_root, manifest, no_policy=no_policy, user_scope=user_scope
+        )
+
+    return _unadmitted_natives(deployment_root, allow_provider, user_scope=user_scope)
+
+
+def _unadmitted_natives(deployment_root: Path, allow_provider, *, user_scope: bool) -> list[str]:
+    """Each native bundle registration its grant no longer admits, a copy off its recorded
+    fingerprint, or an unreadable receipt: a deny retires nothing until the next install,
+    so audit judges the receipt itself (#6823, #6826)."""
+    from ..install.local_bundle_native_audit import audit_bundle_natives
+
+    return audit_bundle_natives(deployment_root, allow_provider, user_scope=user_scope)
+
+
+def _unadmitted_bundle_result(found: dict[str, list[str]]) -> CheckResult:
+    """The failing ``local-bundle-hooks`` result, one count per unadmitted surface."""
     counts = [
         f"{len(items)} local bundle(s) have {kind} the current executables trust does not admit"
-        for kind, items in (("hooks", unadmitted), ("canvas extensions", canvas))
+        for kind, items in found.items()
         if items
     ]
     return CheckResult(
@@ -1633,10 +1618,7 @@ def _check_local_bundle_hooks(
             f"{'; '.join(counts)}; {remediation.BUNDLE_HOOKS_UNADMITTED.clause()}, "
             f"or {remediation.BUNDLE_HOOKS_APPROVED.clause()}"
         ),
-        details=[
-            *(f"{item.slug}: {item.reason}" for item in unadmitted),
-            *(f"{item.slug}: canvas: {item.reason}" for item in canvas),
-        ],
+        details=[line for items in found.values() for line in items],
     )
 
 
@@ -1864,6 +1846,10 @@ def run_baseline_checks(
                     apm_yml_path, deployment_root, user_scope=user_scope, targets=resolved_targets
                 )
             )
+        if manifest is not None and (
+            natives := _lockless_natives(deployment_root, manifest, user_scope, no_policy)
+        ):  # a native-only bundle records nothing in a lockfile (#6823)
+            result.checks.append(_unadmitted_bundle_result({"native plugins": natives}))
         return result
 
     if lock is None or manifest is None:

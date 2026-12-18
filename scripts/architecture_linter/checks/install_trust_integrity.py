@@ -117,6 +117,7 @@ _SKIP_WRAPPER_ARGS: dict[tuple[str, str, str], str] = {
     (_SCOPE, "scope_bundle_hook_inputs.allow_provider", "no_policy"): "forwards its own parameter",
     (_BUNDLE_HOOK_TRUST, "reconcile_scope_bundle_hooks", "no_policy"): "install refused at entry",
     (_CI_CHECKS, "_check_local_bundle_hooks.allow_provider", "no_policy"): "audit refused at entry",
+    (_CI_CHECKS, "_lockless_natives.allow_provider", "no_policy"): "audit refused at entry",
     (_CI_CHECKS, "_check_hook_approval_pins.trust_ctx", "no_policy"): "audit refused at entry",
     ("src/apm_cli/install/lsp/integration.py", "prepare_lsp_integration", "no_policy"): (
         "install's ctx.no_policy, refused at entry"

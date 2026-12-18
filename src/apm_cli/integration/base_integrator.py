@@ -337,6 +337,18 @@ class BaseIntegrator:
         """Return and forget the writes reported since the previous drain."""
         return self.__dict__.pop("_rendered_writes", [])
 
+    def note_hook_source(self, source: Path) -> None:
+        """Report one hook bundle source file whose deployed copy holds it (#6826).
+
+        Written, adopted, unchanged or kept as edited; never one a collision
+        skipped. Drained through ``take_hook_sources``.
+        """
+        self.__dict__.setdefault("_hook_sources", []).append(source)
+
+    def take_hook_sources(self) -> list[Path]:
+        """Return and forget the hook sources reported since the previous drain."""
+        return self.__dict__.pop("_hook_sources", [])
+
     @staticmethod
     def filter_authorized_files(files: list[Path], source_plan=None) -> list[Path]:
         """Keep only files admitted by the canonical deployment source plan."""

@@ -1,0 +1,23 @@
+{
+  "issue": 6872,
+  "pr": 6872,
+  "fixed_in": "Unreleased",
+  "summary": "A local-bundle hook command that apm install <bundle> could not rewrite was skipped with a warning that printed the raw command, so a credential in it (a literal token or the value of a credential env var) printed in clear; a credential value under 8 characters (API_PASSWORD=letmein) also escaped the by-value masker. The skip line now names the hook by event and config, shows the command through display_hook_command, and masks every credential env value by value, a short one as a whole word only. The process-wide masker keeps the 8-character floor so structured output (apm list -f json) is never rewritten.",
+  "failure_modes": [
+    "auth",
+    "observation"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "why_missed": "the hook-skip warning printed the raw command; no sink-matrix cell covered skipped-hook output, and short values were below the masker floor",
+  "regression_tests": [
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_the_skip_line_masks_a_credential_env_value_by_value",
+    "tests/unit/install/test_local_bundle_hook_configs.py::test_the_skip_line_masks_a_short_credential_value_as_a_whole_word",
+    "tests/unit/utils/test_credential_rendering.py::test_the_credential_collector_reads_apm_credential_vars_only",
+    "tests/unit/utils/test_credential_rendering.py::test_the_process_masker_never_rewrites_a_short_credential_inside_json",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_target_without_the_native_route_names_the_skipped_hook_without_its_credential"
+  ],
+  "negative_control": "test_the_skip_line_masks_a_short_credential_value_as_a_whole_word keeps the unrelated word 'letmeinside' as written (whole-word match only); red first at dffd112d src the same cell printed 'letmein [REDACTED]', and test_the_process_masker_never_rewrites_a_short_credential_inside_json raised JSONDecodeError at 9536fac0 Composed with #6847 (claude loads natively, no skip line): the _shown -> 'return command' mutant turns test_a_target_without_the_native_route_names_the_skipped_hook_without_its_credential[literal-credential] (--target cursor) red, plus the two test_local_bundle_hook_configs skip-line cells."
+}

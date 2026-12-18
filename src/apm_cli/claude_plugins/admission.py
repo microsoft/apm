@@ -213,6 +213,8 @@ _UNSUPPORTED_ROOTS = (
     "workflows",
 )
 _EXCLUDE_CLAUDE = "or exclude Claude from this dependency's targets"
+# A local bundle has no dependency entry: its remedy names the reinstall (#6826, QL).
+_EXCLUDE_CLAUDE_LOCAL_BUNDLE = "or reinstall with --target listing your harnesses without claude"
 
 
 def _escaping_component_path(root: Path, manifest: dict[str, Any]) -> str | None:
@@ -502,12 +504,18 @@ def _intact_source(
     return manifest, name, fingerprint
 
 
-def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible | None:
-    """Name a capability this route cannot resolve or vet, else ``None``."""
+def _unsupported_capability(
+    root: Path, manifest: dict[str, Any], *, route: str = "declared"
+) -> _Ineligible | None:
+    """Name a capability this route cannot resolve or vet, else ``None``.
+
+    *route* picks the remedy's exclusion step: ``"local-bundle"`` names the reinstall.
+    """
+    exclude = _EXCLUDE_CLAUDE_LOCAL_BUNDLE if route == "local-bundle" else _EXCLUDE_CLAUDE
     if manifest.get("dependencies"):
         return _Ineligible(
             "it declares plugin dependencies, which APM cannot resolve yet",
-            f"Install each required plugin as its own dependency, {_EXCLUDE_CLAUDE}",
+            f"Install each required plugin as its own dependency, {exclude}",
         )
     unknown = [
         key
@@ -519,7 +527,7 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
         return _Ineligible(
             "it ships " + ", ".join(sorted(unknown) + unsupported) + ", which APM cannot vet "
             "for Claude (supported: commands, skills, agents, hooks, bin/, MCP and LSP servers)",
-            f"Ask the publisher to drop them, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to drop them, {exclude}",
         )
     malformed = next(
         (f for f in _STRING_ONLY_FIELDS if not isinstance(manifest.get(f, ""), str)), None
@@ -530,13 +538,13 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
         else _escaping_component_path(root, manifest)
     )
     if escaping is not None:
-        return _Ineligible(escaping, f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}")
+        return _Ineligible(escaping, f"Ask the publisher to fix the manifest, {exclude}")
     reserved = _reserved_server_name(root, manifest)
     if reserved is not None:
         return _Ineligible(
             f"its server name '{reserved}' is a reserved object key "
             "(__proto__, constructor, prototype)",
-            f"Ask the publisher to rename the server, {_EXCLUDE_CLAUDE}",
+            f"Ask the publisher to rename the server, {exclude}",
         )
     return None
 
