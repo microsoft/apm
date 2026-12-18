@@ -1,5 +1,5 @@
 lockfile_version: '4'
-apm_version: 0.40.4
+apm_version: 1.0.0
 manifest_targets:
 - copilot
 dependencies:
@@ -1365,7 +1365,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:40b000eed18092947f2833c8988c5e750e9c895353939e0dc7bd26d15a51833e
+  content_hash: sha256:6a85148cea8eded9ce27313350004b98f7e5ec335790c8aba4fb91fb712e8fb7
 - kind: project-relative
   target: copilot
   value: .agents/skills/cut-release/assets/entry-sanitizer.md
@@ -3485,7 +3485,7 @@ local_deployed_file_hashes:
   .agents/skills/apm-strategy/SKILL.md: sha256:6c7fbc821fef930ab76764c7b33d55bd181f31cdd406cff5ce7cf14d1071c2ef
   .agents/skills/auth/SKILL.md: sha256:f4b0c8d8a8ac9e15119149f29e345c1f567012fff69d4e1accf2b8322812ca5e
   .agents/skills/cli-logging-ux/SKILL.md: sha256:b04d5282a9f21b33c75ac98c41c7eab7e562eafea8c89bbb5732d9956958fe7c
-  .agents/skills/cut-release/SKILL.md: sha256:40b000eed18092947f2833c8988c5e750e9c895353939e0dc7bd26d15a51833e
+  .agents/skills/cut-release/SKILL.md: sha256:6a85148cea8eded9ce27313350004b98f7e5ec335790c8aba4fb91fb712e8fb7
   .agents/skills/cut-release/assets/entry-sanitizer.md: sha256:e1dba3eaf345fbbbbeffff0fb25faa1a151927e91858fd7de7da8ff5bc44d176
   .agents/skills/cut-release/assets/pr-body-template.md: sha256:e8f1ad964a6ec521cab30939139e7124f00590a3d01bf6c45e69403011192e91
   .agents/skills/cut-release/assets/semver-rubric.md: sha256:ef1d9338ac0d0c3790ebd677f4f95acaa648118d9c74e018ed877d0587349c95
