@@ -243,10 +243,16 @@ def dedup_rule_instructions(
 
     *shape* is what AGENTS.md is compiled for: the team's families when a team is
     known (:func:`team_compile_families`, #6981), else the compile target. Only a
-    Copilot-only shape omits what ``.github/instructions/`` already carries (as
-    released); a shape with any other AGENTS.md reader, and an empty or unknown team
-    (``{"agents"}``), keeps every instruction.
+    Copilot-only shape omits an instruction, and only one whose SOURCE lives under
+    ``.github/instructions/`` with no other source of that name: native Copilot
+    content every clone holds, never a copy install deployed from ``.apm/`` or a
+    package, so AGENTS.md never depends on install state (QL, #6981). A
+    shape with any other AGENTS.md reader, and an empty or unknown team
+    (``{"agents"}``), keeps every instruction. *skip_instructions* is set only when
+    every instruction is native (the AGENTS.md would carry none).
     """
+    import copy
+
     dedup_coverage = "deployed rules already cover this target"
     if config.no_dedup:
         info("Including instructions in AGENTS.md (--force-instructions overrides deduplication)")
@@ -257,18 +263,30 @@ def dedup_rule_instructions(
     rules_dir_rel, target_key = dedup_rules
     log_dep_dir = f"{rules_dir_rel}/"
     dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
-    skip_instructions = _detect_deployed_instructions(
-        base_dir / rules_dir_rel,
-        base_dir,
-        warn,
-        expected_filenames=_build_expected_rule_filenames(target_key, primitives),
+    native_dir = (base_dir / rules_dir_rel).resolve()
+    # A copy install deployed there shadows (or is shadowed by) its .apm/ or package
+    # source under one name; a native file has no other source.
+    copied = {
+        c.primitive_name
+        for c in getattr(primitives, "conflicts", ())
+        if c.primitive_type == "instruction"
+    }
+    kept = [
+        i
+        for i in primitives.instructions
+        if i.name in copied or not Path(i.file_path).resolve().is_relative_to(native_dir)
+    ]
+    if len(kept) == len(primitives.instructions):
+        return primitives, False, dedup_coverage
+    info(
+        f"Instructions already in {log_dep_dir} -- omitting from"
+        " AGENTS.md to avoid duplicate context"
     )
-    if skip_instructions:
-        info(
-            f"Instructions already in {log_dep_dir} -- omitting from"
-            " AGENTS.md to avoid duplicate context"
-        )
-    return primitives, skip_instructions, dedup_coverage
+    if not kept:
+        return primitives, True, dedup_coverage
+    filtered = copy.copy(primitives)
+    filtered.instructions = kept
+    return filtered, False, dedup_coverage
 
 
 def root_context_filename(compile_family: str | None) -> str | None:

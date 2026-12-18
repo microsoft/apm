@@ -219,25 +219,47 @@ _TERSE = '---\ndescription: t\napplyTo: "**"\n---\nBe terse.\n'
 
 
 @pytest.mark.parametrize(
-    ("targets", "no_dedup", "written"),
+    ("targets", "sources", "no_dedup", "written"),
     [
-        pytest.param("[copilot]", False, False, id="copilot-only"),
-        pytest.param("[copilot]", True, True, id="copilot-only-force-instructions"),
-        pytest.param("[copilot, codex]", False, True, id="copilot-codex"),
-        pytest.param("[]", False, True, id="empty-team"),
+        pytest.param("[copilot]", (".github/instructions",), False, False, id="copilot-native"),
+        pytest.param(
+            "[copilot]",
+            (".github/instructions",),
+            True,
+            True,
+            id="copilot-native-force-instructions",
+        ),
+        pytest.param(
+            "[copilot]",
+            (".apm/instructions", ".github/instructions"),
+            False,
+            True,
+            id="copilot-deployed-copy",
+        ),
+        pytest.param(
+            "[copilot, codex]",
+            (".apm/instructions", ".github/instructions"),
+            False,
+            True,
+            id="copilot-codex",
+        ),
+        pytest.param(
+            "[]", (".apm/instructions", ".github/instructions"), False, True, id="empty-team"
+        ),
     ],
 )
-def test_only_a_copilot_only_team_omits_what_github_instructions_carries(
-    tmp_path: Path, targets: str, no_dedup: bool, written: bool
+def test_only_native_copilot_instructions_stay_out_of_a_copilot_only_agents_md(
+    tmp_path: Path, targets: str, sources: tuple[str, ...], no_dedup: bool, written: bool
 ) -> None:
-    """QL (tail 4f401cc6): a declared Copilot-only team keeps the released dedup, so
-    AGENTS.md is not written when .github/instructions/ already carries every
-    instruction (--force-instructions still writes it). A team with another AGENTS.md
-    reader (codex), and an empty team (#6981), keep every instruction in AGENTS.md."""
+    """QL ruling A (Regent upheld): a Copilot-only AGENTS.md omits an instruction only
+    when its source is native .github/instructions/ content, never because install
+    deployed a copy there (#6981: the same AGENTS.md whoever compiles), and
+    --force-instructions still writes it. A team with another AGENTS.md reader (codex)
+    and an empty team keep every instruction."""
     root = tmp_path / "p"
     root.mkdir()
     (root / "apm.yml").write_text(f"name: p\nversion: 1.0.0\ntargets: {targets}\n", "utf-8")
-    for folder in (".apm/instructions", ".github/instructions"):
+    for folder in sources:
         (root / folder).mkdir(parents=True)
         (root / folder / "terse.instructions.md").write_text(_TERSE, encoding="utf-8")
     _git(root, "init", "-q")
@@ -255,6 +277,6 @@ def test_only_a_copilot_only_team_omits_what_github_instructions_carries(
     assert result.success, result.errors
     agents_md = root / "AGENTS.md"
     if written:
-        assert "Be terse." in agents_md.read_text(encoding="utf-8"), (targets, no_dedup)
+        assert "Be terse." in agents_md.read_text(encoding="utf-8"), (targets, sources)
     else:
         assert not agents_md.exists(), agents_md.read_text(encoding="utf-8")
