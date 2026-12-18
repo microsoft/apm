@@ -420,6 +420,18 @@
       }
     },
     "install-cold-auth": {
+      "calls.secret_mask_calls": {
+        "budget": 229,
+        "measured": 218,
+        "reason": "the resolved token's output masking (#6768): one call per text rendered while it is registered, one scan per registered form (4 forms of one token); composed tree main 6820d1cc + #6770, wheel install, linux",
+        "pr": "#6770"
+      },
+      "calls.secret_mask_scans": {
+        "budget": 916,
+        "measured": 872,
+        "reason": "the resolved token's output masking (#6768): one call per text rendered while it is registered, one scan per registered form (4 forms of one token); composed tree main 6820d1cc + #6770, wheel install, linux",
+        "pr": "#6770"
+      },
       "fs.files_written": {
         "budget": 1174,
         "measured": 1120,
@@ -506,6 +518,18 @@
       }
     },
     "install-warm-auth": {
+      "calls.secret_mask_calls": {
+        "budget": 200,
+        "measured": 200,
+        "reason": "the resolved token's output masking (#6768): one call per text rendered while it is registered, one scan per registered form (4 forms of one token). Cost: +12 mask-by-value calls x 4 forms = +48 in-memory substring scans per warm-auth install (~us) against the 6820d1cc measurement, the price of masking resolved credentials by value; composed tree main a574bc13 + #6770 b2df6dde, wheel install, linux",
+        "pr": "#6770"
+      },
+      "calls.secret_mask_scans": {
+        "budget": 800,
+        "measured": 800,
+        "reason": "the resolved token's output masking (#6768): one call per text rendered while it is registered, one scan per registered form (4 forms of one token). Cost: +12 mask-by-value calls x 4 forms = +48 in-memory substring scans per warm-auth install (~us) against the 6820d1cc measurement, the price of masking resolved credentials by value; composed tree main a574bc13 + #6770 b2df6dde, wheel install, linux",
+        "pr": "#6770"
+      },
       "fs.files_written": {
         "budget": 438,
         "measured": 419,

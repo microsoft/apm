@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from ..utils.credential_rendering import mask_known_values, redact_url_userinfo
+from ..utils.credential_rendering import mask_known_values, redact_secrets, redact_url_userinfo
 from ..utils.net import parse_host_address
 
 try:
@@ -126,7 +126,9 @@ def _redact_secrets(text: str) -> str:
     """
     if not text:
         return text
-    return mask_known_values(text, credential_env_values(os.environ))
+    # Then the shared owner: every resolved credential (helper, config, encoded
+    # forms) and every credential-shaped substring, as any other output sink.
+    return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))
 
 
 # Logged http event targets drop ``user:password@`` userinfo through the

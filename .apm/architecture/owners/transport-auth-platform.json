@@ -302,10 +302,11 @@
     },
     {
       "id": "credential-value-rendering",
-      "decision": "How credential values render in command output: stored secrets show a fixed mask with presence reported, other config values drop URL userinfo, mask URL query values and redact labelled secrets and credential flag values, every apm config output call renders values through the owner, and free-text diagnostics, debug logs, script logs and SBOM export redact through one pattern and one URL userinfo stripper",
-      "owner": "utils/credential_rendering.py (render_credential_value, render_config_value, is_credential_key, redact_secrets, SECRET_RE, redact_url_userinfo, mask_known_values; strip_url_userinfo_for_storage, the storage parse that strips only RFC 3986 userinfo and never the display heuristic); consumers: personal/store.py (strip_userinfo, persisted and compared sources), commands/config.py (_echo_setting, _add_table_row, every output call), core/auth.py (SecretRedactionFilter), core/auth_outcome.py (sanitize_diagnostic_detail), core/script_executors.py, export/purl.py (scrub_url), install/mcp/warnings.py, deps/registry_proxy.py, deps/registry/client.py, deps/registry/auth.py, deps/registry/resolver.py, models/apm_package.py; hook commands print only through hook_contract.display_hook_command (closed world of hook command readers)",
+      "decision": "How credential values render in command output: stored secrets show a fixed mask with presence reported, other config values drop URL userinfo, mask URL query values and redact labelled secrets and credential flag values, every apm config output call renders values through the owner, and free-text diagnostics, debug logs, script logs and SBOM export redact through one pattern and one URL userinfo stripper; every resolved credential value, and every form APM builds from it, is registered once (utils/secret_registry.py) and redact_secrets masks it whatever its shape (#6768)",
+      "owner": "utils/secret_registry.py (register_secret, mask_registered, secret_forms: the resolved-value registry; resolution points core/token_manager.py, core/auth.py, core/azure_cli.py, core/catalog_credentials.py, deps/registry_proxy.py, deps/registry/auth.py, utils/http_credentials.py register); utils/credential_rendering.py (render_credential_value, render_config_value, is_credential_key, redact_secrets, SECRET_RE, redact_url_userinfo, mask_known_values; strip_url_userinfo_for_storage, the storage parse that strips only RFC 3986 userinfo and never the display heuristic); consumers: personal/store.py (strip_userinfo, persisted and compared sources), commands/config.py (_echo_setting, _add_table_row, every output call), core/auth.py (SecretRedactionFilter), core/auth_outcome.py (sanitize_diagnostic_detail), core/script_executors.py, export/purl.py (scrub_url), install/mcp/warnings.py, deps/registry_proxy.py, deps/registry/client.py, deps/registry/auth.py, deps/registry/resolver.py, models/apm_package.py; hook commands print only through hook_contract.display_hook_command (closed world of hook command readers)",
       "selectors": [
         "src/apm_cli/utils/credential_rendering.py",
+        "src/apm_cli/utils/secret_registry.py",
         "src/apm_cli/commands/config.py"
       ],
       "guards": [
@@ -313,7 +314,12 @@
         "transport-platform-hook-command-display",
         "transport-platform-resolved-ref-display",
         "transport-platform-userinfo-redaction-owner",
-        "transport-platform-gitlab-token-mask-owner"
+        "transport-platform-gitlab-token-mask-owner",
+        "transport-platform-resolved-value-sinks",
+        "transport-platform-resolved-value-registration",
+        "transport-platform-direct-output-sites",
+        "transport-platform-inherited-stdio-children",
+        "transport-platform-unmasked-output-owner"
       ]
     },
     {
