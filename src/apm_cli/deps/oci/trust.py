@@ -20,6 +20,7 @@ publisher evidence problem.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fnmatch
 import hashlib
@@ -366,11 +367,16 @@ class CryptoResultCache:
     every install, so a warm cache can never mask missing evidence at a new
     endpoint. Entries expire at the earliest of the signer certificate's
     notAfter and ``ttl_s``.
+
+    Law C (QL carve-out G): a positive result is a good entry, so :meth:`put`
+    only holds it in memory; :meth:`commit` writes it once the install commits.
+    A corrupt or partial file reads as empty, never as good.
     """
 
     root: Path
     ttl_s: int = DEFAULT_CACHE_TTL_S
     _mem: dict = field(default_factory=dict, repr=False)
+    _dirty: bool = field(default=False, repr=False)
 
     @staticmethod
     def key(signature_object_digest: str, anchor: str, rule: TrustRule) -> str:
@@ -382,9 +388,10 @@ class CryptoResultCache:
     def _load(self) -> dict:
         if not self._mem:
             try:
-                self._mem = json.loads(self._path().read_text(encoding="utf-8"))
+                loaded = json.loads(self._path().read_text(encoding="utf-8"))
             except (OSError, ValueError):
-                self._mem = {}
+                loaded = {}
+            self._mem = loaded if isinstance(loaded, dict) else {}
         return self._mem
 
     def get(self, key: str, now: float | None = None) -> str | None:
@@ -404,10 +411,22 @@ class CryptoResultCache:
         expires = when + self.ttl_s
         if not_after is not None:
             expires = min(expires, not_after)
-        data = self._load()
-        data[key] = {"signer": signer, "expires": expires}
+        self._load()[key] = {"signer": signer, "expires": expires}
+        self._dirty = True
+
+    def commit(self) -> bool:
+        """Write the held entries (temp file + replace); ``False`` when nothing changed."""
+        if not self._dirty:
+            return False
         self.root.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.root, prefix=".oci-trust-cache.")
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, sort_keys=True)
-        os.replace(tmp, self._path())
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self._mem, fh, sort_keys=True)
+            os.replace(tmp, self._path())
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+        self._dirty = False
+        return True

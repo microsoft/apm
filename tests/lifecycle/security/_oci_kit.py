@@ -22,12 +22,14 @@ re-key the constants and builders in the CONTRACT block below, nowhere else):
 - ``apm trust add <origin glob> --evidence manifest --key <pem> --scope user``
   (src/apm_cli/commands/trust.py) appends a ``trust:`` rule to ``$APM_HOME/oci.yml``
   and stores the key under ``$APM_HOME/oci-trust/keys/<hex>``;
-- ``apm install`` writes ONE JSON document per run to
-  ``<project>/.apm-local/oci-outcomes.json``: one object per dependency (a list
-  today, ``{"dependencies": [...]}`` ruled) with ``ref``, ``digest``,
-  ``outcome``, ``pilot_code``, ``decision``, ``status: {result, problem}``,
-  ``override: {code, digest, reason, who, when} | null`` and ``detail``; the kit
-  clears it before each run;
+- ``apm install -o <FILE>`` writes ONE JSON document per run to FILE, refused or
+  not: ``{"dependencies": [...]}``, one object per dependency with ``ref``,
+  ``digest``, ``outcome``, ``pilot_code``, ``decision``, ``status: {result,
+  problem}``, ``override: {code, digest, reason, who, when} | null`` and
+  ``detail``; the kit asks for :data:`REPORT_FILE` and clears it before each run.
+  A committed install also writes ``<project>/.apm-local/oci-outcomes.json``; a
+  refused one writes NOTHING (Law C, QL carve-out G) and names each refused
+  dependency on its ``[x]`` line as ``outcome=<code> digest=sha256:<hex>``;
 - override receipts are lines of ``<project>/.apm-local/audit-receipts.jsonl``
   (``kind``, ``code``, ``digest``, ``who``, ``when``, ``why``), fsync'd before
   the payload is materialized;
@@ -103,6 +105,8 @@ OCI_SETTINGS_FILE = "oci.yml"
 TRUST_MATERIAL = "oci-trust"
 LOCAL_STATE = ".apm-local"
 OUTCOMES_FILE = f"{LOCAL_STATE}/oci-outcomes.json"
+# The requested outcome report (``-o``): the only outcome file a refusal writes (Law C G).
+REPORT_FILE = "oci-report.json"
 RECEIPTS_FILE = f"{LOCAL_STATE}/audit-receipts.jsonl"
 STATUS_RECORDS_DIR = "status-records"
 # How the CLI reads status: "url" (status.sources, step5b) or "records_dir" (file mirror).
@@ -419,13 +423,15 @@ class OciCell:
 
     # -- CLI and owner -----------------------------------------------------------
 
-    def install(self, *flags: str, preload: str | None = None) -> OciRun:
+    def install(self, *flags: str, preload: str | None = None, report: bool = True) -> OciRun:
+        """Run ``apm install``; with *report*, ask for the outcome report (``-o``)."""
         self._run_pending_trust()
         self._sync_status_records()
-        outcomes = self.world.project / OUTCOMES_FILE
+        outcomes = self.world.project / REPORT_FILE
         outcomes.unlink(missing_ok=True)
         self.reset_logs()
-        result = driver.run(self.world, [*INSTALL, *flags], preload=preload)
+        asked = ("-o", REPORT_FILE) if report else ()
+        result = driver.run(self.world, [*INSTALL, *flags, *asked], preload=preload)
         text = outcomes.read_text(encoding="utf-8") if outcomes.is_file() else ""
         return OciRun(result, dependency_entries(text))
 
@@ -455,6 +461,7 @@ class OciCell:
             credentials=_StaticCredentials(self.credentials),
         )
         problem = None
+        self.owner_store.discard_pending()
         if settings.trust_rules:
             from datetime import UTC, datetime
 
@@ -478,6 +485,11 @@ class OciCell:
                 verdict = Verdict(OciOutcome.OVERRIDE_RECORDED.value, "override-recorded", problem)
             else:
                 verdict = Verdict(OciOutcome.OK.value, fetched.status.pilot_code, problem)
+        # Like the CLI (Law C, QL G): good status records persist only when the install commits.
+        if verdict.allowed:
+            self.owner_store.commit()
+        else:
+            self.owner_store.discard_pending()
         self.reset_logs()
         return verdict
 
@@ -616,16 +628,25 @@ def reported(run: OciRun, digest: str) -> Verdict | None:
     return Verdict(str(entry.get("outcome")), entry.get("pilot_code"), status.get("problem"))
 
 
+def refusal_token(outcome: str, digest: str) -> str:
+    """The stable token a refused dependency's ``[x]`` line carries (CNCF pilot reads it)."""
+    return f"outcome={outcome} digest={digest}"
+
+
 def assert_verdict(run: OciRun, expected: Verdict, digest: str, *, problem: bool = False) -> None:
     """The CLI's per-dependency JSON and exit code say what the owner decided."""
     got = reported(run, digest)
     assert got is not None, (
-        f"CONTRACT: {OUTCOMES_FILE} reports no object for {digest[:19]} "
+        f"CONTRACT: {REPORT_FILE} (-o) reports no object for {digest[:19]} "
         f"(owner says {expected}); {run.evidence()}"
     )
     assert got.pilot_code == expected.pilot_code, (got, expected, run.evidence())
     if not expected.allowed:
         assert got.outcome == expected.outcome, (got, expected, run.evidence())
+        token = refusal_token(expected.outcome, digest)
+        assert token in run.result.stdout + run.result.stderr, (
+            f"CONTRACT: the [x] line names {token}; {run.evidence()}"
+        )
     if problem:
         assert got.problem == expected.problem, (got, expected, run.evidence())
     assert run.result.returncode == expected.exit_code, (got, expected, run.evidence())
@@ -638,7 +659,12 @@ def project_changes(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> 
         for p in changed_paths(before, after)
         if p.startswith("project:")
         and p
-        not in ("project:.gitattributes", f"project:{LOCAL_STATE}", f"project:{OUTCOMES_FILE}")
+        not in (
+            "project:.gitattributes",
+            f"project:{LOCAL_STATE}",
+            f"project:{OUTCOMES_FILE}",
+            f"project:{REPORT_FILE}",
+        )
     )
 
 
@@ -756,5 +782,5 @@ def assert_override_recorded(cell: OciCell, run: OciRun, code: str, reason: str)
         code,
         digest,
         reason,
-    ), f"CONTRACT: {OUTCOMES_FILE} override for {digest[:19]}: {override}"
+    ), f"CONTRACT: {REPORT_FILE} override for {digest[:19]}: {override}"
     assert override.get("who") and override.get("when"), override

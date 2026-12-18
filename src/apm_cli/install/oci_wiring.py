@@ -200,8 +200,17 @@ def outcome_record(
     }
 
 
+def outcome_token(code: str, digest: str | None) -> str:
+    """The stable, machine-readable refusal token of one dependency (CNCF pilot reads it)."""
+    return f"outcome={code} digest={digest or '-'}"
+
+
 def record_outcome(ctx: Any, record: dict) -> None:
-    """Keep the outcome on ctx and in ``.apm-local/oci-outcomes.json``; print it in verbose mode."""
+    """Keep the outcome on ctx and in the requested ``-o`` report; print it in verbose mode.
+
+    ``.apm-local/oci-outcomes.json`` is written only once the install commits
+    (:func:`publish_oci_state`): a refused install writes nothing (Law C).
+    """
     with _lock:
         outcomes = getattr(ctx, "oci_outcomes", None)
         if outcomes is None:
@@ -209,21 +218,53 @@ def record_outcome(ctx: Any, record: dict) -> None:
             with contextlib.suppress(AttributeError):
                 ctx.oci_outcomes = outcomes
         outcomes[record["ref"]] = record
-        _write_outcomes(ctx, outcomes)
+        report = oci_option_values().get("oci_output")
+        if report:
+            _write_outcomes(Path(report), outcomes)
     logger = getattr(ctx, "logger", None)
     if logger is not None and getattr(logger, "verbose", False):
         logger.verbose_detail("oci-outcome " + json.dumps(record, sort_keys=True))
 
 
-def _write_outcomes(ctx: Any, outcomes: dict) -> None:
-    """Replace ``.apm-local/oci-outcomes.json`` atomically: one document per install run."""
+def _write_outcomes(path: Path, outcomes: dict) -> None:
+    """Replace the outcomes document at *path* atomically: one document per install run."""
     from ..utils.atomic_io import atomic_write_text
 
-    path = _local_state(ctx) / OUTCOMES_FILE
     document = {"dependencies": sorted(outcomes.values(), key=lambda r: r["ref"])}
     with contextlib.suppress(OSError):
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(path, json.dumps(document, indent=2, sort_keys=True) + "\n")
+
+
+def publish_oci_state(ctx: Any) -> None:
+    """Queue this run's good OCI state for the install's commit (Law C, QL carve-out G).
+
+    Called once the run's lockfile is staged. The outcomes document, the held
+    status records and the crypto-result cache entries are written only when the
+    install is accepted: after the frozen verdict, else once the lockfile commits.
+    A run with any refused OCI dependency writes none of them.
+    """
+    outcomes = getattr(ctx, "oci_outcomes", None)
+    settings = getattr(ctx, "_oci_settings", None)
+    if not outcomes or getattr(ctx, "dry_run", False):
+        return
+    if any(record.get("decision") != "allow" for record in outcomes.values()):
+        return
+
+    def commit() -> None:
+        _write_outcomes(_local_state(ctx) / OUTCOMES_FILE, outcomes)
+        if settings is not None:
+            with contextlib.suppress(OSError, ValueError):
+                if settings.status_store is not None:
+                    settings.status_store.commit()
+                if settings.cache is not None:
+                    settings.cache.commit()
+
+    from ..deps.lockfile_write_authority import after_lockfile_commit
+    from .frozen_withdrawal import after_frozen_verdict
+
+    if not after_frozen_verdict(commit):
+        after_lockfile_commit(commit)
 
 
 # --------------------------------------------------------------------------- the callback branch
@@ -333,7 +374,13 @@ def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> P
         record_outcome(
             ctx, outcome_record(dep_ref, ref.digest, exc.outcome.value, exc.detail, status)
         )
-        raise
+        # Law C (QL carve-out G): a refusal writes no outcome file; its [x] line carries a
+        # stable token, and -o/--output FILE the full report.
+        refused = OciError(
+            exc.outcome, f"{exc.detail} {outcome_token(exc.outcome.value, ref.digest)}"
+        )
+        refused.status = status
+        raise refused from None
     materialize(fetched.artifact, Path(replacement_path))
     outcome = OciOutcome.OVERRIDE_RECORDED if fetched.override else OciOutcome.OK
     record_outcome(

@@ -849,6 +849,15 @@ def oci_install_options(func):
                 callback=_remember_oci_option,
                 help="Make no network request for oci:// dependencies or their status (status: unknown, offline).",
             ),
+            click.option(
+                "-o",
+                "--output",
+                "oci_output",
+                metavar="FILE",
+                expose_value=False,
+                callback=_remember_oci_option,
+                help="Write the oci:// dependency outcome report (JSON) to FILE, also when the install is refused.",
+            ),
             # Never given on the command line, so click processes it after the
             # options above and it can validate them together (exit 2 on misuse).
             click.option(

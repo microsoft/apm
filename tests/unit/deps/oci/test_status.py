@@ -21,7 +21,6 @@ from apm_cli.deps.oci.status import (
     StatusProblem,
     StatusResult,
     StatusStore,
-    StatusStoreError,
     StatusUnavailable,
     StatusValue,
     check_status,
@@ -159,6 +158,9 @@ def test_operator_clears_a_withdrawal_with_a_higher_sequence():
     decision = _run([_record("withdrawn", 1), _record("active", 2)], store)
 
     assert _shape(decision) == (StatusResult.ACTIVE, None, None, False, False)
+    # Law C (QL G): the clear is a good record, held until the install commits.
+    assert store.load(ORIGIN, DIGEST) == StatusMemory(1, StatusValue.WITHDRAWN, True)
+    assert store.commit() == 1
     assert store.load(ORIGIN, DIGEST) == StatusMemory(2, StatusValue.ACTIVE, True)
     # Once cleared, an outage is a genuine unknown again, not a withdrawal.
     assert _run(StatusUnavailable("timeout"), store).result is StatusResult.UNKNOWN
@@ -253,14 +255,44 @@ def test_store_only_moves_forward():
         store.path_for("https://mirror.internal/nvidia/x", DIGEST)
 
 
-def test_unreadable_memory_is_refused_not_guessed():
+def test_unreadable_memory_reads_as_absent_never_as_good():
+    """Law C condition 3: a corrupt or partial entry is no memory, so never clear."""
     store = StatusStore()
     path = store.path_for(ORIGIN, DIGEST)
     path.parent.mkdir(parents=True)
-    path.write_text("{not json", encoding="utf-8")
+    path.write_text('{"version": 1, "status": "active"', encoding="utf-8")
 
-    with pytest.raises(StatusStoreError, match="unreadable"):
-        _run(StatusFailure.NO_SOURCE, store)
+    decision = _run(StatusFailure.NO_SOURCE, store)
+
+    assert decision.result is StatusResult.UNKNOWN
+    assert store.load(ORIGIN, DIGEST) == StatusMemory()
+
+
+def test_a_refused_run_persists_only_a_verified_withdrawal():
+    """Law C (QL G1): a withdrawal is remembered at once; a clear waits for the commit."""
+    store = StatusStore()
+
+    withdrawn = _run([_record("withdrawn", 3)], store)
+    path = store.path_for(ORIGIN, DIGEST)
+    after_withdrawal = path.read_text(encoding="utf-8")
+    cleared = _run([_record("withdrawn", 3), _record("active", 4)], store)
+
+    assert withdrawn.result is StatusResult.WITHDRAWN
+    assert cleared.result is StatusResult.ACTIVE
+    assert path.read_text(encoding="utf-8") == after_withdrawal  # the clear is not on disk
+    store.discard_pending()  # the install was refused after the status check
+    assert store.commit() == 0
+    assert store.load(ORIGIN, DIGEST) == StatusMemory(3, StatusValue.WITHDRAWN, True)
+
+
+def test_a_forged_withdrawal_is_never_remembered():
+    """Condition 1: an unverified withdrawal from a mirror never persists (no sticky DoS)."""
+    store = StatusStore()
+
+    decision = _run([_record("withdrawn", 9)._replace(signature=b"forged")], store)
+
+    assert decision.problem is StatusProblem.BAD_SIGNATURE
+    assert not store.path_for(ORIGIN, DIGEST).exists()
 
 
 def test_authentic_withdrawal_is_remembered_even_from_a_bad_response():
@@ -327,6 +359,7 @@ BAD_CASE_IDS = sorted(_bad_cases(5))
 def test_bad_record_is_a_hard_block_that_cannot_be_overridden(case, seed, result):
     store = StatusStore()
     _run([seed], store)
+    store.commit()  # the seeding install committed
     remembered = store.load(ORIGIN, DIGEST)
     observation, problem = _bad_cases(5)[case]
 

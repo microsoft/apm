@@ -286,10 +286,15 @@ class StatusStore:
     It keeps the highest sequence seen, the status at that sequence and
     whether a withdrawal was ever seen. Updates only move forward and are
     written atomically with a compare-and-swap against concurrent writers.
+
+    Law C (QL carve-out G): a verified withdrawal is written at once, so even a
+    refused install remembers it (G1, a strictening only). Every other record is
+    held by :meth:`remember_later` until the install commits (:meth:`commit`).
     """
 
     def __init__(self, root: Path | None = None):
         self._root = root
+        self._pending: list[tuple[str, str, int, StatusValue]] = []
 
     @property
     def root(self) -> Path:
@@ -324,6 +329,21 @@ class StatusStore:
             ):
                 return merged
         raise StatusStoreError(f"could not update {path}: concurrent writers kept racing")
+
+    def remember_later(self, origin: str, digest: str, sequence: int, status: StatusValue) -> None:
+        """Hold one authentic, install-enabling record until :meth:`commit`."""
+        _check_key(origin, digest)
+        self._pending.append((origin, digest, sequence, status))
+
+    def commit(self) -> int:
+        """Persist the records held for a committed install; return how many were merged."""
+        pending, self._pending = self._pending, []
+        for item in pending:
+            self.remember(*item)
+        return len(pending)
+
+    def discard_pending(self) -> None:
+        self._pending = []
 
 
 def _check_key(origin: str, digest: str) -> None:
@@ -362,8 +382,10 @@ def _memory_from_text(text: str | None, origin: str, digest: str, path: Path) ->
             raise ValueError("highest_sequence is invalid")
         if (sequence is None) != (status is None) or type(data["withdrawn_seen"]) is not bool:
             raise ValueError("entry fields disagree")
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        raise StatusStoreError(f"remembered status at {path} is unreadable: {exc}") from exc
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        # Law C condition 3: a corrupt or partial entry reads as absent, never as good; the
+        # result is then decided by fresh records alone (no record: unknown, never clear).
+        return StatusMemory()
     return StatusMemory(sequence, status, data["withdrawn_seen"])
 
 
@@ -515,7 +537,10 @@ def evaluate(
     problem, detail, newest = _history_problem(records, memory, now)
     if problem is not None:
         return _bad(problem, learned.withdrawn_seen, detail)
-    store.remember(origin, digest, newest.sequence, newest.status)
+    if newest.status is StatusValue.WITHDRAWN:
+        store.remember(origin, digest, newest.sequence, newest.status)  # G1: a strictening
+    else:
+        store.remember_later(origin, digest, newest.sequence, newest.status)  # on commit only
     detail = f"{newest.authority.value} record sequence {newest.sequence}"
     result = StatusResult(newest.status.value)
     return _decision(result, None, result is StatusResult.WITHDRAWN, detail)

@@ -32,7 +32,7 @@ from apm_cli.deps.oci.outcomes import OciOutcome
 from tests.lifecycle.security import _oci_kit as kit
 from tests.lifecycle.world import World
 from tests.lifecycle.world.clone import clone
-from tests.lifecycle.world.oci_registry import NGC_REPOSITORY
+from tests.lifecycle.world.oci_registry import NGC_REPOSITORY, expired
 
 pytestmark = [
     pytest.mark.e2e,
@@ -155,3 +155,62 @@ def test_check_5_stale_clear_record_replayed_never_installs(cell: kit.OciCell) -
 
     kit.assert_nothing_written(cell, run, before, expected)
     kit.assert_no_content_fetched(cell)
+
+
+def test_check_5a_a_client_that_saw_the_withdrawal_reports_withdrawn_on_a_stale_clear(
+    cell: kit.OciCell,
+) -> None:
+    """toc#2377 check 5, cell A: memory of a verified withdrawal outlives a stale signed clear."""
+    digest = cell.artifact.digest
+    _withdraw(cell, sequence=2)
+    cell.owner()
+    assert cell.install().result.returncode == 1  # the client sees (and keeps) the withdrawal
+    stale_clear = cell.operator.status_entry(digest, "active", 3, issued_at=expired(), max_age=3600)
+    cell.origin.serve_status(digest, stale_clear)
+    expected = cell.owner()
+    assert (expected.pilot_code, expected.problem) == ("withdrawn", "stale"), expected
+    before = cell.snapshot()
+
+    run = cell.install()
+
+    assert run.result.returncode == 1, run.evidence()
+    assert kit.refusal_token("withdrawn", digest) in run.result.stdout + run.result.stderr
+    kit.assert_nothing_written(cell, run, before, expected, problem=True)
+    kit.assert_no_content_fetched(cell)
+
+
+def test_check_5b_a_fresh_client_that_only_sees_a_stale_clear_reports_unknown(
+    cell: kit.OciCell,
+) -> None:
+    """toc#2377 check 5, cell B: a clear outside its validity window is unknown, never clear."""
+    digest = cell.artifact.digest
+    stale_clear = cell.operator.status_entry(digest, "active", 3, issued_at=expired(), max_age=3600)
+    cell.origin.serve_status(digest, stale_clear)
+    expected = cell.owner()
+    assert (expected.pilot_code, expected.problem) == ("unknown", "stale"), expected
+    before = cell.snapshot()
+
+    run = cell.install()
+
+    assert run.result.returncode == 1, run.evidence()
+    assert kit.refusal_token("unknown", digest) in run.result.stdout + run.result.stderr
+    kit.assert_nothing_written(cell, run, before, expected, problem=True)
+    kit.assert_no_content_fetched(cell)
+
+
+def test_check_1_a_refusal_without_a_report_names_its_outcome_and_writes_nothing(
+    cell: kit.OciCell,
+) -> None:
+    """Law C (QL carve-out G): no -o, no outcome file; the [x] line carries the token."""
+    _withdraw(cell)
+    cell.owner()
+    before = cell.snapshot()
+
+    run = cell.install(report=False)
+
+    output = run.result.stdout + run.result.stderr
+    assert run.result.returncode == 1, run.evidence()
+    assert kit.refusal_token("withdrawn", cell.artifact.digest) in output
+    assert run.entries == []
+    assert not (cell.world.project / kit.LOCAL_STATE).exists()
+    assert kit.project_changes(before, cell.snapshot()) == []

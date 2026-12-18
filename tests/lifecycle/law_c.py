@@ -8,6 +8,15 @@ bookkeeping exemption (receipts, logs and ``.apm-local`` count). Only
 per-process files, git's own internals and a requested ``-o`` report are
 exempt; ``tests/lifecycle/oracles.py`` adds the I7-X1/I7-X2 contract writes.
 
+Carve-out G (QL, #6989) is content-aware, never a path exemption: a refused
+install may persist OCI evidence under APM_HOME only when EVERY delta is a
+strictening from a closed list, judged on the files' before and after bytes
+(:func:`strictenings`): G1, a status memory entry gaining a withdrawal (added,
+or its sequence raised to a withdrawal, never lowered or removed); G2, a
+crypto-result cache entry added or changed to ``revoked``. Anything else there
+(a good or clear record, a refreshed or extended entry, an unrelated entry
+rewritten, a removal) stays a Law C write.
+
 Two callers judge it: ``oracles`` (law ``C`` in ``check_cross_cutting`` and
 ``check_obligation``) and ``driver.run``, which guards every command any
 lifecycle world runs (team worlds included). This module has no other
@@ -488,6 +497,124 @@ def without_cover_repair(
     if not (kept and added and covers):
         return found
     return [path for path in found if path != "git-info:exclude"]
+
+
+# --------------------------------------------------------------------------- carve-out G
+
+# Under APM_HOME (src/apm_cli/deps/oci/status.py STATUS_DIRNAME, trust.py CryptoResultCache).
+_OCI_STATUS_DIR = "oci-status"
+_OCI_TRUST_CACHE = "oci-trust-cache/oci-trust-cache.json"
+_STATUS_VALUES = frozenset({"active", "deprecated", "withdrawn"})
+
+
+def _apm_home_bases(roots: Mapping[str, Path]) -> list[tuple[str, Path]]:
+    """``(root:prefix, folder)`` of the APM_HOME each watched root holds."""
+    bases: list[tuple[str, Path]] = []
+    if "apm_home" in roots:
+        bases.append(("apm_home:", Path(roots["apm_home"])))
+    if "home" in roots:
+        bases.append(("home:.apm/", Path(roots["home"]) / ".apm"))
+    return bases
+
+
+def oci_state_text(roots: Mapping[str, Path]) -> dict[str, bytes]:
+    """``root:path`` -> bytes of every file carve-out G judges (status memory, trust cache)."""
+    found: dict[str, bytes] = {}
+    for prefix, base in _apm_home_bases(roots):
+        status = base / _OCI_STATUS_DIR
+        files = sorted(status.iterdir()) if status.is_dir() and not status.is_symlink() else []
+        for path in [*files, base / _OCI_TRUST_CACHE]:
+            if path.is_file() and not path.is_symlink():
+                try:
+                    found[f"{prefix}{path.relative_to(base).as_posix()}"] = world_bytes(path)
+                except OSError:
+                    continue
+    return found
+
+
+def _json(raw: bytes | None) -> object:
+    import json
+
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None  # a corrupt or partial file reads as absent, never as good
+
+
+def _status_entry(raw: bytes | None) -> dict | None:
+    data = _json(raw)
+    if not isinstance(data, dict):
+        return None
+    sequence, status, seen = (
+        data.get("highest_sequence"),
+        data.get("status"),
+        data.get("withdrawn_seen"),
+    )
+    if type(sequence) is not int or sequence < 0 or status not in _STATUS_VALUES:
+        return None
+    return data if type(seen) is bool else None
+
+
+def _g1_withdrawal(old: bytes | None, new: bytes | None) -> bool:
+    """G1: the entry gained a withdrawal; nothing else about it changed or went backwards."""
+    after, before = _status_entry(new), _status_entry(old)
+    if after is None or after["withdrawn_seen"] is not True:
+        return False
+    if before is None:  # added (or replacing an unreadable entry)
+        return after["status"] == "withdrawn"
+    if any(before.get(k) != after.get(k) for k in ("version", "origin", "digest")):
+        return False
+    if set(after) != set(before):
+        return False
+    if after["highest_sequence"] > before["highest_sequence"]:
+        return after["status"] == "withdrawn"
+    return (
+        after["highest_sequence"] == before["highest_sequence"]
+        and after["status"] == before["status"]
+        and before["withdrawn_seen"] is False
+    )
+
+
+def _g2_revocation(old: bytes | None, new: bytes | None) -> bool:
+    """G2: entries only added or changed to ``revoked``; every other entry byte-identical."""
+    after = _json(new)
+    before = _json(old)
+    before = before if isinstance(before, dict) else {}
+    if not isinstance(after, dict) or not set(before) <= set(after):
+        return False
+    changed = [key for key in after if after[key] != before.get(key)]
+    return bool(changed) and all(
+        isinstance(after[key], dict) and after[key].get("status") == "revoked" for key in changed
+    )
+
+
+def strictenings(before: Mapping[str, bytes], after: Mapping[str, bytes]) -> frozenset[str]:
+    """``root:path`` of every carve-out G file whose change is a G1 or G2 strictening."""
+    accepted: set[str] = set()
+    for key in sorted(set(before) | set(after)):
+        old, new = before.get(key), after.get(key)
+        if old == new or new is None:
+            continue
+        if key.endswith(_OCI_TRUST_CACHE):
+            ok = _g2_revocation(old, new)
+        else:
+            name = key.rsplit("/", 1)[-1]
+            ok = f"/{_OCI_STATUS_DIR}/" in f"/{key.split(':', 1)[1]}" and name.endswith(".json")
+            ok = ok and not name.startswith(".") and _g1_withdrawal(old, new)
+        if ok:
+            accepted.add(key)
+    return frozenset(accepted)
+
+
+def without_strictening(
+    found: list[str], before: Mapping[str, bytes] | None, after: Mapping[str, bytes] | None
+) -> list[str]:
+    """*found* less carve-out G writes (and their new folders, when nothing else changed)."""
+    if before is None or after is None:
+        return found
+    return without_actor(found, strictenings(before, after))
 
 
 def capture(roots: Mapping[str, Path]) -> dict[str, ArtifactSnapshot]:

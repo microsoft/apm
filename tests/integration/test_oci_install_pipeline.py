@@ -261,6 +261,13 @@ def _outcomes(project: Path) -> list[dict]:
     return json.loads((project / ".apm-local" / "oci-outcomes.json").read_text())["dependencies"]
 
 
+REPORT = "oci-report.json"  # a refused install writes its outcomes only here (-o, Law C G)
+
+
+def _report(project: Path) -> list[dict]:
+    return json.loads((project / REPORT).read_text())["dependencies"]
+
+
 def test_trust_add_prints_what_it_trusts_and_warns_for_oms_payload(tmp_path):
     result = _trust(tmp_path)
 
@@ -452,16 +459,18 @@ def test_http_status_source_serving_a_withdrawal_blocks_before_any_download(
     )
     project = _project(tmp_path, registry.ref(), monkeypatch)
     try:
-        result = _apm("install", "--target", "copilot,claude")
+        result = _apm("install", "--target", "copilot,claude", "-o", REPORT)
     finally:
         status.close()
 
     assert result.exit_code == 1
     assert "withdrawn:" in result.output
+    assert f"outcome=withdrawn digest={DIGEST}" in result.output  # the pilot's stable token
     assert status.requests == [f"/status/{DIGEST}"]
     assert registry.requests == []
     assert not any((project / d).exists() for d in SKILL_DIRS)
-    (entry,) = _outcomes(project)
+    assert not (project / ".apm-local").exists()  # Law C: a refusal writes no outcome file
+    (entry,) = _report(project)
     assert (entry["outcome"], entry["pilot_code"], entry["decision"]) == (
         "withdrawn",
         "withdrawn",
@@ -490,11 +499,14 @@ def test_unreachable_status_source_is_unknown_and_on_unknown_decides(
     assert entry["status"] == {"result": "unknown", "problem": "unavailable"}
 
     config.write_text(trusted + "status:\n  on_unknown: block\n" + source)
-    blocked = _apm("install", "--target", "copilot,claude")
+    committed = (project / ".apm-local" / "oci-outcomes.json").read_bytes()
+    blocked = _apm("install", "--target", "copilot,claude", "-o", REPORT)
 
     assert blocked.exit_code == 1
     assert "unknown:" in blocked.output
-    (entry,) = _outcomes(project)
+    assert f"outcome=unknown digest={DIGEST}" in blocked.output
+    assert (project / ".apm-local" / "oci-outcomes.json").read_bytes() == committed
+    (entry,) = _report(project)
     assert (entry["pilot_code"], entry["decision"]) == ("unknown", "block")
 
 
@@ -519,14 +531,16 @@ def test_status_endpoint_refused_by_policy_is_a_hard_block_no_override_lifts(
         DIGEST,
         "--reason",
         "try to lift a forbidden endpoint",
+        "-o",
+        REPORT,
     )
 
     assert result.exit_code == 1
     assert "unknown:" in result.output
     assert registry.requests == []
     assert not any((project / d).exists() for d in SKILL_DIRS)
-    assert not (project / ".apm-local" / "audit-receipts.jsonl").exists()
-    (entry,) = _outcomes(project)
+    assert not (project / ".apm-local").exists()
+    (entry,) = _report(project)
     assert (entry["pilot_code"], entry["decision"], entry["override"]) == ("unknown", "block", None)
     assert entry["status"] == {"result": "unknown", "problem": "policy-rejected-endpoint"}
 
@@ -543,8 +557,8 @@ def test_registry_credentials_come_from_the_docker_config(tmp_path, monkeypatch)
     project = _project(tmp_path, registry.ref(), monkeypatch)
     try:
         monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "nowhere"))
-        refused = _apm("install", "--target", "copilot,claude")
-        (entry,) = _outcomes(project)
+        refused = _apm("install", "--target", "copilot,claude", "-o", REPORT)
+        (entry,) = _report(project)
         monkeypatch.setenv("DOCKER_CONFIG", str(docker))
         allowed = _apm("install", "--target", "copilot,claude")
     finally:
@@ -571,14 +585,14 @@ def test_offline_install_makes_no_request_and_reports_status_offline(
     )
     project = _project(tmp_path, registry.ref(), monkeypatch)
     try:
-        result = _apm("install", "--target", "copilot,claude", "--offline")
+        result = _apm("install", "--target", "copilot,claude", "--offline", "-o", REPORT)
     finally:
         status.close()
 
     assert (status.requests, registry.requests) == ([], [])
     assert result.exit_code == 1  # nothing cached yet: an offline OCI fetch cannot succeed
     assert not any((project / d).exists() for d in SKILL_DIRS)
-    (entry,) = _outcomes(project)
+    (entry,) = _report(project)
     assert entry["status"] == {"result": "unknown", "problem": "offline"}
     assert entry["decision"] == "block"
 
@@ -604,9 +618,9 @@ def test_override_whose_receipt_cannot_be_written_installs_nothing(tmp_path, mon
 
     assert result.exit_code == 1
     assert "cannot write its audit receipt" in result.output
+    assert f"outcome=withdrawn digest={DIGEST}" in result.output
     assert not any((project / d).exists() for d in SKILL_DIRS)
-    (entry,) = _outcomes(project)
-    assert (entry["outcome"], entry["decision"]) == ("withdrawn", "block")
+    assert not (project / ".apm-local" / "oci-outcomes.json").exists()
 
 
 def test_invalid_oci_settings_exit_2_before_any_fetch(tmp_path, monkeypatch, registry):

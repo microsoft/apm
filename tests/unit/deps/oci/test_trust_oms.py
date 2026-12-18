@@ -361,6 +361,8 @@ def test_crypto_cache_reuses_only_the_signature_check(tmp_path):
     cache = CryptoResultCache(tmp_path / "state")
 
     first = verify_oms_payload(FILES, bundle, rule, cache=cache)
+    assert not (tmp_path / "state" / "oci-trust-cache.json").exists()  # held until commit
+    assert cache.commit() is True
     second = verify_oms_payload(FILES, bundle, rule, cache=CryptoResultCache(tmp_path / "state"))
     tampered = dict(FILES, **{"SKILL.md": b"changed\n"})
     third = verify_oms_payload(tampered, bundle, rule, cache=CryptoResultCache(tmp_path / "state"))

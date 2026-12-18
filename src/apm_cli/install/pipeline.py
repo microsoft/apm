@@ -923,6 +923,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         # checks it before that scope commits it (install/commit_gate.py).
         LockfileBuilder(ctx).build_and_save()
         check_before_lockfile(ctx, LockFile.read(get_lockfile_path(ctx.apm_dir)))
+        from .oci_wiring import publish_oci_state
+
+        publish_oci_state(ctx)  # good OCI state waits for the commit (#6989, Law C G)
         if _receipts is not None:
             _receipts.carry_after_commit(ctx.apm_dir)
 
