@@ -80,8 +80,9 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
         lsp.update(_extract_lsp_servers(source, manifest))  # a str is a file path (#6847)
     if ".lsp.json" in files:
         document = _json(source / ".lsp.json")
-        if isinstance(document, dict):
-            lsp.update(document.get("lspServers", document) if isinstance(document, dict) else {})
+        servers = document.get("lspServers", document) if isinstance(document, dict) else None
+        if isinstance(servers, dict):  # a malformed value declares nothing (#6826)
+            lsp.update(servers)
     if lsp:
         present[_LSP] = lsp
     canvas = _canvas_files(files)

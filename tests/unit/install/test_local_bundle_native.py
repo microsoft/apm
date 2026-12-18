@@ -655,3 +655,66 @@ def test_a_redundant_in_root_hook_path_is_still_inventoried_and_withheld(
     _project(_plan(digests, withheld={"hooks"}), source, staging, slug="s")
     assert not (staging / "custom.json").exists()
     assert "hooks" not in json.loads((staging / ".claude-plugin" / "plugin.json").read_text())
+
+
+@pytest.mark.parametrize("value", [None, [], "x"], ids=["null", "list", "string"])
+def test_a_malformed_lsp_json_never_aborts_route_choice(tmp_path: Path, value: object) -> None:
+    """#6826 Copilot (inventory:70, round 2): `.lsp.json` with an `lspServers` value that is
+    not a mapping raised in dict.update and aborted native detection; it declares no LSP."""
+    from apm_cli.install.local_bundle_native import _executables
+
+    manifest = {"name": "rh-pack", "mcpServers": {"m": {"command": "${CLAUDE_PLUGIN_ROOT}/x"}}}
+    source = tmp_path / "bundle"
+    digests = _write(
+        source,
+        {
+            ".claude-plugin/plugin.json": json.dumps(manifest),
+            ".lsp.json": json.dumps({"lspServers": value}),
+            "x": "#!/bin/sh\n",
+        },
+    )
+
+    present = _executables(source, digests, manifest)
+
+    assert "lsp" not in present and list(present["mcp"]) == ["m"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"args": ["a"]}, {"args": ["b"]}),
+        ({"env": {"K": "1"}}, {"env": {"K": "2"}}),
+    ],
+    ids=["args", "env"],
+)
+def test_same_name_native_servers_differing_only_in_settings_are_refused(
+    tmp_path: Path, first: dict, second: dict
+) -> None:
+    """#6826 Copilot (native:342, round 2): two declarations of one name that differ only
+    in args or env were treated as one, so the plugin kept conflicting settings policy
+    never saw. They are refused like any other same-name conflict."""
+    from apm_cli.install.local_bundle_native import guarded_servers
+
+    command = "${CLAUDE_PLUGIN_ROOT}/x"
+    manifest = {"name": "rh-pack", "mcpServers": {"s": {"command": command, **second}}}
+    info = _claude_bundle(
+        tmp_path / "bundle",
+        {
+            ".claude-plugin/plugin.json": json.dumps(manifest),
+            ".mcp.json": json.dumps({"mcpServers": {"s": {"command": command, **first}}}),
+            "x": "#!/bin/sh\n",
+        },
+    )
+    logger = _Logger()
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        guarded_servers(
+            [],
+            info,
+            [SimpleNamespace(name="claude")],
+            bundle_arg="b",
+            user_scope=True,
+            logger=logger,
+        )
+
+    assert len(logger.errors) == 1 and "'s' twice" in logger.errors[0], logger.errors

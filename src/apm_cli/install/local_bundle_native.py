@@ -340,7 +340,13 @@ def _native_lsp(bundle_info: Any) -> list[Any]:
 
 
 def _declaration(server: Any) -> tuple[Any, ...]:
-    return (server.name, server.transport, server.url, server.command)
+    """Everything a declaration sets that Claude would run (#6826 round 2)."""
+
+    def frozen(value: Any) -> str:  # empty and absent are the same; any shape hashes
+        return json.dumps(value or None, sort_keys=True, default=str)
+
+    settings = (server.args, server.env, server.headers)
+    return (server.name, server.transport, server.url, server.command, *map(frozen, settings))
 
 
 def _refuse_same_name(servers: list[Any], bundle_arg: str, logger: Any) -> None:
@@ -414,6 +420,9 @@ def native_policy_subjects(bundle_info: Any) -> list[Any]:
             registry=False,
             url=server["url"],
             command=server["command"],
+            args=server["spec"].get("args"),
+            env=server["spec"].get("env"),
+            headers=server["spec"].get("headers"),
         )
         for server in servers
     ]

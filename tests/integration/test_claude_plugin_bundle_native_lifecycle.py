@@ -976,3 +976,52 @@ def test_a_redundant_in_root_hook_path_ships_no_hook_without_its_grant(
     assert plugin is not None, _evidence(result)
     assert not (plugin / "custom.json").exists(), _evidence(result)
     assert "hooks" not in json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())
+
+
+def test_a_same_name_native_server_differing_only_in_args_is_refused(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6826 Copilot (native:342, round 2): plugin.json repeats the bundle's MCP server
+    name with the same command and different args. Claude may start either, so the
+    install is refused, naming the server, and nothing is registered."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    spec = json.loads((bundle / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"][_SERVER]
+    manifest_path = bundle / ".claude-plugin" / "plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["mcpServers"] = {_SERVER: {**spec, "args": [*spec.get("args", []), "--other"]}}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _rehash(bundle, ".claude-plugin/plugin.json")
+    scope.grant(None)
+
+    result = scope.install(bundle)
+
+    assert result.returncode != 0, _evidence(result)
+    assert f"MCP server '{_SERVER}' twice" in _text(result), _evidence(result)
+    assert not (scope.root / ".agents" / "bundle-plugins").exists(), _evidence(result)
+
+
+def test_a_malformed_lsp_json_still_registers_the_native_plugin(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6826 Copilot (inventory:70, round 2): `.lsp.json` with `lspServers: null` made
+    route detection raise and the install fail; it declares no LSP, so the plugin
+    registers."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    (bundle / ".lsp.json").write_text(json.dumps({"lspServers": None}), encoding="utf-8")
+    _rehash(bundle, ".lsp.json")
+    info = detect_local_bundle(bundle)
+    scope.grant(
+        local_bundle_approval_key(
+            info.package_id,
+            str(info.plugin_json.get("version") or ""),
+            info.source_dir,
+            info.lockfile,
+        )
+    )
+
+    result = scope.install(bundle)
+
+    assert result.returncode == 0, _evidence(result)
+    assert _registered(scope.settings) is not None, _evidence(result)
