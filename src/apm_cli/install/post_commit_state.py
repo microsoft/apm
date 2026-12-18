@@ -26,11 +26,14 @@ def _unfailing(ctx, root: Path, write):
     return run
 
 
-def unfailing_state_write(root: Path, write, logger, *, what: str):
+def unfailing_state_write(
+    root: Path, write, logger, *, what: str, after: str = "the warning may repeat"
+):
     """Run *write* (a post-commit .git/apm state write) and return its result; when the
     state folder cannot be written, or the record became unreadable, the command still
     converges (#6982): nothing is saved, the failure is named once a run with its repair
-    through *logger*, and ``None`` is returned. *what* names what was not saved."""
+    through *logger*, and ``None`` is returned. *what* names what was not saved, *after*
+    what happens next."""
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
 
     try:
@@ -42,9 +45,8 @@ def unfailing_state_write(root: Path, write, logger, *, what: str):
         if logger is not None:  # several post-commit steps may fail alike: named once a run
             warn = getattr(logger, "warning_once", None) or logger.warning
             warn(
-                f"Could not save {what} in {folder} ({exc.strerror or exc}); the warning "
-                f"may repeat. Make {folder} writable (for example `chmod u+rwx` on it), "
-                "then rerun."
+                f"Could not save {what} in {folder} ({exc.strerror or exc}); {after}. "
+                f"Make {folder} writable (for example `chmod u+rwx` on it), then rerun."
             )
     return None
 
