@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from apm_cli.install.overlay_choice import write_choice
 from apm_cli.install.overlay_hints import new_harness_hints
 from apm_cli.install.overlay_policy import policy_admitted, policy_withheld, save_unwithheld
+from apm_cli.install.overlay_retire import name_kept_personal, retired_line
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     _under,
     is_personal_target,
@@ -81,7 +82,6 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     local_remedy,
     merged_config_files,
     name_conflict_withholds,
-    name_kept_personal,
     name_personal_mcp,
     name_stated_override,
     note_personal_changes,
@@ -855,6 +855,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         if gone:  # a --target override no longer stated: its files go (#6608 :634)
             _after_commit(ctx, lambda: retire_unstated(ctx, gone))
         return records
+    ctx.personal_routed = True  # this run's publish retires dead owners itself (G9)
     from apm_cli.core.target_detection import canonical_target_token
 
     team: dict = {}
@@ -898,8 +899,10 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retired = retire_personal(root, keep | local | set(produced))
+        retired = retire_personal(root, keep | local | {*produced, *ctx.kept_edits})
         name_kept_personal(ctx, retired)
+        if retired.deleted and ctx.logger:  # each retired file is named (G4)
+            ctx.logger.info(retired_line(retired.deleted))
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)

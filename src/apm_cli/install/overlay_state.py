@@ -880,31 +880,6 @@ def committed_live_owners(project_root: Path) -> set[str]:
         return {"."}
 
 
-def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
-    """Retire the personal files of packages *lockfile* no longer installs (uninstall
-    removes what install deployed, personal outputs included); returns one kept
-    note per edited file left in place."""
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.core.scope import is_user_scope_root
-
-    if is_user_scope_root(project_root):
-        return []  # user scope selects no personal harness, so it holds no receipt
-    alive = live_owners(lockfile)
-    receipt = load_receipt(project_root)
-    keep = {path for path, entry in receipt.items() if not entry.owner or entry.owner in alive}
-    if keep == set(receipt):
-        return []
-    result = retire_personal(project_root, keep)
-    return [
-        kept_note(
-            f"your edited personal file {path}",
-            "APM did not write its bytes",
-            "Delete it yourself if you no longer need it.",
-        )
-        for path in result.kept_edited
-    ] + result.unknown_lines()
-
-
 def _lock_roots(project_root: Path) -> frozenset[str]:
     """Top-level project folders holding a file apm.lock.yaml records."""
     return frozenset(path.split("/", 1)[0] for path in lock_claims(project_root))
