@@ -703,7 +703,7 @@ requirements:
     keyword: MUST
     section: "4.2.1"
     conformance_class: consumer
-    notes: "New in 1.0.0 (amendment 0.1.89): an empty `targets:` list declares no team harness."
+    notes: "New in 1.0.0 (amendment 0.1.89): an empty `targets:` list declares no team harness. Amendment 0.1.105: under the empty list the consumer-owned project-root AGENTS.md content is harness-neutral team content that a compile without --target MUST write; harness-native files stay personal output under clause (e)."
   - id: req-tg-019
     keyword: MUST
     section: "8.4"
