@@ -1007,15 +1007,22 @@ def _retire_personal_outputs(project_root: Path, lockfile, logger, *, skip: bool
     """A pruned package's personal-harness files go too, as uninstall's (#5955 S4)."""
     from ..install.overlay_retire import retire_uninstalled
     from ..install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+    from ..install.post_commit_state import unfailing_state_write
 
     if skip:  # a dry run, or a failed removal: nothing personal changes either
         return
     try:
-        notes = retire_uninstalled(project_root, lockfile, named=logger.progress)
+        notes = unfailing_state_write(
+            project_root,
+            lambda: retire_uninstalled(project_root, lockfile, named=logger.progress),
+            logger,
+            what="this clone's personal file records",
+            after="APM will retry on the next command",
+        )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
         return
-    for note in notes:
+    for note in notes or ():
         logger.warning(note)
 
 
