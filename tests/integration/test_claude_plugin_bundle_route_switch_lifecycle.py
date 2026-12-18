@@ -129,3 +129,29 @@ def test_a_native_to_loose_switch_retires_the_native_registration(
     assert switch.returncode == 0, _evidence(switch)
     assert _SERVER in _loose_servers(scope), _evidence(switch)
     assert _registered(scope.settings) is None, _evidence(switch)
+
+
+def test_a_refused_native_upgrade_keeps_the_loose_mcp_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6826 Copilot (handler:466): a loose -> native upgrade that the native route refuses
+    (an unowned plugin folder already holds the name) is refused before the loose MCP
+    entry is retired, so the working server stays and nothing native is written."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    loose, loose_key = _pack(scope.world, "1.0.0", rooted=False)
+    native, native_key = _pack(scope.world, "2.0.0", rooted=True)
+    _grant(scope, loose_key, native_key)
+    first = scope.install(loose)
+    assert first.returncode == 0, _evidence(first)
+    before = _loose_servers(scope)
+    assert _SERVER in before, _evidence(first)
+    unowned = scope.root / ".agents" / "bundle-plugins" / _PLUGIN / "NOTES.md"
+    unowned.parent.mkdir(parents=True)
+    unowned.write_bytes(b"mine\n")
+
+    upgrade = scope.install(native)
+
+    assert upgrade.returncode != 0, _evidence(upgrade)
+    assert _loose_servers(scope) == before, _evidence(upgrade)
+    assert _registered(scope.settings) is None, _evidence(upgrade)
+    assert unowned.read_bytes() == b"mine\n", _evidence(upgrade)
