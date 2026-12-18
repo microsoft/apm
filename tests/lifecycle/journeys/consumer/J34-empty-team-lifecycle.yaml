@@ -73,7 +73,7 @@ steps:
       Windows the edit writes CRLF and APM keeps the file's line endings)
     file_lines: {apm.yml: ["targets:", "  - claude"]}
   - n: 6
-    files: [apm.yml, apm.lock.yaml, .claude/*, CLAUDE.md]
+    files: [apm.yml, apm.lock.yaml, .claude/*, CLAUDE.md, .gitattributes]
     edit:
       - {append: .claude/skills/review/SKILL.md, text: "\nMy own review notes.\n"}
     run: [apm targets remove claude]
@@ -147,7 +147,7 @@ steps:
     chdir: ../project
     note: A pulls B's commit
   - n: 14
-    files: [.claude/*, CLAUDE.local.md]
+    files: [.claude/*]
     run:
       - apm install
       - apm compile --target codex
@@ -238,7 +238,7 @@ steps:
     file_lines: {.claude/rules/style.md: [v2.0.0], .claude/skills/review/SKILL.md: [A personal note.]}
     note: catalog step 9, the personal copies move to v2; the file A edited is kept and named
   - n: 24
-    files: [CLAUDE.local.md]
+    files: []
     run: [apm compile --target codex, apm compile --target claude]
     exit: 0
     file_lines: {AGENTS.md: [Hand-written by the team.]}
@@ -360,7 +360,7 @@ steps:
     exit: 0
     note: "#6981 (b'): a hand edit outside the managed block never trips agents-md-current"
   - n: 42
-    files: [apm.yml, apm.lock.yaml, .agents/*]
+    files: [apm.yml, apm.lock.yaml, .agents/*, .gitattributes]
     run:
       - apm targets remove codex
       - git add -A
@@ -385,71 +385,18 @@ steps:
     exit: 0
     note: --clean under targets [] runs and removes only APM-owned stale outputs
 known_cells:
-  # S7, I9 cosmetic, 1.0.x card
-  - id: migration-names-the-kept-skill-twice
-    law: FORBID
-    tracking: "#6976"
-    step: 6
-    match: 'Kept'
-  # S2: declared [] replays the recorded targets as drift (None-vs-[] sweep, F3)
-  - id: frozen-and-audit-ci-disagree-after-the-migration
-    law: O5
-    tracking: "#6968"
-    step: 8
-    match: '''apm audit --ci'' exited 1'
-  # S5, owner L3207
-  - id: personal-install-deletes-team-gitattributes
-    law: O9
-    tracking: "#6976"
-    step: 10
-    match: '\.gitattributes'
-  # S4
-  - id: install-hint-names-a-refused-compile
-    law: FORBID
-    tracking: "#6976"
-    step: 10
-    match: 'Run ''apm compile'''
-  # S2
-  - id: audit-ci-exits-1-on-the-false-drift-under-empty-team
-    law: O5
-    tracking: "#6968"
-    step: 21
-    match: "'apm audit --ci' exited 1"
-  - id: audit-ci-replays-the-default-target-under-empty-team
-    law: FORBID
-    tracking: "#6968"
-    step: 21
-    match: 'unintegrated'
-  # S2
-  - id: audit-ci-drift-red-after-the-remedy
-    law: O5
-    tracking: "#6968"
-    step: 26
-    match: '''apm audit --ci'' exited 1'
   # S9
   - id: legacy-null-refusal-prints-no-error-line
     law: O5
     tracking: "#6976"
     step: 28
     match: 'without an \[x\] or error line'
-  # S4
-  - id: uninstall-hint-names-a-refused-compile
-    law: FORBID
-    tracking: "#6976"
-    step: 30
-    match: 'Run ''apm compile'''
   # S11: prune deletes the tracked empty team lockfile that uninstall kept
   - id: teammate-prune-deletes-the-team-lockfile
     law: O9
     tracking: "#6976"
     step: 33
     match: 'apm\.lock\.yaml'
-  # S12: the migration keeps the APM-compiled team CLAUDE.md (QL to classify)
-  - id: migration-keeps-the-compiled-team-claude-md
-    law: O9
-    tracking: "#6976"
-    step: 6
-    match: 'CLAUDE\.md'
   # #6981 (c): agents-md-current lands with #7001 (G-COMPILE-DETERMINISM)
   - id: audit-ci-passes-a-stale-managed-agents-md-block
     law: O5
