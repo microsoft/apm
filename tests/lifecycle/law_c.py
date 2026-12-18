@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from tests.utils.apm_lifecycle_runner import CommandResult
-from tests.utils.artifact_snapshot import ArtifactSnapshot
+from tests.utils.artifact_snapshot import ArtifactSnapshot, world_bytes
 
 ENV = "APM_LIFECYCLE_LAW_C"
 # Every lifecycle law's off switch shares this prefix; CI never runs with one off.
@@ -262,7 +262,7 @@ def unlocked_local_images(after: Capture) -> frozenset[str]:
     if not names or not lock_path.is_file():  # no lock: nothing to judge an image against
         return frozenset()
     try:
-        lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+        lock = yaml.safe_load(world_bytes(lock_path).decode("utf-8"))
     except (OSError, yaml.YAMLError):
         return frozenset()
     dependencies = (lock or {}).get("dependencies") or []
@@ -408,7 +408,7 @@ def _worktree_state_roots(project: Path) -> dict[str, Path]:
         if marker.is_dir():
             return {"git-apm": marker / "apm", "git-info": marker / "info"}
         if marker.is_file():
-            text = marker.read_text(encoding="utf-8", errors="replace").strip()
+            text = world_bytes(marker).decode("utf-8", "replace").strip()
             if text.startswith("gitdir:"):
                 git_dir = (parent / text[len("gitdir:") :].strip()).resolve()
                 return {"git-apm": git_dir / "apm", "git-info": git_dir / "info"}
@@ -426,7 +426,7 @@ def exclude_text(roots: Mapping[str, Path]) -> str | None:
     """The worktree's .git/info/exclude when Law C watches it (a subproject), else None."""
     info = roots.get("git-info")
     try:
-        return None if info is None else (info / "exclude").read_bytes().decode("utf-8", "replace")
+        return None if info is None else world_bytes(info / "exclude").decode("utf-8", "replace")
     except OSError:
         return None
 
@@ -452,7 +452,7 @@ def _recorded_personal_names(git_apm: Path | None) -> set[str]:
     import json
 
     try:
-        state = json.loads((git_apm / "harness-overlay.json").read_text(encoding="utf-8"))
+        state = json.loads(world_bytes(git_apm / "harness-overlay.json").decode("utf-8"))
     except (OSError, TypeError, ValueError):
         return set()
     names: set[str] = set()

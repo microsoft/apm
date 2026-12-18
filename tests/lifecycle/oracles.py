@@ -37,7 +37,7 @@ from tests.lifecycle.model.expected import exit_contract
 from tests.lifecycle.partial_progress import RemedyRun, designed_partial_progress
 from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
-from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet
+from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet, world_bytes
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 _REPO_ROOT = Path(__file__).parents[2]
@@ -776,7 +776,7 @@ def _user_write_violations(after: Observation) -> tuple[list[Violation], set[str
         path = after.deploy_root / relative
         if not path.is_file():
             found.append(Violation("I1", f"I1-X2: the user's file was removed: {relative}"))
-        elif hashlib.sha256(path.read_bytes()).hexdigest() != declared:
+        elif hashlib.sha256(world_bytes(path)).hexdigest() != declared:
             found.append(Violation("I1", f"I1-X2: the user's bytes were changed: {relative}"))
         else:
             exempt.add(relative)
@@ -1083,7 +1083,7 @@ def _holds_bytes(after: Observation, relative: str, declared: str | None) -> boo
         declared is not None
         and not _crosses_link(after.deploy_root, relative)
         and path.is_file()
-        and hashlib.sha256(path.read_bytes()).hexdigest() == declared
+        and hashlib.sha256(world_bytes(path)).hexdigest() == declared
     )
 
 
@@ -2332,7 +2332,7 @@ def _secret_problems(
             file = snapshot.root / path
             if not file.is_file():
                 continue
-            data = file.read_bytes()
+            data = world_bytes(file)
             problems += [
                 f"{root_id}:{path} carries secret #{index}"
                 for index, value in enumerate(secrets)
