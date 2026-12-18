@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from apm_cli.cli import cli
 from apm_cli.core.scope import get_apm_home
+from apm_cli.models.apm_package import clear_apm_yml_cache
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-SPEC-oci-install-pipeline")]
 
@@ -58,6 +59,7 @@ class FakeRegistry:
         self.requests: list[str] = []
         self.basic = basic  # when set, every /v2/<name>/ read needs this Authorization
         self.name = name
+        self.tag_digests: dict[str, str] = {}  # a moved tag answers HEAD with another digest
         self.authorized = 0
         registry = self
 
@@ -101,7 +103,8 @@ class FakeRegistry:
                 store = registry.manifests if kind == "manifests" else registry.blobs
                 if ref not in store:
                     return self._send(404)
-                headers = {"Docker-Content-Digest": DIGEST if kind == "manifests" else ref}
+                served = registry.tag_digests.get(ref, DIGEST)
+                headers = {"Docker-Content-Digest": served if kind == "manifests" else ref}
                 if kind == "manifests":
                     headers["Content-Type"] = "application/vnd.oci.image.manifest.v1+json"
                 return self._send(200, store[ref], headers)
@@ -731,3 +734,34 @@ def test_skill_folders_are_named_after_payload_id_not_the_repository(tmp_path, m
     assert removed.exit_code == 0, removed.output
     assert not any((project / d).exists() for d in SKILL_DIRS)
     assert not (project / ".agents" / "skills" / "pilot-hello").exists()
+
+
+def _outdated() -> dict:
+    return json.loads(CliRunner().invoke(cli, ["outdated", "--format", "json"]).stdout)
+
+
+@pytest.mark.promise("P-SPEC-oci-install-pipeline")
+def test_outdated_compares_an_oci_row_only_through_its_tag_label(tmp_path, monkeypatch, registry):
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    assert _apm("install", "--target", "copilot,claude").exit_code == 0
+    registry.requests.clear()
+
+    same = _outdated()
+    registry.tag_digests["0.1.0"] = "sha256:" + "b" * 64
+    moved = _outdated()
+    (project / "apm.yml").write_text(
+        (project / "apm.yml").read_text().replace(":0.1.0@", "@"), encoding="utf-8"
+    )
+    clear_apm_yml_cache()  # a hand edit inside one process; the CLI reads apm.yml per process
+    untagged = _outdated()
+
+    (row,) = same["data"]["packages"]
+    assert (row["status"], row["basis"]) == ("up-to-date", "digest")
+    (row,) = moved["data"]["packages"]
+    assert row["status"] == "outdated"
+    assert row["latest"].startswith("0.1.0 sha256:bbbb")
+    (row,) = untagged["data"]["packages"]
+    assert row["status"] == "not-comparable"
+    assert all(r.startswith("HEAD ") and "/manifests/0.1.0" in r for r in registry.requests)
+    assert len(registry.requests) == 2  # one HEAD per tagged check; nothing downloaded

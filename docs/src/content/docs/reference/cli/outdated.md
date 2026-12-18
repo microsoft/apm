@@ -86,6 +86,13 @@ apm outdated --global
 
 Full-SHA pins use the annotated-tag update rules described in [`apm update`](../update/).
 
+An `oci://` dependency is pinned by its digest. It is compared only when its
+`apm.yml` line carries a tag label (`oci://reg/repo:<tag>@sha256:...`): APM
+asks the registry (one `HEAD`, mirrors first) which digest the tag names now
+and reports `outdated` when it differs. A line without a tag is
+`not-comparable`. Nothing is downloaded; a new digest is verified only when
+you install it.
+
 Show available tags for outdated packages:
 
 ```bash
@@ -178,7 +185,7 @@ escapes and only ASCII. It uses the same envelope as `apm list -f json`:
 | `data.scope` | `project`, or `user` with `--global`. One scope per document. |
 | `package` / `lock_key` | The identity shown in the table, and the canonical `apm.lock.yaml` key. They differ for marketplace rows (`plugin@marketplace`). |
 | `status` | A [status value](#status-values), or `skipped` for local and Artifactory dependencies, which are never compared. |
-| `basis` | What `current`/`latest` compare: `tag`, `branch` (branch name vs tip SHA), `commit` (full-SHA pin vs annotated tag), `version` (registry semver), `marketplace` or `local`; `null` when unknown. |
+| `basis` | What `current`/`latest` compare: `tag`, `branch` (branch name vs tip SHA), `commit` (full-SHA pin vs annotated tag), `version` (registry semver), `marketplace`, `local` or `digest` (an `oci://` tag label vs its locked digest); `null` when unknown. |
 | `current` / `wanted` / `latest` | The table cells; `null` where the table shows `-` or `(none)`. `wanted` is set only for registry rows. |
 | `locked` | The exact lockfile pin: package `version`, `ref` and `commit` kept apart. |
 | `coverage` | `compared` counts `up-to-date` and `outdated` rows; `complete` is `false` whenever any dependency is unknown, skipped, not comparable or failed. |
