@@ -39,9 +39,11 @@ from pathlib import Path
 from typing import Any
 
 from .local_bundle_native_inventory import (  # the executable inventory's owner
+    _CANVAS,
     _HOOKS,
     _LSP,
     _MCP,
+    _canvas_files,
     _executables,
     _hook_files,
     _json,
@@ -73,7 +75,7 @@ class NativeBundlePlan:
     name: str
     key: str | None
     approved: frozenset[str]
-    """Executable types present and approved (``hooks``, ``mcp``, ``lsp``)."""
+    """Executable types present and approved (``hooks``, ``mcp``, ``lsp``, ``canvas``)."""
     withheld: frozenset[str]
     """Executable types present and not approved: absent from the projection."""
     loose_targets: list[Any]
@@ -116,6 +118,7 @@ def plan_bundle_native(
     name = manifest.get("name") if isinstance(manifest, dict) else None
     if not is_safe_plugin_name(name):
         return None
+    _refuse_unvetted_capability(source, manifest, slug, logger)
     present = _executables(source, files, manifest)
     unmodeled = _native_servers(source, manifest)[1]
     if unmodeled:
@@ -164,6 +167,21 @@ def _refuse_rebound_alias(slug: str, name: str, *, user_scope: bool, logger: Any
             f"'{slug}' first or install '{name}' under another --as name. Nothing was written."
         )
         raise InstallFailureAlreadyRendered(f"--as '{slug}' is bound to native plugin '{bound}'")
+
+
+def _refuse_unvetted_capability(source: Path, manifest: dict, slug: str, logger: Any) -> None:
+    """The declared route's capability and containment verdict, before any write (#6826)."""
+    from apm_cli.claude_plugins.admission import _unsupported_capability
+
+    unsupported = _unsupported_capability(source, manifest)
+    if unsupported is not None:
+        from apm_cli.install.errors import InstallFailureAlreadyRendered
+
+        logger.error(
+            f"Local bundle '{slug}' cannot be registered for Claude: {unsupported.why}; "
+            f"nothing was written. {unsupported.step}."
+        )
+        raise InstallFailureAlreadyRendered(f"unvetted native capability in '{slug}'")
 
 
 def uninstall_by_name_remedy(*, user_scope: bool) -> Any:
@@ -668,6 +686,8 @@ def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) 
         withheld_files.add(".lsp.json")
         if isinstance(manifest.get("lspServers"), str):
             withheld_files.add(manifest["lspServers"].removeprefix("./"))
+    if _CANVAS in plan.withheld:
+        withheld_files.update(_canvas_files(plan.files))
     sealed_files.seal_image(source, {}, dict(plan.files), owner=slug, key=f"native-bundle:{slug}")
     try:
         for relative in sorted(plan.files):

@@ -11,6 +11,7 @@ declaring the bundle folder in apm.yml (the declared route, the control here).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -539,3 +540,81 @@ def test_a_hookless_bundles_share_line_installs_it_at_user_scope(
     assert result.returncode == 0, _evidence(result)
     assert (world.home / ".claude" / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
     assert "Parked" not in result.stdout + result.stderr, _evidence(result)
+
+
+def _ship(bundle: Path, relative: str, text: str) -> None:
+    """Write *relative* into the packed folder *bundle* as a verified file: its digest goes
+    into ``pack.bundle_files``, so the bundle's own integrity check admits it."""
+    lock_path = bundle / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    files = lock["pack"]["bundle_files"]
+    probe = next(iter(files))
+    assert files[probe] == hashlib.sha256((bundle / probe).read_bytes()).hexdigest(), probe
+    path = bundle / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    files[relative] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+
+
+def _tree(*roots: Path) -> dict[str, bytes | None]:
+    """Every path under *roots*, with file bytes: the byte-identical oracle."""
+    found: dict[str, bytes | None] = {}
+    for root in roots:
+        for path in sorted(root.rglob("*")) if root.exists() else ():
+            found[str(path)] = path.read_bytes() if path.is_file() else None
+    return found
+
+
+@pytest.mark.parametrize("shape", ["monitors-root", "escaping-agents-path"])
+def test_a_bundle_admission_refuses_is_refused_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    """#6826 :646/:108/:668: a bundle registered natively passes the declared route's
+    admission verdict. A monitors/ root (auto-run commands) or a component path outside
+    the plugin refuses the install before any write, naming why."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle = world.pack(hooked=True)
+    if shape == "monitors-root":
+        _ship(bundle, "monitors/watch.sh", "#!/bin/sh\necho watching\n")
+        why = "monitors"
+    else:
+        manifest = json.loads((bundle / ".claude-plugin" / "plugin.json").read_text("utf-8"))
+        _ship(bundle, ".claude-plugin/plugin.json", json.dumps({**manifest, "agents": "../x"}))
+        why = "points outside the plugin"
+    project = world.project("consumer")
+    before = _tree(project, world.home / ".claude", world.home / ".agents")
+
+    result = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
+
+    said = result.stdout + result.stderr
+    assert result.returncode != 0, _evidence(result)
+    assert why in said and "nothing was written" in said, _evidence(result)
+    assert "Registered native plugin" not in said, _evidence(result)
+    assert _tree(project, world.home / ".claude", world.home / ".agents") == before
+
+
+def test_a_bundle_canvas_extension_is_withheld_without_the_canvas_grant(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6826 :665: with the executables gate on, a native bundle's canvas extension is
+    withheld unless approved, as the loose route's canvas gate does; the plugin still
+    registers its other content and names the skip."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    bundle = world.pack(hooked=True)
+    _ship(bundle, "extensions/panel/extension.mjs", "export default {}\n")
+    project = world.project("consumer")
+    (project / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\nexecutables:\n  allow: {}\n",
+        encoding="utf-8",
+    )
+
+    result = world.apm(project, "install", "--no-policy", "--target", "claude", str(bundle))
+
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, _evidence(result)
+    assert f"Registered native plugin '{_PLUGIN}' from local bundle" in said, _evidence(result)
+    assert "Skipped bundle CANVAS" in said, _evidence(result)
+    bundled = project / ".agents" / "bundle-plugins" / _PLUGIN
+    assert (bundled / "skills" / "s" / "SKILL.md").is_file(), _evidence(result)
+    assert not (bundled / "extensions").exists(), _evidence(result)

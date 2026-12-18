@@ -14,6 +14,7 @@ from typing import Any
 _HOOKS = "hooks"
 _MCP = "mcp"
 _LSP = "lsp"
+_CANVAS = "canvas"  # security.executables.EXEC_TYPE_CANVAS: the canvas grant
 
 
 def _json(path: Path) -> Any:
@@ -69,7 +70,17 @@ def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[st
             lsp.update(document.get("lspServers", document) if isinstance(document, dict) else {})
     if lsp:
         present[_LSP] = lsp
+    canvas = _canvas_files(files)
+    if canvas:  # #6826: canvas extensions are the canvas grant's, as on the loose route
+        present[_CANVAS] = sorted(canvas)
     return present
+
+
+def _canvas_files(files: dict[str, str]) -> set[str]:
+    """The bundle's canvas extension files, by the loose route's own classifier."""
+    from apm_cli.integration.canvas_integrator import is_canvas_bundle_path
+
+    return {relative for relative in files if is_canvas_bundle_path(relative)}
 
 
 def _native_servers(source: Path, manifest: dict) -> tuple[dict[str, dict], list[str]]:

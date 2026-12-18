@@ -448,3 +448,75 @@ def test_the_same_server_declared_by_both_parsers_is_judged_once(tmp_path: Path)
     )
 
     assert [(s.name, s.transport) for s in judged or ()] == [("s", "stdio")]
+
+
+@pytest.mark.parametrize("approved", [False, True], ids=["withheld", "approved"])
+def test_canvas_extensions_ship_only_under_the_canvas_grant(tmp_path: Path, approved: bool) -> None:
+    """#6826: a native bundle's extensions/ are canvas, decided by the canvas grant as on
+    the loose route; without it they are absent from the registered plugin."""
+    from apm_cli.install.local_bundle_native import _executables, _project
+
+    manifest = {"name": "rh-pack"}
+    source = tmp_path / "bundle"
+    digests = _write(
+        source,
+        {
+            ".claude-plugin/plugin.json": json.dumps(manifest),
+            "extensions/panel/extension.mjs": "export default {}\n",
+            "skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\n",
+        },
+    )
+
+    assert _executables(source, digests, manifest)["canvas"] == ["extensions/panel/extension.mjs"]
+    staging = tmp_path / "staging"
+    grant = {"approved": {"canvas"}} if approved else {"withheld": {"canvas"}}
+    _project(_plan(digests, **grant), source, staging, slug="s")
+    assert (staging / "extensions" / "panel" / "extension.mjs").exists() is approved
+    assert (staging / "skills" / "s" / "SKILL.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("extra", "why"),
+    [
+        ({"agents": "../outside/agents"}, "points outside the plugin"),
+        ({"monitors": "./watch/"}, "monitors"),
+        ({}, "monitors"),
+    ],
+    ids=["escaping-component-path", "monitors-manifest-key", "monitors-root"],
+)
+def test_a_capability_admission_refuses_is_refused_before_anything_is_sealed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict, why: str
+) -> None:
+    """#6826 :646/:108/:668: the native bundle route plans through the declared route's
+    admission verdict, so what a declared plugin parks refuses the install before any
+    sealing, copying or registration."""
+    from apm_cli.install.local_bundle_native import plan_bundle_native
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    files = {
+        ".claude-plugin/plugin.json": json.dumps({"name": "rh-pack", **extra}),
+        ".mcp.json": json.dumps({"mcpServers": {"s": {"command": "${CLAUDE_PLUGIN_ROOT}/x"}}}),
+        "x": "#!/bin/sh\n",
+    }
+    if not extra:
+        files["monitors/watch.sh"] = "#!/bin/sh\n"
+    info = _claude_bundle(tmp_path / "bundle", files)
+    sealed: list[object] = []
+    monkeypatch.setattr("apm_cli.utils.sealed_files.seal_image", lambda *a, **k: sealed.append(a))
+    logger = _Logger()
+
+    with pytest.raises(InstallFailureAlreadyRendered):
+        plan_bundle_native(
+            info,
+            [SimpleNamespace(name="claude")],
+            slug="rh-pack",
+            approval_key="rh-pack#1.0.0@sha256:x",
+            allow_executables=None,
+            user_scope=True,
+            logger=logger,
+        )
+
+    assert sealed == []
+    assert len(logger.errors) == 1 and why in logger.errors[0], logger.errors
+    assert "nothing was written" in logger.errors[0], logger.errors
