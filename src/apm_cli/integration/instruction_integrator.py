@@ -100,8 +100,12 @@ class InstructionIntegrator(BaseIntegrator):
     # Deploys via write_text_lf -> compare adopt candidates in LF mode.
     _LF_NORMALIZED_DEPLOY = True
 
-    def __init__(self):
+    def __init__(self, *, lock_held: frozenset[str] | None = None):
         super().__init__()
+        # ``--frozen`` verifies the committed lock: the deployed files it records
+        # stay, so a rule a later compile carries is retired only by an install
+        # that rewrites the lock (R1). ``None``: this install may retire.
+        self._lock_held = lock_held
         self._prepared_rule_plans: dict[
             tuple[str, str, str, str, str],
             dict[Path, tuple[Path, str, int]],
@@ -789,6 +793,9 @@ class InstructionIntegrator(BaseIntegrator):
                 # a compile in between is not drift (#5343).
                 recorded = getattr(package_info, "replay_recorded_files", frozenset())
                 if rule.is_file() and portable_relpath(rule, live_root) in recorded:
+                    continue
+            elif self._lock_held is not None and rule.is_file():
+                if portable_relpath(rule, live_root) in self._lock_held:
                     continue
             elif rule.is_file():
                 self.agents_md_carried[rule] = agents_md
