@@ -72,6 +72,11 @@ def user_link_policy_active() -> bool:
 
 def _owner_uid(path: str, *, follow: bool) -> int:
     """The uid owning *path*; ``APM_TEST_FOREIGN_OWNED`` fakes a foreign owner in tests."""
+    return _owner_of(path, os.stat(path) if follow else os.lstat(path))
+
+
+def _owner_of(path: str, info: os.stat_result) -> int:
+    """The uid in *info*, the stat of *path*, through the test-only foreign-owner seam."""
     # TEST-ONLY seam (QL R117): it can only make a path look foreign, so a set
     # variable fails safe (more refusals, never fewer). A real chown cell runs
     # on Linux CI (test_user_scope_install_refuses_a_target_chowned_to_nobody).
@@ -82,7 +87,7 @@ def _owner_uid(path: str, *, follow: bool) -> int:
         if root
     ):
         return -1  # no process runs as uid -1, so the seam can only deny
-    return (os.stat(path) if follow else os.lstat(path)).st_uid
+    return info.st_uid
 
 
 def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
@@ -127,7 +132,7 @@ def _link_verdict(name: str, text: str, key: tuple, compute, *, refused: bool) -
     """
     from apm_cli.core.invocation_memo import fill_per_invocation
 
-    fill = {"clean": True}
+    fill = {"clean": True, "text": text, "key": key}
 
     def judge() -> bool:
         open_fills = _open_link_fills()
@@ -140,14 +145,28 @@ def _link_verdict(name: str, text: str, key: tuple, compute, *, refused: bool) -
     def confirm(_verdict: bool) -> tuple[bool, bool]:
         confirmed = fill["clean"] and _link_identity(text) == key
         if not confirmed:
-            for enclosing in _open_link_fills():  # their judgement used this one
-                enclosing["clean"] = False
+            _judged_another_link()  # the enclosing judgements used this one
         return confirmed, refused
 
     return fill_per_invocation(name, key, judge, confirm=confirm)
 
 
 _LINK_FILLS = threading.local()
+
+
+def _judged_another_link() -> None:
+    """A judgement saw a link other than the one keyed: no open verdict fill may be kept."""
+    for fill in _open_link_fills():
+        fill["clean"] = False
+
+
+def _judging_key(text: str) -> tuple | None:
+    """The key an open fill on this thread judges *text* under, so a nested verdict
+    on the same link reuses it instead of reading the identity again."""
+    for fill in reversed(_open_link_fills()):
+        if fill["text"] == text:
+            return fill["key"]
+    return None
 
 
 def _open_link_fills() -> list[dict]:
@@ -168,12 +187,10 @@ def user_owned_link(link: Path) -> bool:
     Judged once per link per command.
     """
     text = os.path.abspath(link)
-    key = _link_identity(text)
+    key = _judging_key(text) or _link_identity(text)
     if key is None:
         return _user_owned_link(link)
-    return _link_verdict(
-        "path-security-user-owned-link", text, key, lambda: _user_owned_link(link), refused=False
-    )
+    return _user_owned_link_keyed(link, key)
 
 
 def _link_identity(text: str) -> tuple | None:
@@ -217,37 +234,88 @@ def _hop_identities(text: str, pointed: str | None) -> tuple:
     return tuple(hops)
 
 
-def _user_owned_link(link: Path) -> bool:
+def _user_owned_link(link: Path, key: tuple | None = None) -> bool:
+    """Whether the user owns *link*'s chain and target, judged from one walk of it.
+
+    With *key* (the :func:`_link_identity` the verdict is keyed on), every
+    ``lstat`` and ``readlink`` of the chain and the final ``stat`` this walk
+    makes must describe that same chain: a link seen changed while it is judged
+    refuses, and no enclosing verdict is kept (:func:`_judged_another_link`).
+    One ``lstat`` per hop serves both the owner check and the identity.
+    """
     getuid = getattr(os, "getuid", None)
     uid = getuid() if getuid else None
     current = os.path.abspath(link)
     budget = [40]
+    walked: list[tuple] = []
+    final = None
     try:
-        for _ in range(40):
-            if uid is not None and _owner_uid(current, follow=False) != uid:
-                return False
-            if not os.path.islink(current):
-                break
-            current = os.path.join(os.path.dirname(current), os.readlink(current))
-            # A hop's target may route through further links (a "bridge" directory).
-            if uid is not None and not _expansion_links_owned(
-                os.path.dirname(current), uid, budget
-            ):
-                return False
-        else:
-            return False
-        real = os.path.realpath(link)
-        mode = os.stat(real).st_mode
-        if uid is not None and _owner_uid(real, follow=True) != uid:
-            return False
-        if S_ISDIR(mode):
-            return True
-        if not S_ISREG(mode):
-            return False
-        parent = os.path.dirname(real)
-        return uid is None or _owner_uid(parent, follow=True) == uid
+        allowed = _walk_owned_chain(current, uid, budget, walked)
+        if allowed is None:
+            real = os.path.realpath(link)
+            final = os.stat(real)
+            allowed = _owned_final(real, final, uid)
     except OSError:
+        allowed = False
+    if key is not None and not _walk_matches(key, walked, final):
+        _judged_another_link()
         return False
+    return allowed
+
+
+def _walk_owned_chain(
+    current: str, uid: int | None, budget: list[int], walked: list
+) -> bool | None:
+    """Walk the link chain from *current*: ``False`` when a hop is refused, else ``None``.
+
+    Records each hop's ``lstat`` and ``readlink`` in *walked* for the identity check.
+    """
+    for _ in range(40):
+        info = os.lstat(current)
+        pointed = os.readlink(current) if S_ISLNK(info.st_mode) else None
+        walked.append((info, pointed))
+        if uid is not None and _owner_of(current, info) != uid:
+            return False
+        if pointed is None:
+            return None
+        current = os.path.join(os.path.dirname(current), pointed)
+        # A hop's target may route through further links (a "bridge" directory).
+        if uid is not None and not _expansion_links_owned(os.path.dirname(current), uid, budget):
+            return False
+    return False
+
+
+def _owned_final(real: str, final: os.stat_result, uid: int | None) -> bool:
+    """Whether the chain's final target *real* (stat *final*) is the user's directory or file."""
+    if uid is not None and _owner_of(real, final) != uid:
+        return False
+    if S_ISDIR(final.st_mode):
+        return True
+    if not S_ISREG(final.st_mode):
+        return False
+    return uid is None or _owner_uid(os.path.dirname(real), follow=True) == uid
+
+
+def _walk_matches(key: tuple, walked: list, final: os.stat_result | None) -> bool:
+    """Whether a walk's observations describe the chain *key* names.
+
+    A walk that stopped early (a refused hop) must agree with *key* as far as it
+    went; a complete walk must see exactly *key*'s hops and final target.
+    """
+    _, first, judged_final, hops = key
+    if not walked:
+        return final is None
+    info, pointed = walked[0]
+    if (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, pointed) != first:
+        return False
+    seen = tuple(
+        (info.st_dev, info.st_ino, info.st_ctime_ns, pointed)
+        for info, pointed in walked[1:]
+        if pointed is not None
+    )
+    if final is None:
+        return seen == hops[: len(seen)]
+    return seen == hops and (final.st_dev, final.st_ino, final.st_mode) == judged_final
 
 
 def _on_root_path(text: str, roots: Iterable[str], home: str | None = None) -> bool:
@@ -293,6 +361,7 @@ def followed_user_link(link: Path) -> bool:
     key = _link_identity(text)
 
     def verdict() -> bool:
+        # One identity read: the nested verdicts inherit this fill's key (_judging_key).
         return user_owned_link(Path(text)) and not _reaches_apm_or_package_source(text)
 
     if key is None:
@@ -313,7 +382,7 @@ def owned_link_target(link: Path) -> Path | None:
     return Path(os.path.realpath(text))
 
 
-def _reaches_apm_or_package_source(link: str) -> bool:
+def _reaches_apm_or_package_source(link: str, key: tuple | None = None) -> bool:
     """Whether *link* resolves into APM's home or cache, an ``apm_modules`` tree or a package.
 
     v0.39.2 refused every such link; ``-g`` write-through must never put
@@ -321,18 +390,32 @@ def _reaches_apm_or_package_source(link: str) -> bool:
     package is any directory below HOME (HOME itself excluded: a project may
     be rooted there) that holds an ``apm.yml``.
     """
-    key = _link_identity(link)
+    if key is None:
+        key = _judging_key(link) or _link_identity(link)
     if key is None:
         return _apm_or_package_source(link)
     return _link_verdict(
-        "path-security-apm-source", link, key, lambda: _apm_or_package_source(link), refused=True
+        "path-security-apm-source",
+        link,
+        key,
+        lambda: _apm_or_package_source(link, key),
+        refused=True,
     )
 
 
-def _apm_or_package_source(link: str) -> bool:
+def _apm_or_package_source(link: str, key: tuple | None = None) -> bool:
+    """With *key*, the target judged must be the final target *key* names, else True (refuse)."""
     from apm_cli.core.scope import get_apm_home
 
     real = os.path.realpath(link)
+    if key is not None:
+        try:
+            final = os.stat(real)
+        except OSError:
+            final = None
+        if final is None or (final.st_dev, final.st_ino, final.st_mode) != key[2]:
+            _judged_another_link()
+            return True
     guarded = [os.path.realpath(get_apm_home())]
     try:
         from apm_cli.cache.paths import get_cache_root
@@ -662,13 +745,15 @@ def _judged_link(text: str, roots: tuple[str, ...]) -> tuple[bool, tuple | None]
             return False, key
 
         def verdict() -> bool:
-            return _user_owned_link_keyed(link, key) and not _reaches_apm_or_package_source(text)
+            return _user_owned_link_keyed(link, key) and not _reaches_apm_or_package_source(
+                text, key
+            )
 
         name = "path-security-followed-user-link"
     else:
 
         def verdict() -> bool:
-            return _user_owned_link(link)
+            return _user_owned_link(link, key)
 
         name = "path-security-user-owned-link"
     if key is None:
@@ -683,7 +768,7 @@ def _user_owned_link_keyed(link: Path, key: tuple | None) -> bool:
         "path-security-user-owned-link",
         os.path.abspath(link),
         key,
-        lambda: _user_owned_link(link),
+        lambda: _user_owned_link(link, key),
         refused=False,
     )
 

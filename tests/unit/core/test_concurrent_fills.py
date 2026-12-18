@@ -493,3 +493,81 @@ def test_an_unchanged_link_verdict_is_judged_once_and_then_read_from_the_memo(
         assert len(_link_memo("path-security-user-owned-link")) == 1
     assert answers == [True, True, True]
     assert len(judged) == 1
+
+
+def _readlink_seen_from(monkeypatch: pytest.MonkeyPatch, link: Path, other: Path, frames) -> None:
+    """Under any function named in *frames*, *link* reads as a link to *other*: its
+    ``os.readlink`` answers *other* and ``os.stat`` follows to *other* (the I/O boundary).
+    Every other read of the link sees its real target."""
+    real_readlink, real_stat = os.readlink, os.stat
+
+    def seen_from_frames() -> bool:
+        frame = sys._getframe(2)
+        while frame is not None:
+            if frame.f_code.co_name in frames:
+                return True
+            frame = frame.f_back
+        return False
+
+    def readlink(path, *args, **kwargs):
+        if os.fspath(path) == str(link) and seen_from_frames():
+            return str(other)
+        return real_readlink(path, *args, **kwargs)
+
+    def stat(path, *args, **kwargs):
+        if os.fspath(path) == str(link) and seen_from_frames():
+            return real_stat(other, *args, **kwargs)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    monkeypatch.setattr(os, "stat", stat)
+
+
+@pytest.mark.parametrize("ask", ["user_owned_link", "followed_user_link"])
+def test_a_link_seen_changed_only_inside_its_judgement_is_refused_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, user_links, ask: str
+) -> None:
+    """Both identity reads see the judged link (A, a directory another user owns) while the
+    judgement's own reads see another target (B, the user's): the verdict is about A, so
+    it is refused and nothing is kept."""
+    link, foreign, owned = user_links
+    monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(foreign))
+    _readlink_seen_from(monkeypatch, link, owned, {"_user_owned_link"})
+    with invocation_scope(), path_security.following_user_links([link]):
+        answers = [getattr(path_security, ask)(link) for _ in range(2)]
+        kept = {
+            name: _link_memo(name)
+            for name in ("path-security-user-owned-link", "path-security-followed-user-link")
+        }
+    assert answers == [False, False]
+    assert kept == {"path-security-user-owned-link": {}, "path-security-followed-user-link": {}}
+
+
+def test_a_link_seen_changed_only_by_the_nested_checks_is_refused_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#5648: the link reaches APM's cache (A). Only the nested owner and source checks
+    see a safe target (B); the outer key is passed down, so they judge A's identity and
+    the follow is refused, with nothing kept."""
+    if not hasattr(os, "getuid"):
+        pytest.skip("link ownership is judged by uid")
+    cache = tmp_path / "apm-cache"
+    cached = cache / "pkg"
+    safe = tmp_path / "safe"
+    cached.mkdir(parents=True)
+    safe.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(cached)
+    monkeypatch.setenv("APM_CACHE_DIR", str(cache))
+    nested = {
+        "user_owned_link",
+        "_user_owned_link_keyed",
+        "_user_owned_link",
+        "_reaches_apm_or_package_source",
+        "_apm_or_package_source",
+    }
+    _readlink_seen_from(monkeypatch, link, safe, nested)
+    with invocation_scope(), path_security.following_user_links([link]):
+        answers = [path_security.followed_user_link(link) for _ in range(2)]
+        assert _link_memo("path-security-followed-user-link") == {}
+    assert answers == [False, False]
