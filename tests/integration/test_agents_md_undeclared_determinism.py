@@ -116,12 +116,20 @@ def _clones(tmp_path: Path, tracked: dict[str, str]) -> dict[str, Path]:
 def test_undeclared_clones_compile_the_same_agents_md_whatever_their_personal_harness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Same commit, no targets:, different untracked personal harness folders and a
-    personal --target: every compile writes byte-equal AGENTS.md files, all instructions
-    kept (the inferred team is empty: no lock, no tracked harness marker)."""
+    """Same commit, no targets:, different untracked personal harness folders, a personal
+    --target, and a clone git cannot read: every compile writes byte-equal AGENTS.md files,
+    all instructions kept (the inferred team is empty: no lock, no tracked harness marker;
+    the unreadable clone's team is unknown, which compiles the same neutral content)."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     clones = _clones(tmp_path, {})
 
+    # A clone git cannot read (INT 7831882433): its team is unknown, so after one warning it
+    # compiles the same sources-only AGENTS.md, never one shaped by its own .claude/.
+    unreadable = tmp_path / "unreadable-claude-user"
+    shutil.copytree(clones["claude-user"], unreadable)
+    shutil.rmtree(unreadable / ".git")
+    (unreadable / ".git").write_text(f"gitdir: {tmp_path / 'missing-git-dir'}\n", encoding="utf-8")
+    clones["unreadable-claude-user"] = unreadable
     compiled = {name: _compile(root, None) for name, root in clones.items()}
     retargeted = tmp_path / "codex-user-target"
     shutil.copytree(clones["codex-user"], retargeted)
