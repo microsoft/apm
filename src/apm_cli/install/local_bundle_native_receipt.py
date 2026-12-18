@@ -38,6 +38,13 @@ class _Receipt:
     settings: str = ""
     plugins: dict[str, dict[str, Any]] = field(default_factory=dict)
 
+    @staticmethod
+    def none_recorded() -> bool:
+        """True when APM_HOME holds no receipt at all, so every root's receipt is empty."""
+        from apm_cli.core.scope import get_apm_home
+
+        return not os.path.lexists(get_apm_home() / "bundle-native")
+
     @classmethod
     def load(cls, deploy_root: Path, *, user_scope: bool) -> _Receipt:
         """The receipt bound to *deploy_root*'s real path and scope; empty when there is none.

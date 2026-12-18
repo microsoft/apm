@@ -823,6 +823,8 @@ def unadmitted_bundle_natives(
     The one judgement install's retirement and ``apm audit --ci`` share. A receipt
     that cannot be read or verified raises :class:`BundleNativeError`.
     """
+    if _Receipt.none_recorded():  # the no-bundle audit pays one lexists, not a resolve
+        return []
     receipt = _Receipt.load(deploy_root, user_scope=user_scope)
     receipt.verify(deploy_root, user_scope=user_scope)
     found: list[tuple[str, str]] = []
