@@ -107,38 +107,3 @@ steps:
     note: CI on A's state passes the gate; no personal cursor output reached the team commit
 known_cells:
   # Groups (triage deputy): #6972 G-PERSONAL-DEAD-OWNER (F1b #6985); #6976 G-REMEDIES (C2).
-  - id: prune-after-pull-skips-personal-outputs-preview
-    law: KEY
-    tracking: "#6972"
-    step: 6
-    match: 'key line not printed: ''(\.agents/skills/live/SKILL\.md|\.cursor/rules/live\.mdc)'''
-  - id: prune-after-pull-skips-personal-outputs
-    law: O9
-    tracking: "#6972"
-    step: 7
-    match: 'expected change \.agents/skills/live/SKILL\.md did not happen'
-  - id: prune-after-pull-skips-personal-outputs-kept-note
-    law: KEY
-    tracking: "#6972"
-    step: 7
-    match: 'key line not printed: ''Kept your edited personal file \.cursor/rules/live\.mdc'''
-  - id: prune-after-pull-leaves-install-unconverged
-    law: I2
-    tracking: "#6972"
-    step: 8
-    match: 'converged install rewrote files: .*\.agents/skills/live/SKILL\.md'
-  - id: prune-after-pull-leaves-install-unconverged-delta
-    law: O9
-    tracking: "#6972"
-    step: 8
-    match: 'unexpected change \.agents/skills/live/SKILL\.md'
-  - id: prune-after-pull-leaves-install-unconverged-unannounced
-    law: O6
-    tracking: "#6972"
-    step: 8
-    match: '\.agents/skills/live/SKILL\.md changed but no output line announces it'
-  - id: false-compile-remedy-after-prune
-    law: FORBID
-    tracking: "#6976"
-    step: 7
-    match: Instructions removed for claude

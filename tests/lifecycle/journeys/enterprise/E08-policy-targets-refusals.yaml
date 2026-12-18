@@ -117,23 +117,30 @@ steps:
     remediate:
       - advice: apm targets add copilot
     rerun: [apm install, apm audit --ci]
-  # Step 9: the team drops its last harness: targets: []. Ruling B (#6968): a
-  # declared empty team fails enforce in install (block) and audit, naming the add.
+  # Step 9: the team drops its last harness: targets: []. The edit retires the team's
+  # files (step 8's refused install left copilot's recorded too) and APM's
+  # .gitattributes block, and names each.
   - n: 9
-    run: [apm targets remove claude, apm install, apm audit --ci]
-    exit: [0, 1, 1]
-    # Step 8's refused install left copilot's files recorded: the removal retires them too.
-    files: [apm.yml, apm.lock.yaml, .claude/*, .agents/*, .github/*]
+    run: [apm targets remove claude]
+    exit: 0
+    files: [apm.yml, apm.lock.yaml, .claude/*, .agents/*, .github/*, .gitattributes]
     key_lines:
       - "Team targets in apm.yml: none (the team commits no harness files)"
-      - "apm targets add copilot"
+      - "[i] Removed .gitattributes: it held only APM's generated-file marking"
+  # Step 10: ruling B (#6968): a declared empty team fails enforce in install (block)
+  # and audit, naming 'apm targets add copilot', which converges.
+  - n: 10
+    run: [apm install, apm audit --ci]
+    exit: [1, 1]
+    files: []
+    key_lines: ["apm targets add copilot"]
     remediate:
       - advice: apm targets add copilot
     rerun: [apm install, apm audit --ci]
-  # Step 10: the empty team with a developer whose only personal harness is claude.
-  # enforce judges the team declaration, so the install is blocked as in step 9 and
+  # Step 11: the empty team with a developer whose only personal harness is claude.
+  # enforce judges the team declaration, so the install is blocked as in step 10 and
   # names the team remedy; a personal harness does not rescue it (ruling B, #6968).
-  - n: 10
+  - n: 11
     run: [apm targets add claude --local, apm install]
     exit: [0, 1]
     files: []
@@ -142,17 +149,17 @@ steps:
       - "[x] Install blocked by org policy (compilation target)"
       - "apm targets add copilot"
     forbidden_lines: ["Not deploying personal harness claude"]
-  # Step 11: the team declares copilot again; CI's SARIF gate passes.
-  - n: 11
+  # Step 12: the team declares copilot again; CI's SARIF gate passes.
+  - n: 12
     run: [apm targets remove claude --local, apm targets add copilot, apm install, apm audit --ci --policy org -f sarif -o apm.sarif]
     exit: 0
-    files: [apm.yml, apm.lock.yaml, apm.sarif, ".github/*", .agents/*, .gitattributes]
+    files: [apm.yml, apm.lock.yaml, apm.sarif, ".github/*", .agents/*]
     file_lines:
       apm.sarif: ['"version": "2.1.0"']
     forbidden_lines: ["[x]"]
-  # Step 12: the admin machine policy is required: --no-policy is refused, naming
+  # Step 13: the admin machine policy is required: --no-policy is refused, naming
   # the file, and nothing is written.
-  - n: 12
+  - n: 13
     edit:
       - append: $HOME/admin/policy.yml
         text: |
@@ -166,8 +173,8 @@ steps:
     files: []
     key_lines:
       - "[x] --no-policy is refused: test seam: <HOME>/admin/policy.yml sets required: true. Only an administrator can change or remove that file."
-  # Step 13: the developer asks which policy applies and why.
-  - n: 13
+  # Step 14: the developer asks which policy applies and why.
+  - n: 14
     env: {APM_TEST_ADMIN_POLICY_FILE: $HOME/admin/policy.yml}
     run: [apm policy status, apm policy explain acme/live-kit]
     exit: 0
@@ -180,47 +187,21 @@ known_cells:
   # Fix groups: #6994 = G-EMPTY-TEAM (F3, fixes #6968), #6980 = G-OVERLAY-STATE-WRITES (P).
   # #6968: with compilation.target.enforce set, compilation.target.allow is never
   # judged, so a team target outside allow installs and audit --ci passes.
-  - {id: allow-skipped-install-key, law: KEY, tracking: "#6994", step: 2, match: "Install blocked by org policy"}
-  - {id: allow-skipped-audit-key, law: KEY, tracking: "#6994", step: 2, match: "not in allowed list"}
-  - {id: allow-skipped-install-exit, law: O5, tracking: "#6994", step: 2, match: "'apm install' exited 0, step expects 1"}
-  - {id: allow-skipped-audit-exit, law: O5, tracking: "#6994", step: 2, match: "'apm audit --ci' exited 0, step expects 1"}
-  - {id: allow-skipped-writes, law: O9, tracking: "#6994", step: 2, match: "unexpected change (\\.cursor/rules/live\\.mdc|\\.gitattributes|apm\\.lock\\.yaml)$"}
   # Step 3 then cleans the cursor file step 2 should never have written.
-  - {id: allow-skipped-cleanup-printed, law: FORBID, tracking: "#6994", step: 3, match: "forbidden '\\.cursor' printed"}
-  - {id: allow-skipped-cleanup-writes, law: O9, tracking: "#6994", step: 3, match: "unexpected change (\\.cursor/rules/live\\.mdc|\\.gitattributes|apm\\.lock\\.yaml)$"}
   # A personal harness outside allow deploys (allow is skipped while enforce is set).
-  - {id: allow-skipped-personal-key, law: KEY, tracking: "#6994", step: 4, match: "key line not printed: '\\[!\\] Not deploying personal harness cursor"}
-  - {id: allow-skipped-personal-writes, law: FORBID, tracking: "#6994", step: 4, match: "forbidden '\\.cursor/' printed"}
   # A refused --target install still records the team harness as left
   # (harness_overlay.py _remember_left_team before the gate; #6980).
-  - {id: refused-install-writes-left-team, law: I7, tracking: "#6980", step: 5, match: "harness-overlay\\.json"}
   # Ruling B: a team that drops the enforced harness is told to add it back; today
   # the refusal says to contact the policy admin.
-  - {id: enforce-remedy-not-named, law: KEY, tracking: "#6994", step: 8, match: "key line not printed: 'apm targets add copilot'"}
-  - {id: enforce-remedy-not-runnable, law: O8a, tracking: "#6994", step: 8, match: "advice 'apm targets add copilot' is not printed"}
   # A declared empty team: audit --ci replays the lock's recorded targets and reports
   # the files 'targets remove' deleted as unintegrated; install --frozen passes (resolve_audit_targets; #6968 commit c3).
-  - {id: empty-team-audit-replays-recorded-targets, law: I3, tracking: "#6994", step: 9, match: "audit --ci exited 1 but install --frozen exited 0"}
   # Ruling B: a declared empty team fails enforce (install under block, audit) and
   # names the add; today the install passes enforce silently.
-  - {id: empty-team-enforce-key, law: KEY, tracking: "#6994", step: 9, match: "key line not printed: 'apm targets add copilot'"}
-  - {id: empty-team-enforce-install-exit, law: O5, tracking: "#6994", step: 9, match: "'apm install' exited 0, step expects 1"}
-  - {id: empty-team-enforce-remedy, law: O8a, tracking: "#6994", step: 9, match: "advice 'apm targets add copilot' is not printed"}
   # The blocked empty-team install names no team remedy (ruling B).
-  - {id: empty-team-personal-remedy-not-named, law: KEY, tracking: "#6994", step: 10, match: "key line not printed: 'apm targets add copilot'"}
   # Pretag d317a1e9 withholds the personal claude for enforce and exits 0 instead.
-  - {id: empty-team-personal-not-blocked-exit, law: O5, tracking: "#6994", step: 10, match: "'apm install' exited 0, step expects 1"}
-  - {id: empty-team-personal-not-blocked-key, law: KEY, tracking: "#6994", step: 10, match: "key line not printed: '\\[x\\] Install blocked by org policy|key line not printed: 'claude yours, saved for this clone'"}
-  - {id: empty-team-personal-forced-by-enforce, law: FORBID, tracking: "#6994", step: 10, match: "forbidden 'Not deploying personal harness claude' printed"}
   # Ruling B: enforce judges the team; a --target run is judged on its own set today,
   # so the team's copilot does not count and the personal claude is blocked.
-  - {id: target-run-judged-without-team-exit, law: O5, tracking: "#6994", step: 6, match: "'apm install --target claude' exited 1, step expects 0"}
-  - {id: target-run-judged-without-team-line, law: FORBID, tracking: "#6994", step: 6, match: "Enforced target 'copilot' not present in \\['claude'\\]"}
   # A --target run records the declared copilot as left_team (QL SUSPECT 4 (b)); step 5
   # already wrote it on the refusal (a).
-  - {id: target-run-records-team-as-left, law: KEY, tracking: "#6980", step: 6, match: "harness-overlay\\.json lacks|harness-overlay\\.json.*left_team"}
-  # Today the step 9 install is not refused, so it also retires .gitattributes, and
-  # the step 11 install then finds nothing to re-mark (#6994).
-  - {id: empty-team-install-retires-gitattributes, law: O9, tracking: "#6994", step: 9, match: "unexpected change \\.gitattributes$"}
-  - {id: empty-team-install-leaves-no-marking-to-restore, law: O9, tracking: "#6994", step: 11, match: "expected change \\.gitattributes did not happen"}
-  - {id: empty-team-install-retires-gitattributes-unannounced, law: O6, tracking: "#6994", step: 9, match: "failing step changed \\['\\.gitattributes'\\]"}
+  # Today the step 10 install is not refused, so it retires .gitattributes (#6994).
+  # Without #7003 (G-TARGETS-RETIRE), `targets remove` leaves APM's .gitattributes block.
