@@ -354,6 +354,14 @@ pages:
     cli: [apm audit, apm experimental, apm experimental enable, apm export-patch, apm install, apm outdated, apm policy, apm policy status]
     flags: [--check, --ci, --external, --force, --format, --frozen, --no-policy, --policy, --policy-add]
     schemas: [apm-policy.yml, apm.lock.yaml, apm.yml]
+- path: docs/src/content/docs/enterprise/govern-every-machine.mdx
+  title: Enforce policy on every developer machine
+  persona: enterprise
+  promise: 3
+  documents_symbols:
+    cli: [apm audit, apm config, apm config set, apm config unset, apm install, apm policy, apm policy status, apm update]
+    flags: [--check, --ci, --global, --json, --no-policy, --policy, --policy-add, --policy-source]
+    schemas: [apm-policy.yml, apm.yml]
 - path: docs/src/content/docs/enterprise/index.mdx
   title: Govern your organization
   persona: enterprise
