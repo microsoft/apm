@@ -701,3 +701,34 @@ def test_a_fifo_is_observed_by_its_type_and_never_read(tmp_path) -> None:
     assert value["read"] is not None and value["read"].startswith(b"special:")
     assert value["mcp_entries"] == {}
     assert value["exclude_text"] is not None and value["exclude_text"].startswith("special:")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX-only")
+def test_the_consent_and_team_oracles_never_open_a_fifo(tmp_path) -> None:
+    """The I11 consent law's digest and the team oracle's committed-bytes read go through
+    world_bytes too: a FIFO at a deployed or tracked path is printed by its type, never
+    opened (the W1 hang family), and differs from the file it replaced."""
+    from types import SimpleNamespace
+
+    from tests.lifecycle import consent_law, team_oracles
+
+    path = tmp_path / "hook.sh"
+    path.write_text("echo hi\n", encoding="utf-8")
+    regular = consent_law._sha256(path, {})
+    path.unlink()
+    os.mkfifo(path)
+    dev = SimpleNamespace(project=tmp_path, git=lambda *args: SimpleNamespace(stdout="hook.sh\0"))
+
+    reads = {
+        "consent_sha256": lambda: consent_law._sha256(path, {}),
+        "team_committed": lambda: team_oracles.committed(dev),
+    }
+    results = {name: _finishes(read) for name, read in reads.items()}
+    if any(not done for done, _ in results.values()):  # release a blocked reader
+        with open(path, "w", encoding="utf-8"):
+            pass
+
+    blocked = sorted(name for name, (done, _) in results.items() if not done)
+    assert blocked == [], f"blocked on a FIFO: {blocked}"
+    assert results["consent_sha256"][1] != regular
+    assert results["team_committed"][1]["hook.sh"].startswith(b"special:")

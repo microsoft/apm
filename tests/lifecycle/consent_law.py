@@ -45,6 +45,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tests.utils.artifact_snapshot import world_bytes
+
 LAW = "I11"
 # Folders no deploy route writes an executable into, or that hold package sources.
 _NOT_DEPLOYED = frozenset({".git", "apm_modules", "node_modules"})
@@ -134,7 +136,7 @@ def _sha256(path: Path, cache: dict[str, str]) -> str:
     key = str(path)
     digest = cache.get(key)
     if digest is None:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest = hashlib.sha256(world_bytes(path)).hexdigest()
         cache[key] = digest
     return digest
 
