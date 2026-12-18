@@ -254,6 +254,10 @@ TEAM_HARNESS_SHARE = _entry(
     "record the team's harnesses in apm.yml",
     then="run 'apm install' and commit apm.yml and apm.lock.yaml",
 )
+# User scope has no team to declare: the run's own selection must hold the enforced one.
+USER_TARGETS_SELECT = _entry(
+    "user-targets-select", "apm install -g --target <harness>", "select the enforced harness"
+)
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
 # With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
 LOCK_MIRROR_REWRITE_FROZEN = _entry(

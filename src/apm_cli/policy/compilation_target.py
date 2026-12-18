@@ -6,6 +6,8 @@ team's declared selection, ``allow`` the set the run deploys, both independently
 
 from __future__ import annotations
 
+import shlex
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from .attribution import allow_hit, value_hit
@@ -144,3 +146,22 @@ def _enforce_failure(
         remediations=remedy,
         next_step=remedy[0].sentence(),
     )
+
+
+def user_scope_enforce_failure(check: CheckResult, selected) -> CheckResult:
+    """*check* with a user-scope remedy where ``enforce`` names ``apm targets add``: user
+    scope has no team to declare, so the remedy is this run's selection plus the missing
+    targets, run at user scope (QL T2)."""
+    from ..core.remediation import USER_TARGETS_SELECT
+
+    declare = [r for r in check.remediations if r.id == _DECLARE_ID]
+    if check.passed or not declare:
+        return check
+    missing = shlex.split(declare[0].command)[3:]
+    names = ",".join([*selected, *(name for name in missing if name not in selected)])
+    remedy = USER_TARGETS_SELECT.with_command(f"apm install -g --target {names}")
+    kept = tuple(r for r in check.remediations if r.id != _DECLARE_ID)
+    return replace(check, remediations=(remedy, *kept), next_step=remedy.sentence())
+
+
+_DECLARE_ID = "team-targets-declare"  # the project add _enforce_failure names
