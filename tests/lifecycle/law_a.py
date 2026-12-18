@@ -60,6 +60,8 @@ from pathlib import Path
 
 ENV = "APM_LIFECYCLE_LAW_A"
 _SKIPPED_TOP = frozenset({".git", "apm_modules", ".apm-local"})
+# HOME in user scope: APM's own state and caches are not user content.
+_SKIPPED_HOME = _SKIPPED_TOP | {".apm", ".cache", ".npm"}
 _OWN_FILES = frozenset({"apm.lock.yaml", "apm.lock", "apm.yml"})
 # Contract exemption: APM's own bookkeeping sidecars, by name, in any harness root
 # (the hook sidecar a local-bundle install parks or retires; #6999 fallout, H1).
@@ -162,12 +164,12 @@ def _same(data: bytes, recorded: str | None) -> bool:
     return value in (_digest(data), hashlib.sha256(data).hexdigest())
 
 
-def _walk(project: Path) -> dict[str, bytes]:
+def _walk(project: Path, skipped: frozenset[str] = _SKIPPED_TOP) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     for dirpath, dirnames, filenames in os.walk(project):
         rel_dir = os.path.relpath(dirpath, project)
         if rel_dir == ".":
-            dirnames[:] = [d for d in dirnames if d not in _SKIPPED_TOP]
+            dirnames[:] = [d for d in dirnames if d not in skipped]
         prefix = "" if rel_dir == "." else f"{Path(rel_dir).as_posix()}/"
         for name in dirnames:
             # os.walk lists a symlink to a folder here and never follows it: record
@@ -263,14 +265,14 @@ def _ledger(project: Path) -> frozenset[str]:
 def _applied(project: Path, apm_home: Path | None) -> dict[str, str]:
     if apm_home is None:
         return {}
-    root = project.resolve().as_posix()
+    roots = {project.resolve().as_posix(), apm_home.resolve().as_posix()}
     found: dict[str, str] = {}
     for receipt in sorted((apm_home / "deployment-receipts").glob("*.json")):
         try:
             data = json.loads(receipt.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict) or data.get("root") != root:
+        if not isinstance(data, dict) or data.get("root") not in roots:
             continue
         for row in data.get("records") or ():
             value, recorded = row.get("value"), row.get("content_hash")
@@ -505,43 +507,47 @@ def _mcp(project: Path, home: Path | None, apm_home: Path | None, since=()):
     return entries, frozenset(writes), frozenset(configs)
 
 
-def observe(world, since: Ownership | None = None) -> Ownership | None:
+def observe(world, since: Ownership | None = None, scope: str = "project") -> Ownership | None:
     """*world*'s owned state; *since* (the observation before the command) keeps every
-    MCP config it read in view, so a config whose write record retired is still read."""
+    MCP config it read in view, so a config whose write record retired is still read.
+
+    In user scope (``-g``) the owned tree is HOME, judged against the user-scope lock
+    and manifest in APM_HOME (QL in-tag: user-scope ownership was unobserved)."""
     project = getattr(world, "project", None)
     if project is None or not Path(project).is_dir():
         return None
-    project = Path(project)
     env = getattr(world, "env", {}) or {}
     apm_home = getattr(world, "apm_home", None) or env.get("APM_HOME")
-    files = _walk(project)
-    team, dirs = _lock_claims(project)
-    manifest = files.get("apm.yml")
-    git_dir, common = _git_dirs(project)
-    exclude = _read(common / "info" / "exclude")
     home = getattr(world, "home", None) or env.get("HOME")
+    root, lock_dir, skipped = Path(project), Path(project), _SKIPPED_TOP
+    if scope == "user" and home and apm_home:
+        root, lock_dir, skipped = Path(home), Path(apm_home), _SKIPPED_HOME
+    files = _walk(root, skipped)
+    team, dirs = _lock_claims(lock_dir)
+    manifest = _read(lock_dir / "apm.yml")
+    git_dir, common = _git_dirs(root)
     mcp, mcp_writes, mcp_configs = _mcp(
-        project,
+        root,
         Path(home) if home else None,
         Path(apm_home) if apm_home else None,
         since.mcp_configs if since is not None else (),
     )
     return Ownership(
         files=files,
-        tracked=_tracked(project, {**os.environ, **env}),
+        tracked=_tracked(root, {**os.environ, **env}),
         team=team,
         team_dirs=dirs,
-        applied=_applied(project, Path(apm_home) if apm_home else None),
-        personal={**_profiles(project, files), **_personal(project)},
+        applied=_applied(root, Path(apm_home) if apm_home else None),
+        personal={**_profiles(root, files), **_personal(root)},
         manifest=manifest.decode("utf-8", "replace") if manifest is not None else None,
-        exclude=exclude,
+        exclude=_read(common / "info" / "exclude"),
         mcp=mcp,
         mcp_writes=mcp_writes,
-        mcp_names=_mcp_names(project),
+        mcp_names=_mcp_names(lock_dir),
         mcp_configs=mcp_configs,
         record=_read(git_dir / "apm" / "harness-overlay.json"),
         scripts=_scripts([manifest, _read(Path(apm_home) / "apm.yml") if apm_home else None]),
-        ledger=_ledger(project),
+        ledger=_ledger(lock_dir),
     )
 
 

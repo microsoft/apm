@@ -169,7 +169,7 @@ def run(
     runner = ApmLifecycleRunner(entry_point or driver_command(), timeout_seconds=TIMEOUT_SECONDS)
     roots = law_c.world_roots(world) if law_c.enabled() else {}
     before = law_c.capture(roots) if roots else None
-    owned = law_a.observe(world) if law_a.enabled() else None
+    owned = law_a.observe(world, scope=scope) if law_a.enabled() else None
     result = runner.run(
         args,
         cwd=command_cwd(world, scope),
@@ -181,7 +181,7 @@ def run(
         hook(args, result, scope)
     if before is not None and law_c.judges(result, env):
         _judge_law_c(args, result, before, law_c.capture(roots), actor_paths)
-    if owned is not None and (later := law_a.observe(world, since=owned)) is not None:
+    if owned is not None and (later := law_a.observe(world, since=owned, scope=scope)) is not None:
         if found := law_a.judge(owned, later, tuple(args)):
             raise law_a.LawAViolation(law_a.message(" ".join(args), found))
     return result
