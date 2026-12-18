@@ -941,3 +941,21 @@ def test_audit_reads_an_unsafe_or_missing_receipt_name_as_a_finding(
         "escape: native plugin: unsafe name in receipt",
         "nameless: native plugin: unsafe name in receipt",
     ]
+
+
+def test_the_verified_copy_never_drops_a_seal_it_did_not_make(tmp_path: Path) -> None:
+    """#6826 (PGM hardening): the sealed-image registry keeps one seal per root, and the
+    verified copy seals and unseals the bundle source. A seal already held on that root
+    survives: the copy refuses instead of resealing and then unsealing it."""
+    from apm_cli.install.local_bundle_native_inventory import verified_source
+    from apm_cli.utils import sealed_files
+
+    source = tmp_path / "bundle"
+    digests = _write(source, {".claude-plugin/plugin.json": json.dumps({"name": "rh-pack"})})
+    held = sealed_files.seal_image(source, {}, dict(digests), owner="other", key="other")
+    try:
+        with pytest.raises(RuntimeError, match="already sealed"):
+            verified_source(SimpleNamespace(source_dir=source), dict(digests))
+        assert sealed_files.seal_of(source, "other") is held
+    finally:
+        sealed_files.unseal_image(source)

@@ -46,6 +46,8 @@ def verified_source(bundle_info: Any, files: dict[str, str]) -> Path:
     from apm_cli.utils.sealed_probe import verified_bytes
 
     source = Path(bundle_info.source_dir)
+    if sealed_files.seal_identity(source) is not None:  # one seal per root: never drop another
+        raise RuntimeError(f"{source} is already sealed; the verified copy is made first")
     copy = Path(tempfile.mkdtemp(prefix="apm-bundle-verified-"))
     sealed_files.seal_image(
         source, {}, dict(files), owner=source.name, key=f"verified:{id(bundle_info)}"
