@@ -153,7 +153,6 @@ def _rendered_exclude(
     from apm_cli.install.overlay_state import (
         _moved_worktrees,
         _owned_by,
-        _read_state,
         _receipt_files,
         _root_identity,
     )
@@ -169,12 +168,11 @@ def _rendered_exclude(
         for path, entry in (_receipt_files(project_root, state) if rows is None else rows).items()
         if not _owned_by(entry, identity, offset)
     ]
-    # The personal instruction files compile writes (#6672), kept by worktree path.
-    from apm_cli.compilation.personal_instructions import PERSONAL_INSTRUCTIONS_KEY
+    # The personal instruction files compile writes (#6672): this project's at its
+    # current folder, so a moved project's file stays out of git.
+    from apm_cli.compilation.personal_instructions import excluded_paths
 
-    section = (_read_state(project_root) if state is None else state).get(PERSONAL_INSTRUCTIONS_KEY)
-    recorded = section.get("files") if isinstance(section, dict) else None
-    instructions = set(recorded) if isinstance(recorded, dict) else set()
+    instructions = excluded_paths(project_root, state)
     if rows is None:  # a pre-write cover: orphans stay excluded too (#6841 :280)
         from apm_cli.install.overlay_rehome import orphan_paths
 
