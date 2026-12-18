@@ -12,8 +12,12 @@
   new IDs and names the verdict classes it changes, and the declared count
   equals the anchors it adds.
 
-T5, T6 (APM's readers) and T8 (the version-qualified run) live in their test
-modules. The ledger itself (T1) is ``release_ledger.py``.
+* T8: every published cut of the current major has a version-qualified
+  conformance run: the suite reads that cut's prose and requirements manifest,
+  and the conformance statement attests that version.
+
+T5 and T6 drive APM's readers in ``test_version_guards_readers.py``. The
+ledger itself (T1) is ``release_ledger.py``.
 """
 
 from __future__ import annotations
@@ -221,5 +225,32 @@ def amendment_class_violations(draft: str, heading: str, published: set[str]) ->
         if kind not in ("patch", "errata", "minor", "major"):
             violations.append(
                 f"{number}: class {declared[:40]!r} is not patch, errata, minor or major."
+            )
+    return violations
+
+
+def coverage_violations(
+    releases: list[Release], spec_path: str, manifest_path: str, attested: str
+) -> list[str]:
+    """T8: each cut of the newest major is the version the suite runs and attests."""
+    published = cuts(releases)
+    if not published:
+        return []
+    current = max(major(str(release["version"])) for release in published)
+    violations: list[str] = []
+    for release in published:
+        version = str(release["version"]).lstrip("v")
+        if major(version) != current:
+            continue
+        runs = (
+            members(release, "prose") == [spec_path]
+            and members(release, "requirements-manifest") == [manifest_path]
+            and attested == f"OpenAPM {version}"
+        )
+        if not runs:
+            violations.append(
+                f"{release['version']}: published in major {current}, but no version-qualified "
+                f"run covers it (the suite reads {spec_path} and {manifest_path}; the "
+                f"statement attests {attested!r})."
             )
     return violations
