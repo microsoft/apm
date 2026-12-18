@@ -67,6 +67,36 @@ if _LOG:
     _written = []  # each path counted in files_written, so a budget can name them
     _calls = {}
     _fallbacks = {}
+    # apm's own dist-info RECORD, which the install build identity hashes
+    # (install/verdict_core.compute_build_identity): reported here, never in
+    # fs.hashed_bytes, so a PR that adds or resizes a src file does not move every
+    # no-op row by its RECORD line (QL, RC2 step).
+    _self = {}
+
+    def _own_record():
+        """The installed apm_cli dist-info RECORD, read once before any counter is on.
+
+        Matched by identity (byte-equal), never by content markers, so no other
+        buffer can hide in self_record_bytes (L1c).
+        """
+        for entry in sys.path:
+            try:
+                names = os.listdir(entry or ".")
+            except OSError:
+                continue
+            for name in names:
+                if not (name.startswith("apm_cli-") and name.endswith(".dist-info")):
+                    continue
+                try:
+                    with open(os.path.join(entry or ".", name, "RECORD"), "rb") as handle:
+                        data = handle.read()
+                except OSError:
+                    continue
+                if b"apm_cli/__init__.py," in data:
+                    return data
+        return None
+
+    _SELF_RECORD = _own_record()
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
     _bump_lock = threading.Lock()
@@ -162,6 +192,8 @@ if _LOG:
             record["calls"] = _calls
         if _fallbacks:
             record["fallbacks"] = _fallbacks
+        if _self:
+            record["self"] = _self
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
@@ -409,6 +441,19 @@ if _LOG:
         _counted(os, "lstat", "lstat_calls")
         _counted(os, "scandir", "scandir_calls")  # os.walk lists through it
 
+        def _hashed(data):
+            # apm's own installed RECORD, byte-equal: build-identity work, reported as
+            # self_record_bytes; every other byte is hashed_bytes.
+            if (
+                _SELF_RECORD is not None
+                and isinstance(data, (bytes, bytearray, memoryview))
+                and len(data) == len(_SELF_RECORD)
+                and bytes(data) == _SELF_RECORD
+            ):
+                _bump(_self, "self_record_bytes", len(data))
+            else:
+                _bump(_fs, "hashed_bytes", len(data))
+
         class _Hash:
             __slots__ = ("_h",)
 
@@ -416,7 +461,7 @@ if _LOG:
                 self._h = h
 
             def update(self, data):
-                _bump(_fs, "hashed_bytes", len(data))
+                _hashed(data)
                 self._h.update(data)
 
             def copy(self):
@@ -430,7 +475,7 @@ if _LOG:
                 _bump(_fs, "hash_objects")
                 data = a[0] if a else k.get("data", k.get("string", b""))
                 if data:
-                    _bump(_fs, "hashed_bytes", len(data))
+                    _hashed(data)
                 return _Hash(real(*a, **k))
 
             return make
@@ -445,7 +490,7 @@ if _LOG:
             _bump(_fs, "hash_objects")
             data = a[0] if a else k.get("data", k.get("string", b""))
             if data:
-                _bump(_fs, "hashed_bytes", len(data))
+                _hashed(data)
             return _Hash(_real_new(name, *a, **k))
 
         hashlib.new = _new
