@@ -445,11 +445,20 @@ jobs:
     - name: Install dependencies
       run: uv sync --frozen --extra dev
 
+    # A PR head older than #7056 lacks the repro script; the cell starts with
+    # the head that adds it, so older heads skip it with a notice, not a red.
+    - name: Report a head that predates the long-path repro
+      if: hashFiles('scripts/windows_long_paths_repro.ps1') == ''
+      shell: pwsh
+      run: Write-Output "::notice::scripts/windows_long_paths_repro.ps1 is absent at this head (it predates #7056); the long-path cells are skipped."
+
     - name: Install a dependency whose cache checkout passes MAX_PATH
+      if: hashFiles('scripts/windows_long_paths_repro.ps1') != ''
       shell: pwsh
       run: ./scripts/windows_long_paths_repro.ps1
 
     - name: Prove the long-path copy cells with long paths disabled
+      if: hashFiles('scripts/windows_long_paths_repro.ps1') != ''
       run: >-
         uv run --frozen --extra dev pytest -p no:cacheprovider -v
         tests/unit/utils/test_extended_length_path.py
