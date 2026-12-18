@@ -376,7 +376,7 @@ def hand_authored_root_context_blocks_write(
     protected_paths.add(path)
     if canonical_name == "AGENTS.md":
         # Law A: never advise deleting the team's own AGENTS.md; name the opt-in instead.
-        note = (
+        note = InfoNotice(
             f"Protected {rel_path}: hand-authored file will not be overwritten."
             f"{_managed_section_hint(canonical_name, base_dir)}"
         )
@@ -393,13 +393,21 @@ def hand_authored_root_context_blocks_write(
 _MANAGED_SECTION_HINT_LEAD = " To keep your text and let APM write the team's section, add "
 
 
+class InfoNotice(str):
+    """A compile notice that is information, not a warning: rendered as one ``[i]``.
+
+    It travels in the result's ``warnings`` list (callers that read that list keep
+    working) but its type, not its wording, decides how it renders (#6981).
+    """
+
+
 def is_agents_md_protection_note(text: str) -> bool:
     """Whether *text* is the hand-written AGENTS.md notice: information, not a warning.
 
     The user's file is safe and nothing is wrong, so compile renders it as one
     ``[i]`` line instead of a ``[!]`` that would repeat on every compile (#6981).
     """
-    return text.startswith("Protected ") and _MANAGED_SECTION_HINT_LEAD in text
+    return isinstance(text, InfoNotice)
 
 
 def _managed_section_hint(name: str, base_dir: Path) -> str:
