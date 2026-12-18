@@ -63,7 +63,7 @@ _MAX_TOKEN_RESPONSE_BYTES = 256 * 1024
 _MAX_REFERRER_PAGES = 16
 _CHUNK = 64 * 1024
 # OCI registry throttling (distribution-spec), not a GitHub API signal. The
-# github_rate_limit owner classifies GitHub throttles only; its Retry-After
+# github_rate_limit owner classifies GitHub throttles only; its retry-delay header
 # reader is private and seconds-only, while registries also send HTTP-dates.
 _RETRY_AFTER = "Retry-After"  # architecture-authority-exempt: oci-registry-throttle
 
