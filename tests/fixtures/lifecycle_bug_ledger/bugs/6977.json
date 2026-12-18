@@ -12,8 +12,7 @@
   ],
   "why_missed": "TEAM_SHAPE [] was never crossed with CI x a harness folder in HOME.",
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_ci_update_on_a_runner_with_a_home_harness_moves_the_lock",
-    "tests/lifecycle/journeys/test_journeys.py::test_journey[J35]"
+    "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_ci_update_on_a_runner_with_a_home_harness_moves_the_lock"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_ci_update_on_a_runner_without_a_harness_moves_the_lock (no home harness: green before and after); mutation: overlay_choice.detects_personal returns True -> the home-harness cell fails 'CI runner update did not move the lock'"
 }
