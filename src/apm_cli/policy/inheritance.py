@@ -11,6 +11,8 @@ extends: values:
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .schema import (
     ApmPolicy,
     AuditPolicy,
@@ -324,7 +326,22 @@ def _merge_unmanaged_files(
     eff_action = eff_action_raw if eff_action_raw is not None else "ignore"
     eff_dirs_out: tuple[str, ...] = () if eff_dirs is None else eff_dirs
 
-    return UnmanagedFilesPolicy(action=eff_action, directories=eff_dirs_out, exclude=eff_exclude)
+    # Tighten-only (#7084): the parent stays a floor the checks evaluate on its own.
+    floors = parent.floors
+    if parent.effective_action in ("warn", "deny"):
+        floors = (*floors, replace(parent))
+    # A child that is itself a resolved chain (an explicit or admin source) keeps its own.
+    floors = (*floors, *child.floors)
+    merged = UnmanagedFilesPolicy(action=eff_action, directories=eff_dirs_out, exclude=eff_exclude)
+    return with_floors(merged, floors)
+
+
+def with_floors(rule: UnmanagedFilesPolicy, floors: tuple) -> UnmanagedFilesPolicy:
+    """A copy of *rule* carrying the ancestor floor chain (#7084); the one writer."""
+    copy = replace(rule)
+    if floors:
+        object.__setattr__(copy, "floors", tuple(floors))
+    return copy
 
 
 def _merge_security(parent: SecurityPolicy, child: SecurityPolicy) -> SecurityPolicy:
@@ -475,3 +492,27 @@ def _extract_ct_allow(content_types: dict | None) -> tuple[str, ...] | None:
     if isinstance(allow_val, (list, tuple)):
         return tuple(allow_val)
     return None
+
+
+def floors_to_cache(policy: ApmPolicy) -> list[dict]:
+    """The unmanaged-files floor chain (#7084) as the cache sidecar records it."""
+    return [
+        {"action": f.action, "directories": list(f.directories or ()), "exclude": f.exclude}
+        for f in policy.unmanaged_files.floors
+    ]
+
+
+def with_cached_floors(policy: ApmPolicy, raw: object) -> ApmPolicy:
+    """Restore the floor chain a cached merged policy was written with (#7084)."""
+    if not isinstance(raw, list) or not raw:
+        return policy
+    floors = tuple(
+        UnmanagedFilesPolicy(
+            action=entry.get("action"),
+            directories=tuple(entry.get("directories") or ()),
+            exclude=None if entry.get("exclude") is None else tuple(entry["exclude"]),
+        )
+        for entry in raw
+        if isinstance(entry, dict)
+    )
+    return replace(policy, unmanaged_files=with_floors(policy.unmanaged_files, floors))
