@@ -101,22 +101,39 @@ def _blocking_policy(ctx):
 
 
 def team_selection(ctx) -> list[str] | None:
-    """The team selection ``enforce`` judges (#6968): the manifest's declared
-    ``targets:`` when it declares one (``[]`` included), else this run's decision.
+    """The team selection ``enforce`` judges (#6968), through the canonical team split.
 
-    A ``--target`` outside the declared team names a personal harness, which
-    ``allow`` alone judges, so it never stands in for the team.
+    Team mode judges the whole team: the manifest's declared ``targets:`` (``[]``
+    included), else the team inferred for this run, so a ``--target`` outside the team
+    names a personal harness, which ``allow`` alone judges. User scope and legacy runs
+    have no team: the effective run decision is judged, never an unused manifest
+    selection. An undeclared project with an empty inferred team keeps the run decision.
     """
+    from apm_cli.core.scope import InstallScope
     from apm_cli.models.apm_package import package_target_selection
 
+    decision = getattr(ctx, "target_decision", None)
+    run = decision.value if decision is not None else None
     package = getattr(ctx, "apm_package", None)
-    declared = package_target_selection(package) if package is not None else None
-    if declared is None:
-        decision = getattr(ctx, "target_decision", None)
-        declared = decision.value if decision is not None else None
-    if declared is None:
+    if getattr(ctx, "scope", None) is InstallScope.USER:
+        selected = run
+    else:
+        selected = package_target_selection(package) if package is not None else None
+        if selected is None:
+            selected = _inferred_team(ctx) or run
+    if selected is None:
         return None
-    return [declared] if isinstance(declared, str) else list(declared)
+    return [selected] if isinstance(selected, str) else list(selected)
+
+
+def _inferred_team(ctx) -> list[str] | None:
+    """This run's inferred team when it names one (team mode, undeclared), else ``None``."""
+    from apm_cli.install.team_split import team_split
+
+    split = team_split(ctx)
+    if split is None or split.mode != "inferred" or not split.declared:
+        return None
+    return list(split.declared)
 
 
 def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
