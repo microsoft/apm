@@ -1,9 +1,0 @@
-{
-  "id": "resorted-literal-winner-validated-unfetched",
-  "summary": "With same-depth edges org/x#>=1.0.0 and org/x#v1.0.0, the range fetches v2.0.0; when v2.0.0 has a child a later level re-sorts and the unfetched literal wins, and the release fallback validates v1.0.0 instead of the materialized v2.0.0, so the literal is accepted while v2.0.0's bytes stay (a false lock record). Why missed: the re-sort fallback validated the unfetched literal; no cell paired a same-depth literal with a fetched range. Pre-existing on main.",
-  "properties": [
-    "resolution.deployed_bytes_are_the_locked_commit"
-  ],
-  "bounded_by": "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_resorted_literal_tag_winner_is_checked_against_the_fetched_release",
-  "next_decision": "Fold #6891 (F-6803-resorted-literal-winner): validate the materialized node when the re-sorted winner was never fetched, and move the req-rs-001 cycle-residual cell to a world whose final pass still traverses the losing cycle."
-}

@@ -186,6 +186,10 @@ from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
 )
+from scripts.architecture_linter.checks.install_overlay_cross_read import (
+    GUARD_OVERLAY_CROSS_READ,
+    check_overlay_cross_read_judge,
+)
 from scripts.architecture_linter.checks.install_overwrite_evidence import (
     GUARD_OVERWRITE_EVIDENCE,
     check_overwrite_evidence,
@@ -203,6 +207,10 @@ from scripts.architecture_linter.checks.install_package_hash_writer import (
 from scripts.architecture_linter.checks.install_package_target_authorization import (
     _GUARD_PACKAGE_TARGET,
     check_package_target_authorization,
+)
+from scripts.architecture_linter.checks.install_personal_instruction_writer import (
+    GUARD_PERSONAL_INSTRUCTIONS,
+    check_personal_instruction_writer,
 )
 from scripts.architecture_linter.checks.install_policy_cache_pin import (
     GUARD_POLICY_CACHE_PIN,
@@ -515,6 +523,11 @@ RULES: tuple[Rule, ...] = (
         check_stat_token_racy,
     ),
     _rule(
+        GUARD_PERSONAL_INSTRUCTIONS,
+        "A personal harness's local instruction file has one writer (#6672).",
+        check_personal_instruction_writer,
+    ),
+    _rule(
         GUARD_CARRY_EQUIVALENCE,
         "The unsupported-primitive warning reads carry-equivalence from its one owner.",
         check_carry_equivalence,
@@ -782,6 +795,11 @@ RULES: tuple[Rule, ...] = (
         "Only diff_apply reaches the personal-overlay replay proof, which keeps the lock's "
         "one matcher and the receipt's one reader.",
         check_diff_apply_personal,
+    ),
+    _rule(
+        GUARD_OVERLAY_CROSS_READ,
+        "One judge decides whether a personal skill a team harness also reads is shared.",
+        check_overlay_cross_read_judge,
     ),
     _rule(
         _GUARD_SOURCE_PLAN,

@@ -175,6 +175,11 @@ instructions change. `apm uninstall` and `apm prune` print a matching hint
 when a removed package's instructions are still in the root file. Flags:
 [`apm compile`](../../reference/cli/compile/).
 
+For a personal harness the team does not declare, compile writes the team's
+instructions only to that harness's own uncommitted file (Claude Code's
+`CLAUDE.local.md`). See
+[personal instructions](../../reference/cli/targets/#personal-instructions).
+
 ## Verify
 
 Run `apm install` and read its opening line; it names the targets and where
