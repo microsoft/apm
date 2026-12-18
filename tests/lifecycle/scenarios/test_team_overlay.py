@@ -5736,7 +5736,11 @@ def _block_state_folder(state_dir: Path, kind: str, elsewhere: Path) -> None:
         pytest.skip("this host cannot create a symlink")
 
 
-@pytest.mark.parametrize("kind", ["unsearchable", "linked"])
+@pytest.mark.parametrize(
+    "kind",
+    # The PR lane runs the permission case (#6946): it is the one a raw errno broke.
+    [pytest.param("unsearchable", marks=pytest.mark.lifecycle_smoke), "linked"],
+)
 def test_a_state_folder_apm_cannot_use_disables_only_the_personal_layer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
