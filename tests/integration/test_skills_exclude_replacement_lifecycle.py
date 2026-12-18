@@ -71,3 +71,7 @@ def test_an_exclusion_applies_to_the_replacement_source(
     (row,) = load_yaml(consumer.root / "apm.lock.yaml")["dependencies"]
     assert row["skill_exclude"] == ["lint"]
     assert row["replacement"]["requests"][0]["skills"] == {"exclude": ["lint"]}
+
+    again = runner.run(("install", *_FLAGS, "--frozen"), cwd=consumer.root, env=environment)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert sorted(p.name for p in skills.iterdir()) == ["build", "extra"]
