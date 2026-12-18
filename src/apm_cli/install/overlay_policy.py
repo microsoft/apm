@@ -138,7 +138,7 @@ def judges_run_decision(ctx) -> bool:
     if getattr(ctx, "scope", None) is InstallScope.USER:
         return True
     root = getattr(ctx, "project_root", None)
-    return root is None or not in_git_checkout(root)
+    return root is not None and not in_git_checkout(root)
 
 
 def _inferred_team(ctx) -> list[str] | None:
