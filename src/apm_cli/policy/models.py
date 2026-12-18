@@ -69,6 +69,8 @@ class PolicyRemedy(StrEnum):
     REMOVE = "remove"
     ADD = "add"
     PIN = "pin"
+    # The reason already names its own next step (a check's ``next_step``, #6968).
+    DECLARE = "declare"
 
 
 @dataclass(frozen=True)
@@ -183,9 +185,12 @@ class CheckResult:
         reason = self.message
         if self.details:
             reason = f"{self.message}: {', '.join(self.details[:5])}"
+        remedy = None
+        if self.next_step:  # the install gate names the remedy audit prints (#6968)
+            reason, remedy = f"{reason}. {self.next_step}", PolicyRemedy.DECLARE
         if field_fix is None:
-            return (PolicySubject(ref=self.name, reason=reason, remedy=None),)
-        return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=None),)
+            return (PolicySubject(ref=self.name, reason=reason, remedy=remedy),)
+        return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=remedy),)
 
 
 def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
