@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 from apm_cli.install.post_commit_state import _unfailing
@@ -231,6 +232,85 @@ def live_personal(project_root: Path, *, user_scope: bool = False) -> frozenset[
     return excluded_personal_files(project_root)
 
 
+def personal_claims(project_root: Path) -> frozenset[str]:
+    """Paths this clone's personal receipt claims, for receipt cleanup's pending-work count
+    (#6923). Not a keep decision; deleters use cleanup_keeps. An unreadable record claims
+    none here, which can only ADD pending work (fail-safe), while cleanup_keeps claims
+    every path on an unreadable record and keeps it."""
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable
+
+    try:
+        return frozenset(load_receipt(project_root))
+    except OverlayStateUnreadable:
+        return frozenset()
+
+
+def missing_personal(project_root: Path) -> frozenset[str]:
+    """Receipted personal files absent before this run writes (#6608 C3d 2(b)): a
+    restore matches its receipt bytes, yet it is a write the run names and counts.
+    Only a missing entry is absent; an entry that cannot be examined is not claimed.
+    cost: one lstat per personal receipt row, on runs with personal targets only."""
+    from apm_cli.install.overlay_state import load_receipt
+
+    missing = set()
+    for path in load_receipt(project_root):
+        try:
+            os.lstat(project_root / path)
+        except (FileNotFoundError, NotADirectoryError):
+            missing.add(path)
+        except OSError:
+            continue
+    return frozenset(missing)
+
+
+def _receipt_refusal(project_root: Path, receipt, state: dict | None = None) -> str | None:
+    """Why the receipted personal state on disk is not what a replay would leave: a
+    receipted file is missing or edited, or its exclude block is not current (FWc55)."""
+    from apm_cli.install.overlay_state import _bytes_held, exclude_current
+
+    for path, entry in receipt.items():  # one lstat each: missing, then the same owner
+        try:  # an edit is never replayed: the full run names its pull risk (#6840)
+            status = os.lstat(project_root / path)
+        except OSError:
+            return "personal output missing"
+        if not _bytes_held(project_root / path, entry, status):
+            return "personal file edited"
+
+    if receipt and not exclude_current(project_root, receipt, state=state):
+        return "personal exclude block missing"  # present files a removed block exposes
+    return None
+
+
+def personal_retirement_pending(project_root: Path, receipt: dict | None = None) -> bool:
+    """Whether this clone's personal receipt still claims a package's file git does not
+    track: with no dependency declared, a plain install owes its retirement (a retry after
+    a denied cleanup, #6913; git that cannot say counts). *receipt*: one already read."""
+    from apm_cli.install.overlay_state import TrackingUnknownError, load_receipt, tracked_paths
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+
+    try:
+        rows = load_receipt(project_root) if receipt is None else receipt
+    except OverlayStateUnreadable as error:  # named once; its bytes kept, nothing proven
+        name_unreadable(error)
+        return False
+    # Only a named package's claim: the project's own (".") and an owner-less row are not.
+    owed = {path for path, entry in rows.items() if entry.owner not in ("", ".")}
+    try:
+        return bool(owed and owed - tracked_paths(project_root, owed))
+    except TrackingUnknownError:
+        return True
+
+
+def retirement_owed(project_root: Path, manifest, receipt: dict) -> str | None:
+    """Why a dependency-free replay owes the full run's personal retirement, or None."""
+    if manifest.get_all_apm_dependencies() or not personal_retirement_pending(
+        project_root, receipt
+    ):
+        return None
+    return "personal retirement pending"
+
+
 def proven_personal(project_root: Path) -> frozenset[str]:
     """This clone's personal copies whose bytes are still the ones APM recorded (#6608 I7):
     each is the developer's own, not the team deploy's to withdraw or to name. The second
@@ -262,7 +342,9 @@ def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:
 
     try:
         unreadable = unreadable_state(project_root) is not None
-        claimed = frozenset(paths) if unreadable else frozenset(load_receipt(project_root))
+        claimed = (
+            frozenset(paths) if unreadable else frozenset(load_receipt(project_root, strict=True))
+        )
     except OverlayStateUnreadable:
         claimed = frozenset(paths)
     memo = invocation_memo(_REPLACED_MEMO)
@@ -274,3 +356,31 @@ def cleanup_keeps(project_root: Path, paths: list[str]) -> frozenset[str]:
         with contextlib.suppress(LockUnreadableError):  # unreadable: keep (fail closed)
             claimed -= lock_claimed(project_root, claimed, strict=True)
     return tracked_or_all(project_root, claimed) if claimed else frozenset()
+
+
+def withheld_personal(
+    project_root: Path, paths: list[str], withheld: Iterable[str]
+) -> frozenset[str]:
+    """The *paths* this clone's personal receipt claims for a *withheld* harness (its
+    writer or a shared reader); none when nothing is withheld (no receipt read). When the
+    record is unreadable (even once this command named it: unreadable_state reads past
+    the memo), every shared-root path. Moved verbatim from receipt_orphans (#6915 R',
+    L1c): the caller KEEPS what this returns, so an unreadable record claiming every
+    shared-root path can only keep more, never delete a personal file (fail-safe)."""
+    from apm_cli.core.receipt_orphans import _shared_root_paths
+
+    harnesses = frozenset(withheld)
+    if not harnesses:
+        return frozenset()
+    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_state
+
+    if unreadable_state(project_root) is not None:
+        return _shared_root_paths(paths)
+    try:
+        receipt = load_receipt(project_root)
+    except OverlayStateUnreadable:  # nothing proves a shared-root path is not personal
+        return _shared_root_paths(paths)
+    return frozenset(
+        path for path in paths if path in receipt and receipt[path].consumers & harnesses
+    )
