@@ -2624,7 +2624,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="contracts-tests-edit-seam-writers",
         rule_id="contracts-tests-edit-seam-writers",
         path="tests/lifecycle/crash/edit_points.py",
-        old='    "apm_cli.core.team_targets:_write": TEAM_SET_WRITE,\n',
+        old='    "apm_cli.core.team_targets:_stage": TEAM_SET_WRITE,\n',
         new="",
         intent="An apm.yml writer loses its edit seam: no cell saves against it (Law B, R9).",
     ),
