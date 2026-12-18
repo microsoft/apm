@@ -47,6 +47,30 @@ def test_registry_port_is_kept_and_scheme_case_folds():
 
 
 @pytest.mark.parametrize(
+    "entry",
+    [
+        {"git": f"oci://nvcr.io/nvidia/skills/openfold3-nim@{DIGEST}"},
+        {"git": f"OCI://nvcr.io/nvidia/skills/openfold3-nim@{DIGEST}", "ref": "main"},
+        {"oci": f"oci://nvcr.io/nvidia/skills/openfold3-nim@{DIGEST}"},
+    ],
+)
+def test_the_reserved_object_forms_of_an_oci_reference_are_refused(entry):
+    """Spec F18 (req-oci-002): only the plain string form carries an oci:// reference."""
+    with pytest.raises(ValueError):
+        DependencyReference.parse_from_dict(entry)
+
+
+def test_the_https_default_port_is_not_identity_but_a_loopback_443_is_kept():
+    """Spec F9: ``:443`` is omitted from the identity; other ports are kept."""
+    explicit = DependencyReference.parse(f"oci://NVCR.io:443/nvidia/skills/openfold3-nim@{DIGEST}")
+    loopback = parse_oci_reference(f"oci://127.0.0.1:443/team/skill@{DIGEST}")
+
+    assert explicit.get_unique_key() == DependencyReference.parse(NGC).get_unique_key()
+    assert explicit.port is None
+    assert (loopback.port, loopback.registry) == (443, "127.0.0.1:443")  # plain HTTP there
+
+
+@pytest.mark.parametrize(
     ("raw", "message"),
     [
         ("oci://nvcr.io/nvidia/skills/openfold3-nim:0.1.0", "not pinned by digest"),

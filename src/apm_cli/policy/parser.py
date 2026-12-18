@@ -119,6 +119,21 @@ _NEWEST_KNOWN = {0: "0.1", 1: "1.0.0-rc.2"}
 # the newest, or without PATCH, fails closed.
 _PUBLISHED_FROM_MAJOR_1: frozenset[str] = frozenset({"1.0.0-rc.2"})
 _POLICY_SCHEMA_ID = "policy-v0.1.schema.json"
+# Capability schemas a policy may pin: each reads as the published base it
+# extends (OCI source, req-oci-013, #6989), so a reader without the capability
+# fails closed on the unknown id while this one applies the base rules.
+_CAPABILITY_PINS = {"policy-oci-v1.schema.json": "1.0.0-rc.2"}
+
+
+def _pin_version(pin: object) -> SchemaVersion | None:
+    """The policy version *pin* names, a capability pin reading as its base."""
+    from ..models.openapm_schema_id import SCHEMA_BASE, parse_schema_id, parse_version
+
+    if isinstance(pin, str) and pin.startswith(SCHEMA_BASE):
+        base = _CAPABILITY_PINS.get(pin[len(SCHEMA_BASE) :])
+        if base is not None:
+            return parse_version(base)
+    return parse_schema_id(pin, "policy")
 
 
 def _reads(version: SchemaVersion) -> SchemaVersion:
@@ -202,10 +217,8 @@ def _check_schema_pin(data: dict, warnings: list[str]) -> SchemaVersion | None:
         return None
     pin = data["$schema"]
     majors = " or ".join(f"major {major}" for major in sorted(_NEWEST_KNOWN))
-    from ..models.openapm_schema_id import parse_schema_id
-
     pins = _published_pins()
-    version = parse_schema_id(pin, "policy")
+    version = _pin_version(pin)
     if version is not None and version.major in _NEWEST_KNOWN and _unpublished(version):
         remedy = (
             f"apm-policy.yml $schema {printable_ascii_text(pin)!r} is not a published OpenAPM "
@@ -337,9 +350,7 @@ def with_policy_contract(policy: ApmPolicy, pin: str | None, required: bool) -> 
 
 
 def _contract_version(pin: str) -> tuple:
-    from ..models.openapm_schema_id import parse_schema_id
-
-    version = parse_schema_id(pin, "policy")
+    version = _pin_version(pin)
     return version.sort_key() if version is not None else (-1,)
 
 

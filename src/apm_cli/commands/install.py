@@ -1798,7 +1798,7 @@ def _install_apm_packages(ctx, outcome):
     if any(getattr(dep, "source", None) == "oci" for dep in (*apm_deps, *dev_apm_deps)):
         from ..install.oci_wiring import require_valid_oci_settings
 
-        require_valid_oci_settings(ctx)  # bad oci.yml: exit 2; refused --override: exit 1
+        require_valid_oci_settings(ctx, (*apm_deps, *dev_apm_deps))  # exit 2, or 1 on policy
 
     from apm_cli.install.service import InstallService
 

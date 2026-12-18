@@ -1,0 +1,19 @@
+# Exercises: req-oci-011, req-oci-012, req-oci-013 (amendment 1.1-02, Experimental)
+# Valid: an organization policy pinning policy-oci-v1 with schema_required, so a
+# reader without the OCI capability fails closed (req-pl-009).
+$schema: https://microsoft.github.io/apm/specs/schemas/policy-oci-v1.schema.json
+schema_required: true
+name: contoso-oci
+oci:
+  allow_oms_payload: false
+  allow_overrides: true
+  trust:
+    - path: "nvcr.io/nvidia/*"
+      evidence: manifest
+      keys: ["sha256:4e1a9c3f0b2d6e8a7c5b3d1f9e7a5c3b1d9f7e5a3c1b9d7f5e3a1c9b7d5f3e1a"]
+  status:
+    on_unknown: block
+    operator_keys: ["sha256:4e1a9c3f0b2d6e8a7c5b3d1f9e7a5c3b1d9f7e5a3c1b9d7f5e3a1c9b7d5f3e1a"]
+    sources:
+      - match: "nvcr.io/nvidia/*"
+        url: "https://status.example.com/v1/{digest}"

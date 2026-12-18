@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microsoft.github.io/apm/specs/schemas/policy-oci-v1.schema.json",
+  "title": "Proposed OpenAPM OCI source policy block (amendment 1.1-02)",
+  "description": "Experimental capability (Appendix F). The policy-1.0.0-rc.2 contract plus a typed top-level oci block (req-oci-011 to req-oci-013). A policy carrying oci.trust names this schema in $schema with schema_required: true, so a reader without the capability fails closed (req-pl-009). Only user configuration or organization policy may add a trust anchor or enable content-only evidence (req-oci-012); that layering requires consumer validation. Earlier schemas are unchanged.",
+  "allOf": [
+    {
+      "$ref": "policy-1.0.0-rc.2.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "oci": {
+      "$ref": "#/$defs/oci"
+    }
+  },
+  "$defs": {
+    "fingerprints": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "description": "sha256 over the DER SubjectPublicKeyInfo (keys) or certificate (roots)."
+    },
+    "pems": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "oci": {
+      "type": "object",
+      "properties": {
+        "trust": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/trustRule"
+          }
+        },
+        "allow_oms_payload": {
+          "type": "boolean",
+          "description": "Enables content-only evidence. Most restrictive wins across layers."
+        },
+        "allow_overrides": {
+          "type": "boolean",
+          "description": "Allows a local override (req-oci-019). Most restrictive wins across layers."
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        }
+      },
+      "description": "Unknown keys warn, or fail closed under schema_required (req-pl-009)."
+    },
+    "trustRule": {
+      "type": "object",
+      "required": [
+        "path",
+        "evidence"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A glob over the canonical origin host[:port]/repository."
+        },
+        "evidence": {
+          "enum": [
+            "manifest",
+            "oms-payload"
+          ],
+          "description": "oms-payload is content-only evidence and needs allow_oms_payload: true."
+        },
+        "keys": {
+          "$ref": "#/$defs/fingerprints"
+        },
+        "roots": {
+          "$ref": "#/$defs/fingerprints"
+        },
+        "signer_subjects": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "key_pem": {
+          "$ref": "#/$defs/pems"
+        },
+        "root_pem": {
+          "$ref": "#/$defs/pems"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "keys"
+          ],
+          "properties": {
+            "keys": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "roots"
+          ],
+          "properties": {
+            "roots": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "type": "object",
+      "properties": {
+        "on_unknown": {
+          "enum": [
+            "warn",
+            "block"
+          ]
+        },
+        "operator_keys": {
+          "$ref": "#/$defs/fingerprints"
+        },
+        "publisher_keys": {
+          "$ref": "#/$defs/fingerprints"
+        },
+        "key_pem": {
+          "$ref": "#/$defs/pems"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "match",
+              "url"
+            ],
+            "properties": {
+              "match": {
+                "type": "string",
+                "minLength": 1
+              },
+              "url": {
+                "type": "string",
+                "pattern": "\\{digest\\}"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  }
+}

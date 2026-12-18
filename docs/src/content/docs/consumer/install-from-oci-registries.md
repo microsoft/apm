@@ -56,7 +56,10 @@ dependencies:
 ```
 
 A reference without `@sha256:` is refused. Get the digest with
-`oras resolve <ref>` or from your registry's UI.
+`oras resolve <ref>` or from your registry's UI. Write it as a plain string:
+a `git:` field holding `oci://` is refused. One registry and repository
+(`:443` is the same as no port) may appear with one digest only; two digests
+exit `2`.
 
 ```bash frame="terminal"
 apm install

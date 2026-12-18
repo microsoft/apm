@@ -49,6 +49,17 @@ class TestUnhashedDependencies(unittest.TestCase):
         deps = [_dep("a", None, source="local")]
         self.assertEqual(unhashed_dependencies(deps), [])
 
+    def test_oci_dep_is_anchored_on_its_manifest_digest(self):
+        """An oci row has resolved_hash and no content_hash (amendment 1.1-02, #6989)."""
+        oci = LockedDependency(
+            repo_url="nvidia/skills/x",
+            host="nvcr.io",
+            source="oci",
+            resolved_hash="sha256:" + "0" * 64,
+        )
+        self.assertEqual(unhashed_dependencies([oci]), [])
+        self.assertNotIn("content_hash", oci.to_dict())
+
     def test_mixed(self):
         deps = [
             _dep("good", "sha256:abc"),

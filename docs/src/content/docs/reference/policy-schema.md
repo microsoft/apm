@@ -605,7 +605,11 @@ root, path, status key or status source. The block applies under
 | `allow_oms_payload` | bool or null | `null` | Org rules may use `evidence: oms-payload` only with `true`. `false` also refuses user `oms-payload` rules: an origin they cover fails with `missing-evidence`, naming this policy. |
 
 A wrong type, a bad fingerprint, or a PEM that does not match its rule makes
-the policy malformed (see [Enforcement modes](#enforcement-modes)).
+the policy malformed (see [Enforcement modes](#enforcement-modes)). The
+schema resource `policy-oci-v1.schema.json` types this block. Pin it as
+`$schema` with `schema_required: true` so that an APM without OCI support
+refuses the policy instead of ignoring `oci:`; APM reads the pin as
+`policy-1.0.0-rc.2` plus this block.
 
 ```yaml
 oci:

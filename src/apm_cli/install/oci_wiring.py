@@ -103,16 +103,27 @@ def org_oci_policy(ctx: Any):
     return org
 
 
-def require_valid_oci_settings(ctx: Any = None) -> None:
+def require_valid_oci_settings(ctx: Any = None, declared: tuple = ()) -> None:
     """Refuse bad OCI configuration before any fetch; called only if an oci:// dep is declared.
 
-    A bad ``$APM_HOME/oci.yml`` exits 2 (usage); an ``--override`` the org
-    policy forbids (``oci.allow_overrides: false``) is a policy refusal (exit 1).
+    A bad ``$APM_HOME/oci.yml``, or one identity *declared* with two digests
+    (req-oci-004), exits 2 (usage); an ``--override`` the org policy forbids
+    (``oci.allow_overrides: false``) is a policy refusal (exit 1).
     """
     from ..deps.oci.config import load_oci_settings
     from ..deps.oci.org_policy import override_refusal
     from ..deps.oci.outcomes import OciError
 
+    digests: dict[str, set[str]] = {}
+    for dep in declared:
+        if getattr(dep, "source", None) == "oci":
+            digests.setdefault(dep.get_unique_key(), set()).add(dep.reference)
+    for identity, pins in sorted(digests.items()):
+        if len(pins) > 1:
+            raise click.UsageError(
+                f"apm.yml declares {identity} with {len(pins)} digests "
+                f"({', '.join(sorted(pins))}); keep one"
+            )
     org = org_oci_policy(ctx)
     try:
         load_oci_settings(offline=True, org=org)  # reads configuration only
@@ -382,9 +393,9 @@ def evidence_record(fetched: Any) -> dict[str, Any]:
 
 def _recorded_evidence(ctx: Any, dep_ref: Any) -> dict[str, Any] | None:
     """The evidence the lockfile recorded for *dep_ref*, under a frozen replay only."""
-    if not getattr(ctx, "frozen", False):
-        return None
-    lock = getattr(ctx, "existing_lockfile", None)
+    from .service import InstallService
+
+    lock = InstallService.frozen_replay_lockfile(ctx)
     locked = lock.get_dependency(dep_ref.get_unique_key()) if lock is not None else None
     evidence = getattr(locked, "evidence", None)
     return evidence if isinstance(evidence, dict) else None

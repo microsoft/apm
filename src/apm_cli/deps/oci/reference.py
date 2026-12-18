@@ -88,6 +88,10 @@ def _split_registry(raw: str, rest: str) -> tuple[str, int | None, str]:
         port = int(match.group("port"))
         if not 1 <= port <= 65535:
             raise InvalidOciReference(f"'{raw}' has an invalid registry port {port}")
+    from ...utils.net import is_loopback_host
+
+    if port == 443 and not is_loopback_host(match.group("host")):
+        port = None  # the https default is not identity (amendment 1.1-02 entry table)
     return match.group("host"), port, path
 
 

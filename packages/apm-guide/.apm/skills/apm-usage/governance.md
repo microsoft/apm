@@ -273,7 +273,10 @@ oci:
 
 Inline PEM must hash to a fingerprint the rule lists; otherwise the policy is
 malformed. Key material is never fetched from the network. Refusals name the
-policy source.
+policy source. To make an APM without OCI support fail closed instead of
+ignoring the block, pin `$schema:
+https://microsoft.github.io/apm/specs/schemas/policy-oci-v1.schema.json` with
+`schema_required: true`; APM reads that pin as `policy-1.0.0-rc.2` plus `oci:`.
 
 ## Integrity and drift enforcement
 

@@ -976,7 +976,7 @@ def test_frozen_replay_checks_the_recorded_payload_digest_before_any_fetch(
 ):
     """Spec F13: a frozen replay reads payload_digests from the lock (F11)."""
     assert _trust(tmp_path).exit_code == 0
-    project = _project(tmp_path, registry.ref(), monkeypatch)
+    _project(tmp_path, registry.ref(), monkeypatch)
     assert _apm("install", "--target", "copilot,claude").exit_code == 0
     key, fp = _operator_key()
     status = StatusServer({LAYER: _envelope(key, "withdrawn", LAYER)})
@@ -1013,3 +1013,53 @@ def test_uninstalling_the_last_oci_dependency_writes_lockfile_version_4(
     assert installed == "5"
     assert removed.exit_code == 0, removed.output
     assert _lock(project)["lockfile_version"] == "4"
+    assert _schema_errors("lockfile-v0.1.68.schema.json", _lock(project)) == []  # a 1.0 reader
+
+
+def _schema_errors(name: str, doc: object) -> list[str]:
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+
+    from tests.spec_conformance._helpers import load_schema
+
+    names = ("lockfile-v0.1.46.schema.json", "lockfile-v0.1.68.schema.json", name)
+    schemas = [load_schema(n) for n in names]
+    registry = Registry().with_resources((s["$id"], Resource.from_contents(s)) for s in schemas)
+    validator = Draft202012Validator(schemas[-1], registry=registry)
+    return [error.message for error in validator.iter_errors(doc)]
+
+
+@pytest.mark.promise("P-SPEC-oci-schema-resources")
+def test_the_written_oci_row_is_the_amendment_entry_shape(tmp_path, monkeypatch, registry):
+    """Spec F9/F10: host, port and repository identity; no commit or content hash; oci-v1 valid."""
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+
+    result = _apm("install", "--target", "copilot,claude")
+
+    assert result.exit_code == 0, result.output
+    lock = _lock(project)
+    (row,) = lock["dependencies"]
+    assert (row["host"], row["port"], row["repo_url"]) == ("127.0.0.1", registry.port, NAME)
+    assert row["resolved_url"] == f"oci://127.0.0.1:{registry.port}/{NAME}@{DIGEST}"
+    assert row["resolved_hash"] == DIGEST
+    assert "content_hash" not in row and "resolved_commit" not in row
+    assert _schema_errors("lockfile-oci-v1.schema.json", lock) == []
+    assert _schema_errors("lockfile-v0.1.68.schema.json", lock) != []  # "5" is new to 1.0
+
+
+@pytest.mark.promise("P-SPEC-oci-source-digest-identity")
+def test_one_identity_declared_with_two_digests_fails_closed(tmp_path, monkeypatch, registry):
+    """Spec F9 (req-oci-004): one identity, two digests is a conflict, never a silent pick."""
+    assert _trust(tmp_path).exit_code == 0
+    other = registry.ref().replace(DIGEST, "sha256:" + "b" * 64)
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    manifest = project / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + f"    - {other}\n", encoding="utf-8")
+
+    result = _apm("install", "--target", "copilot,claude")
+
+    assert result.exit_code == 2, result.output
+    assert f"with 2 digests ({DIGEST}, {'sha256:' + 'b' * 64})" in " ".join(result.output.split())
+    assert not (project / "apm.lock.yaml").exists()
+    assert not (project / ".claude").exists()

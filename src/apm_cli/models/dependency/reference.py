@@ -865,6 +865,12 @@ class DependencyReference(ProviderCoordinateMixin):
         git_url = entry["git"]
         if not isinstance(git_url, str) or not git_url.strip():
             raise ValueError("'git' field must be a non-empty string")
+        from ...deps.oci.reference import OCI_SCHEME
+
+        if git_url.strip().lower().startswith(OCI_SCHEME):  # reserved form (#6989)
+            raise ValueError(
+                "'git' cannot hold an oci:// reference; list it as a plain string dependency"
+            )
 
         # Monorepo parent inheritance (literal ``git: parent`` only; resolver expands)
         if git_url == "parent":

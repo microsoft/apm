@@ -193,8 +193,9 @@ def test_a_verified_install_fills_the_blob_cache_the_refusal_cells_inspect(
     cell: kit.OciCell,
 ) -> None:
     """Control for the cell above: ``kit.cached_digests`` sees a verified artifact's blobs."""
-    _installed(cell)
+    run = _installed(cell)
 
+    assert run.result.returncode == 0, run.evidence()
     owned = {cell.artifact.digest, *cell.artifact.content_digests}
     assert owned <= kit.cached_digests(cell), sorted(kit.cached_digests(cell))
 
