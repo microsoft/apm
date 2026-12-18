@@ -21,8 +21,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.lifecycle.known import KnownFailure
-from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.promise("P-INV-I7")]
@@ -150,17 +148,6 @@ def test_a_team_install_that_cannot_save_its_pull_risk_record_never_refuses_afte
     assert personal.read_bytes() == before
 
 
-# QL seed (b0822888): _remember_left_team and the exclude sync run before the policy
-# gate, not after commit; P's train fix removes this expectation.
-_REFUSED_TARGET_WRITES = KnownFailure(
-    "#5955",
-    "a policy-refused install --target writes the overlay record and the exclude block",
-    r"Law C: refused install \(exit 1\) wrote .*\.git/apm/harness-overlay\.json",
-    raises=LawCViolation,
-)
-
-
-@_REFUSED_TARGET_WRITES.mark()
 @pytest.mark.parametrize("history", ["never-copilot", "copilot-left-team"])
 def test_a_policy_refused_target_install_writes_nothing(tmp_path: Path, history: str) -> None:
     """QL seed (b0822888): an org policy that allows only claude refuses
