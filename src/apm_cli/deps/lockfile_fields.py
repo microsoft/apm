@@ -227,3 +227,15 @@ def oci_row_inconsistency(lock: Any) -> str | None:
                 f"in its resolved_url ({url.origin})"
             )
     return None
+
+
+def dependency_order(dep: Any) -> tuple:
+    """Lockfile entry order: depth, then repo_url (req-lk-005); stable otherwise.
+
+    ``source: oci`` entries with equal keys are one repository on several
+    registries: they are ordered by host, then port, an absent port first
+    (amendment 1.1-02). Other entries keep their insertion order on ties.
+    """
+    if getattr(dep, "source", None) != "oci":
+        return (dep.depth, dep.repo_url, "", -1)
+    return (dep.depth, dep.repo_url, dep.host or "", -1 if dep.port is None else dep.port)

@@ -127,3 +127,24 @@ def test_a_pre_oci_reader_cannot_read_a_lock_holding_an_oci_row(tmp_path):
     declared = yaml.safe_load(path.read_text(encoding="utf-8"))["lockfile_version"]
     assert declared not in PRE_OCI_READER
     assert PRE_OCI_READER < lockfile_module.SUPPORTED_LOCKFILE_VERSIONS
+
+
+def test_one_repository_on_several_registries_is_ordered_by_host_then_port():
+    """Spec round 2 F46: equal (repo_url, virtual_path) keys tie-break on host, then port."""
+    from pathlib import Path
+
+    seed = Path(__file__).resolve().parents[3] / "fixtures" / "spec-conformance" / "lockfile"
+    text = (seed / "oci-v5-one-repository-two-hosts.yml").read_text(encoding="utf-8")
+    expected = [(d["host"], d.get("port")) for d in yaml.safe_load(text)["dependencies"]]
+    lock = LockFile()
+    for dep in reversed(LockFile.from_yaml(text).get_all_dependencies()):
+        lock.add_dependency(dep)
+
+    written = yaml.safe_load(lock.to_yaml())["dependencies"]
+
+    assert [(d["host"], d.get("port")) for d in written] == expected
+    assert expected == [
+        ("mirror.example.com", None),
+        ("mirror.example.com", 5000),
+        ("nvcr.io", None),
+    ]

@@ -53,7 +53,7 @@ from .carried_license import CarriedLicense, records_from_lock_data, records_to_
 from .lockfile_container import parse_lockfile_text, records_mcp_target_servers
 from .lockfile_container import validate_lockfile_container as _validate_lockfile_container
 from .lockfile_extensions import carry_unknown_fields, unknown_top_level
-from .lockfile_fields import DEPENDENCY_FIELDS, needs_v5
+from .lockfile_fields import DEPENDENCY_FIELDS, dependency_order, needs_v5
 from .lockfile_support import (  # noqa: F401
     LockfileConflictError,
     LockfileFormatError,
@@ -1222,8 +1222,8 @@ class LockFile:
         return self.get_dependency(key) is not None
 
     def get_all_dependencies(self) -> list[LockedDependency]:
-        """Get all dependencies sorted by depth then repo_url."""
-        return sorted(self.dependencies.values(), key=lambda d: (d.depth, d.repo_url))
+        """Get all dependencies sorted by depth then repo_url (oci ties: host, then port)."""
+        return sorted(self.dependencies.values(), key=dependency_order)
 
     def get_package_dependencies(self) -> list[LockedDependency]:
         """Get all dependencies excluding the virtual self-entry."""
