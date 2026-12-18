@@ -1243,6 +1243,128 @@ journeys:
     oracles:
     - O5
     - O9
+  - n: 9
+    cmd: 'apm targets add claude copilot && apm install && git init -q --initial-branch=main && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: claude and copilot"'
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+      - copilot
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - the team re-declares claude and copilot and commits the deployed files
+    oracles:
+    - O6
+    - O9
+  - n: 10
+    cmd: git clone -q . ../teammate
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 11
+    cmd: 'git -c maintenance.auto=false -c gc.auto=0 commit -qam "team: tune the live skill"'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 12
+    cmd: 'git pull -q --ff-only ../teammate main && apm targets add cursor && apm install'
+    argv:
+    - - apm
+      - targets
+      - add
+      - cursor
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - a one-line apm.yml diff; cursor deploys; the teammate's edit is kept
+    oracles:
+    - O6
+    - O9
+  - n: 13
+    cmd: 'apm targets remove claude && apm install && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "team: cursor replaces claude"'
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - unchanged claude files go as a git change; the teammate's edit is kept and named
+    oracles:
+    - O6
+    - O9
+  - n: 14
+    cmd: git -C ../teammate pull -q --ff-only ../project main
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 15
+    cmd: 'teammate: apm install && git status --porcelain'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - nothing re-created
+    oracles:
+    - O6
+    - O9
+  - n: 16
+    cmd: git clone -q . ../ci
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 17
+    cmd: 'CI (CI=true): apm install --frozen && apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - I3
+    - O5
 - id: J10
   persona: consumer
   title: Global (-g) setup
@@ -4768,3 +4890,961 @@ journeys:
     files: []
     oracles:
     - O3
+- id: J34
+  persona: consumer
+  title: Empty-team lifecycle with org policy, teammates, a bot and CI
+  golden: false
+  tier: nightly
+  docs:
+  - reference/cli/targets.md
+  - reference/cli/compile.md
+  - reference/policy-schema.md
+  fixtures:
+  - acme/team-kit tags v1.0.0, v2.0.0 (one skill, one applyTo ** instruction)
+  - 'org policy explicit-targets: require_explicit_targets, target.allow [copilot, claude, cursor, codex]'
+  - one HOME with a Claude harness; teammate, bot and CI clones beside the project
+  steps:
+  - n: 1
+    cmd: apm init -y
+    argv:
+    - - apm
+      - init
+      - -y
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 2
+    cmd: apm install acme/team-kit#v1.0.0 --target claude
+    argv:
+    - - apm
+      - install
+      - acme/team-kit#v1.0.0
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - apm_modules/
+    - .claude/*
+    - .gitignore
+    - .gitattributes
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 3
+    cmd: apm targets add claude && apm install && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "team declares claude"
+    argv:
+    - - apm
+      - targets
+      - add
+      - claude
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 4
+    cmd: apm compile && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "team CLAUDE.md"
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines:
+    - Generated 1 CLAUDE.md file (imports AGENTS.md)
+    forbidden_lines: []
+    files:
+    - CLAUDE.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O8a
+    - O9
+  - n: 5
+    cmd: apm targets add copilot && apm targets remove copilot && git diff --quiet --ignore-cr-at-eol -- apm.yml
+    argv:
+    - - apm
+      - targets
+      - add
+      - copilot
+    - - apm
+      - targets
+      - remove
+      - copilot
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 6
+    cmd: apm targets remove claude
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+    kind: apm
+    exit: 0
+    key_lines:
+    - 'Kept .claude/skills/review/SKILL.md: it changed since APM deployed it.'
+    - 'Removed .claude/rules/style.md: no team harness uses it now'
+    - 'Team targets in apm.yml: none (the team commits no harness files)'
+    forbidden_lines:
+    - 'Kept .claude/skills/review:'
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - .claude/*
+    - CLAUDE.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 7
+    cmd: git rm -r -q -f .claude && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "the team commits no harness files"
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - .claude/*
+    oracles:
+    - O5
+    - O9
+  - n: 8
+    cmd: apm install --frozen && apm audit --ci
+    argv:
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 9
+    cmd: git clone -q . ../bob && git -C ../bob remote set-url origin https://github.com/policy-explicit-targets/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 10
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - claude yours, installed in your home folder, not in apm.lock.yaml
+    forbidden_lines:
+    - Run 'apm compile' to update
+    files:
+    - .claude/*
+    - apm_modules/
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 11
+    cmd: apm compile
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 12
+    cmd: apm compile --target codex && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -q --allow-empty -m "B compiles for codex"
+    argv:
+    - - apm
+      - compile
+      - --target
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 13
+    cmd: git -C ../project pull -q ../bob main
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 14
+    cmd: apm install && apm compile --target codex && apm compile --target copilot && apm compile --target claude
+    argv:
+    - - apm
+      - install
+    - - apm
+      - compile
+      - --target
+      - codex
+    - - apm
+      - compile
+      - --target
+      - copilot
+    - - apm
+      - compile
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines:
+    - Orphaned AGENTS.md
+    files:
+    - .claude/*
+    - CLAUDE.local.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 15
+    cmd: apm compile --clean
+    argv:
+    - - apm
+      - compile
+      - --clean
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 16
+    cmd: apm compile --clean --target claude
+    argv:
+    - - apm
+      - compile
+      - --clean
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 17
+    cmd: git clone -q . ../bot && git -C ../bot remote set-url origin https://github.com/policy-explicit-targets/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 18
+    cmd: apm install --no-frozen && git -c maintenance.auto=false -c gc.auto=0 commit -qam "bump acme/team-kit to v2.0.0"
+    argv:
+    - - apm
+      - install
+      - --no-frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Targets: none, the team commits no harness files'
+    forbidden_lines:
+    - 'Targets:   '
+    files:
+    - apm.lock.yaml
+    - apm_modules/
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 19
+    cmd: git clone -q . ../ci && git -C ../ci remote set-url origin https://github.com/policy-explicit-targets/consumer.git
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 20
+    cmd: apm install --frozen
+    argv:
+    - - apm
+      - install
+      - --frozen
+    kind: apm
+    exit: 0
+    key_lines:
+    - '[i] Deployed files verified against apm.lock.yaml.'
+    forbidden_lines: []
+    files:
+    - apm_modules/
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 21
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines: []
+    forbidden_lines:
+    - unintegrated
+    - AGENTS.md
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 22
+    cmd: git -C ../project pull -q ../bot main
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 23
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines:
+    - .claude/skills/review/SKILL.md
+    forbidden_lines:
+    - Not deploying your claude
+    files:
+    - .claude/rules/style.md
+    - apm_modules/
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 24
+    cmd: apm compile --target codex && apm compile --target claude
+    argv:
+    - - apm
+      - compile
+      - --target
+      - codex
+    - - apm
+      - compile
+      - --target
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - CLAUDE.local.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 25
+    cmd: git -C ../ci pull -q ../project main
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 26
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 27
+    cmd: mkdir ../scratch
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 28
+    cmd: apm targets remove claude
+    argv:
+    - - apm
+      - targets
+      - remove
+      - claude
+    kind: apm
+    exit: 2
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 29
+    cmd: git -C ../project status --porcelain
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 30
+    cmd: apm uninstall acme/team-kit && git -c maintenance.auto=false -c gc.auto=0 commit -qam "drop acme/team-kit"
+    argv:
+    - - apm
+      - uninstall
+      - acme/team-kit
+    kind: apm
+    exit: 0
+    key_lines:
+    - Kept your edited personal file .claude/skills/review/SKILL.md
+    forbidden_lines:
+    - Run 'apm compile' to update
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - apm_modules/
+    - .claude/*
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 31
+    cmd: git -C ../bob pull -q ../project main
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 32
+    cmd: apm install
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - .claude/*
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 33
+    cmd: apm prune
+    argv:
+    - - apm
+      - prune
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm_modules/
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 34
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 35
+    cmd: mkdir ../agents-team
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 36
+    cmd: git init -q --initial-branch=main && git remote add origin https://github.com/policy-explicit-targets/consumer.git && apm install && apm compile && git add -A && git -c maintenance.auto=false -c
+      gc.auto=0 commit -qm "team compiles its managed AGENTS.md block"
+    argv:
+    - - apm
+      - install
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml
+    - apm_modules/
+    - .agents/*
+    - .claude/*
+    - .gitignore
+    - .gitattributes
+    - AGENTS.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 37
+    cmd: git -c maintenance.auto=false -c gc.auto=0 commit -qam "edit an instruction, no recompile"
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 38
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 1
+    key_lines:
+    - agents-md-current
+    - AGENTS.md is out of date with its sources. Run 'apm compile' to update AGENTS.md.
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 39
+    cmd: apm compile && git -c maintenance.auto=false -c gc.auto=0 commit -qam "recompile AGENTS.md"
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - AGENTS.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 40
+    cmd: apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 41
+    cmd: git -c maintenance.auto=false -c gc.auto=0 commit -qam "edit the hand-written part" && apm audit --ci
+    argv:
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 42
+    cmd: apm targets remove codex && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "the team commits no harness files"
+    argv:
+    - - apm
+      - targets
+      - remove
+      - codex
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml
+    - apm.lock.yaml
+    - .agents/*
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 43
+    cmd: apm compile && git check-ignore -q AGENTS.md
+    argv:
+    - - apm
+      - compile
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - AGENTS.md
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+  - n: 44
+    cmd: apm compile --clean
+    argv:
+    - - apm
+      - compile
+      - --clean
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O6
+    - O9
+- id: J35
+  persona: consumer
+  title: Empty team updates with bots, a preview and a teammate
+  golden: false
+  tier: nightly
+  docs:
+  - consumer/update-and-refresh.mdx
+  - reference/cli/targets.md
+  fixtures:
+  - 'acme/release-kit pinned at v1.0.0 with v1.1.0 available; acme/live-kit #main (J07, J26 twins)'
+  - 'targets: [] team; the developer has claude at home (personal, never locked)'
+  - runner, bot and CI clones run with CI=true and a cold cache (one shared APM_HOME)
+  steps:
+  - n: 1
+    cmd: 'apm outdated'
+    argv:
+    - - apm
+      - outdated
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O5
+  - n: 2
+    cmd: 'serve acme/live-kit; git clone -q . ../runner'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 3
+    cmd: 'self-hosted runner (CI=true, claude at home): apm update --dry-run --format json acme/live-kit'
+    argv:
+    - - apm
+      - update
+      - --dry-run
+      - --format
+      - json
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O9
+  - n: 4
+    cmd: 'self-hosted runner (CI=true, claude at home): apm update --yes acme/live-kit'
+    argv:
+    - - apm
+      - update
+      - --yes
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml moves; apm.yml and harness folders unchanged
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 5
+    cmd: 'git clone -q ../project ../bot'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 6
+    cmd: 'hosted bot (CI=true, no harness): apm update --yes acme/live-kit'
+    argv:
+    - - apm
+      - update
+      - --yes
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml moves; apm.yml unchanged; no harness file
+    oracles:
+    - O3
+    - O6
+    - O9
+  - n: 7
+    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "bot: bump acme/live-kit" && git status --porcelain'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O9
+  - n: 8
+    cmd: 'git pull -q --ff-only ../bot main && apm install && git status --porcelain'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - personal .claude/ copies follow the pulled lock, which stays byte-identical
+    oracles:
+    - O6
+    - O9
+  - n: 9
+    cmd: 'apm update --yes (personal claude active) && sh -c "! grep -n claude apm.lock.yaml"'
+    argv:
+    - - apm
+      - update
+      - --yes
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.lock.yaml follows team intent only; never records claude
+    oracles:
+    - O6
+    - O9
+  - n: 10
+    cmd: 'git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "update acme/release-kit" && git clone -q . ../teammate'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 11
+    cmd: 'teammate: apm uninstall acme/live-kit && git add -A && git -c maintenance.auto=false -c gc.auto=0 commit -qm "drop acme/live-kit"'
+    argv:
+    - - apm
+      - uninstall
+      - acme/live-kit
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - apm.yml and apm.lock.yaml drop acme/live-kit
+    oracles:
+    - O6
+    - O9
+  - n: 12
+    cmd: 'edit a personal live-kit file; git pull -q --ff-only ../teammate main && apm install && git status --porcelain'
+    argv:
+    - - apm
+      - install
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files:
+    - personal acme/live-kit copies retire; the edited one is kept and named
+    oracles:
+    - O6
+    - O9
+  - n: 13
+    cmd: 'git clone -q . ../ci'
+    kind: shell
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+  - n: 14
+    cmd: 'CI (CI=true, no harness): apm install --frozen && apm audit --ci'
+    argv:
+    - - apm
+      - install
+      - --frozen
+    - - apm
+      - audit
+      - --ci
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - I3
+    - O5

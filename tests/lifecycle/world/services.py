@@ -119,6 +119,7 @@ POLICY_VARIANTS = (
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
+    "explicit-targets",
 )
 DENIED_PACKAGE = "p-exec"
 # allow-list: only this package is allowed; ``**/`` also matches a bundle named after it.
@@ -163,6 +164,14 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "dependencies": {"deny": [f"**/{DENIED_PACKAGE}", f"{ORG}/{DENIED_PACKAGE}"]},
         },
         "exec-deny-all": {"name": "exec-deny-all", **base, "executables": {"deny_all": True}},
+        # J34 (iFood shape): the org requires a declared target set, which an empty
+        # team (targets: []) satisfies, and allows four harnesses.
+        "explicit-targets": {
+            "name": "explicit-targets",
+            **base,
+            "manifest": {"require_explicit_targets": True},
+            "compilation": {"target": {"allow": ["copilot", "claude", "cursor", "codex"]}},
+        },
         "mcp-deny": {"name": "mcp-deny", **base, "mcp": {"deny": ["*"]}},
         # ``*`` stays within one segment (policy/matcher.py); ``**`` also denies
         # namespaced registry servers such as io.github.lifecycle/p-registry.
