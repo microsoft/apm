@@ -329,3 +329,15 @@ def committed_files_path_independent(devs: Iterable[Dev], *, args) -> None:
         if marker.encode("utf-8") in data
     ]
     _fail("team.committed_files_path_independent", sorted(dict.fromkeys(violations)), args)
+
+
+def quoted_apm_commands(text: str) -> list[str]:
+    """Every 'apm ...' command quoted in *text*, in order (S137: no regex on output)."""
+    commands, start = [], text.find("'apm ")
+    while start != -1:
+        end = text.find("'", start + 1)
+        if end == -1:
+            break
+        commands.append(text[start + 1 : end])
+        start = text.find("'apm ", end + 1)
+    return commands
