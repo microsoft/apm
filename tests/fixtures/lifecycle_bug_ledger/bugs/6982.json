@@ -1,0 +1,18 @@
+{
+  "issue": 6982,
+  "pr": 6980,
+  "fixed_in": "Unreleased",
+  "summary": "With this clone's .git/apm state folder unwritable, apm uninstall and apm prune of a project with a personal harness layer exited 1 with a raw PermissionError after their team work had committed, and a retirement whose receipt could not be saved had already rewritten .git/info/exclude. Every post-commit .git/apm write now runs through install/post_commit_state.py: the command converges (exit 0), the failure is named once with its repair, and a failed retirement restores the exclude block byte for byte.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "transaction.committed_command_finishes"
+  ],
+  "why_missed": "the personal-save fault cells covered install only; no cell failed a post-commit .git/apm write under uninstall or prune, or compared .git/info/exclude bytes across that failure (Law C)",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_post_commit_state_failure.py::test_a_failed_post_commit_state_write_never_fails_the_command"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/prune.py _retire_personal_outputs calling retire_uninstalled directly instead of through unfailing_state_write -> tests/lifecycle/scenarios/test_post_commit_state_failure.py::test_a_failed_post_commit_state_write_never_fails_the_command[prune-explicit] fails on 'assert result.returncode == 0' (the red at 67208ca7)"
+}

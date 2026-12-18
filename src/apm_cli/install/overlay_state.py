@@ -846,7 +846,10 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             continue
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
-    save_receipt(project_root, remaining)
+    from apm_cli.install.post_commit_state import exclude_kept_on_failure
+
+    with exclude_kept_on_failure(project_root):  # Law C: a failed save keeps the block
+        save_receipt(project_root, remaining)
     return RetireResult(
         tuple(deleted), tuple(edited), kept_moved=tuple(moved), kept_denied=tuple(denied)
     )
