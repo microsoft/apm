@@ -2012,6 +2012,7 @@
     "J|J34|37|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|38|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|38|O4": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
+    "J|J34|38|O5": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|38|O6": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|38|O9": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
     "J|J34|39|O3": "tests/lifecycle/journeys/test_journeys.py::test_journey[J34]",
@@ -2638,7 +2639,6 @@
     "G|marketplace-install|policy-dep-deny|bin": "#3703",
     "G|native-plugin|org-deny|native": "#3703",
     "G|native-plugin|org-enables-gate|native": "#3703",
-    "G|native-plugin|policy-dep-deny|native": "#3703",
-    "J|J34|38|O5": "#6981"
+    "G|native-plugin|policy-dep-deny|native": "#3703"
   }
 }
