@@ -466,6 +466,9 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     if not (new := set(keys) - state["paths"]) and not state.get("pending"):
         return None
     state["paths"] |= new
+    # A file already on disk is not this command's to cover: a refusal puts it back as it
+    # was and the undo drops its line (Law C, Law A: a team file never stays excluded).
+    state.setdefault("present", set()).update(k for k in new if os.path.lexists(root / k))
     try:
         if "undone" not in state:  # a failed command drops only its own lines (S-H2-3)
             from apm_cli.install.overlay_exclude import arm_cover_undo
