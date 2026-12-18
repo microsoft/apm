@@ -15,6 +15,7 @@ next install) is the team's: the lock wins and the receipt row is not listed.
 from __future__ import annotations
 
 import dataclasses
+import os
 from dataclasses import replace as _with_source
 from pathlib import Path
 
@@ -89,11 +90,7 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
 
     # An edit kept for a package the lock dropped is the developer's now (#6972, QL (b));
     # an unedited one is still APM's until the next install retires it.
-    gone = {
-        receipt[path].owner
-        for path in dead_personal(root, None, receipt)
-        if file_digest(root / path) not in (None, receipt[path].sha256)
-    }
+    edited = _edited_dead(root, receipt, dead_personal(root, None, receipt), file_digest)
     unclassified = _Unclassified("project")
     entries = _group(_rows(receipt), ctx, False, unclassified)
     items = tuple(
@@ -105,7 +102,7 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
                 tier="knows",
                 package=item.source.package,
                 personal=True,
-                removed=item.source.package in gone,
+                removed=_holds_an_edit(item, edited),
             ),
         )
         for item in build_items(entries, None, "project", RECEIPT_SOURCE)
@@ -117,6 +114,30 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
         lock="absent",
         roots=tuple(sorted({str(entry.base) for entry in entries})),
     )
+
+
+def _edited_dead(root: Path, receipt: dict, dead, file_digest) -> frozenset[str]:
+    """Absolute paths of dead-owner receipt files with a proven edit: an unreadable or
+    missing one proves none, so it never aborts the listing or marks a copy kept."""
+    edited = set()
+    for path in dead:
+        try:
+            current = file_digest(root / path)
+        except OSError:
+            continue
+        if current is not None and current != receipt[path].sha256:
+            edited.add(os.path.normpath(os.path.abspath(root / path)))
+    return frozenset(edited)
+
+
+def _holds_an_edit(item, edited: frozenset[str]) -> bool:
+    """Whether one of *item*'s locations is, or holds, a proven edit of a removed
+    package's file (#6972): only that copy is the developer's ``kept`` one."""
+    for loc in item.locations:
+        base = os.path.normpath(os.path.abspath(loc.path))
+        if any(p == base or p.startswith(base + os.sep) for p in edited):
+            return True
+    return False
 
 
 def _unclaimed(root: Path, receipt: dict) -> dict:

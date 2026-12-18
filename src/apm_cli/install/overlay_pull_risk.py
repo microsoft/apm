@@ -464,12 +464,16 @@ def keep_edited_personal(ctx, conflicts) -> list:
     kept: set[str] = set()
     for conflict in conflicts:
         claim = claims.get(conflict.path)
-        current = file_digest(ctx.project_root / conflict.path) if claim else None
+        try:  # unreadable bytes prove nothing: the conflict stays for the withhold path
+            current = file_digest(ctx.project_root / conflict.path) if claim else None
+        except OSError:
+            current = None
         if current is not None and claim[1] != f"sha256:{current}":
             kept.add(conflict.path)
     ctx.kept_edits = frozenset(
         {*getattr(ctx, "kept_edits", ()), *kept}
     )  # never retired as an orphan
-    if kept and ctx.diagnostics is not None:
-        ctx.diagnostics.retract_skips(kept)  # its pull-risk line is its one name
+    named = _excluded(ctx.project_root, kept) if kept else set()
+    if named and ctx.diagnostics is not None:
+        ctx.diagnostics.retract_skips(named)  # the pull-risk line is each one's one name
     return [conflict for conflict in conflicts if conflict.path not in kept]
