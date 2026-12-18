@@ -240,6 +240,41 @@ marketplace:
 Registration (`apm marketplace add`) enables discovery and `@name` shorthand
 only; it is never a trust gate. This policy is the org control.
 
+## OCI trust anchors (`oci:`)
+
+Org trust anchors, status settings and override control for `oci://`
+dependencies. Org rules are combined with user rules from
+`$APM_HOME/oci.yml`; org rules are checked first. A project-level `--policy`
+layer can narrow the block, never add an anchor. Applies under `enforcement:
+warn` and `block`.
+
+```yaml
+# .github/apm-policy.yml
+oci:
+  allow_overrides: false          # --override is a policy refusal (exit 1)
+  allow_oms_payload: false        # also refuses user oms-payload rules
+  trust:
+    - path: nvcr.io/nvidia/skills/*
+      evidence: manifest          # oms-payload needs allow_oms_payload: true
+      keys: [sha256:<SPKI fingerprint>]
+      key_pem: ["-----BEGIN PUBLIC KEY-----..."]   # optional; must match a listed key
+  status:
+    on_unknown: block             # stricter of org and user wins
+    operator_keys: [sha256:...]
+    sources: [{match: "nvcr.io/*", url: "https://status.example.com/{digest}"}]
+```
+
+| Field | Merge through `extends` |
+|-------|-------------------------|
+| `trust`, `status.*_keys` | Narrowed: `null` transparent, a child keeps only anchors it repeats |
+| `status.on_unknown` | Stricter wins |
+| `status.sources` | Parent wins |
+| `allow_overrides`, `allow_oms_payload` | AND; any `false` sticks |
+
+Inline PEM must hash to a fingerprint the rule lists; otherwise the policy is
+malformed. Key material is never fetched from the network. Refusals name the
+policy source.
+
 ## Integrity and drift enforcement
 
 Two additive, optional, default-off keys under the existing `security:`

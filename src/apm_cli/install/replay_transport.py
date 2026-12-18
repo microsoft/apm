@@ -126,6 +126,10 @@ class DeclaredTransportIndex:
             return dep_ref
         return replace(dep_ref, explicit_scheme=scheme, ssh_user=declared.ssh_user)
 
+    def declaration(self, lock_dep: LockedDependency) -> DependencyReference | None:
+        """The declaration install selects for *lock_dep* (read-only; e.g. an OCI tag label)."""
+        return self._selection().get(lock_dep.get_unique_key())
+
     def _selection(self) -> dict[str, DependencyReference]:
         if self._selected is None:
             self._selected = self._select()

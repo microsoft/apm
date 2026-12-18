@@ -79,6 +79,7 @@ possible.
 | `marketplace`      | object              | see section      | no       | Restrict the marketplace catalogs a project `apm.yml` may declare. See [marketplace](#marketplace). |
 | `executables`      | object              | see section      | no       | Org ceiling for executable-primitive trust (hooks, bin, self-defined MCP, LSP, canvas). See [executables](#executables). |
 | `bin_deploy`       | object              | see section      | no       | DEPRECATED alias folded into `executables.deny` (bin-scoped). See [bin_deploy](#bin_deploy). |
+| `oci`              | object              | see section      | no       | Org trust anchors, withdrawal status and overrides for `oci://` dependencies. See [oci](#oci). |
 
 Unknown top-level keys, and unknown keys inside a known block (for example
 `mcp.transpot`), produce a warning, never an error -- so newer policy
@@ -431,6 +432,10 @@ exclusion the whole chain needs in the parent policy.
 | `executables.deny_all`      | Logical OR -- any ancestor kill-switch (`true`) sticks.                           |
 | `executables.deny` / `require` / `recommend` / `enforce` | Union, deduplicated. A child adds packages but never drops a parent's. |
 | `compilation.*.enforce`     | First non-null wins (parent precedence).                                         |
+| `oci.trust`, `oci.status.operator_keys` / `publisher_keys` | Narrowed like an allow-list: `null` is transparent, otherwise a child keeps only the parent's anchors it repeats. A child never adds a key, root or path. |
+| `oci.status.on_unknown`     | Stricter wins (`block` > `warn`).                                                |
+| `oci.status.sources`        | First non-null wins (parent precedence).                                         |
+| `oci.allow_overrides` / `allow_oms_payload` | Logical AND; any ancestor `false` sticks.                        |
 | `compilation.source_attribution` | Logical OR.                                                                 |
 
 A merged chain is reported by `apm policy status` with each layer's source attributed.
@@ -577,6 +582,45 @@ marketplace:
   allow:
     - github.com/contoso/*
     - gitlab.example.com/platform/agent-marketplace
+```
+
+## oci
+
+Org settings for [`oci://` dependencies](../../consumer/install-from-oci-registries/).
+Trust anchors come only from user scope (`$APM_HOME/oci.yml`) or this block.
+Org rules and user rules are combined: org rules are checked first, so when
+both cover an origin, the org rule decides. A project-level layer
+(`apm install --policy <file>`) can narrow this block but never adds a key,
+root, path, status key or status source. The block applies under
+`enforcement: warn` and `block`; `off`, `--no-policy` and
+`APM_POLICY_DISABLE=1` ignore it.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `trust` | list or null | `null` | Trust rules, as in `oci.yml`: `path` (glob over `registry/repository`), `evidence` (`manifest` or `oms-payload`), `keys` / `roots` (`sha256:` fingerprints), optional `signer_subjects`. Optional `key_pem` / `root_pem` carry the PEM inline; each must hash to a fingerprint the same rule lists. A fingerprint without inline PEM is read from `$APM_HOME/oci-trust/`. Key material is never fetched. |
+| `status.on_unknown` | `warn` / `block` or null | `null` | The stricter of this and the user's `on_unknown` applies. |
+| `status.operator_keys` / `publisher_keys` | list or null | `null` | Status signing keys, added to the user's. `status.key_pem` carries their PEM inline. |
+| `status.sources` | list or null | `null` | `{match, url}` status endpoints (`url` contains `{digest}`), asked before the user's. |
+| `allow_overrides` | bool or null | `null` (allowed) | `false` refuses `apm install --override` with exit 1, naming this policy. |
+| `allow_oms_payload` | bool or null | `null` | Org rules may use `evidence: oms-payload` only with `true`. `false` also refuses user `oms-payload` rules: an origin they cover fails with `missing-evidence`, naming this policy. |
+
+A wrong type, a bad fingerprint, or a PEM that does not match its rule makes
+the policy malformed (see [Enforcement modes](#enforcement-modes)).
+
+```yaml
+oci:
+  allow_overrides: false
+  trust:
+    - path: nvcr.io/nvidia/skills/*
+      evidence: manifest
+      keys: [sha256:<SPKI fingerprint>]
+      key_pem:
+        - |
+          -----BEGIN PUBLIC KEY-----
+          ...
+          -----END PUBLIC KEY-----
+  status:
+    on_unknown: block
 ```
 
 ## executables

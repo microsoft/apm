@@ -100,7 +100,9 @@ def scrub_url(url: str) -> str:
 
 
 def _is_oci(dep: LockedDependency) -> bool:
-    return bool(dep.resolved_url and dep.resolved_url.startswith("oci://"))
+    from apm_cli.deps.oci.reference import is_oci_reference
+
+    return bool(dep.resolved_url and is_oci_reference(dep.resolved_url))
 
 
 def _is_local(dep: LockedDependency) -> bool:

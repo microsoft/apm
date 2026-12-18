@@ -19,7 +19,7 @@ Per-command pages live under [`reference/cli/`](./cli/install/). Grouped by life
 | Cache and config       | [`cache`](./cli/cache/), [`config`](./cli/config/)                               |
 | Run scripts            | [`run`](./cli/run/)                                                              |
 | Author and distribute  | [`pack`](./cli/pack/), [`unpack`](./cli/unpack/), [`preview`](./cli/preview/), [`plugin`](./cli/plugin/), [`publish`](./cli/publish/), [`export-patch`](./cli/export-patch/), [`lifecycle`](./cli/lifecycle/), [`marketplace`](./cli/marketplace/), [`search`](./cli/search/), [`self-update`](./cli/self-update/) |
-| Governance             | [`approve`](./cli/approve/), [`deny`](./cli/deny/), [`policy`](./cli/policy/), [`mcp`](./cli/mcp/) |
+| Governance             | [`approve`](./cli/approve/), [`deny`](./cli/deny/), [`policy`](./cli/policy/), [`trust`](./cli/trust/), [`mcp`](./cli/mcp/) |
 | Experimental           | [`experimental`](./cli/experimental/)                                            |
 
 ## Deprecations

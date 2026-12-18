@@ -301,6 +301,51 @@ class ExecutablesPolicy:
 
 
 @dataclass(frozen=True)
+class OciTrustAnchor:
+    """One org trust rule for ``oci://`` dependencies (#6989, OpenAPM 0.1.106 item 3).
+
+    ``keys``/``roots`` are ``sha256:`` fingerprints; ``key_pem``/``root_pem``
+    carry inline PEM material whose bytes the parser proved hash to one of them.
+    """
+
+    path: str
+    evidence: str
+    keys: tuple[str, ...] = ()
+    roots: tuple[str, ...] = ()
+    signer_subjects: tuple[str, ...] | None = None
+    key_pem: tuple[str, ...] = ()
+    root_pem: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class OciStatusPolicy:
+    """Org withdrawal-status settings; ``None`` = no opinion."""
+
+    on_unknown: str | None = None  # None | warn | block
+    operator_keys: tuple[str, ...] | None = None
+    publisher_keys: tuple[str, ...] | None = None
+    key_pem: tuple[str, ...] = ()
+    sources: tuple[tuple[str, str], ...] | None = None  # (match glob, url template)
+
+
+@dataclass(frozen=True)
+class OciPolicy:
+    """Org settings for the read-only OCI source (#6989).
+
+    ``trust`` is an allow-list of signers: ``None`` = no opinion, ``()`` =
+    trust no org anchor. A child policy narrows it and never adds an anchor
+    (:mod:`apm_cli.policy.oci_policy`). ``allow_overrides`` ``None`` reads as
+    true; ``allow_oms_payload`` ``None`` reads as false for org rules and
+    forbids user-scope ``oms-payload`` rules only when explicitly false.
+    """
+
+    trust: tuple[OciTrustAnchor, ...] | None = None
+    status: OciStatusPolicy = field(default_factory=OciStatusPolicy)
+    allow_overrides: bool | None = None
+    allow_oms_payload: bool | None = None
+
+
+@dataclass(frozen=True)
 class ApmPolicy:
     """Top-level APM policy model."""
 
@@ -324,6 +369,7 @@ class ApmPolicy:
     # ``executables:`` instead.
     bin_deploy: BinDeployPolicy = field(default_factory=BinDeployPolicy)
     executables: ExecutablesPolicy = field(default_factory=ExecutablesPolicy)
+    oci: OciPolicy = field(default_factory=OciPolicy)
 
 
 def unmanaged_deny_refuses(policy: ApmPolicy | None) -> bool:

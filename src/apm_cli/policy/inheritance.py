@@ -81,6 +81,7 @@ def merge_policies(parent: ApmPolicy, child: ApmPolicy) -> ApmPolicy:
         security=_merge_security(parent.security, child.security),
         bin_deploy=_merge_bin_deploy(parent.bin_deploy, child.bin_deploy),
         executables=_merge_executables(parent.executables, child.executables),
+        oci=_merge_oci(parent.oci, child.oci),
     )
 
 
@@ -516,3 +517,10 @@ def with_cached_floors(policy: ApmPolicy, raw: object) -> ApmPolicy:
         if isinstance(entry, dict)
     )
     return replace(policy, unmanaged_files=with_floors(policy.unmanaged_files, floors))
+
+
+def _merge_oci(parent, child):
+    # Lazy: keeps the OCI policy module out of the install verb's import set.
+    from .oci_policy import merge_oci
+
+    return merge_oci(parent, child)

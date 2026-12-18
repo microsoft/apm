@@ -23,6 +23,10 @@ from scripts.architecture_linter.checks.install_approved_bytes import (
     GUARD_APPROVED_BYTES,
     check_approved_bytes,
 )
+from scripts.architecture_linter.checks.install_audit_receipts import (
+    GUARD_AUDIT_RECEIPT_WRITER,
+    check_audit_receipt_writer,
+)
 from scripts.architecture_linter.checks.install_base_integrator_and_contraction import (
     _GUARD_BASE_INTEGRATOR,
     _GUARD_CLEANUP_RELEASE,
@@ -181,6 +185,10 @@ from scripts.architecture_linter.checks.install_manifest_snapshot import (
 from scripts.architecture_linter.checks.install_manifest_text_read import (
     GUARD_MANIFEST_TEXT_READ,
     check_manifest_text_read,
+)
+from scripts.architecture_linter.checks.install_oci_digest_identity import (
+    GUARD_OCI_DIGEST_IDENTITY,
+    check_oci_digest_identity,
 )
 from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
@@ -591,6 +599,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_REGISTRY_URL_SCHEME,
         "Registry URL scheme acceptance stays owned by deps/registry/url_scheme.py.",
         check_registry_url_scheme,
+    ),
+    _rule(
+        GUARD_OCI_DIGEST_IDENTITY,
+        "OCI dependencies are identified only by manifest digest, in deps/oci/reference.py.",
+        check_oci_digest_identity,
+    ),
+    _rule(
+        GUARD_AUDIT_RECEIPT_WRITER,
+        "Project audit receipts are appended and fsync'd only by core/deployment_audit_receipts.py.",
+        check_audit_receipt_writer,
     ),
     _rule(
         GUARD_POLICY_CACHE_PIN,

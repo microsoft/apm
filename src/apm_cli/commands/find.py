@@ -78,7 +78,9 @@ def _format_origin(dep: LockedDependency) -> str:
     5. Git commit: resolved_commit (first 12 chars)
     6. Fallback: repo_url
     """
-    if dep.resolved_url and dep.resolved_url.startswith("oci://"):
+    from ..deps.oci.reference import is_oci_reference
+
+    if dep.resolved_url and is_oci_reference(dep.resolved_url):
         return dep.resolved_url
     if dep.source == "local" and dep.local_path:
         return dep.local_path

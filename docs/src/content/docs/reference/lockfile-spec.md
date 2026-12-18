@@ -178,7 +178,7 @@ deployments:
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `lockfile_version` | string | yes | `"4"` once a new or promoted lockfile records any `content_hash`; otherwise `"1"` for plain Git projects, `"2"` for registry/Git semver evidence, and candidate `"3"` when a root replacement table is present. |
+| `lockfile_version` | string | yes | `"5"` when any dependency has `source: "oci"`; `"4"` once a new or promoted lockfile records any `content_hash`; otherwise `"1"` for plain Git projects, `"2"` for registry/Git semver evidence, and candidate `"3"` when a root replacement table is present. |
 | _(Deprecated)_ `generated_at` | ISO 8601 string | no | Legacy write timestamp. New lockfiles omit it; when an existing lockfile carries it, APM refreshes it on substantive writes. Ignored by equivalence checks. |
 | `apm_version` | string | no | APM CLI version that last changed the file; every command that rewrites it records itself. An older APM that reads the file's `lockfile_version` warns once and runs; APM refuses an unsupported lockfile format, not a newer writer. See [Compatibility](../compatibility/). Missing or `unknown` values are accepted; a duplicate or invalid value is refused. Otherwise it is diagnostic except for a narrow compatibility path: exact APM 0.28 metadata, a locked `marketplace_plugin` type, and a matching content hash together authorize the receipt-less cached-plugin upgrade. It never overrides canonical `apm.yml` precedence or applies to freshly fetched dependencies. A lockfile written before 0.37 that records `copilot` or `vscode` MCP entries keeps its `apm_version` until an install moves those entries to `.mcp.json`. |
 | `manifest_targets` | string list | no | Targets `apm.yml` declared when the lockfile was last changed (`[]` when it declares none and targets are auto-detected). A target this list names and `apm.yml` no longer declares is a dropped target: `apm install --frozen` refuses and `apm audit --ci` fails until `apm install` retires its files. Files of a target only an explicit `--target` deployed are not dropped. Older lockfiles without this field treat every undeclared target as dropped. |
@@ -446,8 +446,9 @@ Version selection follows the persisted content:
 | `"2"` | Any dependency with `source: "registry"` or Git semver resolution fields. | `resolved_url`, `resolved_hash`, and registry `version`; `constraint`, `resolved_tag`, and `resolved_at` for Git semver pins. |
 | `"3"` (candidate) | Root `replacements` table, including an empty table. | Complete root rules, per-entry selected source and original incoming requests. |
 | `"4"` | Any package `content_hash` in a new or promoted lockfile. | No new fields; `content_hash` uses the framed stream (hash framing hardening). Admits every earlier field. |
+| `"5"` | Any dependency with `source: "oci"`. | No new fields; an OCI row pins its digest in `resolved_url` (`oci://<registry>/<repository>@<digest>`) and `resolved_hash`. Uses the framed `content_hash` stream and admits every earlier field. A rewrite never lowers `"5"`. |
 
-The bump is **content-driven**. A package `content_hash` selects `"4"`;
+The bump is **content-driven**. An OCI dependency selects `"5"`; a package `content_hash` selects `"4"`;
 otherwise replacement rules select `"3"`, registry dependencies or Git semver
 evidence select `"2"`, and the writer uses `"1"`.
 Removing the `replace` block and running a normal install restores that ordinary

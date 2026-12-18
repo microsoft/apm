@@ -164,10 +164,7 @@ from apm_cli.policy.outcome_routing import discover_trust_policy
 from apm_cli.utils.diagnostics import DiagnosticCollector  # noqa: F401
 from apm_cli.utils.github_host import refuse_unusable_github_host
 
-from ..constants import (
-    APM_YML_FILENAME,
-    InstallMode,
-)
+from ..constants import APM_YML_FILENAME, InstallMode
 from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger, _ValidationOutcome
 from ..core.project_name import (
@@ -194,10 +191,7 @@ from ..utils.console import (  # noqa: F401 -- _rich_success re-exported; tests 
     _rich_info,
     _rich_success,
 )
-from ._helpers import (
-    explicit_policy_option,
-    trust_transitive_mcp_option,
-)
+from ._helpers import explicit_policy_option, oci_install_options, trust_transitive_mcp_option
 
 # CRITICAL: Shadow Python builtins that share names with Click commands
 set = builtins.set
@@ -872,6 +866,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 )
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed installation information")
 @trust_transitive_mcp_option
+@oci_install_options
 @click.option(
     "--parallel-downloads",
     type=int,
@@ -1800,6 +1795,10 @@ def _install_apm_packages(ctx, outcome):
     )
 
     has_any_apm_deps = bool(apm_deps) or bool(dev_apm_deps)
+    if any(getattr(dep, "source", None) == "oci" for dep in (*apm_deps, *dev_apm_deps)):
+        from ..install.oci_wiring import require_valid_oci_settings
+
+        require_valid_oci_settings(ctx)  # bad oci.yml: exit 2; refused --override: exit 1
 
     from apm_cli.install.service import InstallService
 

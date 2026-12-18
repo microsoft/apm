@@ -339,7 +339,7 @@ def routes_unscoped_to_registry(dep: Any) -> bool:
     """
     if getattr(dep, "is_marketplace", False) is True:
         return False
-    return getattr(dep, "source", None) not in {"git", "registry"} and not getattr(
+    return getattr(dep, "source", None) not in {"git", "registry", "oci"} and not getattr(
         dep, "is_local", True
     )
 

@@ -76,9 +76,12 @@ logger = logging.getLogger(__name__)
 _SELF_KEY = "."
 _ALLOWED_HOST_TYPES = set(accepted_host_types())
 _ALLOWED_EXEC_STATUS = {"deployed", "gated_pending_approval", "denied", "absent"}
-SUPPORTED_LOCKFILE_VERSIONS = frozenset({"1", "2", "3", "4"})
+SUPPORTED_LOCKFILE_VERSIONS = frozenset({"1", "2", "3", "4", "5"})
 # Version 4 records package content hashes in the framed stream; 1-3 in the legacy one.
 FRAMED_CONTENT_HASH_VERSION = "4"
+# Version 5 is version 4 plus source: oci rows (OpenAPM 0.1.106 item 2); never demoted.
+OCI_LOCKFILE_VERSION = "5"
+FRAMED_VERSIONS = frozenset({FRAMED_CONTENT_HASH_VERSION, OCI_LOCKFILE_VERSION})
 _REPRODUCIBLE_EPOCH = "1970-01-01T00:00:00+00:00"
 
 
@@ -864,15 +867,12 @@ class LockedDependency:
         elif dep_ref.is_local:
             source = "local"
         else:
-            source = None
+            source = "oci" if dep_ref.source == "oci" else None
+        # An oci:// entry pins its digest in the existing registry pair (#6989).
+        oci_pin = (dep_ref.oci_lock_url(), dep_ref.reference) if source == "oci" else (None, None)
 
-        # Prefer the concrete resolved identifier for ``resolved_ref`` so that
-        # ``build_update_plan`` can detect real version changes by comparing
-        # old_ref (locked concrete) vs new_ref (freshly resolved concrete).
-        # Registry deps: store the resolved version (e.g. "1.0.3"), not the
-        # range ("^1.0.0").  Git-semver deps: store the resolved tag.  Both
-        # preserve the original selector in their dedicated fields
-        # (``version`` / ``constraint`` respectively).
+        # ``resolved_ref`` holds the concrete identifier (registry version,
+        # git-semver tag) so ``build_update_plan`` compares concrete to concrete.
         if git_semver_resolution is not None:
             resolved_ref_val: str | None = git_semver_resolution.resolved_tag
         elif registry_resolution is not None:
@@ -934,10 +934,10 @@ class LockedDependency:
                 else None
             ),
             resolved_url=(
-                registry_resolution.resolved_url if registry_resolution is not None else None
+                registry_resolution.resolved_url if registry_resolution is not None else oci_pin[0]
             ),
             resolved_hash=(
-                registry_resolution.resolved_hash if registry_resolution is not None else None
+                registry_resolution.resolved_hash if registry_resolution is not None else oci_pin[1]
             ),
             constraint=(
                 # A diamond's final chain (#6797) wins over the download-time range.
@@ -1375,6 +1375,11 @@ class LockFile:
     def _required_lockfile_version(self) -> str:
         """Return the minimum schema version required by current lock state."""
         hashed = any(dep.content_hash for dep in self.dependencies.values())
+        oci = any(dep.source == "oci" for dep in self.dependencies.values())
+        if oci or self.version_floor == OCI_LOCKFILE_VERSION:
+            if hashed and not self.framed_content_hashes:
+                raise LockfileFormatError("an oci entry needs the framed content-hash stream (v5)")
+            return OCI_LOCKFILE_VERSION
         if self.framed_content_hashes and hashed:
             return FRAMED_CONTENT_HASH_VERSION
         # Local deployed-file hashes are plain file hashes, framing-independent:
@@ -1387,7 +1392,7 @@ class LockFile:
 
     def is_origin_recording_format(self) -> bool:
         """Whether this lock's version is one only APM 0.37+ writes (#4228)."""
-        return self.lockfile_version == FRAMED_CONTENT_HASH_VERSION
+        return self.lockfile_version in FRAMED_VERSIONS
 
     def without_author_local_state(self) -> LockFile:
         """Return a shallow copy without the packager's own local install state.
@@ -1565,7 +1570,7 @@ class LockFile:
             lockfile_version=data.get("lockfile_version", "1"),
             generated_at=data.get("generated_at"),
             apm_version=data.get("apm_version"),
-            framed_content_hashes=data.get("lockfile_version") == FRAMED_CONTENT_HASH_VERSION,
+            framed_content_hashes=data.get("lockfile_version") in FRAMED_VERSIONS,
         )
         lock._apm_version_null = "apm_version" in data and data["apm_version"] is None
         recorded_targets = data.get("manifest_targets")
@@ -1614,8 +1619,8 @@ class LockFile:
                 raise LockfileFormatError("'replacements' must be a list")
         if rekeyed:
             apply_legacy_folded_renames(lock, rekeyed, parent_paths)
-        if lock._needs_v3() and data.get("lockfile_version", "1") not in {"3", "4"}:
-            raise LockfileFormatError("Replacement evidence requires lockfile_version '3' or '4'")
+        if lock._needs_v3() and data.get("lockfile_version", "1") not in {"3", *FRAMED_VERSIONS}:
+            raise LockfileFormatError("Replacement evidence requires lockfile_version '3' or later")
         if lock.replacements is not None:
             lock._rekey_port_blind_parents()
         lock.validate_graph()
@@ -1705,7 +1710,7 @@ class LockFile:
             except LockfileFormatError:
                 existing = None
         if existing is not None and existing.lockfile_version != "1":
-            self.version_floor = "2"
+            self.version_floor = "5" if existing.lockfile_version == OCI_LOCKFILE_VERSION else "2"
             self.sync_lockfile_version()
         user_scope = DeploymentLedgerCodec.prepare_lockfile_write(self, existing, path)
         carry_unknown_fields(self, existing)  # before the no-op check (#5549)

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 import yaml
 
 from ..utils.yaml_io import load_yaml_str
-from .schema import ApmPolicy
+from .schema import ApmPolicy, OciPolicy
 
 if TYPE_CHECKING:
     from .attribution import RuleOrigins
@@ -262,6 +262,7 @@ def _is_policy_empty(policy: ApmPolicy) -> bool:
             policy.executables.require,
             policy.executables.recommend,
             policy.executables.enforce,
+            policy.oci != OciPolicy(),
         )
     )
 

@@ -20,10 +20,7 @@ For dependencies::
 
 For operations with automatic auth/unauth fallback::
 
-    result = resolver.try_with_fallback(
-        "github.com", lambda token, env: download(token, env),
-        org="microsoft",
-    )
+    result = resolver.try_with_fallback("github.com", lambda t, e: download(t, e), org="microsoft")
 """
 
 from __future__ import annotations
@@ -80,11 +77,7 @@ from apm_cli.models.dependency.host_virtual import (
 from apm_cli.utils.credential_rendering import RegistersResolvedCredential
 from apm_cli.utils.credential_rendering import redact_secrets as _redact_secrets  # noqa: F401
 from apm_cli.utils.git_env_support import drop_git_helper_fence_intent, fence_git_credential_helpers
-from apm_cli.utils.github_host import (
-    default_host,
-    is_gitlab_hostname,
-    strict_credential_host,
-)
+from apm_cli.utils.github_host import default_host, is_gitlab_hostname, strict_credential_host
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.reference import DependencyReference
@@ -509,6 +502,12 @@ class AuthResolver:
         if not token:
             return {}
         return {"Authorization": f"Bearer {token}"}
+
+    @staticmethod
+    def oci_registry_credentials():  # OCI (#6989): Docker config + helpers, one lookup per registry
+        from apm_cli.deps.oci.credentials import DockerConfigCredentials, MemoizedCredentials
+
+        return MemoizedCredentials(DockerConfigCredentials())
 
     @staticmethod
     def resolve_marketplace_catalog_credential(

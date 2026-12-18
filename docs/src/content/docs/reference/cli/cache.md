@@ -31,6 +31,11 @@ root. The cache holds three independent stores:
   as a miss. A refused or failed install stores nothing. Entries above
   4 MiB are not stored, and when the store passes 256 MiB the least
   recently used entries are evicted down to 80% of that.
+- **OCI blobs** -- manifests, configs, layers and signature objects of
+  verified `oci://` dependencies, keyed by their sha256 digest, with the
+  evidence discovery seen when each digest last verified. Every read
+  re-hashes the entry; only a fully verified artifact is stored. Entries
+  above 64 MiB are not stored; past 1 GiB the least recently used are evicted.
 
 A fresh, integrity-verified HTTP cache hit updates only the entry
 directory's `mtime`. This recency marker drives LRU eviction; it does
@@ -84,7 +89,7 @@ Output:
 
 ### `apm cache clean`
 
-Remove every entry from the git cache, the HTTP cache and the deploy store. Prompts for
+Remove every entry from the git cache, the HTTP cache, the deploy store and the OCI blobs. Prompts for
 confirmation unless a skip flag is passed.
 
 ```bash
@@ -193,6 +198,7 @@ Inside the cache root:
                      #                                      sha256(paths))
   http_v1/           # conditional-GET response cache
   deploy_v1/         # deployed file bytes: <hex[:2]>/<hex>
+  oci_v1/            # OCI blobs by sha256: <hex[:2]>/<hex>; records/ discovery
 ```
 
 The `full/` and `sparse-<variant>/` subdirs let two consumers of the

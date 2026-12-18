@@ -123,6 +123,18 @@ def _shared_linter_session() -> Iterator[LinterSession]:
             id="extract-skips-the-portable-name-check",
         ),
         pytest.param(
+            "src/apm_cli/utils/archive.py",
+            "        claims.claim(name, is_dir=member.isdir(), error_type=error_type)\n",
+            "",
+            id="in-memory-tar-read-skips-duplicate-claims",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/oci/profile.py",
+            "            members = read_tar_members(\n",
+            "            members = [(m, tar.extractfile(m).read()) for m in tar] or read_tar_members(\n",
+            id="oci-payload-reads-members-directly",
+        ),
+        pytest.param(
             "src/apm_cli/bundle/unpacker.py",
             "            or portable_name_problem(rel_path) is not None\n",
             "",
@@ -142,6 +154,48 @@ def test_archive_member_reads_cannot_bypass_the_limits_owner(
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "transport-platform-archive-extraction-limits"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
+            "src/apm_cli/deps/oci/client.py",
+            "                max_hops=MAX_REDIRECTS,\n",
+            "                max_hops=0,\n",
+            id="oci-client-walks-redirects-itself",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/oci/client.py",
+            "                cross_origin=AnonymousCrossOriginFollow(\n",
+            "                cross_origin=None and AnonymousCrossOriginFollow(\n",
+            id="oci-client-drops-the-anonymous-follow-policy",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/http_credentials.py",
+            "            verdict = _cross_origin_refusal(target, policy)\n",
+            "            verdict = None\n",
+            id="owner-follows-any-off-origin-hop",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/registry/client.py",
+            "from ...utils.http_credentials import (",
+            "_ANY = AnonymousCrossOriginFollow()\nfrom ...utils.http_credentials import (",
+            id="second-anonymous-follow-consumer",
+        ),
+    ],
+)
+def test_off_origin_redirects_cannot_bypass_the_origin_bounded_owner(
+    path: str, original: str, replacement: str
+) -> None:
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "transport-platform-origin-bounded-redirect"
     report = run_selected_rules(
         ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
     )
@@ -3395,6 +3449,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The write-time hook admission judges the disk again, not the sealed bytes.",
     ),
     MutationCase(
+        guard_id="install-deployment-audit-receipt-writer",
+        rule_id="install-deployment-audit-receipt-writer",
+        path="src/apm_cli/core/deployment_audit_receipts.py",
+        old="            os.fsync(receipt_fd)\n",
+        new="",
+        intent="An OCI override receipt is appended but not fsync'd before the install activates.",
+    ),
+    MutationCase(
         guard_id="install-deployment-audit-replay",
         rule_id="install-deployment-audit-replay",
         path="src/apm_cli/install/audit_replay.py",
@@ -3906,6 +3968,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='                verify=owner("cursor", cursor_client),\n',
         new="",
         intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-oci-digest-identity",
+        rule_id="install-deployment-oci-digest-identity",
+        path="src/apm_cli/deps/oci/reference.py",
+        old='_DIGEST_RE = re.compile(r"^sha256:[a-f0-9]{64}$")\n',
+        new='_DIGEST_RE = re.compile(r"^sha256:[a-f0-9]*$")\n',
+        intent="An oci:// reference accepts an empty or truncated digest as its identity.",
     ),
     MutationCase(
         guard_id="install-deployment-orphan-selection",
@@ -5584,7 +5654,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-deploy-store-verified-reads",
         rule_id="transport-platform-deploy-store-verified-reads",
         path="src/apm_cli/cache/deploy_store.py",
-        old="if data is None or canonical_digest(data) != key:",
+        old="if data is None or self._digest(data) != key:",
         new="if data is None:",
         intent="A deploy store read returns bytes without re-hashing them against the key.",
     ),
@@ -6012,6 +6082,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="ip = parse_host_address(bare)",
         new="ip = None  # bypass",
         intent="MCP warnings stop classifying host literals through utils/net.py.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-oci-registry-credentials",
+        rule_id="transport-platform-oci-registry-credentials",
+        path="src/apm_cli/deps/oci/client.py",
+        old="            if status == 401 and origin_key(answered) != self._origin:\n",
+        new="            if False:\n",
+        intent="A CDN's 401 names a token realm and receives the registry's credentials (SEC-1).",
     ),
     MutationCase(
         guard_id="transport-platform-origin-bounded-redirect",

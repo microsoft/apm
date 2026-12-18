@@ -65,15 +65,15 @@ def _is_reparse(info: os.stat_result) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) & _REPARSE)
 
 
-def _oversized(entry: Path) -> bool:
+def _oversized(entry: Path, limit: int = MAX_DEPLOY_ENTRY_BYTES) -> bool:
     try:
         info = os.lstat(entry)
     except OSError:
         return False
-    return stat.S_ISREG(info.st_mode) and info.st_size > MAX_DEPLOY_ENTRY_BYTES
+    return stat.S_ISREG(info.st_mode) and info.st_size > limit
 
 
-def _read_bounded(entry: Path) -> bytes | None:
+def _read_bounded(entry: Path, limit: int = MAX_DEPLOY_ENTRY_BYTES) -> bytes | None:
     """Read a regular, non-linked entry of at most the entry bound; ``None`` otherwise.
 
     Opens without following links and without blocking (a FIFO is refused by
@@ -86,24 +86,37 @@ def _read_bounded(entry: Path) -> bytes | None:
         return None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_DEPLOY_ENTRY_BYTES:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return None
         if os.path.islink(entry) or _is_reparse(os.lstat(entry)):
             return None
         with os.fdopen(fd, "rb", closefd=False) as handle:
-            data = handle.read(MAX_DEPLOY_ENTRY_BYTES + 1)
+            data = handle.read(limit + 1)
     except OSError:
         return None
     finally:
         os.close(fd)
-    return data if len(data) <= MAX_DEPLOY_ENTRY_BYTES else None
+    return data if len(data) <= limit else None
 
 
 class DeployStore:
-    """Read and write deployed-file bytes under ``<cache>/deploy_v1``."""
+    """Read and write deployed-file bytes under ``<cache>/deploy_v1``.
+
+    A subclass may store another kind of content-addressed bytes in its own
+    bucket by overriding the bucket, the bounds and :meth:`_digest` (the key
+    of a byte image); every invariant above stays with this class.
+    """
+
+    BUCKET = DEPLOY_BUCKET
+    MAX_ENTRY_BYTES = MAX_DEPLOY_ENTRY_BYTES
+    MAX_STORE_BYTES = MAX_DEPLOY_STORE_BYTES
+
+    @staticmethod
+    def _digest(data: bytes) -> str:
+        return canonical_digest(data)
 
     def __init__(self, cache_root: Path) -> None:
-        self._root = Path(cache_root) / DEPLOY_BUCKET
+        self._root = Path(cache_root) / self.BUCKET
         self.written = 0
 
     @classmethod
@@ -142,9 +155,11 @@ class DeployStore:
         entry = self._entry(key)
         if entry is None or not (self._real_dir(self._root) and self._real_dir(entry.parent)):
             return None
-        data = _read_bounded(entry)
-        if data is None or canonical_digest(data) != key:
-            if (data is not None or _oversized(entry)) and cache_writes_allowed():
+        data = _read_bounded(entry, self.MAX_ENTRY_BYTES)
+        if data is None or self._digest(data) != key:
+            if (
+                data is not None or _oversized(entry, self.MAX_ENTRY_BYTES)
+            ) and cache_writes_allowed():
                 with contextlib.suppress(OSError):
                     entry.unlink()
             return None
@@ -157,8 +172,8 @@ class DeployStore:
 
     def _holds(self, entry: Path, key: str) -> bool:
         """Whether the existing entry is a regular file whose bytes still hash to *key*."""
-        data = _read_bounded(entry)
-        return data is not None and canonical_digest(data) == key
+        data = _read_bounded(entry, self.MAX_ENTRY_BYTES)
+        return data is not None and self._digest(data) == key
 
     def _prepare(self, entry: Path, size: int) -> bool | None:
         """Create the bucket dirs; ``True`` if a same-size entry exists, ``None`` to refuse."""
@@ -181,7 +196,7 @@ class DeployStore:
         *data* must hash to *key*; a mismatch is refused and nothing is written.
         """
         entry = self._entry(key)
-        if entry is None or len(data) > MAX_DEPLOY_ENTRY_BYTES or key != canonical_digest(data):
+        if entry is None or len(data) > self.MAX_ENTRY_BYTES or key != self._digest(data):
             return False
         try:
             ready = self._prepare(entry, len(data))
@@ -212,7 +227,7 @@ class DeployStore:
             info = os.lstat(path)
             if not stat.S_ISREG(info.st_mode) or _is_reparse(info):
                 return False
-            if info.st_size > MAX_DEPLOY_ENTRY_BYTES:
+            if info.st_size > self.MAX_ENTRY_BYTES:
                 return False
             ready = self._prepare(entry, info.st_size)
             if ready is None:
@@ -235,6 +250,10 @@ class DeployStore:
         if path is None or (_valid_record(record) is None and _valid_hint(record) is None):
             return False
         data = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
+        return self._write_record(path, data)
+
+    def _write_record(self, path: Path, data: bytes) -> bool:
+        """Atomically write a record file in its own real shard; unchanged bytes only touch it."""
         try:
             for directory in (self._root, path.parent.parent, path.parent):
                 if not os.path.lexists(directory):
@@ -358,12 +377,13 @@ class DeployStore:
         total = sum(e[1] for e in blobs) + sum(e[1] for e in records)
         return {"entry_count": len(blobs), "total_size_bytes": total}
 
-    def enforce_size_cap(self, limit: int = MAX_DEPLOY_STORE_BYTES) -> int:
+    def enforce_size_cap(self, limit: int | None = None) -> int:
         """Evict least recently used blobs and records above *limit*, down to 80% of it.
 
         Returns the eviction count. A record names blobs by digest and every
         reader verifies on read, so evicting either one is only a later miss.
         """
+        limit = self.MAX_STORE_BYTES if limit is None else limit
         blobs, records = self._scan()
         entries = blobs + records
         total = sum(size for _mtime, size, _path in entries)

@@ -46,6 +46,14 @@ Options:
                                   that are self-defined or set their own
                                   registry or configuration (skip re-
                                   declaration requirement)
+  --override [withdrawn|unknown]  Waive one OCI status outcome (withdrawn or
+                                  unknown) for one digest; recorded locally.
+  --digest SHA256                 The sha256 digest the --override applies to.
+  --reason TEXT                   Why the --override is needed (written to the
+                                  audit receipt).
+  --offline                       Make no network request for oci://
+                                  dependencies or their status (status:
+                                  unknown, offline).
   --parallel-downloads INTEGER    Max concurrent package downloads (0 to
                                   disable parallelism)  [default: 4]
   --dev                           Install as development dependency

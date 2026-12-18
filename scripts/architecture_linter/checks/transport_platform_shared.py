@@ -10,6 +10,7 @@ primitives in every family module.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 
 from scripts.architecture_linter.checks import repository_cache_identity as cache_identity
 from scripts.architecture_linter.checks.lexical_shared import (
@@ -23,7 +24,7 @@ from scripts.architecture_linter.checks.lexical_shared import (
     source_python_paths,
 )
 from scripts.architecture_linter.groups.common import source_text
-from scripts.architecture_linter.models import FileFacts
+from scripts.architecture_linter.models import FileFacts, Violation
 
 GROUP = "transport_platform"
 
@@ -53,3 +54,32 @@ _GH_DOWNLOADER = "src/apm_cli/deps/github_downloader.py"
 
 
 _NET_OWNER_DEFS = re.compile(r"^def (parse_host_address|is_loopback_host)\(")
+
+
+def closed_world_and_contracts(
+    provider,
+    rule_id: str,
+    closed_world: Iterable[tuple[str, Iterable[str], str]],
+    contracts: Mapping[str, tuple[str, ...]],
+    contract_message: str,
+) -> tuple[Violation, ...]:
+    """Forbid each pattern outside its allowed modules and require each owner contract."""
+    inventory = frozenset(provider.inventory)
+    findings: list[Violation] = []
+    for pattern, allowed, message in closed_world:
+        findings.extend(
+            _forbid_scan(
+                provider,
+                inventory,
+                rule_id,
+                _src_python(provider, exclude=allowed),
+                pattern,
+                message,
+                exempt=False,
+            )
+        )
+    for path, needles in sorted(contracts.items()):
+        findings.extend(
+            _require_subs(provider, inventory, rule_id, path, needles, contract_message)
+        )
+    return tuple(findings)

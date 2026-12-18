@@ -543,7 +543,7 @@ def annotate_update_plan_refs(
             dep_ref.get_unique_key() in failed_keys
             or getattr(dep_ref, "resolved_reference", None) is not None
             or dep_ref.is_local
-            or getattr(dep_ref, "source", None) == "registry"
+            or getattr(dep_ref, "source", None) in ("registry", "oci")
             or getattr(dep_ref, "artifactory_prefix", None)
         ):
             continue

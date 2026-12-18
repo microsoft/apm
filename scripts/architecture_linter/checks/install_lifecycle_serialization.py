@@ -88,6 +88,8 @@ SERIALIZED_LIFECYCLE_ROUTES: dict[str, dict[str, str]] = {
         "remove": "serialized_lifecycle",
     },
     "src/apm_cli/commands/self_update.py": {"self_update": "serialized_lifecycle_unless"},
+    # A trust change under APM_HOME must not interleave with an install reading it (#6989).
+    "src/apm_cli/commands/trust.py": {"add": "serialized_lifecycle"},
     "src/apm_cli/commands/uninstall/cli.py": {"uninstall": "serialized_lifecycle"},
     "src/apm_cli/commands/update.py": {"update": "serialized_lifecycle"},
 }
@@ -175,6 +177,8 @@ _EXEMPT: dict[_Command, str] = {
     ("src/apm_cli/commands/runtime.py", "runtime"): _GROUP,
     ("src/apm_cli/commands/runtime.py", "status"): _READ_ONLY,
     ("src/apm_cli/commands/targets.py", "targets"): _READ_ONLY,
+    ("src/apm_cli/commands/trust.py", "list_cmd"): _READ_ONLY,
+    ("src/apm_cli/commands/trust.py", "trust"): _GROUP,
     ("src/apm_cli/commands/view.py", "view"): _READ_ONLY,
 }
 

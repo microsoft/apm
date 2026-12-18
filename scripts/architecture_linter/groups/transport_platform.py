@@ -73,6 +73,9 @@ from scripts.architecture_linter.checks.transport_network_and_runtime import (
 from scripts.architecture_linter.checks.transport_network_and_runtime import (
     RULES as _NETWORK_RULES,
 )
+from scripts.architecture_linter.checks.transport_oci_registry_credentials import (
+    RULES as _OCI_CREDENTIAL_RULES,
+)
 from scripts.architecture_linter.checks.transport_origin_bounded_redirect import (
     RULES as _REDIRECT_RULES,
 )
@@ -133,6 +136,7 @@ RULES = (
     + _GITHUB_HOST_ENV_RULES
     + _PROXY_HTTP_TOKEN_RULES
     + _CATALOG_CREDENTIAL_RULES
+    + _OCI_CREDENTIAL_RULES
     + _EXTERNAL_EXECUTABLE_RULES
     + _PRIVATE_NOT_FOUND_RULES
 )

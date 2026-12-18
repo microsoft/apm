@@ -200,7 +200,8 @@ def find_unpinned_remote_deps(lockfile: LockFile) -> list[str]:
     """
     unpinned: list[str] = []
     for _key, dep in lockfile.dependencies.items():
-        if getattr(dep, "source", None) in {"local", "registry"}:
+        # An oci row is pinned by its manifest digest (resolved_hash), not a commit.
+        if getattr(dep, "source", None) in {"local", "registry", "oci"}:
             continue
         commit = getattr(dep, "resolved_commit", None)
         if not isinstance(commit, str) or not commit:

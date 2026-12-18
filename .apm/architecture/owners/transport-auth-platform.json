@@ -126,8 +126,8 @@
     {
       "id": "deploy-store",
       "decision": "Content-addressed store of deployed file bytes: hex-digest keys, verify on every read, no symlink following, atomic owner-only writes",
-      "owner": "cache/deploy_store.py (DeployStore); install/phases/lockfile_deploy_records.py stages the lockfile phase's deployed bytes and package records through it",
-      "selectors": ["src/apm_cli/cache/deploy_store.py", "src/apm_cli/install/phases/lockfile_deploy_records.py"],
+      "owner": "cache/deploy_store.py (DeployStore); install/phases/lockfile_deploy_records.py stages the lockfile phase's deployed bytes and package records through it; cache/oci_blob_store.py (OciBlobStore, #6989) is the same store keyed by the raw sha256 OCI digest under its own bucket, read only through deps/oci/cached_source.py (CachedSource: content from the cache, evidence discovery live unless offline, commit only after verification)",
+      "selectors": ["src/apm_cli/cache/deploy_store.py", "src/apm_cli/cache/oci_blob_store.py", "src/apm_cli/install/phases/lockfile_deploy_records.py"],
       "guards": ["transport-platform-deploy-store-verified-reads"]
     },
     {
@@ -278,8 +278,8 @@
     },
     {
       "id": "credential-origin-scope",
-      "decision": "Credentials attach only to their configured origin: registry token per PROXY_REGISTRY_URL origin, and over http:// only to a loopback or RFC 1918 host or with PROXY_REGISTRY_ALLOW_HTTP=1 (#4314), credential headers dropped on cross-origin redirects, GitHub MCP tokens only for parser-agreed hosts, and the redirect follow decision (same scheme, host and effective port under the base path, at most 3 hops, credentials re-sent only on in-bound hops); HTTP sessions are CredentialScopedSession unless frozen-exempt, and no URL builder takes a credential",
-      "owner": "utils/http_credentials.py (CREDENTIAL_HEADER_NAMES, strip_cross_origin_credential_headers, CredentialScopedSession, origin_bounded_request, unfollowed_redirect_request); deps/registry_proxy.py (RegistryConfig.headers_for, http_token_allowed); utils/net.py (is_local_network_host); deps/registry/auth.py (RegistryAuthContext.auth_header, RegistryAuthContext.headers); utils/github_host.py (unambiguous_https_hostname); consumers: deps/download_strategies.py, deps/registry/client.py, registry/client.py, marketplace/client.py, marketplace/builder.py, policy/_policy_http.py, install/artifactory_resolver.py, install/validation.py, adapters/client/copilot.py",
+      "decision": "Credentials attach only to their configured origin: registry token per PROXY_REGISTRY_URL origin, and over http:// only to a loopback or RFC 1918 host or with PROXY_REGISTRY_ALLOW_HTTP=1 (#4314), credential headers dropped on cross-origin redirects, GitHub MCP tokens only for parser-agreed hosts, and the redirect follow decision (same scheme, host and effective port under the base path, at most 3 hops, credentials re-sent only on in-bound hops; an off-origin hop is followed only under an AnonymousCrossOriginFollow policy: HTTPS or loopback HTTP, the caller's allow_host hook, no credentials for the rest of the chain); HTTP sessions are CredentialScopedSession unless frozen-exempt, and no URL builder takes a credential",
+      "owner": "utils/http_credentials.py (CREDENTIAL_HEADER_NAMES, strip_cross_origin_credential_headers, CredentialScopedSession, origin_bounded_request, AnonymousCrossOriginFollow, insecure_transport_refusal, unfollowed_redirect_request); deps/registry_proxy.py (RegistryConfig.headers_for, http_token_allowed); utils/net.py (is_local_network_host); deps/registry/auth.py (RegistryAuthContext.auth_header, RegistryAuthContext.headers); utils/github_host.py (unambiguous_https_hostname); consumers: deps/download_strategies.py, deps/registry/client.py, registry/client.py, marketplace/client.py, marketplace/builder.py, policy/_policy_http.py, install/artifactory_resolver.py, install/validation.py, adapters/client/copilot.py; OCI registries (#6989): AuthResolver.oci_registry_credentials (core/auth.py) alone builds the Docker-config provider (deps/oci/credentials.py, the only DOCKER_CONFIG reader; MemoizedCredentials: one config read and at most one helper spawn per registry per install), deps/oci/config.py is its only consumer, and deps/oci/client.py answers a 401 only from the registry origin, never from a redirect target, and follows CDN redirects only through origin_bounded_request with AnonymousCrossOriginFollow (the only consumer of that policy)",
       "selectors": [
         "src/apm_cli/utils/http_credentials.py",
         "src/apm_cli/deps/registry_proxy.py"
@@ -288,6 +288,7 @@
         "transport-platform-authenticated-egress-credential-headers",
         "transport-platform-credential-origin-scope",
         "transport-platform-http-session-construction",
+        "transport-platform-oci-registry-credentials",
         "transport-platform-origin-bounded-redirect",
         "transport-platform-proxy-http-token",
         "transport-platform-url-builder-credential-free"
@@ -324,8 +325,8 @@
     },
     {
       "id": "archive-extraction-limits",
-      "decision": "Which limits every archive extraction applies, for every accepted format (tar.gz and zip): entry-count cap, streamed uncompressed-size cap, and refusal of special files, absolute or traversing paths, duplicate entries and names a filesystem would rewrite (#4235); link members either refuse the archive (bundles) or, with materialize_links (proxy and registry), become copies planned by the git link resolver, charged to both caps before any write and never written as a filesystem link (#3110)",
-      "owner": "utils/archive.py (safe_extract_tar, safe_extract_zip, read_zip_member, _LinkTable; utils/git_sparse.py plan_member_links over _LinkResolver; shared _archive_member_target, _claim_member, _stream_member and portable_name_problem, which bundle/unpacker.py also applies to lockfile paths); consumers: deps/registry/extractor.py, bundle/unpacker.py, bundle/local_bundle.py, deps/download_strategies.py",
+      "decision": "Which limits every archive extraction applies, for every accepted format (tar.gz and zip): entry-count cap, streamed uncompressed-size cap, and refusal of special files, absolute or traversing paths, duplicate entries and names a filesystem would rewrite (#4235); link members either refuse the archive (bundles) or, with materialize_links (proxy and registry), become copies planned by the git link resolver, charged to both caps before any write and never written as a filesystem link (#3110); read_tar_members (the in-memory OCI layer reader, #6989) always refuses link members",
+      "owner": "utils/archive.py (safe_extract_tar, safe_extract_zip, read_zip_member, read_tar_members, _admit_tar_member, _LinkTable; utils/git_sparse.py plan_member_links over _LinkResolver; shared _archive_member_target, _claim_member, _stream_member and portable_name_problem, which bundle/unpacker.py also applies to lockfile paths); consumers: deps/registry/extractor.py, bundle/unpacker.py, bundle/local_bundle.py, deps/download_strategies.py, deps/oci/profile.py",
       "selectors": [
         "src/apm_cli/utils/archive.py",
         "src/apm_cli/deps/registry/extractor.py"

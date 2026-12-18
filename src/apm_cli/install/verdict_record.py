@@ -678,7 +678,7 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
         from apm_cli.deps.carried_license import verify_locked_package
 
         # The lock owner's hash-stream selection: framed only at lockfile version 4.
-        framed = lock.get("lockfile_version") == _FRAMED_LOCKFILE_VERSION
+        framed = lock.get("lockfile_version") in (_FRAMED_LOCKFILE_VERSION, "5")  # 5 = 4 + oci
         records = [_Row(item) for item in dep.get("carried_licenses") or ()]
         # The package bytes and its carried licence copies (W3d R3), in one walk that
         # also refuses entries the hash skips: links, special files, excluded names.

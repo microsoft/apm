@@ -5,8 +5,10 @@
 cap, an uncompressed-size cap, and refusal of links, special files, absolute
 or traversing paths, duplicate or conflicting entries, and names a filesystem
 would rewrite (``portable_name_problem``, also applied by the bundle unpack
-copy step). ``read_zip_member`` is the single in-memory member reader under
-the same cap. ``open_tar_gz`` reads every tar through a decompressed stream
+copy step). ``read_zip_member`` and ``read_tar_members`` are the in-memory
+member readers under the same caps; ``read_tar_members`` shares the per-entry
+tar guard (``_admit_tar_member``) and the capped copy (``_copy_capped``) with
+``safe_extract_tar``. ``open_tar_gz`` reads every tar through a decompressed stream
 bounded by the cap plus a header allowance, so pax and GNU long-name headers
 cannot pass it.
 
@@ -76,7 +78,10 @@ def _check_archive_extraction_limits(provider: FactsProvider) -> tuple[Violation
                 ("re", r"^def safe_extract_tar\(", 1, "eq"),
                 ("re", r"^def safe_extract_zip\(", 1, "eq"),
                 ("re", r"^def read_zip_member\(", 1, "eq"),
-                ("sub", "claims.claim(", 3, "eq"),
+                ("re", r"^def read_tar_members\(", 1, "eq"),
+                ("sub", "claims.claim(", 4, "eq"),
+                ("sub", "_admit_tar_member(", 3, "eq"),
+                ("sub", "_copy_capped(", 3, "eq"),
                 ("sub", "declared_total > size_limit", 1, "eq"),
                 ("sub", "file_type not in _ZIP_ALLOWED_FILE_TYPES", 1, "eq"),
                 ("sub", "total_uncompressed = _stream_member(", 1, "eq"),

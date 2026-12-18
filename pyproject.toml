@@ -37,6 +37,10 @@ dependencies = [
     "ruamel.yaml>=0.18.0",
     "filelock>=4.3.3",
     "websockets>=12,<17",
+    # OCI signature verification (#6989), imported only on the oci:// path.
+    # No macOS x86_64 wheel exists since 49.0.0, so the marker leaves it out
+    # there; oci:// trust then fails closed with unsupported-platform.
+    "cryptography>=51.0.1,<52; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 
 [project.optional-dependencies]

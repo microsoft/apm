@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import tempfile
 from itertools import combinations
 from pathlib import Path
@@ -20,6 +21,9 @@ from apm_cli.policy import discovery
 from apm_cli.policy.inheritance import resolve_policy_chain
 from apm_cli.policy.parser import load_policy
 from apm_cli.policy.schema import ApmPolicy
+
+_OCI_PEM = "-----BEGIN PUBLIC KEY-----AAAA-----END PUBLIC KEY-----"
+_OCI_FP = "sha256:" + hashlib.sha256(bytes(3)).hexdigest()
 
 pytestmark = pytest.mark.component
 
@@ -161,6 +165,26 @@ def enforceable_policy_data(draw: st.DrawFn) -> dict[str, Any]:
             "recommend": draw(package_list),
             "enforce": draw(package_list),
         },
+        "oci": {
+            "trust": [
+                {
+                    "path": draw(st.sampled_from(("nvcr.io/*", "ghcr.io/acme/**"))),
+                    "evidence": "manifest",
+                    "keys": [_OCI_FP],
+                    "signer_subjects": ["CN=publisher"],
+                    "key_pem": [_OCI_PEM],
+                }
+            ],
+            "status": {
+                "on_unknown": draw(st.sampled_from(("block", "warn"))),
+                "operator_keys": [_OCI_FP],
+                "publisher_keys": [_OCI_FP],
+                "key_pem": [_OCI_PEM],
+                "sources": [{"match": "nvcr.io/*", "url": "https://s.example.com/{digest}"}],
+            },
+            "allow_overrides": draw(st.booleans()),
+            "allow_oms_payload": draw(st.booleans()),
+        },
         "future_govern_key": "preserve-authored-warning",
     }
 
@@ -215,6 +239,14 @@ def _enforceable_fields(policy: ApmPolicy) -> dict[str, Any]:
         "executables.require": policy.executables.require,
         "executables.recommend": policy.executables.recommend,
         "executables.enforce": policy.executables.enforce,
+        "oci.trust": policy.oci.trust,
+        "oci.status.on_unknown": policy.oci.status.on_unknown,
+        "oci.status.operator_keys": policy.oci.status.operator_keys,
+        "oci.status.publisher_keys": policy.oci.status.publisher_keys,
+        "oci.status.key_pem": policy.oci.status.key_pem,
+        "oci.status.sources": policy.oci.status.sources,
+        "oci.allow_overrides": policy.oci.allow_overrides,
+        "oci.allow_oms_payload": policy.oci.allow_oms_payload,
     }
 
 
@@ -304,12 +336,12 @@ def _assert_policy_ttl_refreshes(data: dict[str, Any]) -> None:
 def test_effective_policy_cache_serialization_is_lossless_and_canonical(
     data: dict[str, Any],
 ) -> None:
-    """Parse -> effective policy -> cache YAML -> parse preserves all 42 fields."""
+    """Parse -> effective policy -> cache YAML -> parse preserves all 50 fields."""
     parsed, _ = load_policy(_policy_yaml(data))
     effective = resolve_policy_chain([parsed])
 
     assert set(_enforceable_fields(effective)) == _schema_enforceable_field_paths(effective)
-    assert len(_enforceable_fields(effective)) == 42
+    assert len(_enforceable_fields(effective)) == 50
     _assert_cache_round_trip(effective)
 
 

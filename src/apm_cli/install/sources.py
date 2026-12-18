@@ -349,8 +349,8 @@ class CachedDependencySource(DependencySource):
         elif locked_dep and locked_dep.resolved_commit and locked_dep.resolved_commit != "cached":
             cached_commit = locked_dep.resolved_commit
         proxy_row = locked_dep is not None and bool(locked_dep.registry_prefix)
-        # Registry ranges and registry-proxy rows lock no commit identity (#3657).
-        if not cached_commit and dep_ref.source != "registry" and not proxy_row:
+        # Registry, OCI (digest) and registry-proxy rows lock no commit identity (#3657).
+        if not cached_commit and dep_ref.source not in ("registry", "oci") and not proxy_row:
             cached_commit = dep_ref.reference
         return cached_commit
 
@@ -705,22 +705,18 @@ class FreshDependencySource(DependencySource):
             )
             if dep_key in ctx.pre_download_results:
                 package_info = ctx.pre_download_results[dep_key]
-            elif dep_ref.source == "registry":
+            elif dep_ref.source in ("registry", "oci"):
                 if dep_key in ctx.callback_failures:
-                    # Resolve already surfaced the registry failure; do not
-                    # retry through the git fallback path.
-                    return None
+                    return None  # resolve already reported it; never retry through git
+                if dep_ref.source == "oci":  # fetched and verified only in resolve (#6989)
+                    raise RuntimeError(f"{dep_ref} was not fetched by the OCI resolve step")
                 from apm_cli.deps.registry.feature_gate import (
                     require_package_registry_enabled,
                 )
 
                 require_package_registry_enabled("Registry-sourced downloads")
 
-                # Registry-sourced dep: dispatch to the dedicated-registry
-                # resolver instead of the GitHub downloader. This branch
-                # fires when (a) the BFS callback skipped due to existing
-                # install path on a re-install, or (b) parallel pre-download
-                # was skipped (registry deps aren't pre-downloaded).
+                # Registry dep the BFS callback skipped (re-install) or pre-download skipped.
                 _registry_resolver = get_registry_resolver(ctx)
                 if _registry_resolver is None:
                     raise RuntimeError(
