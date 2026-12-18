@@ -476,3 +476,26 @@ def test_a_save_the_removal_cannot_apply_over_refuses_and_keeps_it(
         publish()
 
     assert (project / "apm.yml").read_text(encoding="utf-8") == saved
+
+
+def test_a_save_over_a_sealed_manifest_is_kept_and_the_removal_lands(tmp_path: Path) -> None:
+    """The command sealed apm.yml's pre-command bytes; the re-read renders the save."""
+    from apm_cli.core.team_targets import stage_team_target_removal
+    from apm_cli.utils import sealed_files
+
+    before = _MANIFEST.replace("[claude]", "[claude, cursor]")
+    project = _project(tmp_path, before)
+    manifest = project / "apm.yml"
+    sealed_files.seal_image(project, {"apm.yml": before.encode()}, {})
+    try:
+        _team, _unchanged, publish = stage_team_target_removal(project, ["cursor"])
+        manifest.write_text(before + "# the user's note\n", encoding="utf-8", newline="\n")
+
+        publish()
+    finally:
+        sealed_files.unseal_image(project)
+
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count("# the user's note\n") == 1
+    assert "targets: [claude] " in text and "cursor" not in text
+    assert publish.kept_save
