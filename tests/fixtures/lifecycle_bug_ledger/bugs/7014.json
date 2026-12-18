@@ -1,0 +1,27 @@
+{
+  "issue": 7014,
+  "pr": [
+    7020
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "Under exactly targets: [claude], Claude read instructions twice after #7001 made AGENTS.md complete for every reader: once through the generated CLAUDE.md's @AGENTS.md import and once through .claude/rules/ (path-scoped instructions permanently, always-on and directory ones until the next install retired their rules). The released #5343 shape delivered each once. Compile now leaves out of AGENTS.md each .apm/instructions/ source whose team Claude rule the committed lock records (root_context_protection.declares_claude_only_team plus claude_agents_md.without_team_claude_rules), and install keeps every rule for that team, so each body reaches Claude exactly once at every step and never zero times. The verdict reads the declaration and the lock, never disk or --target, so every clone of one commit compiles the same bytes; every other team keeps AGENTS.md complete.",
+  "failure_modes": [
+    "routing",
+    "idempotency"
+  ],
+  "properties": [
+    "portability.byte_deterministic",
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/integration/test_claude_declared_single_copy.py::test_each_instruction_reaches_claude_exactly_once_at_every_step",
+    "tests/integration/test_claude_declared_single_copy.py::test_an_instruction_install_does_not_deploy_reaches_claude_through_agents_md",
+    "tests/integration/test_claude_declared_single_copy.py::test_clones_of_one_commit_compile_the_same_files_whatever_their_harness_folders",
+    "tests/integration/test_claude_declared_single_copy.py::test_the_first_compile_after_an_upgrade_clears_the_stale_copy",
+    "tests/unit/compilation/test_agents_md_determinism.py::test_a_declared_claude_team_omits_what_its_lock_records_as_claude_rules",
+    "tests/lifecycle/scenarios/test_file_routing.py::test_claude_routes_an_always_on_instruction_to_agents_md",
+    "tests/integration/test_claude_agents_md_lifecycle.py::test_claude_install_then_compile_routes_instructions_to_agents_md"
+  ],
+  "why_missed": "compile determinism removed the declared-Claude single-copy carve-out: #7001's cells compared AGENTS.md bytes across install states and asserted completeness, but no cell counted how many copies of one instruction Claude loads (rules plus CLAUDE.md with @AGENTS.md expanded) after each step, so the double read passed as 'complete for every reader'.",
+  "negative_control": "tests/integration/test_claude_declared_single_copy.py::test_a_mixed_team_keeps_agents_md_complete ([claude, codex] keeps every instruction in AGENTS.md), tests/integration/test_agents_md_undeclared_determinism.py::test_an_inferred_claude_team_keeps_agents_md_complete (an inferred Claude team is never keyed), and tests/integration/test_claude_agents_md_pack_lifecycle.py::test_a_compiled_claude_only_producer_packs_the_legacy_bundle (pack unchanged)"
+}
