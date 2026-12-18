@@ -31,7 +31,6 @@ import os
 import re
 import secrets
 import shutil
-import stat
 import sys
 import tempfile
 import threading
@@ -645,7 +644,7 @@ def _shared_config_vouched(
         return False  # a write never sealed, or a missing file: nothing proves it
     if current == sealed:
         try:
-            prior = _read_no_follow(copy)
+            prior = _links.read_no_follow(copy)
         except OSError:
             return False
         return vouches_for_current_bytes(path, prior, journal=journal)
@@ -718,16 +717,6 @@ def _unit_paths(
     return paths[0], tuple(paths[1:])
 
 
-def _read_no_follow(path: Path) -> bytes:
-    """The bytes of regular file *path*, refusing a symbolic link."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise OSError(f"{path} is not a regular file")
-        return handle.read()
-
-
 def _apply(unit: _Replay) -> None:
     """Put *unit*'s prior state back; the bytes written must re-hash as recorded."""
     path = unit.path
@@ -738,11 +727,11 @@ def _apply(unit: _Replay) -> None:
     if unit.copy is None:
         raise OSError("no journal copy to restore from")
     if unit.link is not None:
-        return _links.apply_through_link(unit, _read_no_follow(unit.copy))
+        return _links.apply_through_link(unit, _links.read_no_follow(unit.copy))
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.parent / f".apm-replay-{secrets.token_hex(8)}"  # moded before the rename
     try:
-        _modes.stage_private(unit.copy, staged, unit.kind, _read_no_follow)
+        _modes.stage_private(unit.copy, staged, unit.kind, _links.read_no_follow)
         written = {"": compute_file_hash(staged)} if unit.kind == "file" else _tree_hashes(staged)
         if written != unit.expected or unit.mode is None:
             raise OSError("restored bytes do not re-hash to the recorded hash")
