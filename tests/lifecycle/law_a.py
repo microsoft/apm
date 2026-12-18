@@ -696,7 +696,32 @@ def _manifest_findings(before: str | None, after: str | None, args: tuple[str, .
     if not isinstance(old, dict) or not isinstance(new, dict):
         return []
     changed = sorted(k for k in set(old) | set(new) if k not in keys and old.get(k) != new.get(k))
+    if "executables" in keys and old.get("executables") != new.get("executables"):
+        foreign = _foreign_approvals(old, new, args[1:])
+        if foreign:
+            changed.append(f"executables.allow{foreign}")
     return [f"A4 apm.yml changed keys it was not asked to: {changed}"] if changed else []
+
+
+def _foreign_approvals(old: dict, new: dict, packages: tuple[str, ...]) -> list[str]:
+    """Approvals uninstall dropped that are NOT the uninstalled packages' own."""
+
+    def allow(doc: dict) -> dict:
+        block = doc.get("executables")
+        found = block.get("allow") if isinstance(block, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    names = {
+        p.split("#", 1)[0].split("@", 1)[0].rstrip("/") for p in packages if not p.startswith("-")
+    }
+    names |= {n.rsplit("/", 1)[-1] for n in names}
+    gone = set(allow(old)) - set(allow(new))
+    return sorted(
+        key
+        for key in gone
+        if not {key.split("@sha256:", 1)[0].split("#", 1)[0], key.split("@", 1)[0]} & names
+        and key.split("@", 1)[0].rsplit("/", 1)[-1] not in names
+    )
 
 
 def _ordered(before: list[str], after: list[str]) -> bool:

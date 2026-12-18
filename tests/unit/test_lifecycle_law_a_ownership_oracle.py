@@ -326,6 +326,18 @@ def _block(*lines: str) -> bytes:
             ("uninstall", "a"),
             "A4 apm.yml changed keys it was not asked to: ['targets']",
         ),
+        # uninstall's executables allowance is scoped: dropping ANOTHER package's
+        # approval still fires (VER control).
+        (
+            _state(
+                {},
+                manifest="name: t\ndependencies: {apm: [org/a]}\n"
+                "executables: {allow: {org/a: {bin: true}, org/b: {bin: true}}}\n",
+            ),
+            _state({}, manifest="name: t\ndependencies: {apm: []}\nexecutables: {allow: {}}\n"),
+            ("uninstall", "org/a"),
+            "A4 apm.yml changed keys it was not asked to: [\"executables.allow['org/b']\"]",
+        ),
         # No command deletes apm.yml.
         (
             _state({}, manifest="name: t\n"),
@@ -374,6 +386,7 @@ def _block(*lines: str) -> bytes:
         "manifest-targets-add-renames",
         "manifest-local-target-edits-team",
         "manifest-uninstall-drops-targets",
+        "uninstall-drops-another-packages-approval",
         "manifest-removed",
         "sidecar-lookalike",
     ],
@@ -497,9 +510,13 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         (_state({"CLAUDE.local.md": _LOCAL_BLOCK}), _state({}), ()),
         # uninstall takes out the package's dependency and the executables it approved.
         (
-            _state({}, manifest="name: t\ndependencies: {apm: [a]}\nexecutables: {a: [x]}\n"),
-            _state({}, manifest="name: t\ndependencies: {apm: []}\nexecutables: {}\n"),
-            ("uninstall", "a"),
+            _state(
+                {},
+                manifest="name: t\ndependencies: {apm: [org/a]}\n"
+                "executables: {allow: {org/a@sha256:ab: {bin: true}}}\n",
+            ),
+            _state({}, manifest="name: t\ndependencies: {apm: []}\nexecutables: {allow: {}}\n"),
+            ("uninstall", "org/a"),
         ),
         # targets remove owns targets (and the legacy target key).
         (

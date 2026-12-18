@@ -131,3 +131,34 @@ def test_a_reinstall_never_rewrites_a_personal_receipt_with_a_malformed_row(
     result = bob.apm("install")
 
     assert result.returncode == 0, _args(bob, result)
+
+
+def test_a_user_entry_in_the_user_lsp_config_survives_uninstall_global(lifecycle_world) -> None:
+    """QL condition on #6999 (data loss): the user-scope LSP config holds the package's
+    server and a server the user added. `apm uninstall -g` removes only the package's
+    entry; the file stays and the user's entry keeps its value (Law A, A6, judges every
+    command here through the driver)."""
+    from tests.lifecycle import driver
+
+    world = lifecycle_world
+    manifest = world.apm_home / "apm.yml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("name: user\nversion: 0.0.0\ntargets: [copilot]\n", encoding="utf-8")
+    installed = driver.run(
+        world, ("install", "lifecycle/p-lsp#v1.0.0", "--trust-bin"), scope="user"
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    config = world.home / ".copilot" / "lsp-config.json"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    ours = set(data["lspServers"])
+    assert ours, data
+    mine = {"command": "my-lsp", "args": ["--stdio"]}
+    data["lspServers"]["mine"] = mine
+    config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    removed = driver.run(world, ("uninstall", "lifecycle/p-lsp"), scope="user")
+
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert config.is_file(), removed.stdout + removed.stderr
+    left = json.loads(config.read_text(encoding="utf-8"))["lspServers"]
+    assert left == {"mine": mine}, (left, ours)
