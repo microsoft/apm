@@ -49,6 +49,16 @@ _CONTENT_CACHES = ("git", "http_v1")
 # never executed; judged only when a denial names that marketplace itself.
 _MARKETPLACE_INDEX = ".apm/cache/marketplace"
 _SIGNALLED = 128
+# The product's own fault-injection switches (QL F): a command run with one armed fails
+# because the test made it fail; I7 judges what it leaves, Law C does not. Closed list.
+FAULT_SWITCHES = (
+    "APM_TEST_FAIL_LOCK_REPLACE",
+    "APM_TEST_LOCK_COMMIT",
+    "APM_TEST_PERSONAL_APPLY",
+    # A driver preload that injects a fault declares itself with this marker (TS FAULT
+    # axis); a preload that tampers to provoke a refusal does not, and stays judged.
+    "APM_TEST_PRELOAD_FAULT",
+)
 # Resolution staging a failed run leaves (QL F): owned partial progress the next install
 # reclaims silently, proven by #7004's convergence witness
 # tests/lifecycle/scenarios/test_staging_reclaim_after_kill.py::
@@ -72,6 +82,16 @@ class LawCViolation(AssertionError):
 
 def enabled() -> bool:
     return os.environ.get(ENV, "1") != "0"
+
+
+def injected_fault(env: Mapping[str, str]) -> bool:
+    """The command runs with a product fault-injection switch armed."""
+    return any(env.get(name) for name in FAULT_SWITCHES)
+
+
+def judges(result: CommandResult | None, env: Mapping[str, str]) -> bool:
+    """Law C judges this run: it refused, and the test did not inject the failure."""
+    return refused(result) and not injected_fault(env)
 
 
 def refused(result: CommandResult | None) -> bool:

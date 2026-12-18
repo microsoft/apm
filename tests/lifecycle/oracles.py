@@ -1866,8 +1866,13 @@ def refusal_writes(
         and not (kept is not None and law_c.kept_receipt(root_id, path))
         and not any(law_c.within(f"{root_id}:{path}", image) for image in images)
         and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
-        and not (retirement and _RETIREMENT_BOOKKEEPING in path)
+        and not _retirement_record(path, retirement)
     ]
+
+
+def _retirement_record(path: str, retirement: frozenset[str] | None) -> bool:
+    """Law C: the I7-X1 retirement's own bookkeeping, only when a retirement happened."""
+    return bool(retirement) and _RETIREMENT_BOOKKEEPING in path
 
 
 def _c_message(op_name: str, result: CommandResult, writes: list[str]) -> str:
