@@ -3,92 +3,96 @@ title: Use your own skills alongside the team's
 description: Add your own skills to one checkout or to every project without changing the team's apm.yml, lockfile or git status, and undo either.
 ---
 
-You have skills you use every day: a review checklist, a commit-message
-helper, a debugging routine. Your team's repo has its own `apm.yml`, and your
-skills do not belong in it. Copying them into each clone by hand is tedious,
-and committing them puts your habits on the whole team.
+import { Steps, FileTree, Aside } from '@astrojs/starlight/components';
 
-With APM, your skills never enter the team's `apm.yml`, `apm.lock.yaml` or
-git status, and each command below has an undo.
+You have skills you use every day: a review checklist, a commit-message
+helper, a debugging routine. They do not belong in the team's `apm.yml`, and
+copying them into each clone by hand is tedious. With APM, your skills never
+enter the team's `apm.yml`, `apm.lock.yaml` or git status, and each command
+below has an undo.
 
 ## Pick the scope
 
 | You want | Use | Changes |
 |----------|-----|---------|
-| An extra harness in this clone, for example Cursor when the team uses Copilot | `apm targets add cursor --local` | This clone only. See [Use a harness the team does not](../choose-harnesses/#use-a-harness-the-team-does-not). |
+| An extra harness in this clone | `apm targets add cursor --local` | This clone only. See [Use a harness the team does not](../choose-harnesses/#use-a-harness-the-team-does-not). |
 | Your skills in this clone | `apm profile` (pilot) | Skill folders you tell git to ignore, in this checkout only |
-| Your packages in every project | `apm install -g` | Your home folder (`~/.apm/` and each harness's user folder) |
+| Your packages in every project | `apm install -g` | Your home folder |
 
 ## Add your skills to one checkout (pilot)
 
-:::caution[Pilot]
+<Aside type="caution" title="Pilot">
 Profiles carry skills only. A package that ships agents, prompts,
 instructions, hooks or MCP servers is refused. Command names and file formats
 may change.
-:::
+</Aside>
 
-Save your skills as a named profile once, from any folder. Saving changes no
-project:
+<Steps>
 
-```bash frame="terminal"
-apm profile save review ~/skills/my-review
-```
+1. **Save a profile**, once, from any folder. Saving changes no project. A
+   source is a local package folder or a Git package pinned to a tag or
+   commit, for example `acme/review-skills#v1.2.0`; list several to save them
+   together.
 
-```text frame="none"
-[+] Saved profile 'review' (1 package(s)) to /home/you/.apm/profiles/review.yml
-[i] Preview it in a checkout with: apm profile apply review --dry-run
-```
+   ```bash frame="terminal"
+   apm profile save review ~/skills/my-review
+   ```
 
-A source is a local package folder or a Git package pinned to a tag or
-commit, for example `acme/review-skills#v1.2.0`. List several to save them
-together.
+   ```text frame="none"
+   [+] Saved profile 'review' (1 package(s)) to /home/you/.apm/profiles/review.yml
+   [i] Preview it in a checkout with: apm profile apply review --dry-run
+   ```
 
-In the team checkout, after `apm install` has run, tell git to ignore your
-skill folders. APM never writes ignore rules for you:
+2. **Ignore the destination.** In the team checkout, after `apm install` has
+   run, tell git to ignore your skill folders. APM never writes ignore rules
+   for you:
 
-```bash frame="terminal"
-echo '.claude/skills/my-review/' >> .git/info/exclude
-```
+   ```bash frame="terminal"
+   echo '.claude/skills/my-review/' >> .git/info/exclude
+   ```
 
-Preview what would be written:
+3. **Preview.**
 
-```bash frame="terminal"
-apm profile apply review --dry-run
-```
+   ```bash frame="terminal"
+   apm profile apply review --dry-run
+   ```
 
-```text frame="none"
-[i] Dry run: applying profile 'review' would write:
-  .claude/skills/my-review  (skill my-review from /home/you/skills/my-review)
-[i] Nothing was written.
-```
+   ```text frame="none"
+   [i] Dry run: applying profile 'review' would write:
+     .claude/skills/my-review  (skill my-review from /home/you/skills/my-review)
+   [i] Nothing was written.
+   ```
 
-Then apply:
+4. **Apply.** The skills go to every skill folder the team's install deploys
+   to.
 
-```bash frame="terminal"
-apm profile apply review
-```
+   ```bash frame="terminal"
+   apm profile apply review
+   ```
 
-```text frame="none"
-  .claude/skills/my-review
-[+] Applied profile 'review': 1 skill(s) to this checkout only.
-[i] Undo with: apm profile reset review
-```
+   ```text frame="none"
+     .claude/skills/my-review
+   [+] Applied profile 'review': 1 skill(s) to this checkout only.
+   [i] Undo with: apm profile reset review
+   ```
 
-The skills go to every skill folder the team's install deploys to.
-`apm list` shows your copies next to the team's, and `git status` stays clean:
+5. **Check.** `apm list` shows your copies next to the team's, and
+   `git status` stays clean:
 
-```text frame="none"
-Harnesses: claude; profile: personal:review
-...
-  NAME        KIND   SCOPE    STATUS                                 PACKAGE@PIN
-  my-review   skill  project  locked                             personal:review
-  team-style  skill  project  locked                            ./team-pkg@1.0.0
-```
+   ```text frame="none"
+   Harnesses: claude; profile: personal:review
+   ...
+     NAME        KIND   SCOPE    STATUS                                 PACKAGE@PIN
+     my-review   skill  project  locked                             personal:review
+     team-style  skill  project  locked                            ./team-pkg@1.0.0
+   ```
 
-APM checks the whole profile before it writes anything. It refuses an
-unpinned Git package, a skill name the team already deploys, a destination
-git does not ignore, or a package the project's policy denies, and names
-every problem. The full list: [`apm profile apply`](../../reference/cli/profile/#apm-profile-apply).
+</Steps>
+
+Before it writes anything, APM refuses an unpinned Git package, a skill name
+the team already deploys, a destination git does not ignore, or a package the
+project's policy denies, and names every problem. The full list:
+[`apm profile apply`](../../reference/cli/profile/#apm-profile-apply).
 
 ## Remove them
 
@@ -101,16 +105,10 @@ apm profile reset review
 [+] Reset review: removed 1 file(s), kept 0.
 ```
 
-Reset removes only files you have not edited since the apply, and names any
-file it keeps. It works offline, even after you delete the saved profile. Run
-`apm profile reset` with no name to remove every profile from this checkout.
-To delete the saved profile itself:
-
-```bash frame="terminal"
-apm profile delete review
-```
-
-Copies already applied stay until you reset them.
+Reset removes only files you have not edited since the apply, names any file
+it keeps, and works offline. `apm profile reset` with no name removes every
+profile from this checkout. `apm profile delete review` deletes the saved
+profile; copies already applied stay until you reset them.
 
 ## Install for every project
 
@@ -121,33 +119,36 @@ project:
 apm install -g microsoft/apm-sample-package#v1.0.0 --target copilot,claude
 ```
 
-The first line names where it goes:
-
 ```text frame="none"
 [i] Installing to user scope (/home/you/.apm/)
 ```
 
-| What | Where |
-|------|-------|
-| User `apm.yml` and `apm.lock.yaml` | `~/.apm/` (or `$APM_HOME`) |
-| Claude Code files | `~/.claude/`; skills in `~/.claude/skills/` |
-| GitHub Copilot files | `~/.copilot/`; skills in `~/.agents/skills/` |
-| Cursor files | `~/.cursor/`; skills in `~/.agents/skills/` |
-| Codex files | `~/.codex/`; skills in `~/.agents/skills/` |
+<FileTree>
+- ~/.apm/ or `$APM_HOME`
+  - apm.yml your user manifest
+  - apm.lock.yaml
+  - previous/ the pair before the last change
+  - profiles/
+    - review.yml
+  - prompts/ your own primitives and hooks deploy at `-g` only from here
+  - agents/
+  - hooks/
+- ~/.claude/ Claude Code
+  - skills/
+- ~/.agents/
+  - skills/ GitHub Copilot, Cursor and Codex
+- ~/.copilot/ GitHub Copilot
+- ~/.cursor/ Cursor
+- ~/.codex/ Codex
+</FileTree>
 
 Point a harness at another folder with `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`,
-`CODEX_HOME` or `PI_CODING_AGENT_DIR`; the value must be an absolute path. Details:
+`CODEX_HOME` or `PI_CODING_AGENT_DIR` (an absolute path). Details:
 [Environment variables](../../reference/environment-variables/#harness-home-variables).
-
-Your own prompts, agents, hooks and other primitives deploy at `-g` only from
-`~/.apm/` (for example `~/.apm/prompts/`, `~/.apm/agents/` or
-`~/.apm/hooks/`), never from files or a `hooks/` folder at the top level of
-your home folder.
 
 ## Undo a user-scope change
 
-Your home folder is usually not in git, so APM keeps its own backup. Each
-`apm install -g`, `apm update -g` or `apm uninstall -g` that changes
+Each `apm install -g`, `apm update -g` or `apm uninstall -g` that changes
 `~/.apm/apm.lock.yaml` keeps the `apm.yml` and `apm.lock.yaml` it started
 from in `~/.apm/previous/`. To go back one step:
 
@@ -156,19 +157,12 @@ cp ~/.apm/previous/apm.yml ~/.apm/previous/apm.lock.yaml ~/.apm/
 apm install -g
 ```
 
-APM keeps only the last pair. Rules:
-[Roll back a user-scope update](../../reference/cli/update/#roll-back-a-user-scope-update).
+Rules: [Roll back a user-scope update](../../reference/cli/update/#roll-back-a-user-scope-update).
 
 ## Your org's policy still applies
 
 A profile apply checks the project's policy the way `apm install` does. A
 `-g` install enforces the org policy set with `apm config set policy-source`;
-`apm policy status -g` shows which one applies.
-Setting it up: [Govern user-scope installs](../../enterprise/apm-policy/#govern-user-scope-installs).
-
-## Next
-
-- [`apm profile`](../../reference/cli/profile/): every rule, and where
-  profile state lives.
-- [Govern user-scope installs](../../enterprise/apm-policy/#govern-user-scope-installs):
-  what your platform team controls on your machine.
+`apm policy status -g` shows which one applies. What your platform team
+controls on your machine:
+[Govern user-scope installs](../../enterprise/govern-every-machine/#govern-user-scope-installs).
