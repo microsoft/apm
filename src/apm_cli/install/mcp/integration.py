@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
+from apm_cli.install.mcp.retirement import warn_released_edits
 from apm_cli.install.mcp.unowned_writes import mark_unowned_mcp_writes, retire_unowned_mcp_writes
 from apm_cli.install.mcp.write_receipts import retire_undeclared_mcp_writes
 
@@ -796,7 +797,6 @@ def run_mcp_integration(  # noqa: PLR0913
             record_refused_retirement,
             retire_mcp_claims,
             stale_claim_remover,
-            warn_released_edits,
         )
         from apm_cli.integration.mcp_integrator_install import mcp_servers_for_runtime
 
@@ -934,11 +934,7 @@ def run_mcp_integration(  # noqa: PLR0913
             )
             if undeclared_moved:
                 cleanup_owners.setdefault("copilot", builtins.set()).update(undeclared_moved)
-            from apm_cli.install.mcp.retirement import (
-                retire_undeclared_claims,
-                stale_claim_remover,
-                warn_released_edits,
-            )
+            from apm_cli.install.mcp.retirement import retire_undeclared_claims, stale_claim_remover
 
             # The one install retirement path, so a refusal names the kept remedy (#4864 R).
             remove = stale_claim_remover(
