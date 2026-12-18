@@ -7,7 +7,8 @@ project's deployment receipt (APM_HOME), the personal receipt under
 - ``team``: a path the lock claims holding the bytes it recorded (or no
   recorded hash), a path the deployment receipt says APM wrote and nobody
   edited since, or a file carrying APM's generated-file header;
-- ``personal``: a path the personal receipt claims, untracked, holding the
+- ``personal``: a path the personal receipt or a personal profile's checkout
+  record (``.git/apm/personal-skills.json``) claims, untracked, holding the
   bytes it recorded;
 - ``dual``: a git-tracked path the personal receipt also claims (a force-added
   personal output is the team's now, J29/8eXZ): no writer may remove it;
@@ -301,6 +302,32 @@ def unreadable(record: bytes | None) -> bool:
         return True
 
 
+def _profiles(project: Path, files: Mapping[str, bytes]) -> dict[str, str]:
+    """Copies a personal profile applied here (``apm profile``): path -> digest.
+
+    While a profile is ``applying`` its ``previous`` digests count too, so the
+    digest returned is the one the file's current bytes match, if any.
+    """
+    try:
+        data = json.loads((project / ".git" / "apm" / "personal-skills.json").read_bytes())
+    except (OSError, ValueError):
+        return {}
+    found: dict[str, str] = {}
+    for applied in (data.get("profiles") or {}).values() if isinstance(data, dict) else ():
+        if not isinstance(applied, dict):
+            continue
+        rows = applied.get("files") if isinstance(applied.get("files"), dict) else {}
+        previous = applied.get("previous") if isinstance(applied.get("previous"), dict) else {}
+        for path in {*rows, *previous}:
+            digests = [rows.get(path), *(previous.get(path) or ())]
+            digests = [d for d in digests if isinstance(d, str)]
+            data_now = files.get(path)
+            match = next((d for d in digests if data_now and _same(data_now, d)), None)
+            if match or digests:
+                found[path] = match or digests[0]
+    return found
+
+
 def _personal(project: Path) -> dict[str, str]:
     state = project / ".git" / "apm" / "harness-overlay.json"
     try:
@@ -421,7 +448,7 @@ def observe(world) -> Ownership | None:
         team=team,
         team_dirs=dirs,
         applied=_applied(project, Path(apm_home) if apm_home else None),
-        personal=_personal(project),
+        personal={**_profiles(project, files), **_personal(project)},
         manifest=manifest.decode("utf-8", "replace") if manifest is not None else None,
         exclude=exclude,
         mcp=mcp,
@@ -501,18 +528,72 @@ def _comments(text: str) -> list[str]:
     return found
 
 
+def _scaffold_comments() -> frozenset[str]:
+    """Comment lines APM's own ``marketplace init`` scaffold writes into apm.yml.
+
+    Contract exemption (#6999 fallout, JA P03): a scaffolded entry's own comment
+    lines leave with the entry when ``marketplace package remove`` drops it. A
+    user's comment (S1) is never in this set.
+    """
+    try:
+        from apm_cli.marketplace import init_template
+    except ImportError:
+        return frozenset()
+    text = "\n".join(
+        str(getattr(init_template, name, ""))
+        for name in ("_TEMPLATE", "_MARKETPLACE_BLOCK_TEMPLATE")
+    )
+    # The templates are format strings: ``{{name}}`` renders as ``{name}``.
+    return frozenset(_comments(text.replace("{{", "{").replace("}}", "}")))
+
+
 def _ordered(before: list[str], after: list[str]) -> bool:
     kept = [key for key in before if key in after]
     return kept == [key for key in after if key in kept]
 
 
+def _stripped(before: bytes, after: bytes) -> bool:
+    """Whether *after* is *before* with only non-ASCII characters deleted (the
+    documented ``apm audit --strip`` rewrite: hidden and bidi characters go)."""
+    try:
+        old, new = before.decode("utf-8"), after.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    rest = iter(old)
+    for ch in new:
+        for candidate in rest:
+            if candidate == ch:
+                break
+            if candidate.isascii():
+                return False
+        else:
+            return False
+    return all(not ch.isascii() for ch in rest)
+
+
+def _pack_output(args: tuple[str, ...]) -> str | None:
+    """``apm pack``'s declared output folder (``-o``/``--output``, default ``build``)."""
+    if not args or args[0] != "pack":
+        return None
+    for flag in ("-o", "--output"):
+        if flag in args[:-1]:
+            return _spelled(args[args.index(flag) + 1])
+        for arg in args:
+            if arg.startswith(flag + "="):
+                return _spelled(arg.split("=", 1)[1])
+    return "build"
+
+
 def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[str]:
     """Law A's findings for one command (empty: it held)."""
     forced = "--force" in args or "-f" in args
+    packed = _pack_output(args)  # contract: pack rewrites its own bundle folder
     found: list[str] = []
     for path, data in before.files.items():
         name = path.rsplit("/", 1)[-1]
         if path in _OWN_FILES or name in _MERGED_CONFIGS or name in _SIDECARS:
+            continue
+        if packed is not None and _spelled(path).startswith(packed + "/"):
             continue
         later = after.files.get(path)
         if later == data:
@@ -527,6 +608,8 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
             if _outside_sections(data) != _outside_sections(later):
                 found.append(f"A3 {path}: bytes outside the managed section changed")
             continue
+        if "audit" in args and "--strip" in args and later is not None and _stripped(data, later):
+            continue  # contract: --strip deletes hidden characters, and only them
         who = owner(before, path)
         if who == "dual" or (who == "user" and not (forced and path not in before.tracked)):
             verb = "removed" if later is None else "rewrote"
@@ -571,7 +654,10 @@ def judge(before: Ownership, after: Ownership, args: tuple[str, ...]) -> list[st
     if malformed(before.record) and after.record != before.record:
         found.append("A7 rewrote a personal receipt record holding a malformed row")
     if before.manifest is not None and after.manifest is not None:
-        lost = [c for c in _comments(before.manifest) if c not in after.manifest]
+        scaffold = _scaffold_comments()
+        lost = [
+            c for c in _comments(before.manifest) if c not in after.manifest and c not in scaffold
+        ]
         if lost:
             found.append(f"A4 apm.yml dropped comments {lost[:3]}")
         if not _ordered(_TOP_KEY.findall(before.manifest), _TOP_KEY.findall(after.manifest)):
