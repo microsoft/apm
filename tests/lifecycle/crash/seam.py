@@ -306,11 +306,31 @@ def snapshot(roots: Mapping[str, Path]) -> dict[str, bytes]:
     return entries
 
 
+def _identity_stamp(value: object) -> bool:
+    """A filesystem identity: inode or device numbers, or a list or JSON text of them."""
+    import json
+
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, list):
+        return all(_identity_stamp(item) or isinstance(item, str) for item in value) and any(
+            _identity_stamp(item) for item in value
+        )
+    if isinstance(value, str) and value[:1] == "[":
+        try:
+            return _identity_stamp(json.loads(value))
+        except ValueError:
+            return False
+    return False
+
+
 def _overlay_record(raw: bytes) -> object:
-    """The durable content of the personal overlay record: the harness choice, the
-    file -> owner and sha256 of its receipt and the owner and key of each rendered
-    entry; inode stamps, root identities and verification times are this machine's,
-    never compared."""
+    """The overlay record compared semantically: the harness choice, the served set,
+    each receipt row (path -> owner and sha256) and each rendered entry's owner and
+    content key. Device and inode stamps, root identities and verification times
+    differ between two worlds by construction and are never compared."""
     import json
 
     try:
@@ -323,10 +343,15 @@ def _overlay_record(raw: bytes) -> object:
     files = receipt.get("files") if isinstance(receipt.get("files"), dict) else {}
     kept = {key: value for key, value in data.items() if key not in ("receipt", "rendered")}
     rendered = data.get("rendered") if isinstance(data.get("rendered"), list) else []
-    # Each rendered entry is [root identity, owner, render key]: the identity is inodes.
-    kept["rendered"] = [
-        entry[1:] if isinstance(entry, list) and len(entry) == 3 else entry for entry in rendered
-    ]
+    kept["rendered"] = sorted(
+        json.dumps(
+            [item for item in entry if not _identity_stamp(item)]
+            if isinstance(entry, list)
+            else entry,
+            sort_keys=True,
+        )
+        for entry in rendered
+    )
     kept["receipt"] = {
         path: (entry.get("owner"), entry.get("sha256"))
         for path, entry in files.items()
