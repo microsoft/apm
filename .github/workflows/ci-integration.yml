@@ -388,7 +388,7 @@ jobs:
           uv run ./scripts/test-integration.sh
         # Keep an outer cap above the runtime setup and sharded integration
         # suite so runner variance does not turn into an unbounded job.
-        timeout-minutes: 25
+        timeout-minutes: 40
 
       - name: Save APM resolved git/HTTP fetches
         if: success() && github.event_name != 'push' && steps.apm-cache.outputs.cache-hit != 'true'
