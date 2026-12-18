@@ -41,6 +41,7 @@ from .local_bundle_native_inventory import (  # the executable inventory's owner
     _HOOKS,
     _LSP,
     _MCP,
+    _bundle_relative,
     _canvas_files,
     _executables,
     _hook_files,
@@ -642,8 +643,8 @@ def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) 
         withheld_files.add(".mcp.json")
     if _LSP in plan.withheld:
         withheld_files.add(".lsp.json")
-        if isinstance(manifest.get("lspServers"), str):
-            withheld_files.add(manifest["lspServers"].removeprefix("./"))
+        if lsp_file := _bundle_relative(manifest.get("lspServers")):
+            withheld_files.add(lsp_file)
     if _CANVAS in plan.withheld:
         withheld_files.update(_canvas_files(plan.files))
     sealed_files.seal_image(source, {}, dict(plan.files), owner=slug, key=f"native-bundle:{slug}")

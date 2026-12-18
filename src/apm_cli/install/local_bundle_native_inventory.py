@@ -35,10 +35,24 @@ def _hook_files(files: dict[str, str], manifest: dict) -> list[str]:
     paths = [declared] if isinstance(declared, str) else declared
     found = [candidate for candidate in ("hooks/hooks.json", "hooks.json") if candidate in files]
     for path in paths if isinstance(paths, list) else ():
-        relative = path.removeprefix("./") if isinstance(path, str) else None
+        relative = _bundle_relative(path)
         if relative in files and relative not in found:
             found.append(relative)
     return found
+
+
+def _bundle_relative(path: object) -> str | None:
+    """*path* as the canonical bundle-relative key Claude resolves, or None outside it.
+
+    ``./a/../b.json`` and ``a//b.json`` name the sealed file ``b.json`` / ``a/b.json``;
+    an absolute path or one that leaves the plugin root names none (#6826).
+    """
+    import posixpath
+
+    if not isinstance(path, str) or not path or path.startswith(("/", "\\")):
+        return None
+    relative = posixpath.normpath(path.replace("\\", "/"))
+    return None if relative == "." or relative.startswith("../") or relative == ".." else relative
 
 
 def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[str, Any]:

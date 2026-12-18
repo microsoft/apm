@@ -631,3 +631,27 @@ def test_manifest_hooks_are_a_declared_executable_type(tmp_path: Path, hooks: ob
     info.format = "claude-plugin"
 
     assert "hooks" in declared_bundle_exec_types(info, [], [], create_config=False)
+
+
+@pytest.mark.parametrize(
+    "declared", ["./extra/../custom.json", "extra//../custom.json", ["./extra/./../custom.json"]]
+)
+def test_a_redundant_in_root_hook_path_is_still_inventoried_and_withheld(
+    tmp_path: Path, declared: object
+) -> None:
+    """#6826 Copilot (inventory:40, round 2): Claude resolves a manifest hook path with
+    redundant segments inside the plugin, but the inventory matched its raw spelling, so
+    the hook shipped without a grant. The canonical contained path is inventoried."""
+    from apm_cli.install.local_bundle_native import _executables, _project
+
+    manifest = {"name": "rh-pack", "hooks": declared}
+    source = tmp_path / "bundle"
+    digests = _write(
+        source, {".claude-plugin/plugin.json": json.dumps(manifest), "custom.json": _HOOK_DOC}
+    )
+
+    assert "hooks" in _executables(source, digests, manifest)
+    staging = tmp_path / "staging"
+    _project(_plan(digests, withheld={"hooks"}), source, staging, slug="s")
+    assert not (staging / "custom.json").exists()
+    assert "hooks" not in json.loads((staging / ".claude-plugin" / "plugin.json").read_text())

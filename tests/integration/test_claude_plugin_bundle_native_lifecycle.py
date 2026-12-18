@@ -946,3 +946,33 @@ def test_uninstalling_a_native_bundle_retires_its_parked_mcp_record(
     assert pending.returncode == 0, _evidence(pending)
     assert key not in _text(pending), _evidence(pending)
     assert f"'{_PLUGIN}'" not in _text(pending), _evidence(pending)
+
+
+def test_a_redundant_in_root_hook_path_ships_no_hook_without_its_grant(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6826 Copilot (inventory:40, round 2): plugin.json names its hook file as
+    ./scripts/../custom.json, which Claude resolves inside the plugin. Without a hooks
+    grant the hook config is not shipped and the manifest drops its hooks key."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, _key = scope.world.pack()
+    manifest_path = bundle / ".claude-plugin" / "plugin.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    hooks_file = bundle / manifest["hooks"].removeprefix("./")
+    (bundle / "custom.json").write_bytes(hooks_file.read_bytes())
+    lock = load_yaml(bundle / "apm.lock.yaml")
+    del lock["pack"]["bundle_files"][hooks_file.relative_to(bundle).as_posix()]
+    dump_yaml(lock, bundle / "apm.lock.yaml")
+    hooks_file.unlink()
+    manifest["hooks"] = "./scripts/../custom.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _rehash(bundle, "custom.json", ".claude-plugin/plugin.json")
+    scope.grant(None)
+
+    result = scope.install(bundle)
+
+    assert result.returncode == 0, _evidence(result)
+    plugin = _registered(scope.settings)
+    assert plugin is not None, _evidence(result)
+    assert not (plugin / "custom.json").exists(), _evidence(result)
+    assert "hooks" not in json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())
