@@ -505,6 +505,13 @@ def describe(failure: dict | None, fires: str = "") -> list[str]:
     ]
 
 
+def owed(seed: Seed) -> str:
+    """What a row still waits for before it can replay: a SHA its owner has not
+    named yet (``TBD``), else ``""``."""
+    names = ("pre_fix", "fix", "oracle_ref")
+    return ", ".join(f"{name} TBD" for name in names if getattr(seed, name) == "TBD")
+
+
 def select(seeds: list[Seed], only: list[str] | None, *, include_pending: bool) -> list[Seed]:
     """The rows to replay: *only* by id, else the counted rows (plus pending with
     *include_pending*); a row whose law cell is not written yet is never run."""
@@ -516,6 +523,8 @@ def select(seeds: list[Seed], only: list[str] | None, *, include_pending: bool) 
             print(f"{seed.id}: REFERENCE ONLY ({seed.notes})")
         elif not seed.cells:
             print(f"{seed.id}: NO CELL YET ({seed.status})")
+        elif owed(seed):
+            print(f"{seed.id}: OWED ({owed(seed)})")
         elif not only and not seed.counted and not include_pending:
             print(f"{seed.id}: SKIPPED ({seed.status})")
         else:
@@ -603,6 +612,7 @@ def write_summary(path: Path, rows: list[tuple[Seed, Outcome | None, str]]) -> N
         if outcome is None:
             reds = greens = "-"
             verdict = f"SKIPPED ({seed.status})" if seed.cells else f"NO CELL ({seed.status})"
+            verdict = f"OWED ({owed(seed)})" if owed(seed) else verdict
         else:
             legs = outcome.legs
             reds = "<br><br>".join(
