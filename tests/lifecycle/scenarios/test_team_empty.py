@@ -14,6 +14,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import team_oracles as oracles
 from tests.lifecycle.team_world import Dev, TeamWorld
@@ -579,7 +580,7 @@ def test_a_failed_restore_names_exactly_the_files_left_changed(tmp_path: Path) -
     before = ana.snapshot()
 
     failed = driver.run(
-        ana, ("targets", "remove", "claude", "codex"), preload=_SETTINGS_RESTORE_FAILS
+        ana, ("targets", "remove", "claude", "codex"), preload=_SETTINGS_RESTORE_FAILS, fault=True
     )
 
     args = _evidence("ana", failed)
@@ -675,16 +676,27 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
     names = ("claude",) if failure == "lockfile" else ("claude", "codex")
     if failure == "migration":
         (ana.project / ".codex" / "hooks.json").write_text("{ not json", encoding="utf-8")
+    designed = yaml.safe_load((ana.project / "apm.yml").read_text(encoding="utf-8"))
+    designed.pop("target", None)
+    designed["targets"] = [t for t in designed.get("targets") or () if t not in names]
 
     failed = driver.run(
-        ana, ("targets", "remove", *names), preload=_USER_SAVES.replace("{failure}", failure)
+        ana,
+        ("targets", "remove", *names),
+        preload=_USER_SAVES.replace("{failure}", failure),
+        # The user's concurrent save, which APM keeps; the bytes are pinned below (QL).
+        actor_paths=("project:apm.yml",),
     )
 
     args = _evidence("ana", failed)
     after = (ana.project / "apm.yml").read_text(encoding="utf-8")
     output = failed.stdout + failed.stderr
     assert failed.returncode == 1, args
-    assert "# my concurrent save" in after, f"the user's apm.yml save was overwritten: {args}"
+    saved = "# my concurrent save\n"
+    assert after.endswith(saved), f"the user's apm.yml save was overwritten: {args}"
+    assert after.count(saved) == 1, args
+    # apm.yml is exactly the designed removal edit plus the user's line: nothing else.
+    assert yaml.safe_load(after[: -len(saved)]) == designed, f"apm.yml: {after!r} {args}"
     assert output.count("Kept apm.yml: it changed while this command ran") == 1, args
     assert "apm.yml keeps its team targets" not in output, args
     if failure == "lockfile":  # the journal put every file back: no success line claims otherwise
@@ -705,6 +717,7 @@ def test_a_failed_commit_whose_restore_fails_keeps_the_recovery_copies(tmp_path:
         ana,
         ("targets", "remove", "claude"),
         preload=_FAILING_LOCK_WRITE + _SETTINGS_RESTORE_FAILS,
+        fault=True,
     )
 
     args = _evidence("ana", failed)

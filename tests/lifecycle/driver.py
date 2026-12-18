@@ -139,6 +139,7 @@ def run(
     preload: str | None = None,
     terminal_stdin: bool = False,
     actor_paths: Collection[str] = (),
+    fault: bool = False,
 ) -> CommandResult:
     """Run *argv* in *world* and pass the result to every output hook.
 
@@ -146,6 +147,8 @@ def run(
     release's rule, a fault); it always runs the engine, never the binary.
     *actor_paths* are the ``root:path`` an in-process test actor (a *preload* tamper)
     writes during the run: Law C judges APM's writes, not the test's.
+    *fault* declares that *preload* injects a product failure (QL ruling A): the run is
+    a failure judged by I7 and partial progress, not a refusal judged by Law C.
     *terminal_stdin* gives the command a pseudo-terminal nobody types into (POSIX),
     so a prompt blocks until the timeout instead of reading end-of-file.
     """
@@ -157,6 +160,10 @@ def run(
             raise ValueError("pass entry_point or preload, not both")
         entry_point = driver_command("engine")
         env = preloaded_env(driver_env(world.env, "engine"), preload, _preload_dir(preload))
+        if fault:
+            env["APM_TEST_PRELOAD_FAULT"] = "1"
+    elif fault:
+        raise ValueError("fault marks an injected preload; pass preload")
     else:
         env = world.env if entry_point is not None else driver_env(world.env)
     runner = ApmLifecycleRunner(entry_point or driver_command(), timeout_seconds=TIMEOUT_SECONDS)
@@ -172,7 +179,7 @@ def run(
     )
     for hook in tuple(OUTPUT_HOOKS):
         hook(args, result, scope)
-    if before is not None and law_c.refused(result):
+    if before is not None and law_c.judges(result, env):
         _judge_law_c(args, result, before, law_c.capture(roots), actor_paths)
     if owned is not None and (later := law_a.observe(world, since=owned)) is not None:
         if found := law_a.judge(owned, later, tuple(args)):

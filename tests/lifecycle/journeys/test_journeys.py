@@ -149,7 +149,7 @@ import yaml
 
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
-from tests.lifecycle import driver
+from tests.lifecycle import driver, law_c
 from tests.lifecycle.consent_law import ConsentRoots
 from tests.lifecycle.journeys import gate
 from tests.lifecycle.journeys import normalize as norm
@@ -914,7 +914,14 @@ class JourneyRun:
         world = world or self.world
         line = _sub(line)
         if line.split()[0] == "apm":
-            result = driver.run(world, line, scope=scope, preload=getattr(self, "_seam", None))
+            result = driver.run(
+                world,
+                line,
+                scope=scope,
+                preload=getattr(self, "_seam", None),
+                # A seam step's user_writes are the test actor's, not the command's (Law C).
+                actor_paths=getattr(self, "_seam_writes", ()),
+            )
         else:
             result = self._shell(line, world)
             words = shlex.split(line)
@@ -953,6 +960,7 @@ class JourneyRun:
         saved = dict(self.world.env)
         self.world.env.update({k: str(v) for k, v in (step.get("env") or {}).items()})
         self._seam = _SEAMS[step["seam"]] if step.get("seam") else None
+        self._seam_writes = tuple(f"project:{path}" for path in step.get("user_writes") or ())
         seam_log = self.world.root / "seam-writes.json"
         seam_log.unlink(missing_ok=True)
         self.world.env["APM_TEST_SEAM_WRITES"] = str(seam_log)
@@ -991,6 +999,7 @@ class JourneyRun:
             self.world.env.clear()
             self.world.env.update(saved)
             self._seam = None
+            self._seam_writes = ()
         facts = _StepFacts(step, commands, exits, start, end)
         if self.record_dir is not None:
             # Every step's transcript, for journey authors (goldens are only the O1 .txt files).
@@ -1058,6 +1067,8 @@ class JourneyRun:
             # A gate verdict (approve, deny) only records a decision, as in the gate
             # machine (its one owner, VERDICTS); the next install applies it (I4).
             edit_only=args[0] in VERDICTS,
+            actor_paths=getattr(self, "_seam_writes", ()),
+            injected_fault=law_c.injected_fault(self.world.env),
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
             paired_output=(
@@ -1811,6 +1822,7 @@ class JourneyRun:
                 + f"\n---\n{evidence}"
             )
         for law, evidence, result, facts in self._pending.pop(n, ()):
+            step_env = facts.step.get("env") or {}
             check_obligation(
                 f"J|{_journey_label(self.journey)}|{n}|{law}",
                 strength="e2e",
@@ -1820,6 +1832,10 @@ class JourneyRun:
                 evidence=evidence,
                 # A step of several commands: each had its own Law C window (_checked).
                 single_command=len(facts.commands) == 1,
+                injected_fault=law_c.injected_fault(
+                    {**self.world.env, **{k: str(v) for k, v in step_env.items()}}
+                ),
+                actor_paths=[f"project:{p}" for p in facts.step.get("user_writes") or ()],
             )
 
     def check_seen(self) -> None:

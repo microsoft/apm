@@ -41,7 +41,7 @@ from tests.lifecycle import driver
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.oracles import Evidence, check_obligation
-from tests.lifecycle.scenarios._kit import changed_paths
+from tests.lifecycle.scenarios._kit import approved_window, changed_paths
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -668,19 +668,6 @@ def _approved(scene: PiWorld, *args: str):
     return driver.run(scene.world, ("install",), scope=scene.scope)
 
 
-def _approved_window(scene: PiWorld, roots, *args: str):
-    """``_approved``, plus the snapshot taken right before the command whose result it
-    returns: a Parked install and its approve are earlier steps, never that command's
-    writes (Law C judges one command's window)."""
-    pre = ArtifactSnapshotSet.capture(roots)
-    result = driver.run(scene.world, args, scope=scene.scope)
-    if "Parked" not in f"{result.stdout}{result.stderr}":
-        return pre, result
-    scene.apm("approve", scene.spec)
-    pre = ArtifactSnapshotSet.capture(roots)
-    return pre, driver.run(scene.world, ("install",), scope=scene.scope)
-
-
 def _assert_ok(result, label: str) -> None:
     output = f"{result.stdout}\n{result.stderr}"
     assert result.returncode == 0 and "Parked" not in output, f"{label}:\n{output}"
@@ -810,7 +797,12 @@ def test_pi_mcp_refuses_a_malformed_user_file(
     _seed(config, MALFORMED[kind])
     before = config.read_bytes()
 
-    pre, result = _approved_window(scene, roots, "install", scene.spec)
+    pre, result = approved_window(
+        lambda argv: driver.run(scene.world, argv, scope=scene.scope),
+        lambda spec: scene.apm("approve", spec),
+        lambda: ArtifactSnapshotSet.capture(roots),
+        scene.spec,
+    )
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert "Unknown target" not in output, output

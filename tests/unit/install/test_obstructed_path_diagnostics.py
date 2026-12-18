@@ -142,3 +142,51 @@ def test_merged_compile_results_report_a_shared_error_once() -> None:
     merged = AgentsCompiler()._merge_results([result("AGENTS.md"), result("CLAUDE.md")])
 
     assert merged.errors == ["Failed to write distributed output batch: denied"]
+
+
+def test_a_target_root_records_each_component_it_creates_even_when_a_later_one_fails(
+    tmp_path, monkeypatch
+) -> None:
+    """#7012 review: ~/.pi made, ~/.pi/agent refused (ENOSPC): .pi is still recorded,
+    so the failed install's cleanup removes it."""
+    import importlib
+
+    from apm_cli.integration import targets
+
+    # The seam is make_target_root's collaborator: replaced, never the owner.
+    real = importlib.import_module("apm_cli.integration.write_seam").mkdir
+
+    def failing(path, **kwargs):
+        if path.name == "agent":
+            raise OSError(28, "No space left on device")
+        return real(path, **kwargs)
+
+    monkeypatch.setattr("apm_cli.integration.write_seam.mkdir", failing)
+    created: list = []
+    with pytest.raises(OSError):
+        targets.make_target_root(tmp_path / ".pi" / "agent", created)
+    assert created == [tmp_path / ".pi"]
+
+
+def test_a_target_root_never_records_a_component_another_actor_made_first(
+    tmp_path, monkeypatch
+) -> None:
+    """#7012 review: another process creates ~/.pi between the scan and the mkdir: it is
+    theirs, so it is never recorded (never removed); APM's own ~/.pi/agent is."""
+    import importlib
+
+    from apm_cli.integration import targets
+
+    # The seam is make_target_root's collaborator: replaced, never the owner.
+    real = importlib.import_module("apm_cli.integration.write_seam").mkdir
+
+    def racing(path, **kwargs):
+        if path.name == ".pi":
+            path.mkdir()  # the other actor wins the race
+        return real(path, **kwargs)
+
+    monkeypatch.setattr("apm_cli.integration.write_seam.mkdir", racing)
+    created: list = []
+    targets.make_target_root(tmp_path / ".pi" / "agent", created)
+    assert created == [tmp_path / ".pi" / "agent"]
+    assert (tmp_path / ".pi" / "agent").is_dir()

@@ -237,6 +237,11 @@ class Operation:
     # Law B: deploy-root relative path -> sha256 of the bytes an actor (the user) saved
     # there while this step ran. I7's reference is the state before plus these writes.
     actor_writes: Mapping[str, str] = field(default_factory=dict)
+    # Law C: ``root:path`` a test actor (a journey seam) wrote during this step.
+    actor_paths: tuple[str, ...] = ()
+    # The step ran with a product fault switch armed (law_c.FAULT_SWITCHES, QL (A)): its
+    # failure is the test's; I7 and the designed-remedy check judge it, Law C does not.
+    injected_fault: bool = False
     # Designed partial progress (tests/lifecycle/partial_progress.py): the paths
     # ("<root id>:<path>", files or folders) a failed step may leave moved, and its
     # named remedy run twice. Only with a remedy may I7 accept moved state.
@@ -1752,9 +1757,9 @@ def apm_home_snapshot(apm_home: Path | None) -> ArtifactSnapshot | None:
     return None if apm_home is None else ArtifactSnapshot.capture(Path(apm_home))
 
 
-def refused(result: CommandResult | None) -> bool:
-    """Law C: the command refused (any exit code); see tests/lifecycle/law_c.py."""
-    return law_c.refused(result)
+def refused(result: CommandResult | None, injected_fault: bool = False) -> bool:
+    """Law C judges this command: it refused and no fault was injected (law_c.judged)."""
+    return law_c.judged(result, injected_fault)
 
 
 def _c_writes(
@@ -1793,7 +1798,7 @@ def refusal_writes(
     )
     if not law_c.denial(result):
         allowed |= law_c.content_cache(captured)
-    return [
+    found = [
         f"{root_id}:{path}"
         for root_id, path, change in _c_writes(_artifacts(before), _artifacts(after), homes)
         if not law_c.exempt(root_id, path, report, change)
@@ -1801,8 +1806,14 @@ def refusal_writes(
         and not (kept is not None and law_c.kept_receipt(root_id, path))
         and not any(law_c.within(f"{root_id}:{path}", image) for image in images)
         and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
-        and not (retirement and _RETIREMENT_BOOKKEEPING in path)
+        and not _retirement_record(path, retirement)
     ]
+    return law_c.without_actor(found, op.actor_paths)
+
+
+def _retirement_record(path: str, retirement: frozenset[str] | None) -> bool:
+    """Law C: the I7-X1 retirement's own bookkeeping, only when a retirement happened."""
+    return bool(retirement) and _RETIREMENT_BOOKKEEPING in path
 
 
 def _c_message(op_name: str, result: CommandResult, writes: list[str]) -> str:
@@ -1813,7 +1824,7 @@ def _c_refusal_writes_nothing(
     before: Observation, after: Observation, result: CommandResult | None, model, op: Operation
 ) -> list[Violation] | None:
     """Law C: a refusal writes nothing, whatever its exit code."""
-    if before is None or after is None or not refused(result) or op.edit_only:
+    if before is None or after is None or not refused(result, op.injected_fault) or op.edit_only:
         return None
     writes = refusal_writes(before, after, result, op, model)
     return [Violation("C", _c_message(op.name, result, writes))] if writes else []
@@ -2038,18 +2049,24 @@ def check_obligation(
     evidence: Evidence,
     scope: str = "project",
     single_command: bool = True,
+    injected_fault: bool = False,
+    actor_paths: Collection[str] = (),
 ) -> None:
     """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds.
 
     Law C judges the window only when it brackets *result* alone (*single_command*): a
     step that runs several commands has each judged in its own window by
-    ``check_cross_cutting`` and the driver, never their sum against the last one."""
+    ``check_cross_cutting`` and the driver, never their sum against the last one. An
+    *injected_fault* makes the step a failure for I7, not a refusal (QL ruling A);
+    *actor_paths* are the test actor's own writes."""
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
-    if single_command and before is not None and after is not None and refused(result):
+    judged = single_command and refused(result, injected_fault)
+    if judged and before is not None and after is not None:
         # Law C runs on every generated step too, not only on machine and row steps.
-        writes = refusal_writes(before, after, result, _obligation_op(cell_id, result))
+        op = _obligation_op(cell_id, result, actor_paths)
+        writes = refusal_writes(before, after, result, op)
         problems += [f"C: {_c_message(cell_id, result, writes)}"] if writes else []
     params: dict[str, object] = {"obligation": cell_id, "strength": strength}
     params.update(observed_dimensions(scope, before, result))
@@ -2071,10 +2088,13 @@ def check_obligation(
     )
 
 
-def _obligation_op(cell_id: str, result: CommandResult) -> Operation:
+def _obligation_op(
+    cell_id: str, result: CommandResult, actor_paths: Collection[str] = ()
+) -> Operation:
     """The step a generated obligation ran, as Law C needs it (its CLI command name)."""
     words = [arg for arg in list(result.command or ())[1:] if not arg.startswith("-")]
-    return Operation(name=cell_id, command=words[0] if words else "")
+    command = words[0] if words else ""
+    return Operation(name=cell_id, command=command, actor_paths=tuple(actor_paths))
 
 
 def _strength_problems(strength, before, after, result, evidence: Evidence) -> list[str]:
