@@ -8,13 +8,13 @@ from pathlib import Path
 import pytest
 
 from apm_cli.models.apm_package import clear_apm_yml_cache
+from apm_cli.policy.compilation_target import _check_compilation_target
 from apm_cli.policy.mcp_version_pinning import (
     check_mcp_pinned_version as _check_mcp_pinned_version,
 )
 from apm_cli.policy.models import CheckResult, CIAuditResult  # noqa: F401
 from apm_cli.policy.policy_checks import (
     _check_compilation_strategy,
-    _check_compilation_target,
     _check_dependency_allowlist,
     _check_dependency_denylist,
     _check_includes_explicit,  # noqa: F401

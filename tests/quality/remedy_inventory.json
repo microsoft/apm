@@ -6294,6 +6294,27 @@
       ]
     },
     {
+      "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/policy/compilation_target.py::_enforce_failure | apm targets add {missing[0]}",
+      "command": "apm targets add {missing[0]}",
+      "placeholders": [
+        "{missing[0]}"
+      ],
+      "step": "J15:15",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
       "id": "src/apm_cli/policy/install_preflight.py::render_dry_run_verdicts | apm audit",
       "command": "apm audit",
       "placeholders": []
@@ -6406,27 +6427,6 @@
       "catalog": [
         "required-package-unlocked"
       ]
-    },
-    {
-      "id": "src/apm_cli/policy/policy_checks.py::_enforce_failure | apm targets add <harness>",
-      "command": "apm targets add <harness>",
-      "placeholders": [
-        "<harness>"
-      ],
-      "catalog": [
-        "team-targets-declare"
-      ],
-      "step": "J15:15",
-      "outcome": "apm.yml targets: gains cursor"
-    },
-    {
-      "id": "src/apm_cli/policy/policy_checks.py::_enforce_failure | apm targets add {missing[0]}",
-      "command": "apm targets add {missing[0]}",
-      "placeholders": [
-        "{missing[0]}"
-      ],
-      "step": "J15:15",
-      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/policy/policy_checks.py::_unmatchable_bundle_subject | apm install <package>",

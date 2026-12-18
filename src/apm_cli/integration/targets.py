@@ -2030,32 +2030,6 @@ class AuditTargetDisabledError(ClickException):
     exit_code = 3
 
 
-def _audit_team_decision(project_root: Path, decision, recorded, *, user_scope: bool):
-    """The team set audit judges, read as install reads it (#6968).
-
-    A declared ``targets: []`` audits only what the lock still records (the
-    rows a hand edit preserved), never a detected harness root. An undeclared,
-    unrecorded project audits the team install infers from what git shares;
-    outside git, or when that team is unknown, audit's discovery is unchanged.
-    """
-    from apm_cli.core.target_detection import EffectiveTargetDecision
-
-    if decision.value == []:
-        return EffectiveTargetDecision(list(recorded), "deployment ledger")
-    if user_scope or decision.value is not None:
-        return decision
-    from apm_cli.core.team_inference import infer_team_set
-    from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
-
-    try:
-        inferred = infer_team_set(*gather_team_inputs(project_root))
-    except TeamInputsUnknown:
-        return decision
-    if inferred is None:
-        return decision
-    return EffectiveTargetDecision(sorted(inferred.team), inferred.source)
-
-
 def resolve_audit_targets(
     project_root: Path,
     *,
@@ -2073,10 +2047,8 @@ def resolve_audit_targets(
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.scope import get_workspace_deploy_root
-    from apm_cli.core.target_detection import (
-        read_manifest_target,
-        resolve_audit_target_decision,
-    )
+    from apm_cli.core.target_detection import read_manifest_target, resolve_audit_target_decision
+    from apm_cli.core.team_inputs import audit_team_decision
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
 
     lock = lockfile if lockfile is not None else LockFile.read(get_lockfile_path(project_root))
@@ -2089,14 +2061,11 @@ def resolve_audit_targets(
         if lock is not None
         else ()
     )
-    manifest_target = read_manifest_target(project_root)
-    if include_recorded and manifest_target and recorded:
-        manifest_target = sorted({*manifest_target, *recorded})
-    decision = resolve_audit_target_decision(
-        manifest_target=manifest_target,
-        recorded_targets=recorded,
-    )
-    decision = _audit_team_decision(project_root, decision, recorded, user_scope=user_scope)
+    declared = read_manifest_target(project_root)
+    if include_recorded and declared and recorded:
+        declared = sorted({*declared, *recorded})
+    decision = resolve_audit_target_decision(manifest_target=declared, recorded_targets=recorded)
+    decision = audit_team_decision(project_root, decision, recorded, user_scope=user_scope)
     if decision.value == []:
         return []  # a declared or inferred empty team: no harness root to audit (#6968)
     for name in decision.canonical_targets or ():

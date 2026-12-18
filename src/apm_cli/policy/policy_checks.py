@@ -25,6 +25,7 @@ from ..core.remediation import (
 from . import unmanaged_scan
 from .allowlist_remedy import with_allowlist_next_step as _advise
 from .attribution import RuleHit, allow_hit, entry_hit, value_hit, value_hits
+from .compilation_target import _check_compilation_target
 from .models import (
     CheckResult,
     CIAuditResult,
@@ -912,136 +913,6 @@ def mcp_policy_restricts(policy: ApmPolicy) -> bool:
         or mcp.deny
         or mcp.transport.allow is not None
         or mcp.self_defined == "deny"
-    )
-
-
-def _check_compilation_target(
-    targets: tuple[str, ...] | None,
-    policy: CompilationPolicy,
-    *,
-    source: str = "apm.yml",
-    personal: tuple[str, ...] = (),
-    deployed: tuple[str, ...] | None = None,
-) -> CheckResult:
-    """Check 11: the selected target profiles match compilation-target policy.
-
-    *targets* must be an :attr:`EffectiveTargetDecision.canonical_targets`
-    projection: aliases resolved, ``all`` expanded, MCP-only targets mapped to
-    their primitive profile. ``None`` means nothing is selected; an empty tuple
-    is a declared empty team (``targets: []``), which ``enforce`` judges (#6968).
-    *personal* names this run's personal harnesses: ``allow`` judges them, never
-    ``enforce``. *deployed*, when given, is the set this run deploys, which ``allow``
-    judges instead of *targets* plus *personal* (a ``--target`` run deploys only its
-    own set, while ``enforce`` still judges the team declaration).
-    """
-    from ..core.target_detection import (
-        EffectiveTargetDecision,
-        canonical_policy_target_name,
-        canonical_policy_target_names,
-    )
-
-    enforce = canonical_policy_target_name(policy.target.enforce)
-    allow = canonical_policy_target_names(policy.target.allow)
-
-    if not enforce and allow is None:
-        return CheckResult(
-            name="compilation-target",
-            passed=True,
-            message="No compilation target restrictions configured",
-        )
-
-    if targets is None and not personal:
-        return CheckResult(
-            name="compilation-target",
-            passed=True,
-            message="No compilation target set in manifest",
-        )
-
-    target_list = list(targets or ())
-    failures: list[CheckResult] = []
-    if enforce and targets is not None:
-        required = (
-            EffectiveTargetDecision("all", "policy").canonical_targets or ()
-            if enforce == "all"
-            else (enforce,)
-        )
-        missing = [name for name in required if name not in target_list]
-        if missing:
-            failures.append(_enforce_failure(enforce, missing, target_list, source, policy))
-    # allow is judged whether or not enforce is set (#6968): both can fail.
-    if allow is not None:
-        judged = (
-            list(deployed)
-            if deployed is not None
-            else [*target_list, *(name for name in personal if name not in target_list)]
-        )
-        disallowed = [name for name in judged if name not in allow]
-        if disallowed:
-            failures.append(_allow_failure(disallowed, judged, allow, source, len(failures)))
-    if failures:
-        return _merged_failures(failures)
-
-    return CheckResult(
-        name="compilation-target",
-        passed=True,
-        message="Compilation target compliant",
-    )
-
-
-def _allow_failure(
-    disallowed: list[str], judged: list[str], allow, source: str, index: int
-) -> CheckResult:
-    """The allow verdict for *disallowed*; *index* is its detail's position."""
-    from ..core.target_detection import canonical_policy_target_names
-
-    return CheckResult(
-        name="compilation-target",
-        passed=False,
-        message=f"Target(s) {disallowed} not in allowed list {sorted(allow)}",
-        details=[f"targets: {judged} (source: {source}), allowed: {sorted(allow)}"],
-        rule_hits=(
-            allow_hit(
-                index,
-                "compilation.target.allow",
-                lambda listed: bool(
-                    set(disallowed) - set(canonical_policy_target_names(listed) or ())
-                ),
-            ),
-        ),
-    )
-
-
-def _merged_failures(failures: list[CheckResult]) -> CheckResult:
-    """One compilation-target verdict naming every rule the selection fails."""
-    if len(failures) == 1:
-        return failures[0]
-    first = failures[0]
-    return CheckResult(
-        name="compilation-target",
-        passed=False,
-        message="; ".join(failure.message for failure in failures),
-        details=[detail for failure in failures for detail in failure.details],
-        rule_hits=tuple(hit for failure in failures for hit in failure.rule_hits),
-        remediations=first.remediations,
-        next_step=first.next_step,
-    )
-
-
-def _enforce_failure(
-    enforce: str, missing: list[str], target_list: list[str], source: str, policy
-) -> CheckResult:
-    """The enforce verdict, naming the add that declares the missing target (#6968)."""
-    from ..core.remediation import TEAM_TARGETS_DECLARE
-
-    remedy = (TEAM_TARGETS_DECLARE.with_command(f"apm targets add {missing[0]}"),)
-    return CheckResult(
-        name="compilation-target",
-        passed=False,
-        message=f"Enforced target '{enforce}' not present in {target_list}",
-        details=[f"targets: {target_list} (source: {source}), enforced: {enforce}"],
-        rule_hits=(value_hit(0, "compilation.target.enforce", policy.target.enforce),),
-        remediations=remedy,
-        next_step=remedy[0].sentence(),
     )
 
 

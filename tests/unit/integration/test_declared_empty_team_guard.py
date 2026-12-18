@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.policy.policy_checks import _check_compilation_target
+from apm_cli.policy.compilation_target import _check_compilation_target
 from apm_cli.policy.schema import CompilationPolicy, CompilationTargetPolicy
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-team.team_harness_set_is_explicit")]

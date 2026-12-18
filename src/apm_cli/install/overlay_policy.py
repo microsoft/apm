@@ -175,7 +175,7 @@ def _refused(team: list[str] | None, personal, policy) -> bool:
     """Whether *policy* refuses *personal* beside *team*: ``enforce`` judges the team
     selection (``None`` when undeclared), ``allow`` the personal harnesses too (#6968)."""
     from apm_cli.core.target_detection import EffectiveTargetDecision
-    from apm_cli.policy.policy_checks import _check_compilation_target
+    from apm_cli.policy.compilation_target import _check_compilation_target
 
     judged = EffectiveTargetDecision(team, "apm.yml")  # None stays undeclared
     mine = EffectiveTargetDecision(list(personal), "personal").canonical_targets or ()
