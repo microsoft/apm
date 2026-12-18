@@ -354,6 +354,68 @@ def _write_receipts(ctx: Any, ref: Any, fetched: Any) -> dict[str, Any] | None:
     return override
 
 
+# Evidence classes, weakest first (OpenAPM 1.1-02, F11).
+EVIDENCE_CLASSES = ("content-only", "manifest-signature")
+
+
+def evidence_record(fetched: Any) -> dict[str, Any]:
+    """The lockfile ``evidence`` object of a verified fetch (F11).
+
+    ``content-only`` names the signed payload layer digests; a key fingerprint
+    signer is recorded for audit only and is never a trust input.
+    """
+    from ..deps.oci.trust_oms import SCHEME as CONTENT_ONLY_SCHEME
+
+    if fetched.evidence.scheme == CONTENT_ONLY_SCHEME:
+        layers = fetched.artifact.manifest.get("layers") or []
+        record: dict[str, Any] = {
+            "class": "content-only",
+            "payload_digests": [layer["digest"] for layer in layers],
+        }
+    else:
+        record = {"class": "manifest-signature"}
+    signer = fetched.evidence.signer
+    if isinstance(signer, str) and signer.startswith("sha256:"):
+        record["signer"] = signer
+    return record
+
+
+def _recorded_evidence(ctx: Any, dep_ref: Any) -> dict[str, Any] | None:
+    """The evidence the lockfile recorded for *dep_ref*, under a frozen replay only."""
+    if not getattr(ctx, "frozen", False):
+        return None
+    lock = getattr(ctx, "existing_lockfile", None)
+    locked = lock.get_dependency(dep_ref.get_unique_key()) if lock is not None else None
+    evidence = getattr(locked, "evidence", None)
+    return evidence if isinstance(evidence, dict) else None
+
+
+def _recorded_payload_withdrawal(ctx: Any, ref: Any, recorded: dict | None):
+    """Frozen replay: the recorded signed payload digests are checked before any fetch (F13)."""
+    digests = (recorded or {}).get("payload_digests")
+    if not isinstance(digests, list) or not digests:
+        return None
+    from datetime import UTC, datetime
+
+    from ..deps.oci.install import check_payload_withdrawal
+
+    return check_payload_withdrawal(ref, digests, _settings(ctx), datetime.now(UTC))
+
+
+def _refuse_downgrade(ctx: Any, evidence: dict, recorded: dict | None) -> None:
+    """Frozen replay fails closed on evidence weaker than the class the lockfile recorded."""
+    from ..deps.oci.outcomes import OciError, OciOutcome
+
+    was = (recorded or {}).get("class")
+    if was in EVIDENCE_CLASSES and EVIDENCE_CLASSES.index(evidence["class"]) < (
+        EVIDENCE_CLASSES.index(was)
+    ):
+        raise OciError(
+            OciOutcome.MISSING_EVIDENCE,
+            f"frozen replay found {evidence['class']} evidence; the lockfile recorded {was}",
+        )
+
+
 def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> Path:
     """Fetch, verify, record and materialize one oci:// dependency.
 
@@ -366,8 +428,13 @@ def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> P
 
     ref = oci_reference_of(dep_ref)
     fetched = None
+    recorded = _recorded_evidence(ctx, dep_ref)
     try:
+        payload_override = _recorded_payload_withdrawal(ctx, ref, recorded)
         fetched = fetch_verified(ref, _settings(ctx))
+        fetched.override = fetched.override or payload_override
+        evidence = evidence_record(fetched)
+        _refuse_downgrade(ctx, evidence, recorded)
         override = _write_receipts(ctx, ref, fetched)  # before anything is activated
     except OciError as exc:
         status = getattr(exc, "status", None) or getattr(fetched, "status", None)
@@ -381,6 +448,8 @@ def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> P
         )
         refused.status = status
         raise refused from None
+    with contextlib.suppress(AttributeError):  # the lockfile phase records it (F11)
+        ctx.oci_evidence = {**getattr(ctx, "oci_evidence", {}), dep_ref.get_unique_key(): evidence}
     materialize(fetched.artifact, Path(replacement_path))
     outcome = OciOutcome.OVERRIDE_RECORDED if fetched.override else OciOutcome.OK
     record_outcome(

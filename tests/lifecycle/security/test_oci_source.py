@@ -39,7 +39,6 @@ from tests.lifecycle.world.oci_registry import (
     NGC_REPOSITORY,
     NGC_TAG,
     Signer,
-    expired,
 )
 
 pytestmark = [
@@ -159,6 +158,45 @@ def test_bad_manifest_signature_blocks_before_content(cell: kit.OciCell, evidenc
 
     kit.assert_nothing_written(cell, run, before, expected)
     kit.assert_no_content_fetched(cell)
+
+
+@pytest.mark.parametrize("refusal", ["withdrawn", "forged-signature", "layer-digest-mismatch"])
+def test_a_dependency_refused_for_its_own_verification_leaves_no_cached_blob(
+    cell: kit.OciCell, refusal: str
+) -> None:
+    """Law C QL A2 (oci_v1): the blob cache keeps only blobs that verified."""
+    if refusal == "forged-signature":
+        origin = kit.OciRegistry("forged")
+        cell.allow(origin)
+        cell.origin = origin
+        cell.publish(origin, signer=cell.publisher, forged=True)
+    cell.trust()
+    cell.declare(cell.spec())
+    if refusal == "withdrawn":
+        digest = cell.artifact.digest
+        cell.origin.serve_status(digest, cell.publisher.status_entry(digest, "withdrawn", 1))
+        cell.configure(status=cell.origin)
+    elif refusal == "layer-digest-mismatch":
+        cell.origin.tamper(cell.artifact.layer_digests[0])
+    expected = cell.owner()
+    assert not expected.allowed, expected
+    before = cell.snapshot()
+
+    run = cell.install()
+
+    kit.assert_nothing_written(cell, run, before, expected)
+    owned = {cell.artifact.digest, *cell.artifact.content_digests}
+    assert kit.cached_digests(cell) & owned == set(), sorted(kit.cached_digests(cell))
+
+
+def test_a_verified_install_fills_the_blob_cache_the_refusal_cells_inspect(
+    cell: kit.OciCell,
+) -> None:
+    """Control for the cell above: ``kit.cached_digests`` sees a verified artifact's blobs."""
+    _installed(cell)
+
+    owned = {cell.artifact.digest, *cell.artifact.content_digests}
+    assert owned <= kit.cached_digests(cell), sorted(kit.cached_digests(cell))
 
 
 # -- P3: integrity, at the origin and at a mirror -------------------------------------
@@ -329,9 +367,7 @@ def _bad_status_history(cell: kit.OciCell, case: str) -> None:
     """Serve the records of *case*; install first where the case needs a remembered past."""
     digest, publisher, operator = cell.artifact.digest, cell.publisher, cell.operator
     serve = cell.origin.serve_status
-    if case == "stale":
-        serve(digest, operator.status_entry(digest, "active", 1, issued_at=expired(), max_age=3600))
-    elif case == "rollback":
+    if case == "rollback":
         serve(digest, operator.status_entry(digest, "active", 5))
         _installed(cell)
         serve(digest, operator.status_entry(digest, "active", 3))
@@ -353,10 +389,13 @@ def _bad_status_history(cell: kit.OciCell, case: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "case", ["stale", "rollback", "publisher-clear", "conflict", "bad-signature", "unauthorized"]
+    "case", ["rollback", "publisher-clear", "conflict", "bad-signature", "unauthorized"]
 )
 def test_bad_status_record_blocks_and_cannot_be_overridden(cell: kit.OciCell, case: str) -> None:
-    """PROMISE P-OCI-07 (#6989 promise 7; pilot check 5 for 'stale')."""
+    """PROMISE P-OCI-07 (#6989 promise 7): status-invalid blocks, no override (spec F14).
+
+    A stale record is not here: it is no current record, so unknown (pilot check 5, cell B).
+    """
     cell.configure(status=cell.origin)
     if case != "rollback":
         cell.trust()
@@ -365,6 +404,7 @@ def test_bad_status_record_blocks_and_cannot_be_overridden(cell: kit.OciCell, ca
     flags = (kit.FROZEN,) if case == "rollback" else ()
     expected = cell.owner()
     assert not expected.allowed and expected.problem not in (None, "unavailable"), expected
+    assert expected.outcome == "status-invalid", expected
     override = Override(OciOutcome(expected.pilot_code), cell.artifact.digest, REASON)
     assert cell.owner(overrides=[override]) == expected, "the owner let an override through"
     before = cell.snapshot()

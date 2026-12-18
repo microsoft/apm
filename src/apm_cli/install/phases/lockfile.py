@@ -195,7 +195,6 @@ class LockfileBuilder:
             self._attach_declared_licenses(lockfile)
             # Attach verbatim licence copies carried at materialization (#3556)
             self._attach_carried_licenses(lockfile)
-            # Attach marketplace provenance if available
             self._attach_marketplace_provenance(lockfile)
             # Selectively merge entries from the existing lockfile:
             #   - For partial installs (only_packages): preserve all old entries
@@ -569,6 +568,8 @@ class LockfileBuilder:
 
     def _attach_content_hashes(self, lockfile: LockFile) -> None:
         for dep_key, locked_dep in lockfile.dependencies.items():
+            found = getattr(self.ctx, "oci_evidence", {}).get(dep_key)  # F11 (#6989)
+            locked_dep.evidence = found or locked_dep.evidence
             if dep_key in self.ctx.package_hashes:
                 locked_dep.content_hash = self.ctx.package_hashes[dep_key]
 

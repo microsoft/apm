@@ -36,11 +36,12 @@ def unhashed_dependencies(
 
     An entry is flagged when its ``content_hash`` is ``None`` or empty. Entries
     whose ``source`` is ``"local"`` are skipped (they are not hash-anchored on a
-    package digest).
+    package digest), and so are ``"oci"`` entries: their ``resolved_hash`` is the
+    manifest digest and they carry no ``content_hash`` (#6989).
     """
     flagged: list[LockedDependency] = []
     for dep in deps:
-        if dep.source == "local":
+        if dep.source in ("local", "oci"):
             continue
         if not dep.content_hash:
             flagged.append(dep)

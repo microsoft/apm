@@ -54,8 +54,9 @@ _APM_HOME_DIRS = (".apm", ".apm-local")
 # above one count only as its parents.
 _CACHE_ROOTS = (".cache/apm", "Library/Caches/apm", "AppData/Local/apm/Cache")
 # Content-addressed caches (QL A2): an allowed source fetched before an unrelated refusal
-# may leave entries; never when the refusal is a policy or egress denial.
-_CONTENT_CACHES = ("git", "http_v1")
+# may leave entries; never when the refusal is a policy or egress denial. ``oci_v1`` holds
+# only blobs of artifacts that fully verified (src/apm_cli/cache/oci_blob_store.py, #6989).
+_CONTENT_CACHES = ("git", "http_v1", "oci_v1")
 # A marketplace's index (QL A2): keyed on its OWN source, the marketplace. Re-derivable,
 # never executed; judged only when a denial names that marketplace itself.
 _MARKETPLACE_INDEX = ".apm/cache/marketplace"

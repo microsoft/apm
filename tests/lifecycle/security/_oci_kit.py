@@ -689,6 +689,14 @@ def assert_nothing_written(
     assert home_harness_changes(before, after) == [], run.evidence()
 
 
+def cached_digests(cell: OciCell) -> set[str]:
+    """``sha256:<hex>`` of every blob in the world's OCI blob cache (``oci_v1``)."""
+    root = (cell.world.cache_root or Path(cell.world.env.get("APM_CACHE_DIR", ""))) / "oci_v1"
+    if not root.is_dir():
+        return set()
+    return {f"sha256:{p.name}" for p in root.glob("*/*") if p.is_file() and len(p.name) == 64}
+
+
 def assert_no_content_fetched(cell: OciCell, artifact: Artifact | None = None) -> None:
     """No registry served the config or a layer (refused before any content blob)."""
     digests = (artifact or cell.artifact).content_digests

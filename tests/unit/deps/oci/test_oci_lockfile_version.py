@@ -59,18 +59,40 @@ def test_a_lock_without_oci_rows_stays_at_version_4(tmp_path):
     assert yaml.safe_load(path.read_text(encoding="utf-8"))["lockfile_version"] == "4"
 
 
-def test_removing_the_oci_row_never_lowers_version_5(tmp_path):
+def test_removing_the_last_oci_row_writes_version_4_again_for_a_pre_oci_reader(tmp_path):
+    """Spec F8: "5" exactly while an oci entry exists; without one, "4" (a 1.0 reader's)."""
     path = tmp_path / "apm.lock.yaml"
     first = LockFile(apm_version="1.1.0")
     first.add_dependency(_oci_row())
     first.add_dependency(_git_row())
     first.write(path)
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["lockfile_version"] == "5"
 
     rewrite = LockFile(apm_version="1.1.0")
     rewrite.add_dependency(_git_row())
     rewrite.write(path)
 
-    assert yaml.safe_load(path.read_text(encoding="utf-8"))["lockfile_version"] == "5"
+    declared = yaml.safe_load(path.read_text(encoding="utf-8"))["lockfile_version"]
+    assert declared == "4"
+    assert declared in PRE_OCI_READER
+
+
+def test_the_evidence_record_round_trips_on_an_oci_row(tmp_path):
+    """Spec F11: the optional per-entry evidence object (never the attestations key)."""
+    row = _oci_row()
+    row.evidence = {"class": "content-only", "payload_digests": ["sha256:" + "3" * 64]}
+    lock = LockFile(apm_version="1.1.0")
+    lock.add_dependency(row)
+    path = tmp_path / "apm.lock.yaml"
+    lock.write(path)
+
+    (entry,) = yaml.safe_load(path.read_text(encoding="utf-8"))["dependencies"]
+    assert entry["evidence"] == row.evidence
+    assert "attestations" not in entry
+    again = LockFile.read(path)
+    assert next(iter(again.dependencies.values())).evidence == row.evidence
+    lock.write(path)  # a rewrite keeps one evidence key, never a duplicate unknown field
+    assert path.read_text(encoding="utf-8").count("evidence:") == 1
 
 
 def test_an_oci_row_refuses_an_unframed_content_hash_stream():
@@ -78,7 +100,9 @@ def test_an_oci_row_refuses_an_unframed_content_hash_stream():
     lock.framed_content_hashes = False
     lock.add_dependency(_oci_row())
 
-    with pytest.raises(LockfileFormatError, match=r"framed content-hash stream \(v5\)"):
+    with pytest.raises(
+        LockfileFormatError, match=r"version 5 lock needs the framed content-hash stream"
+    ):
         lock.to_yaml()
 
 

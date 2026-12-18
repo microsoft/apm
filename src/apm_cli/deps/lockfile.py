@@ -53,7 +53,7 @@ from .carried_license import CarriedLicense, records_from_lock_data, records_to_
 from .lockfile_container import parse_lockfile_text, records_mcp_target_servers
 from .lockfile_container import validate_lockfile_container as _validate_lockfile_container
 from .lockfile_extensions import carry_unknown_fields, unknown_top_level
-from .lockfile_fields import DEPENDENCY_FIELDS
+from .lockfile_fields import DEPENDENCY_FIELDS, needs_v5
 from .lockfile_support import (  # noqa: F401
     LockfileConflictError,
     LockfileFormatError,
@@ -79,8 +79,7 @@ _ALLOWED_EXEC_STATUS = {"deployed", "gated_pending_approval", "denied", "absent"
 SUPPORTED_LOCKFILE_VERSIONS = frozenset({"1", "2", "3", "4", "5"})
 # Version 4 records package content hashes in the framed stream; 1-3 in the legacy one.
 FRAMED_CONTENT_HASH_VERSION = "4"
-# Version 5 is version 4 plus source: oci rows (OpenAPM 0.1.106 item 2); never demoted.
-OCI_LOCKFILE_VERSION = "5"
+OCI_LOCKFILE_VERSION = "5"  # OpenAPM 1.1 base (1.1-03); written only while needs_v5(lock)
 FRAMED_VERSIONS = frozenset({FRAMED_CONTENT_HASH_VERSION, OCI_LOCKFILE_VERSION})
 _REPRODUCIBLE_EPOCH = "1970-01-01T00:00:00+00:00"
 
@@ -452,6 +451,7 @@ class LockedDependency:
     # in declaration order. Omitted from YAML when empty so lockfiles that
     # declare no extensions stay byte-identical. Values are not interpreted.
     extensions: dict[str, Any] = field(default_factory=dict)
+    evidence: dict[str, Any] | None = None  # source: oci (F11): no-downgrade input, never trust
     # Intact native plugin APM deployed and declared for this dependency; the
     # only ownership evidence for native settings keys and deployed roots.
     native_plugin: native_rec.NativePluginRecord | None = None
@@ -609,7 +609,7 @@ class LockedDependency:
             result["declaring_parent"] = self.declaring_parent
         if self.anchored_local_path:
             result["anchored_local_path"] = self.anchored_local_path
-        if self.content_hash:
+        if self.content_hash and self.source != "oci":  # req-oci: digests anchor oci rows
             result["content_hash"] = self.content_hash
         if self.is_dev:
             result["is_dev"] = True
@@ -651,6 +651,8 @@ class LockedDependency:
             result["carried_licenses"] = records_to_lock_data(self.carried_licenses)
         if self.extensions:
             result["extensions"] = dict(self.extensions)
+        if self.evidence:
+            result["evidence"] = dict(self.evidence)
         if self.exec_status:
             result["exec_status"] = self.exec_status
         result.update(native_rec.native_lock_fields(self.native_plugin, self.native_declared))
@@ -754,6 +756,7 @@ class LockedDependency:
             exec_allowed_types=_normalize_exec_allowed_types(data.get("exec_allowed_types")),
             name=data.get("name"),
             extensions=_copy_extension_map(data.get("extensions")),
+            evidence=data["evidence"] if isinstance(data.get("evidence"), dict) else None,
             _unknown_fields=unknown_fields,
         )
         try:
@@ -1375,12 +1378,11 @@ class LockFile:
     def _required_lockfile_version(self) -> str:
         """Return the minimum schema version required by current lock state."""
         hashed = any(dep.content_hash for dep in self.dependencies.values())
-        oci = any(dep.source == "oci" for dep in self.dependencies.values())
-        if oci or self.version_floor == OCI_LOCKFILE_VERSION:
+        if needs_v5(self):
             if hashed and not self.framed_content_hashes:
-                raise LockfileFormatError("an oci entry needs the framed content-hash stream (v5)")
+                raise LockfileFormatError("a version 5 lock needs the framed content-hash stream")
             return OCI_LOCKFILE_VERSION
-        if self.framed_content_hashes and hashed:
+        if self.framed_content_hashes and (hashed or self.version_floor == "4"):  # F8: 5 -> 4
             return FRAMED_CONTENT_HASH_VERSION
         # Local deployed-file hashes are plain file hashes, framing-independent:
         # a lock recording them and no unframed package hash is current (RA-018).
@@ -1710,7 +1712,7 @@ class LockFile:
             except LockfileFormatError:
                 existing = None
         if existing is not None and existing.lockfile_version != "1":
-            self.version_floor = "5" if existing.lockfile_version == OCI_LOCKFILE_VERSION else "2"
+            self.version_floor = "4" if existing.lockfile_version == OCI_LOCKFILE_VERSION else "2"
             self.sync_lockfile_version()
         user_scope = DeploymentLedgerCodec.prepare_lockfile_write(self, existing, path)
         carry_unknown_fields(self, existing)  # before the no-op check (#5549)

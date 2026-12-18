@@ -108,6 +108,8 @@ DEPENDENCY_FIELDS: Mapping[str, str] = MappingProxyType(
         "declared_license": _A,
         "carried_licenses": _F,
         "extensions": _A,
+        # source: oci evidence record (OpenAPM 1.1-02, F11); only on version 5 locks.
+        "evidence": _A,
         "exec_status": _A,
         "exec_allowed_types": _A,
         "name": _A,
@@ -185,3 +187,13 @@ def vendor_only(fields: Mapping[Any, Any]) -> dict[Any, Any]:
 def is_vendor_key(key: object) -> bool:
     """Whether *key* is an ``x-`` vendor extension key (req-lk-014)."""
     return isinstance(key, str) and key.startswith("x-")
+
+
+def needs_v5(lock: Any) -> bool:
+    """Whether *lock* holds anything lockfile_version "4" cannot carry (OpenAPM 1.1).
+
+    The one predicate for the 1.1 base version "5" (amendment 1.1-03 owns it):
+    a ``source: oci`` entry (1.1-02) today; 1.1-03 adds a deliberate zero skill
+    selection here. Without one, the lock is written as "4" again.
+    """
+    return any(getattr(dep, "source", None) == "oci" for dep in lock.dependencies.values())

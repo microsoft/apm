@@ -117,22 +117,32 @@ status:
 
 APM fetches the URL without credentials, over HTTPS (plain HTTP only on
 loopback). A source URL that breaks this rule blocks the install; no override
-lifts it. A record that is stale, rolled back, or signed by an authority not
-entitled to its state also blocks. When status cannot be fetched, APM reports
-`unknown`, never clear, and `on_unknown: warn | block` decides what happens
-next.
+lifts it. A record that is rolled back, conflicting, badly signed, or signed
+by an authority not entitled to its state blocks with `status-invalid`; no
+override lifts that either. When no current record can be had (the source is
+down, or the record is past its signed expiry), APM reports `unknown`, never
+clear, and `on_unknown: warn | block` decides what happens next.
+
+A withdrawal also follows the content: under an `oms-payload` trust rule, a
+withdrawn payload layer digest is refused under any manifest, repository or
+tag that carries it. APM does not consult OCSP during install yet, so it makes
+no claim about certificate revocation.
 
 APM remembers a withdrawal once its signature verifies, even when that install
 is refused, so a later outage or a replayed older "clear" record cannot hide
 it. Other status is remembered only by an install that succeeds. A remembered
 withdrawal is cleared by a newer record signed by an operator key. If one was
 recorded by mistake and no such record is coming, delete its file, then
-install again:
+install again (for a payload withdrawal, hash
+`payload/any-repository@sha256:<layer digest>` instead):
 
 ```bash frame="terminal"
 printf '%s' 'nvcr.io/nvidia/skills/openfold3-nim@sha256:...' | shasum -a 256
 rm "$APM_HOME/oci-status/<that hash>.json"   # APM_HOME defaults to ~/.apm
 ```
+
+A corrupted or partial status file reads as absent, never as clear: the
+remembered withdrawal is lost until the next fresh record from the source.
 
 `$APM_HOME/oci-trust-cache/oci-trust-cache.json` only speeds up signature
 checks; deleting it is always safe.

@@ -938,3 +938,78 @@ def test_an_override_naming_the_withdrawn_payload_digest_installs(tmp_path, monk
     assert all((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
     (entry,) = _outcomes(project)
     assert entry["outcome"] == "override-recorded"
+
+
+def _lock(project: Path) -> dict:
+    import yaml
+
+    return yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.promise("P-SPEC-oci-lockfile-version-gate")
+def test_the_lock_records_content_only_evidence_and_frozen_refuses_a_downgrade(
+    tmp_path, monkeypatch, registry
+):
+    """Spec F11: evidence is recorded; a frozen replay never accepts a weaker class."""
+    import yaml
+
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    assert _apm("install", "--target", "copilot,claude").exit_code == 0
+    (row,) = _lock(project)["dependencies"]
+    lock = _lock(project)
+    lock["dependencies"][0]["evidence"] = {"class": "manifest-signature"}
+    (project / "apm.lock.yaml").write_text(yaml.safe_dump(lock, sort_keys=False))
+
+    result = _apm("install", "--frozen", "--target", "copilot,claude", "-o", REPORT)
+
+    assert row["evidence"] == {"class": "content-only", "payload_digests": [LAYER]}
+    assert result.exit_code == 1, result.output
+    assert f"outcome=missing-evidence digest={DIGEST}" in result.output
+    (entry,) = _report(project)
+    assert "the lockfile recorded manifest-signature" in entry["detail"]
+
+
+@pytest.mark.promise("P-SPEC-oci-withdrawal-remembered")
+def test_frozen_replay_checks_the_recorded_payload_digest_before_any_fetch(
+    tmp_path, monkeypatch, registry
+):
+    """Spec F13: a frozen replay reads payload_digests from the lock (F11)."""
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    assert _apm("install", "--target", "copilot,claude").exit_code == 0
+    key, fp = _operator_key()
+    status = StatusServer({LAYER: _envelope(key, "withdrawn", LAYER)})
+    _status_config(
+        f"status:\n  operator_keys: [{fp}]\n  sources:\n"
+        f"    - match: '127.0.0.1:*/nvidia/skills/*'\n      url: '{status.url}'\n"
+    )
+    registry.requests.clear()
+    monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "cold-cache"))  # no cached payload
+    try:
+        result = _apm("install", "--frozen", "--target", "copilot,claude")
+    finally:
+        status.close()
+
+    assert result.exit_code == 1, result.output
+    assert f"outcome=withdrawn digest={DIGEST}" in result.output
+    assert registry.requests == []  # decided from the lock and the status source alone
+    assert f"/status/{LAYER}" in status.requests
+
+
+@pytest.mark.promise("P-SPEC-oci-lockfile-version-gate")
+def test_uninstalling_the_last_oci_dependency_writes_lockfile_version_4(
+    tmp_path, monkeypatch, registry
+):
+    """Spec F8: "5" while an oci entry exists, "4" again once none remains."""
+    assert _trust(tmp_path).exit_code == 0
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    assert _apm("install", "--target", "copilot,claude").exit_code == 0
+    installed = _lock(project)["lockfile_version"]
+    clear_apm_yml_cache()
+
+    removed = _apm("uninstall", registry.ref())
+
+    assert installed == "5"
+    assert removed.exit_code == 0, removed.output
+    assert _lock(project)["lockfile_version"] == "4"

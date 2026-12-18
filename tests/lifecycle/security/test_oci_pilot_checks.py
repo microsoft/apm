@@ -179,23 +179,33 @@ def test_check_5a_a_client_that_saw_the_withdrawal_reports_withdrawn_on_a_stale_
     kit.assert_no_content_fetched(cell)
 
 
+@pytest.mark.parametrize("on_unknown", ["warn", "block"])
 def test_check_5b_a_fresh_client_that_only_sees_a_stale_clear_reports_unknown(
-    cell: kit.OciCell,
+    cell: kit.OciCell, on_unknown: str
 ) -> None:
-    """toc#2377 check 5, cell B: a clear outside its validity window is unknown, never clear."""
+    """toc#2377 check 5, cell B: a clear outside its validity window is unknown, never clear.
+
+    Stale means no current record (spec F14): policy decides, as when the source is down.
+    """
     digest = cell.artifact.digest
     stale_clear = cell.operator.status_entry(digest, "active", 3, issued_at=expired(), max_age=3600)
     cell.origin.serve_status(digest, stale_clear)
+    cell.configure(on_unknown=on_unknown)
     expected = cell.owner()
     assert (expected.pilot_code, expected.problem) == ("unknown", "stale"), expected
+    assert expected.allowed is (on_unknown == "warn"), expected
     before = cell.snapshot()
 
     run = cell.install()
 
-    assert run.result.returncode == 1, run.evidence()
-    assert kit.refusal_token("unknown", digest) in run.result.stdout + run.result.stderr
-    kit.assert_nothing_written(cell, run, before, expected, problem=True)
-    kit.assert_no_content_fetched(cell)
+    if on_unknown == "warn":
+        kit.assert_deployed(cell, run, before, expected)
+        assert kit.reported(run, digest).pilot_code == "unknown", run.evidence()
+    else:
+        assert run.result.returncode == 1, run.evidence()
+        assert kit.refusal_token("unknown", digest) in run.result.stdout + run.result.stderr
+        kit.assert_nothing_written(cell, run, before, expected, problem=True)
+        kit.assert_no_content_fetched(cell)
 
 
 def test_check_1_a_refusal_without_a_report_names_its_outcome_and_writes_nothing(
