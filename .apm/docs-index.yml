@@ -266,6 +266,14 @@ pages:
     cli: [apm audit, apm deps, apm deps list, apm install, apm marketplace, apm marketplace add, apm marketplace browse, apm marketplace list, apm marketplace remove, apm marketplace update, apm outdated, apm search, apm update]
     flags: [--frozen, --name, --path, --ref, --refresh, --target]
     schemas: [.codex-plugin/plugin.json, apm.lock.yaml, apm.yml, marketplace.json, plugin.json]
+- path: docs/src/content/docs/consumer/mixed-tool-teams.mdx
+  title: Adopt APM in a mixed-tool team
+  persona: consumer
+  promise: 1
+  documents_symbols:
+    cli: [apm compile, apm install, apm list, apm profile, apm targets, apm targets add, apm targets remove]
+    flags: [--frozen, --local]
+    schemas: [CLAUDE.local.md, apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/consumer/run-in-ci.mdx
   title: Run in CI
   persona: consumer

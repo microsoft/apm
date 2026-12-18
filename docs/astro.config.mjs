@@ -234,6 +234,7 @@ export default defineConfig({
 					label: 'Use skills, plugins and MCP',
 					items: [
 						{ label: 'Overview', slug: 'consumer' },
+						{ label: 'Adopt APM in a mixed-tool team', slug: 'consumer/mixed-tool-teams' },
 						{ label: 'Add and remove packages', slug: 'consumer/install-packages' },
 						{ label: 'Install from a marketplace', slug: 'consumer/installing-from-marketplaces' },
 						{ label: 'Install plugins', slug: 'consumer/install-plugins' },
