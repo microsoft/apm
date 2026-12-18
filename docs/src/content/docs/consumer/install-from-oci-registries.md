@@ -40,6 +40,11 @@ apm trust add "nvcr.io/nvidia/skills/*" --evidence oms-payload \
 APM prints what that rule does and does not authenticate. The ledger records
 every install made under it.
 
+Your organization can also pin publishers for everyone in the `oci:` block of
+its apm-policy. Those rules apply alongside yours and are checked first. The
+org can also forbid content-only evidence or overrides; see
+[oci policy](../../reference/policy-schema/#oci).
+
 ## Add a dependency
 
 Write the reference with its digest. The tag is only a readable label:

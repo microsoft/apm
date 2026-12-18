@@ -218,6 +218,21 @@ def compose_explicit_policy(
     return replace(discovered, chain_sources=chain, rule_origins=origins)
 
 
+def _without_added_anchors(org, merged, project=None):
+    """*merged* with its ``oci`` block narrowed by the project layer only (#6989).
+
+    With *project* ``None``, *merged* is the project layer alone (no org policy).
+    """
+    from .oci_policy import narrow_oci
+    from .schema import ApmPolicy
+
+    org_oci = org.oci if org is not None else ApmPolicy().oci
+    layer = project if project is not None else merged
+    narrowed = narrow_oci(org_oci, layer.oci)
+    # Unchanged: keep the parser's authorship record, which replace() drops.
+    return merged if narrowed == merged.oci else replace(merged, oci=narrowed)
+
+
 def _compose_one(
     discovered: PolicyFetchResult, explicit: PolicyFetchResult, label: str
 ) -> PolicyFetchResult:
@@ -238,6 +253,8 @@ def _compose_one(
         )
 
     if discovered.policy is None:
+        # A project-level layer narrows org trust anchors and never adds one (#6989).
+        explicit = replace(explicit, policy=_without_added_anchors(None, explicit.policy))
         failed = []
         if discovered.outcome not in POLICY_NOT_PUBLISHED_OUTCOMES and (
             discovered.outcome or discovered.error
@@ -249,7 +266,11 @@ def _compose_one(
             unavailable_sources=[*explicit.unavailable_sources, *failed],
         )
 
-    merged = inheritance.merge_policies(discovered.policy, explicit.policy)
+    merged = _without_added_anchors(
+        discovered.policy,
+        inheritance.merge_policies(discovered.policy, explicit.policy),
+        explicit.policy,
+    )
     stale = next(
         (r for r in (discovered, explicit) if r.outcome == "cached_stale"),
         None,

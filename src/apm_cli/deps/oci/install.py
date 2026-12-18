@@ -54,6 +54,9 @@ class OciSettings:
     """Everything policy and user configuration decide for an OCI install."""
 
     trust_rules: Sequence[TrustRule] = ()
+    # User rules org policy forbids (deps/oci/org_policy.py RefusedRule): an origin
+    # they cover is refused, naming the policy, instead of reading as uncovered.
+    refused_rules: Sequence[object] = ()
     public_keys: Mapping[str, bytes] = field(default_factory=dict)
     anchor_certs: tuple[bytes, ...] = ()
     status_source: StatusSource | None = None
@@ -124,11 +127,16 @@ def _descriptor(raw: Mapping) -> Descriptor:
     )
 
 
-def trust_rule_for(origin: str, rules: Sequence[TrustRule]) -> TrustRule:
+def trust_rule_for(
+    origin: str, rules: Sequence[TrustRule], refused: Sequence[object] = ()
+) -> TrustRule:
     """The first rule whose glob matches *origin*; refuse when none does."""
     for rule in rules:
         if rule.matches(origin):
             return rule
+    for item in refused:
+        if item.matches(origin):
+            raise OciError(OciOutcome.MISSING_EVIDENCE, item.detail)
     raise OciError(
         OciOutcome.MISSING_EVIDENCE,
         f"no trust rule covers {origin}; pin its signer in user or org trust policy first",
@@ -231,7 +239,7 @@ def fetch_verified(
     """Fetch and verify *ref* entirely in memory; raise :class:`OciError` on refusal."""
 
     now = now or datetime.now(UTC)
-    rule = trust_rule_for(ref.origin, settings.trust_rules)
+    rule = trust_rule_for(ref.origin, settings.trust_rules, settings.refused_rules)
     status, override = check_withdrawal(ref, settings, now)
     try:
         return _fetch_after_status(ref, settings, rule, status, override, now)

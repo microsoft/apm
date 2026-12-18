@@ -1842,6 +1842,11 @@ def _policy_to_dict(policy: ApmPolicy) -> dict:
     }
     if policy.marketplace.allow is not None:
         serialized["marketplace"] = {"allow": list(policy.marketplace.allow)}
+    from .oci_policy import oci_to_dict
+
+    oci = oci_to_dict(policy.oci)
+    if oci is not None:
+        serialized["oci"] = oci
     if policy.bin_deploy.deny_all or policy.bin_deploy.deny:
         serialized["bin_deploy"] = {
             "deny_all": policy.bin_deploy.deny_all,

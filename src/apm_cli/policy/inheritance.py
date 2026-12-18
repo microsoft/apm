@@ -11,6 +11,7 @@ extends: values:
 
 from __future__ import annotations
 
+from .oci_policy import merge_oci
 from .schema import (
     ApmPolicy,
     AuditPolicy,
@@ -79,6 +80,7 @@ def merge_policies(parent: ApmPolicy, child: ApmPolicy) -> ApmPolicy:
         security=_merge_security(parent.security, child.security),
         bin_deploy=_merge_bin_deploy(parent.bin_deploy, child.bin_deploy),
         executables=_merge_executables(parent.executables, child.executables),
+        oci=merge_oci(parent.oci, child.oci),
     )
 
 

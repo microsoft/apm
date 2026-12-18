@@ -49,6 +49,7 @@ _VALID_SELF_DEFINED = {"deny", "warn", "allow"}
 _VALID_SCRIPTS = {"allow", "deny"}
 _VALID_UNMANAGED_ACTION = {"ignore", "warn", "deny"}
 _VALID_AUDIT_ON_INSTALL = {"off", "warn", "block"}
+_VALID_OCI_ON_UNKNOWN = {"warn", "block"}
 
 # YAML 1.1 treats "off"/"on" as booleans — map them back to strings
 _YAML_BOOL_COERCE = {False: "off", True: "on"}
@@ -74,6 +75,7 @@ _KNOWN_TOP_LEVEL_KEYS = {
     "marketplace",
     "bin_deploy",
     "executables",
+    "oci",
 }
 
 # Keys the `mcp` block understands. The published v0.1 schema leaves `mcp`
@@ -396,6 +398,8 @@ _MAPPING_FIELDS: tuple[tuple[str, ...], ...] = (
     ("security", "integrity"),
     ("bin_deploy",),
     ("executables",),
+    ("oci",),
+    ("oci", "status"),
 )
 _ENUM_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     (("enforcement",), frozenset(_VALID_ENFORCEMENT)),
@@ -405,6 +409,7 @@ _ENUM_FIELDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     (("manifest", "scripts"), frozenset(_VALID_SCRIPTS)),
     (("unmanaged_files", "action"), frozenset(_VALID_UNMANAGED_ACTION)),
     (("security", "audit", "on_install"), frozenset(_VALID_AUDIT_ON_INSTALL)),
+    (("oci", "status", "on_unknown"), frozenset(_VALID_OCI_ON_UNKNOWN)),
 )
 _BOOL_FIELDS: tuple[tuple[str, ...], ...] = (
     ("schema_required",),
@@ -419,6 +424,8 @@ _BOOL_FIELDS: tuple[tuple[str, ...], ...] = (
     ("security", "integrity", "require_hashes"),
     ("bin_deploy", "deny_all"),
     ("executables", "deny_all"),
+    ("oci", "allow_overrides"),
+    ("oci", "allow_oms_payload"),
 )
 _STR_FIELDS: tuple[tuple[str, ...], ...] = (
     ("name",),
@@ -451,6 +458,9 @@ _STR_LIST_FIELDS: dict[tuple[str, ...], str] = {
     ("executables", "require"): "a YAML list of package strings",
     ("executables", "recommend"): "a YAML list of package strings",
     ("executables", "enforce"): "a YAML list of package strings",
+    ("oci", "status", "operator_keys"): "a YAML list of sha256 fingerprints",
+    ("oci", "status", "publisher_keys"): "a YAML list of sha256 fingerprints",
+    ("oci", "status", "key_pem"): "a YAML list of PEM strings",
 }
 _UNMANAGED_FILES_SHAPE_HINT = (
     "; use a block, for example:\n"
@@ -492,6 +502,10 @@ _KNOWN_NESTED_KEYS: dict[tuple[str, ...], frozenset[str]] = {
     ("security", "integrity"): frozenset({"require_hashes"}),
     ("bin_deploy",): frozenset({"deny_all", "deny"}),
     ("executables",): frozenset({"deny_all", "deny", "require", "recommend", "enforce"}),
+    ("oci",): frozenset({"trust", "status", "allow_overrides", "allow_oms_payload"}),
+    ("oci", "status"): frozenset(
+        {"on_unknown", "operator_keys", "publisher_keys", "key_pem", "sources"}
+    ),
 }
 
 
@@ -654,6 +668,10 @@ def validate_policy(data: dict) -> tuple[list[str], list[str]]:
 
     # executables (issue #1873, Gap A): org grant/deny trust block.
     _validate_executables(data, warnings)
+    # oci (#6989): org trust anchors; rule shapes and inline PEM fingerprints.
+    from .oci_policy import validate_oci
+
+    validate_oci(data, errors, warnings)
 
     return errors, warnings
 
@@ -681,6 +699,7 @@ def _build_policy(data: dict) -> ApmPolicy:
         canonical_policy_target_name,
         canonical_policy_target_names,
     )
+    from .oci_policy import build_oci
 
     cache_data = data.get("cache") or {}
     cache = PolicyCache(
@@ -831,6 +850,7 @@ def _build_policy(data: dict) -> ApmPolicy:
         security=security,
         bin_deploy=bin_deploy,
         executables=executables,
+        oci=build_oci(data),
     )
     return _with_authorship(policy, data)
 

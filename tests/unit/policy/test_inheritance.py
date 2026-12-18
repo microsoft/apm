@@ -29,6 +29,7 @@ from apm_cli.policy.schema import (
     MarketplacePolicy,
     McpPolicy,
     McpTransportPolicy,
+    OciPolicy,
     PolicyCache,
     RegistrySourcePolicy,
     SecurityPolicy,
@@ -949,6 +950,7 @@ class TestMergeFieldCoverageGuard(unittest.TestCase):
             security=SecurityPolicy(audit=AuditPolicy(on_install="block")),
             bin_deploy=BinDeployPolicy(deny_all=True),
             executables=ExecutablesPolicy(deny_all=True),
+            oci=OciPolicy(allow_overrides=False),
         )
 
     def test_sample_covers_every_mergeable_field(self):
