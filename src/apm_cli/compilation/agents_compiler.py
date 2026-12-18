@@ -61,6 +61,7 @@ from .root_context_protection import (
     compile_outside_declared_team,
     dedup_rule_instructions,
     hand_authored_root_context_blocks_write,
+    team_compile_families,
 )
 from .template_builder import (
     TemplateData,
@@ -501,7 +502,12 @@ class AgentsCompiler:
         Returns:
             CompilationResult: Result of the AGENTS.md compilation.
         """
-        if is_claude_only_target(config.target) and not config.no_dedup:
+        # AGENTS.md takes its shape from the team, never from --target or local
+        # folders, so every clone of one commit compiles the same bytes (#6981).
+        team = team_compile_families(self.base_dir)
+        self._agents_md_team = team
+        self._agents_md_shape = config.target if team is None else team
+        if team is None and is_claude_only_target(config.target) and not config.no_dedup:
             claude_primitives = without_claude_rule_instructions(
                 primitives, self.base_dir, lambda msg: self._log("warning", msg)
             )
@@ -513,7 +519,7 @@ class AgentsCompiler:
                     symbol="info",
                 )
             primitives = claude_primitives
-        if is_claude_only_target(config.target) and (
+        if is_claude_only_target(self._agents_md_shape) and (
             config.strategy != "distributed" or config.single_agents
         ):
             primitives = without_directory_instructions(
@@ -576,6 +582,7 @@ class AgentsCompiler:
             primitives,
             info=lambda msg: self._log("progress", msg, symbol="info"),
             warn=lambda msg: self._log("warning", msg),
+            team_known=getattr(self, "_agents_md_team", None) is not None,
         )
 
         # Prepare configuration for distributed compilation
@@ -598,7 +605,7 @@ class AgentsCompiler:
                 distributed_compiler,
             ),
         }
-        if is_claude_only_target(config.target):
+        if is_claude_only_target(getattr(self, "_agents_md_shape", config.target)):
             distributed_config["placement_map"] = pin_directory_placements(
                 distributed_config["placement_map"],
                 self.base_dir,

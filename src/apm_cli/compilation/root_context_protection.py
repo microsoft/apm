@@ -101,13 +101,16 @@ def _build_expected_rule_filenames(
     }
 
 
-def declares_targets(base_dir: Path) -> bool:
-    """Whether apm.yml declares ``targets:`` explicitly (the empty team included).
+def team_compile_families(base_dir: Path) -> frozenset[str] | None:
+    """The compile families of the team's harnesses, or ``None`` when no team is known.
 
-    A declared team's AGENTS.md stays complete for every reader (#5393, #6981):
-    compile never leaves an instruction out because a harness also gets it as a
-    native rule, so the file depends only on the sources and the declaration. A
-    legacy project (nothing declared) keeps the on-disk rules-directory check.
+    The team is apm.yml's declared ``targets:``, else the set inferred from what git
+    shares (the committed lock and git-tracked harness markers, the one owner in
+    ``core/team_inference``; #6981, INT 7821613202). AGENTS.md takes its shape from
+    this set alone, never from local folders or ``--target``, so every clone of one
+    commit compiles the same bytes. An empty team compiles AGENTS.md only
+    (amendment 0.1.105). ``None`` (outside git, or git cannot tell) keeps the
+    compile target's shape. An unreadable apm.yml is an unknown team too.
     """
     from apm_cli.core.scope import manifest_file
     from apm_cli.models.manifest_targets import read_manifest_target_declaration
@@ -115,37 +118,48 @@ def declares_targets(base_dir: Path) -> bool:
     try:
         declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
     except Exception:
-        return False
-    return declaration is not None and declaration.explicit
+        return None
+    if declaration is not None and declaration.explicit:
+        names = () if declaration.empty_team else tuple(declaration.restriction() or ())
+    else:
+        names = _inferred_team_names(base_dir)
+        if names is None:
+            return None
+    families = {_compile_family(name) for name in names} - {None}
+    return frozenset(families or {"agents"})
+
+
+def _inferred_team_names(base_dir: Path) -> frozenset[str] | None:
+    from apm_cli.core.team_inference import infer_team_set
+    from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
+
+    try:
+        inferred = infer_team_set(*gather_team_inputs(base_dir))
+    except TeamInputsUnknown:
+        return None
+    return None if inferred is None else inferred.team
+
+
+def _compile_family(name: str) -> str | None:
+    from apm_cli.core.target_catalog import get_target_capability
+
+    try:
+        return get_target_capability(name).compile_family
+    except KeyError:
+        return None
 
 
 def compile_outside_declared_team(base_dir: Path, target: object) -> bool:
-    """Whether *target* compiles for a harness apm.yml ``targets:`` does not declare (#6975).
+    """Whether *target* compiles for a harness outside the team (#6975).
 
     Such a compile serves your personal harness, so it never deletes team files.
-    A legacy project (nothing declared) is the team's compile, as before.
+    With no known team (:func:`team_compile_families`), it is the team's compile.
     """
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.core.target_catalog import get_target_capability
-    from apm_cli.models.manifest_targets import read_manifest_target_declaration
-
-    def family(name: str) -> str:
-        try:
-            return get_target_capability(name).compile_family or name
-        except KeyError:
-            return name
-
-    try:
-        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
-        if declaration is None or not declaration.explicit:
-            return False
-        team = {family(name) for name in declaration.restriction() or ()}
-        if declaration.empty_team:
-            team = {"agents"}  # the empty team's AGENTS.md is team content (0.1.105)
-    except Exception:
-        return True
+    team = team_compile_families(base_dir)
+    if team is None:
+        return False
     names = target if isinstance(target, (frozenset, set, list, tuple)) else (target,)
-    return not {family(str(name)) for name in names} <= team
+    return not {_compile_family(str(name)) or str(name) for name in names} <= team
 
 
 def _detect_deployed_instructions(
@@ -180,36 +194,35 @@ def dedup_rule_instructions(
     *,
     info: Callable[[str], None],
     warn: Callable[[str], None],
+    team_known: bool,
 ) -> tuple[PrimitiveCollection, bool, str]:
     """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
 
-    A declared team never omits instructions (:func:`declares_targets`, #6981); a
-    legacy project keeps the check of the rules directory on disk.
+    A team's AGENTS.md never omits instructions (:func:`team_compile_families`,
+    #6981); a project with no known team keeps the check of the rules directory on disk.
     """
     dedup_coverage = "deployed rules already cover this target"
     if config.no_dedup:
         info("Including instructions in AGENTS.md (--force-instructions overrides deduplication)")
         return primitives, False, dedup_coverage
     dedup_rules = get_dedup_rules_dir(config.target)
-    if dedup_rules is None:
+    if dedup_rules is None or team_known:
         return primitives, False, dedup_coverage
     rules_dir_rel, target_key = dedup_rules
     log_dep_dir = f"{rules_dir_rel}/"
     dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
-    if not declares_targets(base_dir):
-        skip_instructions = _detect_deployed_instructions(
-            base_dir / rules_dir_rel,
-            base_dir,
-            warn,
-            expected_filenames=_build_expected_rule_filenames(target_key, primitives),
+    skip_instructions = _detect_deployed_instructions(
+        base_dir / rules_dir_rel,
+        base_dir,
+        warn,
+        expected_filenames=_build_expected_rule_filenames(target_key, primitives),
+    )
+    if skip_instructions:
+        info(
+            f"Instructions already in {log_dep_dir} -- omitting from"
+            " AGENTS.md to avoid duplicate context"
         )
-        if skip_instructions:
-            info(
-                f"Instructions already in {log_dep_dir} -- omitting from"
-                " AGENTS.md to avoid duplicate context"
-            )
-        return primitives, skip_instructions, dedup_coverage
-    return primitives, False, dedup_coverage
+    return primitives, skip_instructions, dedup_coverage
 
 
 def root_context_filename(compile_family: str | None) -> str | None:
