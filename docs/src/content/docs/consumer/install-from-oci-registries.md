@@ -60,6 +60,16 @@ apm install
 If the signature is missing, a byte is wrong, or the signer is not trusted,
 the install stops and nothing is written.
 
+## Private registries
+
+APM pulls anonymously first. When the registry asks for credentials, APM uses
+your Docker login: `docker login <registry>` or a credential helper configured
+in `~/.docker/config.json` (`DOCKER_CONFIG` is honoured). Each registry is
+looked up once per install, and a mirror uses its own login. A login goes only
+to its own registry: never to a download host the registry redirects to, nor to
+a token service that such a host names. A missing or refused login fails with
+`auth-required`.
+
 ## Replay in CI, and use a mirror
 
 `apm install --frozen` fetches each OCI dependency by its locked digest and

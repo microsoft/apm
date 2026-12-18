@@ -5941,6 +5941,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="MCP warnings stop classifying host literals through utils/net.py.",
     ),
     MutationCase(
+        guard_id="transport-platform-oci-registry-credentials",
+        rule_id="transport-platform-oci-registry-credentials",
+        path="src/apm_cli/deps/oci/client.py",
+        old="            if status == 401 and origin_key(answered) != self._origin:\n",
+        new="            if False:\n",
+        intent="A CDN's 401 names a token realm and receives the registry's credentials (SEC-1).",
+    ),
+    MutationCase(
         guard_id="transport-platform-origin-bounded-redirect",
         rule_id="transport-platform-origin-bounded-redirect",
         path="src/apm_cli/deps/registry/client.py",

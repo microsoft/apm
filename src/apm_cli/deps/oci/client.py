@@ -256,6 +256,18 @@ class OciClient:
         stream: bool = False,
     ) -> requests.Response:
         """Follow redirects manually; *auth* goes only to *auth_origin* hops."""
+        return self._follow_final(method, url, headers, auth, auth_origin, stream)[0]
+
+    def _follow_final(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        auth: Mapping[str, str],
+        auth_origin: object,
+        stream: bool = False,
+    ) -> tuple[requests.Response, str]:
+        """:meth:`_follow`, also returning the URL that answered (the last hop)."""
         current = url
         _check_transport(current)
         for hop in range(MAX_REDIRECTS + 1):
@@ -265,7 +277,7 @@ class OciClient:
             response = self._hop(method, current, send, stream)
             location = response.headers.get("Location")
             if response.status_code not in REDIRECT_STATUS_CODES or not location:
-                return response
+                return response, current
             _close(response)
             if hop == MAX_REDIRECTS:
                 break
@@ -327,10 +339,19 @@ class OciClient:
         challenged = False
         throttled = 0
         while True:
-            response = self._follow(
+            response, answered = self._follow_final(
                 method, url, {"Accept": accept}, self._auth, self._origin, stream
             )
             status = response.status_code
+            if status == 401 and origin_key(answered) != self._origin:
+                # A redirect target (CDN, bucket) never gets to name a token realm:
+                # its challenge would send the registry's credentials elsewhere.
+                _close(response)
+                raise OciError(
+                    OciOutcome.AUTH_REQUIRED,
+                    f"{what}: {origin_label(answered)} refused a redirected request (HTTP 401); "
+                    "APM answers challenges only from the registry itself",
+                )
             if status == 401 and not challenged:
                 challenged = True
                 header = response.headers.get("WWW-Authenticate", "")
