@@ -6144,6 +6144,48 @@ def test_a_deleter_never_retires_a_tracked_file_a_personal_record_claims(
     assert rel not in _receipt_digests(bob), args
 
 
+_RELEASE_NONFATAL = KnownFailure(
+    "#7029",
+    "a personal-record write failure while releasing a tracked personal claim aborts "
+    "the team's uninstall cleanup",
+    r"Integration cleanup did not finish",
+)
+
+
+@_RELEASE_NONFATAL.mark()
+def test_an_unwritable_personal_record_never_blocks_the_team_uninstall(tmp_path: Path) -> None:
+    """C3i: personal failures never abort. Bob's personal claim on a path the team now
+    tracks is released on uninstall; when his personal record cannot be written (its
+    exclude block read-only), the team's cleanup still completes and the
+    tracked file stays.
+    A developer only: a CI runner holds no personal record."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("a read-only folder does not stop this user from writing")
+    bob, rel, render = _personal_record_now_tracked(TeamWorld(tmp_path), edited=False)
+    team_copy = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert team_copy.is_file()
+    # The receipt publishes its exclude block first (FERjR); APM remakes its own state
+    # folder 0700, so the exclude file is the personal write a read-only mode stops.
+    info = bob.project / ".git" / "info"
+    assert rel in _receipt_digests(bob), rel
+    (info / "exclude").chmod(0o444)
+    info.chmod(0o555)
+    try:
+        result = bob.apm("uninstall", "./packages/review")
+    finally:
+        info.chmod(0o755)
+        (info / "exclude").chmod(0o644)
+
+    args = _args(bob, result)
+    # The personal failure may be named ([!]); it never aborts the team's cleanup.
+    assert not _said(result, "cleanup did not finish"), _said(result, "[!]")
+    assert result.returncode == 0, args
+    assert _said(result, "Uninstall complete"), args
+    assert not team_copy.exists(), args
+    assert (bob.project / rel).read_text(encoding="utf-8") == render, args
+    assert _tracked(bob, rel), args
+
+
 @pytest.mark.parametrize("deleter", _DELETERS)
 def test_a_deleter_keeps_an_edited_team_leftover(tmp_path: Path, deleter: str) -> None:
     """J29 negative control per deleter: a team record's committed leftover the team
