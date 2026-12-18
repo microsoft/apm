@@ -260,3 +260,29 @@ def test_a_user_scope_uninstall_removes_only_its_own_skill(tmp_path: Path) -> No
     assert removed.returncode == 0, removed.stdout + removed.stderr
     assert not (bob.home / ".claude" / "skills" / "u").exists()
     assert mine.read_text(encoding="utf-8") == "mine\n"
+
+
+@pytest.mark.parametrize("config", [".copilot/mcp-config.json", ".copilot/lsp-config.json"])
+def test_a_user_entry_in_a_copilot_user_config_is_still_the_users(
+    tmp_path: Path, config: str
+) -> None:
+    """Negative control for judging Copilot's user configs per entry (not as files):
+    an entry no lock claim or write record names is the user's; removing it fires A6."""
+    project, home = tmp_path / "p", tmp_path / "home"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    table = "lspServers" if "lsp" in config else "mcpServers"
+    path = home / config
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({table: {"mine": {"command": "my-server"}}}))
+    (home / ".apm").mkdir()
+    world = SimpleNamespace(project=project, env={}, home=home, apm_home=home / ".apm")
+    before = law_a.observe(world, scope="user")
+    path.write_text(json.dumps({table: {}}))
+
+    after = law_a.observe(world, since=before, scope="user")
+    found = law_a.judge(before, after, ("install", "--global"))
+
+    assert [f for f in found if f.startswith("A6")] and not [
+        f for f in found if f.startswith("A1")
+    ], found
+    assert json.loads(path.read_text()) == {table: {}}

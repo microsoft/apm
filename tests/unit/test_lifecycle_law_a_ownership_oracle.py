@@ -495,6 +495,12 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         # #6761: promoting claude to the team takes out a CLAUDE.local.md that holds
         # only APM's managed block (APM's whole file).
         (_state({"CLAUDE.local.md": _LOCAL_BLOCK}), _state({}), ()),
+        # uninstall takes out the package's dependency and the executables it approved.
+        (
+            _state({}, manifest="name: t\ndependencies: {apm: [a]}\nexecutables: {a: [x]}\n"),
+            _state({}, manifest="name: t\ndependencies: {apm: []}\nexecutables: {}\n"),
+            ("uninstall", "a"),
+        ),
         # targets remove owns targets (and the legacy target key).
         (
             _state({}, manifest="name: t\ntarget: claude\ntargets: [claude, cursor]\n"),
@@ -567,6 +573,7 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "merged-lsp-config",
         "crlf-copy-raw-record",
         "local-block-only-removed",
+        "manifest-uninstall-executables",
         "manifest-targets-remove",
         "declared-lifecycle-script",
         "claimed-skill-folder",
