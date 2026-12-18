@@ -1,0 +1,17 @@
+# The executable fault of each creditable outcome law (#7127), run by
+# tests/lifecycle/fault_executor.py on a built wheel.
+#
+# Same row shape as list_faults.yaml: the mutation row of outcome.yaml it
+# executes, the replacement inside that row's owner symbol (file and symbol are
+# paths in the installed package), the law's test and the test-function line
+# where the fault must turn it red.
+schema_version: 1
+faults:
+  - law: outcome.format_is_presentation_only
+    mutation: law-json-update-writes-nothing
+    file: apm_cli/commands/_update_json.py
+    symbol: run_update_json
+    old: "                run(project_root=project_root, scope=scope, **options)\n"
+    new: "                run(project_root=project_root, scope=scope, **{**options, \"dry_run\": True})\n"
+    test: tests/integration/test_update_json_bin_admission_lifecycle.py::test_text_and_json_updates_leave_identical_durable_state
+    step: assert states["json"] == states["text"]

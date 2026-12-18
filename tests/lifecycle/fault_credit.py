@@ -1,11 +1,12 @@
-"""The ledger credit for the 16 ``apm list`` laws: executed fault evidence (#6315).
+"""The ledger credit of executed fault evidence: the ``apm list`` laws (#6315) and
+``outcome.format_is_presentation_only`` (#7127).
 
-A list law leaves ``forward`` only with a ``credit`` that names a real test and
-the law's mutation (``tests/lifecycle/mutations/list.yaml``), backed by a record
-the fault executor (``tests/lifecycle/fault_executor.py``) wrote after it ran
-that test on a built wheel: green on the clean install, red on the mutant at the
-step where the fault shows. ``credit_problems`` is the one judge; the ledger
-guard and the executor's ``--check`` both call it.
+A creditable law leaves ``forward`` only with a ``credit`` that names a real test
+and the law's mutation (a row of ``MUTATIONS_PATHS``), backed by a record the
+fault executor (``tests/lifecycle/fault_executor.py``) wrote after it ran that
+test on a built wheel: green on the clean install, red on the mutant at the step
+where the fault shows. ``credit_problems`` is the one judge; the ledger guard and
+the executor's ``--check`` both call it.
 """
 
 from __future__ import annotations
@@ -22,6 +23,9 @@ ROOT = Path(__file__).resolve().parents[2]
 FAULTS_PATH = ROOT / "tests/lifecycle/mutations/list_faults.yaml"
 EVIDENCE_PATH = ROOT / "tests/lifecycle/mutations/list_fault_evidence.json"
 MUTATIONS_PATH = ROOT / "tests/lifecycle/mutations/list.yaml"
+# Each family of creditable laws keeps its own mutation and fault rows (#7127).
+FAULTS_PATHS = (FAULTS_PATH, ROOT / "tests/lifecycle/mutations/outcome_faults.yaml")
+MUTATIONS_PATHS = (MUTATIONS_PATH, ROOT / "tests/lifecycle/mutations/outcome.yaml")
 
 # The only laws a fault credit may retire.
 CREDITABLE = frozenset(
@@ -42,6 +46,7 @@ CREDITABLE = frozenset(
         "list.scripts_transition",
         "list.target_is_filter",
         "list.text_json_agree",
+        "outcome.format_is_presentation_only",
     }
 )
 # Held forward until separate wording rulings (#6315 scope record 7713036305).
@@ -56,20 +61,30 @@ HELD = frozenset(
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
-def load_faults(path: Path = FAULTS_PATH) -> dict[str, dict[str, Any]]:
-    """``{law id: fault row}`` from ``list_faults.yaml``."""
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if data.get("schema_version") != 1:
-        raise ValueError(f"{path}: schema_version must be 1")
-    rows = data["faults"]
+def load_faults(paths: tuple[Path, ...] = FAULTS_PATHS) -> dict[str, dict[str, Any]]:
+    """``{law id: fault row}`` from every fault file; one fault per law across them."""
+    rows = []
+    for path in paths:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if data.get("schema_version") != 1:
+            raise ValueError(f"{path}: schema_version must be 1")
+        rows += data["faults"]
     laws = [row["law"] for row in rows]
     if len(laws) != len(set(laws)):
-        raise ValueError(f"{path}: one fault per law")
+        raise ValueError(f"{', '.join(p.name for p in paths)}: one fault per law")
     return {row["law"]: row for row in rows}
 
 
-def load_mutations(path: Path = MUTATIONS_PATH) -> dict[str, dict[str, Any]]:
-    rows = yaml.safe_load(path.read_text(encoding="utf-8"))["mutations"]
+def load_mutations(paths: tuple[Path, ...] = MUTATIONS_PATHS) -> dict[str, dict[str, Any]]:
+    """``{mutation id: row}`` from every mutation file; ids are unique across them."""
+    rows = [
+        row
+        for path in paths
+        for row in yaml.safe_load(path.read_text(encoding="utf-8"))["mutations"]
+    ]
+    ids = [row["id"] for row in rows]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"{', '.join(p.name for p in paths)}: mutation ids repeat")
     return {row["id"]: row for row in rows}
 
 
@@ -145,7 +160,7 @@ def credit_problems(
     if law not in CREDITABLE or law in HELD:
         return [f"{law}: a fault credit cannot retire this law"]
     if fault is None:
-        return [f"{law}: no fault in {FAULTS_PATH.name}"]
+        return [f"{law}: no fault in {', '.join(p.name for p in FAULTS_PATHS)}"]
     problems = fault_problems(law, fault, mutations)
     if (credit.get("test"), credit.get("fault")) != (fault["test"], fault["mutation"]):
         problems.append(f"{law}: the credit does not name the fault's test and mutation")

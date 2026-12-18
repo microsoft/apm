@@ -1,8 +1,8 @@
 {
   "artifact": {
     "kind": "wheel",
-    "name": "apm_cli-0.40.4-py3-none-any.whl",
-    "sha256": "724b53a86f9a4aa3be216f4c62f8810263811f3a18853546adca186da9ee4e10"
+    "name": "apm_cli-1.0.0-py3-none-any.whl",
+    "sha256": "d2bab52ea0643b0d229b7c2145554c6ff5360907dd6305d562c02242316df02c"
   },
   "laws": {
     "list.audit_is_the_gate": {
@@ -354,6 +354,40 @@
         }
       },
       "test": "tests/lifecycle/scenarios/test_list_laws.py::test_the_text_view_agrees_with_the_json"
+    },
+    "outcome.format_is_presentation_only": {
+      "artifact": {
+        "kind": "wheel",
+        "name": "apm_cli-1.0.0-py3-none-any.whl",
+        "sha256": "d2bab52ea0643b0d229b7c2145554c6ff5360907dd6305d562c02242316df02c"
+      },
+      "control": {
+        "outcome": "passed",
+        "tests": {
+          "tests/integration/test_update_json_bin_admission_lifecycle.py::test_text_and_json_updates_leave_identical_durable_state": "passed"
+        }
+      },
+      "fault": {
+        "applied": true,
+        "file": "apm_cli/commands/_update_json.py",
+        "symbol": "run_update_json"
+      },
+      "mutation": "law-json-update-writes-nothing",
+      "result": {
+        "outcome": "failed",
+        "red": [
+          "tests/integration/test_update_json_bin_admission_lifecycle.py::test_text_and_json_updates_leave_identical_durable_state"
+        ],
+        "red_at": {
+          "file": "tests/integration/test_update_json_bin_admission_lifecycle.py",
+          "line": "assert states[\"json\"] == states[\"text\"]",
+          "lineno": 230
+        },
+        "tests": {
+          "tests/integration/test_update_json_bin_admission_lifecycle.py::test_text_and_json_updates_leave_identical_durable_state": "failed"
+        }
+      },
+      "test": "tests/integration/test_update_json_bin_admission_lifecycle.py::test_text_and_json_updates_leave_identical_durable_state"
     }
   },
   "schema_version": 1

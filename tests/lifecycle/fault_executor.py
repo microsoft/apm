@@ -1,10 +1,10 @@
-"""Run each ``apm list`` law's named fault on a built mutant of the installed CLI (#6315).
+"""Run each creditable law's named fault on a built mutant of the installed CLI (#6315).
 
 The artifact is a built wheel (``uv build --wheel``). The executor installs it by
 unpacking it into a private site directory and runs the law tests through the
 lifecycle ``binary`` driver, whose entry point is a wrapper that puts that
 directory first on ``PYTHONPATH``; the test process itself keeps the source
-tree. Then, per law in ``mutations/list_faults.yaml``:
+tree. Then, per law in the fault files (``fault_credit.FAULTS_PATHS``):
 
 1. clean control: the law's test passes on the unmodified install;
 2. mutant: a copy of the install gets the law's fault (one exact replacement
@@ -20,7 +20,9 @@ record may retire the law's forward.
         --out list-fault-evidence.json --check
 
 ``--check`` exits 1 when a law the ledger credits does not qualify on this run.
-``--write`` stores the run as the committed evidence.
+``--write`` stores the run as the committed evidence. With ``--law``, only those
+laws run, ``--write`` replaces only their records (#7127) and ``--check`` judges
+only them.
 """
 
 from __future__ import annotations
@@ -270,14 +272,24 @@ def credited_laws() -> dict[str, Mapping[str, Any]]:
 
 
 def check(evidence: Mapping[str, Any], faults: Mapping[str, Any]) -> list[str]:
-    """Problems of every credited law on *evidence*."""
+    """Problems of every credited law *faults* names, on *evidence*."""
     mutations = fault_credit.load_mutations()
     problems = []
     for law, credit in sorted(credited_laws().items()):
+        if law not in faults and law in fault_credit.load_faults():
+            continue  # a law this run did not select
         problems += fault_credit.credit_problems(
             law, credit, faults.get(law), evidence["laws"].get(law), mutations
         )
     return problems
+
+
+def merged(stored: Mapping[str, Any], run: Mapping[str, Any]) -> dict[str, Any]:
+    """*stored* evidence with the records of the laws *run* executed replaced.
+
+    Each law record carries its own artifact; the top-level one names the newest run.
+    """
+    return {**stored, "artifact": run["artifact"], "laws": {**stored["laws"], **run["laws"]}}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -291,19 +303,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     faults = fault_credit.load_faults()
     if args.law:
         faults = {law: faults[law] for law in args.law}
-    with tempfile.TemporaryDirectory(prefix="apm-list-faults-") as work:
+    with tempfile.TemporaryDirectory(prefix="apm-law-faults-") as work:
         evidence = execute(args.wheel.resolve(), faults, Path(work))
     text = json.dumps(evidence, indent=2, sort_keys=True) + "\n"
-    for target in (args.out, fault_credit.EVIDENCE_PATH if args.write else None):
-        if target is not None:
-            target.write_text(text, encoding="utf-8")
+    if args.out is not None:
+        args.out.write_text(text, encoding="utf-8")
+    if args.write:
+        stored = merged(fault_credit.load_evidence(), evidence) if args.law else evidence
+        fault_credit.EVIDENCE_PATH.write_text(
+            json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
     if not args.check:
         return 0
     problems = check(evidence, faults)
     for problem in problems:
         print(f"[x] {problem}")
     if not problems:
-        print(f"[+] {len(credited_laws())} credited list laws qualify on {args.wheel.name}")
+        print(f"[+] {len(faults)} credited laws qualify on {args.wheel.name}")
     return int(bool(problems))
 
 

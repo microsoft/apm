@@ -286,6 +286,35 @@ def test_a_credited_law_cannot_stay_forward() -> None:
     assert _credit_problems([row]) == [f"{_CREDITED_LAW}: a credited law cannot stay forward"]
 
 
+def test_the_presentation_law_is_credited_by_its_executed_fault() -> None:
+    """#7127: the first creditable law outside list.*, on its own mutation and fault files."""
+    rows = read_ledger(_REPOSITORY_ROOT)["property_catalog"]
+    row = next(row for row in rows if row["id"] == "outcome.format_is_presentation_only")
+    assert "forward" not in row and _credit_problems([row]) == []
+    record = fault_credit.load_evidence()["laws"][row["id"]]
+    assert record["result"]["red_at"]["line"] == 'assert states["json"] == states["text"]'
+
+
+def test_a_per_law_evidence_write_keeps_every_other_law_record() -> None:
+    """#7127: ``fault_executor --law X --write`` replaces X's record only."""
+    from tests.lifecycle.fault_executor import merged
+
+    stored = copy.deepcopy(fault_credit.load_evidence())
+    run = {"artifact": {"name": "new.whl"}, "laws": {"outcome.x": {"ran": True}}}
+    combined = merged(stored, run)
+    assert combined["laws"]["outcome.x"] == {"ran": True}
+    assert {law: combined["laws"][law] for law in stored["laws"]} == stored["laws"]
+
+
+def test_one_fault_per_law_across_fault_files(tmp_path: Path) -> None:
+    row = "schema_version: 1\nfaults:\n  - law: outcome.x\n    mutation: m\n"
+    first, second = tmp_path / "a_faults.yaml", tmp_path / "b_faults.yaml"
+    first.write_text(row, encoding="utf-8")
+    second.write_text(row, encoding="utf-8")
+    with pytest.raises(ValueError, match="one fault per law"):
+        fault_credit.load_faults((first, second))
+
+
 # -- A bug fix names the promise it missed (BUG = PROMISE GAP) ---------------------
 #
 # Every changelog.d/<PR>.fixed.md has a bug row keyed by that PR (``issue`` or ``pr``)
