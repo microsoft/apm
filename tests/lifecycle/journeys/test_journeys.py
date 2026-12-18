@@ -149,7 +149,7 @@ import yaml
 
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
-from tests.lifecycle import driver
+from tests.lifecycle import driver, law_c
 from tests.lifecycle.journeys import gate
 from tests.lifecycle.journeys import normalize as norm
 from tests.lifecycle.journeys import twins as twin_layouts
@@ -1066,6 +1066,8 @@ class JourneyRun:
             # A gate verdict (approve, deny) only records a decision, as in the gate
             # machine (its one owner, VERDICTS); the next install applies it (I4).
             edit_only=args[0] in VERDICTS,
+            actor_paths=getattr(self, "_seam_writes", ()),
+            injected_fault=law_c.injected_fault(self.world.env),
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
             paired_output=(

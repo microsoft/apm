@@ -551,3 +551,45 @@ def test_a_folder_the_actor_created_is_the_actors_until_apm_writes_under_it(
         "project:.claude/skills/my-other",
         "project:.claude/skills/my-other/apm-copy.md",
     ]
+
+
+@pytest.mark.parametrize(("extra", "red"), [(False, False), (True, True)], ids=["actor", "apm"])
+def test_a_journey_seam_write_is_the_actors_on_the_oracle_path(
+    tmp_path: Path, extra: bool, red: bool
+) -> None:
+    """check_cross_cutting's Law C honours Operation.actor_paths (a journey seam step)."""
+    world = _World(tmp_path)
+    before = world.observe()
+    (world.project / "mine.md").write_text("user", encoding="utf-8")
+    if extra:
+        (world.project / "apm-wrote.md").write_text("apm", encoding="utf-8")
+    after = world.observe()
+    result = CommandResult(("apm", "profile"), 1, "[x] refused", "", world.project)
+    op = oracles.Operation(name="profile", command="profile", actor_paths=("project:mine.md",))
+
+    found = oracles._CHECKS["C"](before, after, result, None, op)
+
+    assert found is not None
+    assert bool(found) is red, found
+    assert all("mine.md" not in violation.message for violation in found)
+
+
+@pytest.mark.parametrize("armed", [True, False], ids=["fault-switch", "no-switch"])
+def test_an_injected_fault_is_judged_by_i7_not_law_c(tmp_path: Path, armed: bool) -> None:
+    """QL (A): an armed product fault switch makes exit 1 a failure. Law C stands aside,
+    I7 still judges the moved state; without the switch, Law C judges the same writes."""
+    world = _World(tmp_path)
+    before = world.observe()
+    (world.project / "apm.yml").write_text("name: p\nversion: 2.0.0\n", encoding="utf-8")
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(
+        ("apm", "uninstall", "pkg"), 1, "[x] lock write failed", "", world.project
+    )
+    op = oracles.Operation(name="uninstall", command="uninstall", injected_fault=armed)
+
+    law_c_found = oracles._CHECKS["C"](before, after, result, None, op)
+    i7_found = oracles._CHECKS["I7"](before, after, result, None, op) or []
+
+    assert any("changed the manifest" in violation.message for violation in i7_found)
+    assert (law_c_found is None) is armed, law_c_found

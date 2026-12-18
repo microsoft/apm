@@ -229,6 +229,11 @@ class Operation:
     # Law B: deploy-root relative path -> sha256 of the bytes an actor (the user) saved
     # there while this step ran. I7's reference is the state before plus these writes.
     actor_writes: Mapping[str, str] = field(default_factory=dict)
+    # Law C: ``root:path`` a test actor (a journey seam) wrote during this step.
+    actor_paths: tuple[str, ...] = ()
+    # The step ran with a product fault switch armed (law_c.FAULT_SWITCHES, QL (A)): its
+    # failure is the test's; I7 and the designed-remedy check judge it, Law C does not.
+    injected_fault: bool = False
     # Designed partial progress (tests/lifecycle/partial_progress.py): the paths
     # ("<root id>:<path>", files or folders) a failed step may leave moved, and its
     # named remedy run twice. Only with a remedy may I7 accept moved state.
@@ -1785,7 +1790,7 @@ def refusal_writes(
     )
     if not law_c.denial(result):
         allowed |= law_c.content_cache(captured)
-    return [
+    found = [
         f"{root_id}:{path}"
         for root_id, path, change in _c_writes(_artifacts(before), _artifacts(after), homes)
         if not law_c.exempt(root_id, path, report, change)
@@ -1795,6 +1800,7 @@ def refusal_writes(
         and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
         and not _retirement_record(path, retirement)
     ]
+    return law_c.without_actor(found, op.actor_paths)
 
 
 def _retirement_record(path: str, retirement: frozenset[str] | None) -> bool:
@@ -1811,6 +1817,8 @@ def _c_refusal_writes_nothing(
 ) -> list[Violation] | None:
     """Law C: a refusal writes nothing, whatever its exit code."""
     if before is None or after is None or not refused(result) or op.edit_only:
+        return None
+    if op.injected_fault:
         return None
     writes = refusal_writes(before, after, result, op, model)
     return [Violation("C", _c_message(op.name, result, writes))] if writes else []

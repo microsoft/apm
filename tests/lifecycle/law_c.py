@@ -339,12 +339,18 @@ def unexempt(
         if not exempt(root_id, path, report, change)
         and f"{root_id}:{path}" not in allowed
         and not (kept is not None and kept_receipt(root_id, path))
-        and not any(_within(f"{root_id}:{path}", covered) for covered in tuple(actor) + images)
+        and not any(_within(f"{root_id}:{path}", image) for image in images)
     ]
-    # A folder above an actor path is judged by the changes under it: the actor's alone.
+    return without_actor(found, actor)
+
+
+def without_actor(found: list[str], actor: Collection[str]) -> list[str]:
+    """*found* less what a test actor wrote: each actor path covers itself and everything
+    under it; a folder above one is the actor's only while no other change lies under it."""
+    own = [path for path in found if not any(_within(path, written) for written in actor)]
     above = {str(parent) for path in actor for parent in PurePosixPath(path).parents}
-    real = [path for path in found if path not in above]
-    return [path for path in found if path not in above or any(_within(w, path) for w in real)]
+    real = [path for path in own if path not in above]
+    return [path for path in own if path not in above or any(_within(w, path) for w in real)]
 
 
 def _inside(path: Path, other: Path) -> bool:
