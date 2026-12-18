@@ -113,7 +113,12 @@ def _skeleton(entries: Mapping[str, str], folder: str) -> set[str]:
     if entries.get(folder) != "directory":
         return set()
     below = {path: kind for path, kind in entries.items() if path.startswith(folder + "/")}
-    if any(kind != "directory" for kind in below.values()):
+    # A per-process file (device id, version check, operation lock) is exempt on its own;
+    # it does not make the folder that holds it a write.
+    if any(
+        kind != "directory" and path.rsplit("/", 1)[-1] not in PER_PROCESS_NAMES
+        for path, kind in below.items()
+    ):
         return set()
     return {folder, *below}
 
