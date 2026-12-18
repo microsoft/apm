@@ -39,6 +39,7 @@ from apm_cli.security.executables import (
     scan_package_executables,
     write_allow_executables,
 )
+from tests.utils.ci_markers import NON_INTERACTIVE_ENV
 
 # -------------------------------------------------------------------
 # scan_package_executables -- real filesystem
@@ -241,8 +242,10 @@ class TestNonInteractiveExecutablePromptIntegration:
         logger = MagicMock()
         ctx = SimpleNamespace(blocked_executables=[decl], logger=logger, frozen=False)
 
-        monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
-        monkeypatch.delenv("CI", raising=False)
+        # [interactive]: a developer terminal, so every CI marker a runner sets is cleared;
+        # its [ci] pair: test_noninteractive_blocked_executables_warn_without_exit.
+        for name in NON_INTERACTIVE_ENV:
+            monkeypatch.delenv(name, raising=False)
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
         monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])
         monkeypatch.setattr(ex, "load_user_executables", lambda: ({}, {}))

@@ -46,6 +46,7 @@ from apm_cli.security.executables import (
     parse_project_executables,
     prompt_executable_approval,
 )
+from tests.utils.ci_markers import NON_INTERACTIVE_ENV
 
 pytestmark = pytest.mark.unit
 
@@ -1050,8 +1051,10 @@ def test_the_install_trust_prompt_lists_every_hook_command(
         hook_count=1,
         install_path=str(tmp_path),
     )
-    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
-    monkeypatch.delenv("CI", raising=False)
+    # [interactive]: a developer terminal, so every CI marker a runner sets is cleared;
+    # its [ci] pair: test_the_install_trust_prompt_lists_every_hook_command[False] (CI set, no question).
+    for name in NON_INTERACTIVE_ENV:
+        monkeypatch.delenv(name, raising=False)
     if interactive:
         monkeypatch.setattr(sys, "stdin", _Tty("n\n"))
         monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])

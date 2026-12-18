@@ -265,7 +265,7 @@ def test_ci_frozen_of_an_existing_inferred_project_is_unchanged(tmp_path: Path) 
     refuses an existing project.
     """
     world = TeamWorld(tmp_path)
-    _team_project(world, declared=None)
+    _team_project(world, declared=None).converge()  # D2: the committed marker is the team's
     ci = world.ci()
     before, lock_before = ci.snapshot(), world.lock_bytes(ci)
 

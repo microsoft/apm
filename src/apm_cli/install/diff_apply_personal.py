@@ -111,10 +111,13 @@ def _selected_personal(project_root: Path) -> tuple[str, ...]:
     from apm_cli.core.scope import manifest_file
     from apm_cli.install.diff_apply import Decline
     from apm_cli.install.harness_overlay import personal_choice, personal_targets
+    from apm_cli.install.overlay_state import in_git_checkout
     from apm_cli.install.overlay_state_file import OverlayStateUnreadable
     from apm_cli.install.team_split import manifest_split
     from apm_cli.models.apm_package import APMPackage
 
+    if not in_git_checkout(project_root):
+        return ()  # outside git the full run selects no personal harness (targets.md:69-71)
     try:
         choice = personal_choice(project_root, probe_untracked=False)
         if not choice.harnesses:

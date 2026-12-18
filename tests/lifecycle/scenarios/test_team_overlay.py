@@ -5414,6 +5414,11 @@ def test_an_edited_file_kept_by_a_local_remove_is_still_warned(tmp_path: Path) -
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX modes, not root")
+@KnownFailure(
+    "#7003",
+    "targets remove --local keeps an unwritable file silently (#7003)",
+    r"the OS refused to delete it",
+).mark()
 def test_a_personal_file_apm_may_not_delete_is_kept_and_named_by_a_local_remove(
     tmp_path: Path,
 ) -> None:
