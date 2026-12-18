@@ -79,10 +79,22 @@ _PERSONAL_AFTER_COMMIT_CELLS = {
 }
 
 
+# The prune twin names 'apm prune' only on an unprefixed line of the [i] cleanup block
+# on stdout, never on its [x] failure report: no remedy the failure names (#6966).
+_PRUNE_LOCK_COMMIT = KnownFailure(
+    "#6966",
+    "a failed prune lockfile commit names its remedy outside the failure report",
+    r"failed_command_preserves_state: (exit 1 but changed |\(ii\) the failure output "
+    r"names no remedy)",
+)
+
+
 def _known(row: ts.TsRow) -> KnownFailure | None:
     cell = row.cell
     if (cell["OP"], cell["FAULT"]) == ("uninstall", "lock-write"):
         return _UNINSTALL_LOCK_COMMIT
+    if (cell["OP"], cell["FAULT"], cell["TEAM"]) == ("prune", "lock-write", "explicit"):
+        return _PRUNE_LOCK_COMMIT
     if (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS:
         return _PERSONAL_SAVE_AFTER_COMMIT
     if policy_refuses(row):

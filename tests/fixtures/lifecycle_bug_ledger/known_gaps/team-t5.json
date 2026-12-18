@@ -1,9 +1,0 @@
-{
-  "id": "team-t5",
-  "summary": "There is no personal-harness concept: every deployed file is an ordinary project file that git add -A stages.",
-  "properties": [
-    "team.personal_files_kept_out_of_staging"
-  ],
-  "bounded_by": "tests/lifecycle/scenarios/test_team_adoption_journeys.py::test_t5_personal_harness_files_are_kept_out_of_git_staging",
-  "next_decision": "Ship the team model (team set in apm.yml + lock, personal harness overlay); cell T5 then turns XPASS and this gap becomes a bugs/ row (why_missed: no lifecycle world had two developers)."
-}
