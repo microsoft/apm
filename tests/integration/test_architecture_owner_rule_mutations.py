@@ -4198,8 +4198,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-retained-journal-predicate",
         rule_id="install-deployment-retained-journal-predicate",
         path="src/apm_cli/install/deploy_replay_state.py",
-        old="        if is_retained(store):\n",
-        new="        if os.path.lexists(store / journal.RETAINED_MARKER):\n",
+        old="            retained = is_retained(store, strict=True)\n",
+        new="            retained = status_or_none(store / journal.RETAINED_MARKER) is not None\n",
         intent="A reader gate tests the kept-store marker itself instead of asking is_retained.",
     ),
     MutationCase(

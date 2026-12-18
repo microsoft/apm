@@ -6,7 +6,7 @@ Replay, the replay precheck and the reader gate must all skip and name the
 same stores, so they ask one owner,
 ``install/retained_journal.py::is_retained``. Closed world: outside that
 module, no line under ``src/apm_cli`` tests the marker or the prefix itself
-(an existence or prefix check on ``RETAINED``, ``RETAINED_MARKER`` or
+(an existence, status or prefix check on ``RETAINED``, ``RETAINED_MARKER`` or
 ``retained-``); writing the marker stays with the journal that keeps the store.
 """
 
@@ -26,7 +26,7 @@ from scripts.architecture_linter.models import Violation
 GUARD_RETAINED_JOURNAL_PREDICATE = "install-deployment-retained-journal-predicate"
 _OWNER = "src/apm_cli/install/retained_journal.py"
 _KEPT = re.compile(r"RETAINED_MARKER|[\"']RETAINED[\"']|[\"']retained-")
-_TEST = re.compile(r"\b(?:lexists|exists|startswith|is_file|is_dir)\(")
+_TEST = re.compile(r"\b(?:lexists|exists|startswith|is_file|is_dir|status_or_none|present)\(")
 
 
 def check_retained_journal_predicate(provider: FactsProvider) -> tuple[Violation, ...]:
