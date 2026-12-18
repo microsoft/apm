@@ -189,6 +189,7 @@ your version (`apm --version`) and the new one, upgrade the CLI
 ([Install APM](../installation/#upgrade-apm)), run `apm install`, review `git status`, and
 commit. Changes that need action:
 
+- **1.0:** see [Upgrade to APM 1.0](../upgrade-to-1-0/).
 - **0.37:** replace singular `target:` with `targets:`; the warning prints the exact value.
   Replace the `vscode` target with `copilot`. Copilot project MCP servers move from
   `.github/mcp.json` to root `.mcp.json`, shared with Claude Code; `apm install` moves the

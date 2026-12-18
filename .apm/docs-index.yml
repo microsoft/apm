@@ -394,6 +394,14 @@ pages:
     cli: [apm cache, apm cache clean, apm self-update, apm update]
     flags: [--check, --source, --version]
     schemas: []
+- path: docs/src/content/docs/getting-started/upgrade-to-1-0.md
+  title: Upgrade to APM 1.0
+  persona: consumer
+  promise: 1
+  documents_symbols:
+    cli: [apm audit, apm config set, apm init, apm install, apm targets add, apm targets remove, apm uninstall, apm update]
+    flags: [--dry-run, --global, --local, --mcp, --no-policy, --policy, --runtime, --target, --yes]
+    schemas: [apm.lock.yaml, apm.yml]
 - path: docs/src/content/docs/index.mdx
   title: Agent Package Manager
   persona: cross

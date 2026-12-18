@@ -217,6 +217,7 @@ export default defineConfig({
 						{ label: 'How APM works', slug: 'concepts/how-apm-works' },
 						{ label: 'The agent supply chain', slug: 'concepts/agent-supply-chain' },
 						{ label: 'Coming from another tool', slug: 'getting-started/coming-from' },
+						{ label: 'Upgrade to APM 1.0', slug: 'getting-started/upgrade-to-1-0' },
 						{ label: 'Troubleshoot', slug: 'troubleshooting' },
 					],
 				},
