@@ -8,6 +8,7 @@ in ``tests/lifecycle/driver.py`` (every lifecycle command is judged).
 from __future__ import annotations
 
 import hashlib
+import os
 
 import pytest
 
@@ -643,3 +644,39 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
 )
 def test_a_write_its_writer_owns_is_silent(before, after, args) -> None:
     assert law_a.judge(before, after, args) == []
+
+
+def _finishes(action, seconds: float = 5.0):
+    """Run *action* in a thread; a read blocked on a FIFO never returns."""
+    import threading
+
+    box: list = []
+    worker = threading.Thread(target=lambda: box.append(action()), daemon=True)
+    worker.start()
+    worker.join(timeout=seconds)
+    return (not worker.is_alive()), (box[0] if box else None)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX-only")
+def test_a_fifo_is_observed_by_its_type_and_never_read(tmp_path) -> None:
+    """A FIFO in a watched tree (the [sidecar-fifo] tamper) is never read: reading one with
+    no writer blocks the run forever. Both oracles print its type, so a regular file that
+    becomes a FIFO still shows as changed."""
+    from tests.utils.artifact_snapshot import ArtifactSnapshot
+
+    (tmp_path / "a.json").write_text("{}\n", encoding="utf-8")
+    regular = ArtifactSnapshot.capture(tmp_path)
+    walked_regular = law_a._walk(tmp_path)
+    (tmp_path / "a.json").unlink()
+    os.mkfifo(tmp_path / "a.json")
+
+    done, fifo = _finishes(lambda: ArtifactSnapshot.capture(tmp_path))
+    walked, files = _finishes(lambda: law_a._walk(tmp_path))
+    if not (done and walked):  # release the blocked reader so the run can end
+        with open(tmp_path / "a.json", "w", encoding="utf-8"):
+            pass
+
+    assert done, "the Law C capture blocked on a FIFO"
+    assert walked, "the Law A walk blocked on a FIFO"
+    assert regular.diff(fifo).changed == {"a.json"}
+    assert files["a.json"].startswith(b"special:") and files != walked_regular

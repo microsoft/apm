@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -54,8 +55,9 @@ class ArtifactSnapshot:
         paths = sorted(root.rglob("*"), key=lambda path: _portable_path(path.relative_to(root)))
         for path in paths:
             relative_path = _portable_path(path.relative_to(root))
+            status = path.lstat()
             # A symlink or a Windows junction: one lstat, the path-security owner's rule.
-            if is_link_stat(path.lstat()):
+            if is_link_stat(status):
                 entry = ArtifactEntry(
                     relative_path=relative_path,
                     kind="symlink",
@@ -67,11 +69,17 @@ class ArtifactSnapshot:
                     kind="directory",
                     fingerprint=None,
                 )
-            else:
+            elif stat.S_ISREG(status.st_mode):
                 entry = ArtifactEntry(
                     relative_path=relative_path,
                     kind="file",
                     fingerprint=hashlib.sha256(path.read_bytes()).hexdigest(),
+                )
+            else:  # a FIFO, socket or device is never read (a FIFO blocks): its type is the print
+                entry = ArtifactEntry(
+                    relative_path=relative_path,
+                    kind="file",
+                    fingerprint=f"special:{stat.S_IFMT(status.st_mode):o}",
                 )
             entries.append(entry)
         return cls(root=root, root_existed=True, entries=tuple(entries))

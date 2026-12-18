@@ -52,6 +52,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import tomllib
 from collections.abc import Mapping
@@ -186,7 +187,11 @@ def _walk(project: Path, skipped: frozenset[str] = _SKIPPED_TOP) -> dict[str, by
                 files[rel] = b"symlink:" + os.readlink(path).encode()
                 continue
             try:
-                files[rel] = path.read_bytes()
+                mode = path.lstat().st_mode
+                # A FIFO, socket or device is never read (a FIFO blocks): its type is the print.
+                files[rel] = (
+                    path.read_bytes() if stat.S_ISREG(mode) else b"special:%o" % stat.S_IFMT(mode)
+                )
             except OSError:
                 continue
     return files
