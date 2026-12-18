@@ -508,8 +508,11 @@ def publish_established(ctx) -> None:
     if personal_writes_withheld(ctx):
         ctx.personal_publish = []
         return
+    from apm_cli.compilation.personal_instructions import rehome_record
     from apm_cli.install.harness_overlay import _after_commit, publish_personal
 
+    # A moved project's personal instruction record follows it once this run commits.
+    _after_commit(ctx, lambda: rehome_record(ctx.project_root))
     if served := tuple(getattr(ctx, "personal_targets", None) or ()):
         _after_commit(ctx, lambda: note_served(ctx.project_root, served))
         from apm_cli.install.overlay_revisions import note_committed_revisions

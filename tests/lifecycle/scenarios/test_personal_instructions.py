@@ -1150,10 +1150,24 @@ def _subproject_bob(world: TeamWorld) -> Dev:
     assert setup.returncode == 0, setup.stdout + setup.stderr
     ana.commit_push("team setup in sub/")
     bob = world.dev("bob", harness="claude")
+    bob.env.pop("CI", None)  # a personal compile runs off CI only: never a vacuous pass
     first = driver.run(_In(bob, "sub"), ("compile",))
     assert first.returncode == 0, _args(bob, first)
     assert (bob.project / "sub" / _LOCAL).is_file(), _args(bob, first)
     return bob
+
+
+def _move(bob: Dev) -> None:
+    """bob moves the team project sub/ to moved/ with git; his personal file moves too."""
+    bob.git("mv", "sub", "moved")
+    bob.git("commit", "--quiet", "-m", "move the project")
+    assert (bob.project / "moved" / _LOCAL).is_file()
+
+
+def _recorded(bob: Dev) -> set[str]:
+    """The worktree paths of the personal instruction record, as stored."""
+    state = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    return set(state.get("instructions", {}).get("files", {}))
 
 
 def _staged_personal(dev: Dev) -> list[str]:
@@ -1171,9 +1185,7 @@ def test_a_moved_subproject_keeps_its_personal_file_out_of_git(tmp_path: Path) -
 
     world = TeamWorld(tmp_path)
     bob = _subproject_bob(world)
-    bob.git("mv", "sub", "moved")
-    bob.git("commit", "--quiet", "-m", "move the project")
-    assert (bob.project / "moved" / _LOCAL).is_file()
+    _move(bob)
 
     for command in ("install", "compile"):
         result = driver.run(_In(bob, "moved"), (command,))
@@ -1208,3 +1220,39 @@ def test_an_unmoved_subproject_keeps_its_exclude_byte_for_byte(tmp_path: Path) -
     assert personal == [exclude_pattern(f"sub/{_LOCAL}")], (personal, args)
     assert bob.git("check-ignore", "-q", f"sub/{_LOCAL}", check=False).returncode == 0, args
     assert _staged_personal(bob) == [], (bob.status(), args)
+
+
+def test_a_refused_install_in_a_moved_subproject_writes_nothing(
+    tmp_path: Path, lifecycle_world
+) -> None:
+    """Law C: the moved project's record is re-keyed only once an install commits. A
+    policy-refused install there writes nothing (the driver judges Law C); the next
+    install that succeeds records the moved path."""
+    import yaml
+
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    bob = _subproject_bob(world)
+    _move(bob)
+    tree = world.root / "policy-src"
+    tree.mkdir()
+    policy = {"name": "p", "version": "1.0", "enforcement": "block"}
+    policy["unmanaged_files"] = {"action": "deny"}
+    (tree / "apm-policy.yml").write_text(yaml.safe_dump(policy), encoding="utf-8")
+    world.base.services.publish("policy-moved/.github", tree, tag=None)
+    bob.git("remote", "set-url", "origin", "https://github.com/policy-moved/consumer.git")
+    hand = bob.project / "moved" / ".github" / "instructions" / "hand.instructions.md"
+    hand.parent.mkdir(parents=True)
+    hand.write_text('---\napplyTo: "**"\n---\n\nWritten by hand.\n', encoding="utf-8")
+
+    refused = driver.run(_In(bob, "moved"), ("install",))
+
+    args = _args(bob, refused)
+    assert refused.returncode == 1, args
+    assert "hand.instructions.md" in refused.stdout + refused.stderr, args
+    assert _recorded(bob) == {f"sub/{_LOCAL}"}, args
+    hand.unlink()
+    again = driver.run(_In(bob, "moved"), ("install",))
+    assert again.returncode == 0, _args(bob, again)
+    assert _recorded(bob) == {f"moved/{_LOCAL}"}, _args(bob, again)

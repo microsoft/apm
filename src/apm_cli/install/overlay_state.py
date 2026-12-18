@@ -295,9 +295,6 @@ def sync_exclude(
     if located is None:
         return None
     exclude, worktree = located
-    from apm_cli.compilation.personal_instructions import rehome_record
-
-    rehome_record(project_root)  # a moved project's personal instruction record follows it
     existing, updated, previous = _rendered_exclude(project_root, files, located, rows, keep)
     name_unmatched_blocks(existing, worktree, previous, EXCLUDE_DISPLAY)
     if updated != existing:
