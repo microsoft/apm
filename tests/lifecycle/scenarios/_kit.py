@@ -48,6 +48,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     Operation,
+    apm_home_snapshot,
     check_cross_cutting,
     check_obligation,
     kept_previous_pair,
@@ -731,6 +732,7 @@ class Scenario:
             user_bytes=dict(self.user_bytes),
             cell_paths=cell_paths,
             user_scope=self.scope == "user",
+            apm_home=apm_home_snapshot(self.world.apm_home),
         )
 
     def snapshot(self) -> ArtifactSnapshotSet:

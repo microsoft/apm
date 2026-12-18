@@ -44,6 +44,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     Operation,
+    apm_home_snapshot,
     check_cross_cutting,
     operation_for,
 )
@@ -73,8 +74,6 @@ _PROJECT_HOME_ALLOWED = (
     ".apm-local",
     ".local/state/gh",
     ".cache/apm",
-    # The world's hermetic az stub logs each call here (tests/lifecycle/world/shims.py).
-    ".azure/lifecycle-az-calls.log",
     # Claude Code's marketplace registry and APM's record of its entry (#5176).
     ".claude/plugins/known_marketplaces.json",
     ".apm/claude-known-marketplaces.json",
@@ -228,6 +227,7 @@ class RowReplay:
             deploy_root=project,
             lock=LockFile.read(project / "apm.lock.yaml"),
             managed_paths=frozenset(managed),
+            apm_home=apm_home_snapshot(self.world.apm_home),
         )
 
     def _run(
