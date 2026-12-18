@@ -58,7 +58,8 @@ A token for one kind of host is never sent to another: a `GITHUB_TOKEN` set
 in CI never reaches GitLab. APM sends credentials as an HTTPS header, never
 in a URL, and does not store them. Every credential value APM resolves, from
 any source in the table, is masked in its output (console, logs, `--json` and
-Git diagnostics), including the encoded forms APM sends. A git request that
+Git diagnostics), including the encoded forms APM sends. Values under 8
+characters are not masked. A git request that
 carries a credential follows a moved repository only on the same host (one
 retry at the new URL);
 a move to another host fails, naming both hosts, whatever `followRedirects`
