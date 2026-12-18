@@ -111,6 +111,15 @@ def _record(text: str = _OUTPUT, *, verified: bool = True, argv: list[str] | Non
             verdict_record.note_verified_noop()
 
 
+def _claim_team_notice(project: Path) -> None:
+    """What a real first install in an inferred git clone does before it records (#6616):
+    print the clone's one team line, claiming it, so later runs may replay."""
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.core.team_inputs import inferred_team_notice
+
+    assert inferred_team_notice(project, InferredTeam(frozenset(), INFERRED_FROM_LOCK))
+
+
 def _home(project: Path) -> Path:
     return project.parent / "home"
 
@@ -1959,6 +1968,7 @@ def test_a_branch_switch_after_the_record_misses(project: Path, capsys) -> None:
     import subprocess
 
     subprocess.run(["git", "init", "-q", "-b", "main", str(project)], check=True)
+    _claim_team_notice(project)
     _record()
     capsys.readouterr()
     assert verdict_record.replay(["install"]) is True
@@ -1967,6 +1977,32 @@ def test_a_branch_switch_after_the_record_misses(project: Path, capsys) -> None:
 
     assert verdict_record.replay(["install"]) is False
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("ci", [True, False], ids=["ci", "local"])
+def test_a_pending_team_notice_blocks_a_replay_only_where_it_can_be_shown(
+    project: Path, monkeypatch: pytest.MonkeyPatch, ci: bool
+) -> None:
+    """S111: CI never claims an inferred clone's team notice (a fresh clone, no line), so a
+    pending notice never blocks the replay owner there. Outside CI (the negative control)
+    the first run that has not shown the line yet takes the full run (#6616)."""
+    import subprocess
+
+    from apm_cli.install.overlay_withhold import personal_replay_refusal
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    if ci:
+        monkeypatch.setenv("CI", "true")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(project)], check=True)
+
+    refusal = personal_replay_refusal(project, None, policy_constrains=False)
+
+    assert refusal == (None if ci else "team notice pending")
+    # Judging never claims the notice: the clone's notices state is not written.
+    assert not (project / ".git" / "apm").exists()
 
 
 def test_a_linked_worktree_is_never_recorded(project: Path) -> None:
@@ -2003,6 +2039,7 @@ def test_a_gitlab_or_ado_run_whose_policy_came_from_the_cache_records_and_hits(
 ) -> None:
     """#5075: discovery fetched nothing, so its result rests only on keyed cache state."""
     _hosted_project(project, host)
+    _claim_team_notice(project)
     _record()
     capsys.readouterr()
 

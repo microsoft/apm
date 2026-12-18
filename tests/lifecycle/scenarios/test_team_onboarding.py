@@ -46,7 +46,7 @@ def _team_project(world: TeamWorld):
 
 def test_a_teammate_on_another_harness_onboards(tmp_path: Path) -> None:
     world = TeamWorld(tmp_path)
-    _team_project(world)
+    _team_project(world).converge()  # D2: the committed CLAUDE.md makes claude the team's
     bob = world.dev("bob", harness="gemini")
     before, lock_before = bob.snapshot(), world.lock_bytes(bob)
 
