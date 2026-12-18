@@ -470,6 +470,13 @@ _OPENAPM_SCHEMA_ID_OWNER = "src/apm_cli/models/openapm_schema_id.py"
 _OPENAPM_SCHEMA_ID_EXEMPT = (_OPENAPM_SCHEMA_ID_OWNER,)
 _OPENAPM_SCHEMA_BASE_PATTERN = r"microsoft\.github\.io/apm/specs/schemas/"
 
+# A link verdict memo is opened only by its one fill owner, which re-checks
+# the link's identity before keeping or sharing a verdict (#5838).
+_LINK_VERDICT_OWNER = "src/apm_cli/utils/path_security.py"
+_LINK_VERDICT_MEMO_PATTERN = (
+    r"invocation_memo\(\s*[\"']path-security-(?:user-owned-link|followed-user-link|apm-source)"
+)
+
 
 _LIFECYCLE_DOC = "docs/src/content/docs/concepts/how-apm-works.md"
 
@@ -1241,6 +1248,25 @@ def _check_marketplace_catalog_policy(provider: FactsProvider) -> Iterable[Viola
     return findings
 
 
+def _check_link_verdict_fill_owner(provider: FactsProvider) -> Iterable[Violation]:
+    """Link verdict memos are filled only through ``path_security._link_verdict``.
+
+    Opening one of those memos directly reads or keeps a verdict without the
+    identity re-check that the one fill owner makes before reuse (#5838).
+    """
+    return line_pattern_violations(
+        provider,
+        rule_id="registry_delegation.link_verdict_fill_owner",
+        paths=_python_paths(provider, under=_SRC),
+        pattern=_LINK_VERDICT_MEMO_PATTERN,
+        message=(
+            "a link verdict memo is filled only through "
+            f"{_LINK_VERDICT_OWNER}::_link_verdict, which re-checks the link before reuse"
+        ),
+        exempt_marker=EXEMPT_MARKER,
+    )
+
+
 def _check_lifecycle_docs_aggregate(provider: FactsProvider) -> Iterable[Violation]:
     """Lifecycle docs must keep aggregate compilation explicit.
 
@@ -1446,6 +1472,13 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("registry-delegation-marketplace-catalog-policy",),
         description="Marketplace catalog reads judge marketplace.allow through one owner first.",
         check=_check_marketplace_catalog_policy,
+    ),
+    Rule(
+        id="registry_delegation.link_verdict_fill_owner",
+        group=GROUP,
+        guard_ids=("registry-delegation-link-verdict-fill-owner",),
+        description="Link verdict memos are filled only through path_security._link_verdict.",
+        check=_check_link_verdict_fill_owner,
     ),
     Rule(
         id="registry_delegation.lifecycle_docs_aggregate",
