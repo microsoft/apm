@@ -227,11 +227,11 @@ def test_a_muted_pre_parse_leaves_every_once_only_manifest_warning_to_the_real_p
 ):
     """S79 class (#6660 x #6633): the <VAR> probe parses apm.yml muted before the command
     does; the command's own parse still prints each once-only manifest warning, once."""
-    from apm_cli.install.removed_placeholders import _authored_mcp_servers
+    from apm_cli.install.removed_placeholders import _authored_mcp_entries
 
     manifest = tmp_path / "apm.yml"
     manifest.write_text(f"name: demo\nversion: 1.0.0\n{body}", encoding="utf-8")
-    _authored_mcp_servers(manifest)
+    _authored_mcp_entries(manifest)
     muted = capsys.readouterr()
     assert muted.out + muted.err == ""
 
