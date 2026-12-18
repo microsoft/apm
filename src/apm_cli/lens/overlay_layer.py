@@ -84,6 +84,16 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
     receipt = personal_entries(root, receipt) if receipt else receipt
     if not receipt:
         return None
+    from ..install.overlay_retire import dead_personal
+    from ..install.overlay_state import file_digest
+
+    # An edit kept for a package the lock dropped is the developer's now (#6972, QL (b));
+    # an unedited one is still APM's until the next install retires it.
+    gone = {
+        receipt[path].owner
+        for path in dead_personal(root, None, receipt)
+        if file_digest(root / path) not in (None, receipt[path].sha256)
+    }
     unclassified = _Unclassified("project")
     entries = _group(_rows(receipt), ctx, False, unclassified)
     items = tuple(
@@ -95,6 +105,7 @@ def read_overlay_layer(cwd: str) -> ApmLayer | None:
                 tier="knows",
                 package=item.source.package,
                 personal=True,
+                removed=item.source.package in gone,
             ),
         )
         for item in build_items(entries, None, "project", RECEIPT_SOURCE)
