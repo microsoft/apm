@@ -467,11 +467,11 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
         return None
     state["paths"] |= new
     try:
-        # Journaled: the transaction restores the block when this command fails (S-H2-3),
-        # after removing the files it covers (reverse order), so none is ever stageable.
-        sync_exclude(
-            root, state["paths"], state["located"], keep=state.get("kept", ()), journaled=True
-        )
+        if "undone" not in state:  # a failed command drops only its own lines (S-H2-3)
+            from apm_cli.install.overlay_exclude import arm_cover_undo
+
+            state["undone"] = arm_cover_undo(root, state)
+        sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
     except (OSError, ValueError) as error:
         return exclude_failure(error)
     state["pending"] = False
