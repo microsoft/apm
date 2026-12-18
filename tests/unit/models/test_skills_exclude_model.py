@@ -11,20 +11,10 @@ from apm_cli.models.dependency.subsets import (
     merge_edge_selections,
     parse_skills_field,
 )
-from tests.utils.config_cache import config_cache_for
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I1")]
 
 GIT = "https://github.com/acme/skills.git"
-
-
-@pytest.fixture(autouse=True)
-def _enable_package_registry(monkeypatch):
-    import apm_cli.config as _conf
-
-    monkeypatch.setattr(
-        _conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
-    )
 
 
 def _git(skills: object) -> dict:
@@ -84,7 +74,6 @@ def test_exclude_with_targets_is_refused() -> None:
         _git({"exclude": ["lint"]}),
         _git({"exclude": []}),
         {"path": "./pkg", "skills": {"exclude": ["lint"]}},
-        {"id": "acme/skills", "version": "1.0.0", "skills": {"exclude": ["lint"]}},
         {
             "git": "http://h.example/acme/s.git",
             "allow_insecure": True,

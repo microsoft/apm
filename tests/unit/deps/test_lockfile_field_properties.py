@@ -159,6 +159,9 @@ def locked_dependency_kwargs(draw: st.DrawFn) -> dict[str, Any]:
             st.just([]), st.permutations(["alpha", "beta", "gamma"]).map(lambda p: sorted(p[:2]))
         )
     )
+    kwargs["skill_exclude"] = draw(
+        st.one_of(st.none(), st.just([]), st.just(["delta"]), st.just(["delta", "epsilon"]))
+    )
     kwargs["target_subset"] = draw(
         st.one_of(st.just([]), st.permutations(["copilot", "claude"]).map(sorted))
     )

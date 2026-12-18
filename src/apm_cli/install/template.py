@@ -255,7 +255,7 @@ def deployment_plan_for(
 ) -> PackageDeploymentPlan:
     """The authorized deployment plan of *dep_ref* read from *package_info* (#5541 preview too)."""
     selection = effective_dependency_selection(
-        dep_ref, ctx, package_root=_selector_root(ctx, package_info)
+        dep_ref, ctx, package_root=_selector_root(ctx, package_info), package_info=package_info
     )
     return prepare_package_deployment(
         package_info,
@@ -378,7 +378,10 @@ def preflight_skill_materializations(
         except AgentPluginTargetExcludedError:
             continue
         selection = effective_dependency_selection(
-            source.dep_ref, ctx, package_root=_selector_root(ctx, materialization.package_info)
+            source.dep_ref,
+            ctx,
+            package_root=_selector_root(ctx, materialization.package_info),
+            package_info=materialization.package_info,
         )
         plan = dependency_deployment_plan(ctx, source, materialization)
         # Collisions are judged on the full plan, so a replaced team file is still refused.
@@ -779,7 +782,10 @@ def _integrate_materialization(
         # with the current CLI ``--skill`` values. ``--skill '*'`` resets
         # to the full bundle (None).
         selection = effective_dependency_selection(
-            dep_ref, ctx, package_root=_selector_root(ctx, m.package_info)
+            dep_ref,
+            ctx,
+            package_root=_selector_root(ctx, m.package_info),
+            package_info=m.package_info,
         )
         _persist_selector_folders(ctx, dep_ref, dep_key)
         from apm_cli.integration.skill_discovery import report_skill_discovery

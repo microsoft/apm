@@ -28,6 +28,17 @@ def _copy_extension_map(value: object) -> dict[str, Any]:
     return {str(key): item for key, item in value.items()}
 
 
+def _replayed_skill_subset(
+    skill_subset: list[str], skill_exclude: list[str] | None
+) -> list[str] | None:
+    """The resolved skills a replay deploys; an exclusion that left none is explicit zero."""
+    from apm_cli.models.dependency.subsets import SKILL_SELECT_NONE
+
+    if skill_subset:
+        return sorted(skill_subset)
+    return [SKILL_SELECT_NONE] if skill_exclude else None
+
+
 def _replay_pairing(
     skill_subset: list[str], target_subset: list[str], records: Any
 ) -> SkillTargetSelection | None:
