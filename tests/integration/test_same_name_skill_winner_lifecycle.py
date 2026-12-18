@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from apm_cli.install.skill_winners import shadowed_skill_message
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.integration._marketplace_pack_kit import (
     HOST,
@@ -44,6 +45,7 @@ pytestmark = [
 ]
 
 _TARGETS = ("claude", "copilot")
+_SHADOW = "Skill 'review': kept"
 
 
 def _publish(world: MarketplacePackWorld, name: str, *, skill: bool, deps=()) -> str:
@@ -98,9 +100,13 @@ def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
     for folder in copies:
         assert folder in tools_files, (folder, tools_files)
         assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
-    warning = [line for line in installed.stdout.splitlines() if "review" in line and "[!]" in line]
-    assert len(warning) == 1, text
-    assert "acme/tools" in warning[0] and "acme/extras" in warning[0], warning
+    # #7075: the expected shadowing is one [i] line; no warning carries it.
+    named = [line for line in installed.stdout.splitlines() if _SHADOW in line]
+    assert len(named) == 1 and named[0].lstrip().startswith("[i] "), text
+    assert "acme/tools" in named[0] and "acme/extras" in named[0], named
+    assert not [
+        line for line in installed.stdout.splitlines() if "[!]" in line and "Skill 'review'" in line
+    ]
 
     settled = tree_bytes(consumer)
     again = world.apm(consumer, "install", "--no-policy")
@@ -112,7 +118,7 @@ def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
     assert verbose.returncode == 0, detail
     assert tree_bytes(consumer) == settled, detail
     lines = (verbose.stdout + verbose.stderr).splitlines()
-    shadowed = [line for line in lines if "Skill 'review' not deployed" in line]
+    shadowed = [line for line in lines if "Skill 'review': kept" in line]
     assert len(shadowed) == 1, detail
     assert "acme/extras" in shadowed[0] and "acme/tools" in shadowed[0], shadowed
     for line in lines:
@@ -186,10 +192,12 @@ def test_direct_skill_survives_bundle_selection_and_targeted_install(
         assert all(row["owners"] == [owner] and row["active_owner"] == owner for row in rows)
         assert {row["value"]: row["content_hash"] for row in rows} == {folder: None, path: digest}
         if first or not selected:
-            warnings = [line for line in result.stdout.splitlines() if "Skill 'review'" in line]
-            assert len(warnings) == 1 and all(
-                s in warnings[0] for s in ("acme/extras", owner, "wins")
-            )
+            # #7075: the expected shadowing is one [i] line naming kept and skipped,
+            # and no warning carries it.
+            named = [line for line in result.stdout.splitlines() if "Skill 'review'" in line]
+            assert len(named) == 1 and named[0].lstrip().startswith("[i] "), output(result)
+            assert all(s in named[0] for s in ("acme/extras", owner, "kept", "skipped"))
+            assert not [line for line in named if "[!]" in line], output(result)
         if not first:
             assert after == before
 
@@ -289,7 +297,9 @@ def test_only_an_eligible_skill_source_can_shadow_a_deeper_provider(
         lock = world.lock(project)
         assert lock_dep(lock, "acme/extras")["depth"] == 2
         assert bool(lock_dep(lock, "acme/tools").get("subset_pairings")) is paired
-        assert "Skill 'review' not deployed" not in output(result), output(result)
+        # Non-vacuous (#7075): the absent phrase is the shadow line's own opening.
+        assert shadowed_skill_message("review", ("acme/x",), ["acme/y"])[0].startswith(_SHADOW)
+        assert _SHADOW not in output(result), output(result)
         _assert_skill_owner(project, lock, "claude", "review", "extras")
         if paired:
             _assert_skill_owner(project, lock, "claude", "lint", "tools")
@@ -452,7 +462,7 @@ def test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order(
     for folder in copies:
         assert folder in alpha_files, (folder, alpha_files)
         assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
-    shadowed = [line for line in installed.stdout.splitlines() if "not deployed" in line]
+    shadowed = [line for line in installed.stdout.splitlines() if "Skill 'review': kept" in line]
     assert len(shadowed) == 1, text
     assert all(name in shadowed[0] for name in ("acme/extras", "acme/alpha")), shadowed
     settled = tree_bytes(consumer)
