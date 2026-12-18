@@ -505,6 +505,69 @@ def test_a_settled_marker_that_cannot_be_removed_keeps_the_command_green(
         assert _reconcile_note(False, False) is not None
 
 
+def _settled_world(tmp_path: Path, apm_home: Path):
+    """A project whose replay settled a killed run (#7007): its marker, and a run context
+    whose personal publish steps record whether the marker still stood when they ran."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.deploy_replay_state import note_settled_commit
+
+    project = tmp_path / "project"
+    project.mkdir()
+    note_settled_commit(project)
+    seen: list[bool] = []
+
+    def step() -> None:
+        seen.append(bool(list((apm_home / "install-snapshots").glob("settled-*"))))
+
+    ctx = SimpleNamespace(project_root=project, apm_dir=project, personal_publish=[step])
+    return ctx, step, seen
+
+
+def test_a_settled_runs_marker_outlives_every_personal_publish_of_the_run(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#7007 review: post_deps_local publishes personal state twice (before and after
+    the root .apm/ receipt is queued). The marker is cleared once, after the last batch,
+    so a kill between the batches still leaves the run to finish."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.overlay_withhold import finish_settled_run, publish_established
+
+    with invocation_scope():
+        ctx, step, seen = _settled_world(tmp_path, apm_home)
+        publish_established(ctx)
+        ctx.personal_publish = [step]  # the root .apm/ receipt, queued between the calls
+        publish_established(ctx)
+        finish_settled_run(ctx)
+
+    assert seen == [True, True]
+    assert not list((apm_home / "install-snapshots").glob("settled-*"))
+
+
+def test_a_frozen_recovery_keeps_its_marker_until_the_frozen_verdict(
+    tmp_path: Path, apm_home: Path
+) -> None:
+    """#7007 review: a frozen install stages no lockfile, so its personal publish waits
+    for the frozen verdict; the marker clear waits with it. A refused frozen run (its
+    verdict never comes) keeps the marker; an accepted one clears it after publishing."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.frozen_withdrawal import frozen_capture
+    from apm_cli.install.overlay_withhold import finish_settled_run, publish_established
+
+    markers = apm_home / "install-snapshots"
+    with invocation_scope():
+        ctx, _step, seen = _settled_world(tmp_path, apm_home)
+        with frozen_capture(tmp_path / "project" / "apm.lock.yaml") as withheld:
+            publish_established(ctx)
+            finish_settled_run(ctx)
+            assert len(list(markers.glob("settled-*"))) == 1  # nothing ran before the verdict
+        for action in withheld.accepted:  # the frozen install is accepted
+            action()
+
+    assert seen == [True]
+    assert not list(markers.glob("settled-*"))
+
+
 def _tree(root: Path) -> dict[str, bytes | None]:
     """Every path under *root* with its bytes (``None`` for a folder): a whole-tree oracle."""
     return {
@@ -3905,7 +3968,7 @@ def test_a_script_that_forgets_memos_cannot_strand_the_settled_marker(
         recall_settled_commit,
         settled_interrupted_commit,
     )
-    from apm_cli.install.overlay_withhold import publish_established
+    from apm_cli.install.overlay_withhold import finish_settled_run, publish_established
 
     project = tmp_path / "project"
     project.mkdir()
@@ -3913,15 +3976,15 @@ def test_a_script_that_forgets_memos_cannot_strand_the_settled_marker(
     with invocation_scope():
         note_settled_commit(project)  # replay settled the killed run's commit
         forget_invocation_memos()  # a trusted script ran mid-command
-        publish_established(
-            SimpleNamespace(
-                personal_publish=[],
-                personal_targets=(),
-                personal_exclude_refused=None,
-                apm_dir=project,
-                project_root=project,
-            )
+        ctx = SimpleNamespace(
+            personal_publish=[],
+            personal_targets=(),
+            personal_exclude_refused=None,
+            apm_dir=project,
+            project_root=project,
         )
+        publish_established(ctx)
+        finish_settled_run(ctx)  # post_deps_local, after the last personal publish
     assert not list(snapshots.glob("settled-*")), "the published run left its marker"
     with invocation_scope():
         recall_settled_commit(project)
