@@ -58,15 +58,13 @@ From APM 0.39.2:
    [i] No harness detected; using targets recorded in apm.lock.yaml: claude, copilot.
    ```
 
-   `--target`, `targets:` and a detected harness still win first. Several
-   detected harnesses, or a recorded target this APM does not know, still exit
-   2.
+   `--target`, `targets:` and a detected harness still win first; several
+   detected harnesses select each of them. A recorded target this APM does not
+   know still exits 2.
 
    The fallback can deploy to several recorded targets. A later install in
-   the same checkout then finds several harness directories and stops with the
-   ambiguous-harness error (exit 2), as it does today. Declare `targets:` in
-   `apm.yml` to avoid this; update bots start from a fresh clone and are not
-   affected.
+   the same checkout then finds those harness directories and deploys to each
+   of them again.
 7. **No-op runs change nothing.** A run that changes nothing leaves the
    lockfile byte-identical; it is never restamped.
 8. **APM never switches itself.** APM does not download or switch APM

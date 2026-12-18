@@ -177,6 +177,7 @@ def _check_marketplace_ref(dep, verbose):
             MarketplaceAuthError,
             MarketplaceError,
             MarketplaceOriginConflictError,
+            MarketplacePolicyRefusedError,
         )
         from ..marketplace.registry import get_marketplace_by_name
     except ImportError:
@@ -210,8 +211,9 @@ def _check_marketplace_ref(dep, verbose):
 
     try:
         manifest = fetch_or_cache(source_obj)
-    except MarketplaceAuthError as denied:
-        # Denied catalog access is never replaced by a Git-derived answer.
+    except (MarketplaceAuthError, MarketplacePolicyRefusedError) as denied:
+        # Denied catalog access (credentials or org policy) is never replaced by
+        # a Git-derived answer.
         return OutdatedRow(
             package=f"{dep.marketplace_plugin_name}@{dep.discovered_via}",
             current=_short_ref(dep.resolved_ref or dep.resolved_commit or "(none)"),

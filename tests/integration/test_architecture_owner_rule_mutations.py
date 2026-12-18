@@ -1052,8 +1052,8 @@ def test_native_typed_error_guard_retains_legacy_and_rejects_broad_handlers(
         ),
         (
             "src/apm_cli/utils/content_hash.py",
-            "path.stat().st_mode & stat.S_IXUSR",
-            "False",
+            '(b"x" if mode & stat.S_IXUSR else b"-")',
+            'b"-"',
         ),
         (
             "src/apm_cli/codex_plugins/registrar.py",
@@ -1395,6 +1395,13 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
         pytest.param(
             "src/apm_cli/integration/base_integrator.py",
             "                    write_seam.copy2(source_file, target_file)\n",
+            "                    with write_seam.previewing():\n"
+            "                        write_seam.copy2(source_file, target_file)\n",
+            id="previewing-outside-its-two-sites",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "                    write_seam.copy2(source_file, target_file)\n",
             "                    seam = write_seam\n"
             "                    with seam.planning():\n"
             "                        write_seam.copy2(source_file, target_file)\n",
@@ -1455,6 +1462,13 @@ def test_deploy_journal_is_owned_by_the_transaction(path: str, old: str, new: st
             "def _retire(\n",
             "def _drop(path: Path) -> None:\n    path.unlink()\n\n\ndef _retire(\n",
             id="bundle-retire-new-helper-raw-unlink",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/write_seam.py",
+            "        record_before_write(path, expected=expected, target=site.target)\n",
+            '        atomic_io.write_in_place(site, b"")\n'
+            "        record_before_write(path, expected=expected, target=site.target)\n",
+            id="seam-writer-writes-before-recording-in-a-held-link-site",
         ),
     ],
 )
@@ -1780,8 +1794,8 @@ def test_local_bundle_hooks_must_use_canonical_owner(path: str, old: str, new: s
         ),
         (
             "src/apm_cli/install/drift.py",
-            "        project_root, config.policy_provider, user_scope=config.user_scope\n",
-            "        project_root\n",
+            "        project_root, config.policy_provider, user_scope=config.user_scope, targets=targets\n",
+            "        project_root, targets=targets\n",
         ),
         (
             "src/apm_cli/install/audit_replay.py",
@@ -2614,6 +2628,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-edit-seam-writers",
+        rule_id="contracts-tests-edit-seam-writers",
+        path="tests/lifecycle/crash/edit_points.py",
+        old='    "apm_cli.core.team_targets:_render": TEAM_SET_WRITE,\n',
+        new="",
+        intent="An apm.yml writer loses its edit seam: no cell saves against it (Law B, R9).",
+    ),
+    MutationCase(
         guard_id="contracts-tests-journal-kill-points",
         rule_id="contracts-tests-journal-kill-points",
         path="tests/lifecycle/crash/kill_points.py",
@@ -2986,6 +3008,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Skill lockfile inventory stops excluding generated Python artifacts.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-recreated-root-proof-every-os",
+        rule_id="contracts-tooling-recreated-root-proof-every-os",
+        path="src/apm_cli/install/mcp/write_receipts.py",
+        old="        if not _same_installation(session, data):",
+        new=(
+            "        if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED or "
+            "not _same_installation(session, data):"
+        ),
+        intent="The MCP recreated-root proof is switched off on Windows again (#6332).",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-remediation-advice",
         rule_id="contracts-tooling-remediation-advice",
         path="src/apm_cli/commands/experimental.py",
@@ -3336,6 +3369,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A user-scope parked MCP notice prints an approve command that cannot work there.",
     ),
     MutationCase(
+        guard_id="install-deployment-approved-bytes",
+        rule_id="install-deployment-approved-bytes",
+        path="src/apm_cli/security/trust.py",
+        old="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=True)\n",
+        new="        return HookFileAdmission(self._ctx, self._keys, self._path, seal=False)\n",
+        intent="The write-time hook admission judges the disk again, not the sealed bytes.",
+    ),
+    MutationCase(
         guard_id="install-deployment-audit-replay",
         rule_id="install-deployment-audit-replay",
         path="src/apm_cli/install/audit_replay.py",
@@ -3478,6 +3519,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An integrator writes deploy files without the seam the transaction journals.",
     ),
     MutationCase(
+        guard_id="install-deployment-diff-apply-personal-proof",
+        rule_id="install-deployment-diff-apply-personal-proof",
+        path="src/apm_cli/install/diff_apply_personal.py",
+        old="    from apm_cli.cache.deploy_store import record_matches\n",
+        new=("    def record_matches(record, lock_hashes):\n        return bool(record)\n"),
+        intent="The personal proof builds its own matcher, so the lock no longer binds "
+        "the team's files on an overlay replay (#6616 (B)).",
+    ),
+    MutationCase(
         guard_id="install-deployment-drift-claim-classification",
         rule_id="install-deployment-drift-claim-classification",
         path="src/apm_cli/install/drift.py",
@@ -3524,6 +3574,22 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="if frozen_disposition.retain_package_orphans:",
         new="if ctx.frozen:",
         intent="Orphan cleanup reads the frozen flag instead of the owner's disposition.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-frozen-flag-reader-ci-freeze-init-pin",
+        rule_id="install-deployment-frozen-flag-reader",
+        path="src/apm_cli/deps/lockfile_pins.py",
+        old="if ci_freezes_lockfile(lock_path.parent):",
+        new='if os.environ.get("CI") and lock_path.is_file():',
+        intent="The init pin re-decides the CI freeze instead of asking ci_frozen (#6658).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-frozen-flag-reader-ci-freeze-install",
+        rule_id="install-deployment-frozen-flag-reader",
+        path="src/apm_cli/install/service.py",
+        old="if not ci_freezes_lockfile(lockfile_dir, environ):",
+        new='if not (lockfile_dir / "apm.lock.yaml").is_file():',
+        intent="resolve_frozen re-decides the CI freeze instead of asking ci_frozen (#6658).",
     ),
     MutationCase(
         guard_id="install-deployment-frozen-mutation-eligibility",
@@ -3608,6 +3674,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="@transactional_pipeline\ndef run_install_pipeline(",
         new="def run_install_pipeline(",
         intent="The install pipeline loses its rollback wrapper (#5645).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-journal-fs-safety",
+        rule_id="install-deployment-journal-fs-safety",
+        path="src/apm_cli/install/deploy_replay_state.py",
+        old="        stores = entries_named(store_parent, journal._STORE_PREFIX)\n",
+        new='        stores = sorted(store_parent.glob(f"{journal._STORE_PREFIX}*"))\n',
+        intent="The deploy-journal listing reads an unlistable snapshots folder as empty.",
     ),
     MutationCase(
         guard_id="install-deployment-lifecycle-lock-holder-marker",
@@ -3832,6 +3906,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Install outcome owner stops defining the result finalizer.",
     ),
     MutationCase(
+        guard_id="install-deployment-overlay-cross-read-judge",
+        rule_id="install-deployment-overlay-cross-read-judge",
+        path="src/apm_cli/install/overlay_shared_root.py",
+        old="self.judge = judge or cross_read_denial",
+        new="self.judge = judge or (lambda *_: None)",
+        intent="The shared-root veto stops asking org policy, so every cross-read is shared.",
+    ),
+    MutationCase(
         guard_id="install-deployment-overwrite-evidence",
         rule_id="install-deployment-overwrite-evidence",
         path="src/apm_cli/integration/base_integrator.py",
@@ -3865,6 +3947,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def resolve_effective_package_targets(",
         new="def resolve_effective_package_targets_disabled(",
         intent="Effective package-target authorization loses its single resolver.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-personal-instruction-writer",
+        rule_id="install-deployment-personal-instruction-writer",
+        path="src/apm_cli/compilation/agents_compiler.py",
+        old="    def _compile_claude_md(\n",
+        new='    _PERSONAL = "CLAUDE.local.md"\n\n    def _compile_claude_md(\n',
+        intent="The team compile starts writing CLAUDE.local.md beside the one personal writer.",
     ),
     MutationCase(
         guard_id="install-deployment-policy-cache-pin",
@@ -4226,8 +4316,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-skills-root-derivation",
         rule_id="install-deployment-skills-root-derivation",
         path="src/apm_cli/integration/skill_integrator.py",
-        old="lambda target: project_root / target.skills_rel_root",
-        new='lambda target: project_root / target.root_dir / "skills"',
+        old="lambda target: self._target_skills_root(target, project_root),  # dynamic roots too",
+        new='lambda target: project_root / target.root_dir / "skills",  # dynamic roots too',
         intent="Skill integration re-derives the skills root instead of using the target profile.",
     ),
     MutationCase(
@@ -4253,6 +4343,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def reconcile_target_deployed_files(",
         new="def reconcile_target_deployed_files_disabled(",
         intent="Target-scoped deployed-file contraction loses its canonical owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-team-inference",
+        rule_id="install-deployment-team-inference",
+        path="src/apm_cli/core/team_inference.py",
+        old="        path = _repo_relative(raw)\n",
+        new="        path = _repo_relative(raw)\n        if not Path(path).exists():\n            continue\n",
+        intent="Team inference reads the working tree, so an untracked folder joins the team.",
     ),
     MutationCase(
         guard_id="install-deployment-trust-fingerprint",
@@ -4300,9 +4398,9 @@ MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-unfinished-gate-liveness",
         rule_id="install-deployment-unfinished-gate-liveness",
-        path="src/apm_cli/cli.py",
-        old="    if advice is None or record_owner_alive(manifest_record_path(workspace)):\n",
-        new="    if advice is None:\n",
+        path="src/apm_cli/install/unfinished_install.py",
+        old="        if manifest is not None and record_owner_alive(manifest_record_path(owner)):\n",
+        new="        if manifest is not None and False:\n",
         intent="The reader gate stops on a crash record without asking whether its install runs.",
     ),
     MutationCase(
@@ -4501,6 +4599,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         new='    for profile in (KNOWN_TARGETS["claude"],):',
         intent="The user-link roots come from a hand list, so a catalog harness root is "
         "neither listed nor probed.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-policy-source-scope",
+        rule_id="install-deployment-user-policy-source-scope",
+        path="src/apm_cli/policy/discovery.py",
+        old="    return scope_selected_source(user_scope=not policy_discovery_uses_git_remote(project_root))",
+        new="    return selected_policy_source()",
+        intent="Discovery picks APM_POLICY_SOURCE at every scope, bypassing the per-scope "
+        "owner, so -g ignores the policy-source key (#3703).",
     ),
     MutationCase(
         guard_id="install-deployment-user-scope-source-root",
@@ -5074,6 +5181,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="apm auth --export echoes its line through a stream holding a stale console handle.",
     ),
     MutationCase(
+        guard_id="registry-delegation-interactive-questions",
+        rule_id="registry_delegation.interactive_questions",
+        path="src/apm_cli/commands/cache.py",
+        old='interactive.confirm(f"Remove all cache content in {root}?", default=False)',
+        new='click.confirm(f"Remove all cache content in {root}?", default=False)',
+        intent="A command asks a question directly, under a live display that keeps painting.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-json-error-source-free",
         rule_id="registry_delegation.json_error_source_free",
         path="src/apm_cli/commands/deps/cli.py",
@@ -5090,6 +5205,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The apm list state owner loses its single evidence -> state judgment.",
     ),
     MutationCase(
+        guard_id="registry-delegation-link-verdict-fill-owner",
+        rule_id="registry_delegation.link_verdict_fill_owner",
+        path="src/apm_cli/utils/path_security.py",
+        old="    key = _judging_key(text) or _link_identity(text)\n",
+        new=(
+            "    key = _judging_key(text) or _link_identity(text)\n"
+            '    _ = invocation_memo("path-security-user-owned-link")\n'
+        ),
+        intent="A link verdict memo is read beside its one fill owner, skipping the re-check.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/install/target_filter.py",
@@ -5099,6 +5225,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '    raw_targets = vars(package).get("targets")\n'
         ),
         intent="Package-target authorization re-reads the raw manifest targets field.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-marketplace-catalog-policy",
+        rule_id="registry_delegation.marketplace_catalog_policy",
+        path="src/apm_cli/marketplace/client.py",
+        old="    refuse_denied_catalog(source)  # a cache written before the rule is not served\n",
+        new="",
+        intent="A cached marketplace catalog is served without judging marketplace.allow.",
     ),
     MutationCase(
         guard_id="registry-delegation-mcp-effective-registries",
@@ -6844,9 +6978,9 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-deploy-write-seam",
         rule_id="install-deployment-deploy-write-seam",
-        path="src/apm_cli/install/phases/targets.py",
-        old="                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)\n",
-        new="                _target_dir.mkdir(parents=True, exist_ok=True)\n",
+        path="src/apm_cli/integration/targets.py",
+        old="            write_seam.mkdir(directory)\n",
+        new="            directory.mkdir()\n",
         intent="install -g creates a target root behind a foreign link (AUD G1).",
     ),
     MutationCase(
@@ -6946,6 +7080,54 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         intent="Bin admission reads stdout's TTY itself instead of the owner's pinned verdict.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/registry/client.py",
+        old="def redact_mcp_registry_url(url: str) -> str:\n",
+        new=(
+            "def _ask_registry_token() -> str:\n"
+            "    from ..utils import interactive\n\n"
+            '    return interactive.prompt("Registry token")\n\n\n'
+            "def redact_mcp_registry_url(url: str) -> str:\n"
+        ),
+        intent="An unlisted registry module prompts through interactive.prompt, past the owner.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-legacy-skill-membership",
+        rule_id="marketplace-integrations-legacy-skill-membership",
+        path="src/apm_cli/deps/plugin_parser.py",
+        old="    for skill in _skill_members(skill_dirs, declared=declared_skills):\n",
+        new="    for skill in [d for d in skill_dirs if not _holds_skill_dirs(d)]:\n",
+        intent="Install's skill mapping re-derives membership instead of the one helper.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-legacy-skill-membership",
+        rule_id="marketplace-integrations-legacy-skill-membership",
+        path="src/apm_cli/security/trust.py",
+        old="for skill in plugin_skill_dirs(root, manifest)\n",
+        new='for skill in (root / "skills").iterdir()\n',
+        intent="The native trust classifier scans skills/ itself instead of the parser owner.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/adapters/client/codex.py",
+        old='        default_github_env = {"GITHUB_TOOLSETS": "context", "GITHUB_DYNAMIC_TOOLSETS": "1"}\n',
+        new=(
+            "        from apm_cli.utils import interactive\n\n"
+            '        default_github_env = {"GITHUB_TOOLSETS": interactive.prompt("GITHUB_TOOLSETS")}\n'
+        ),
+        intent="An unlisted adapter asks through interactive.prompt without the prompt owner's gate.",
+    ),
+    MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/install/trust_question.py",
+        old="    return trust_prompt_allowed()\n",
+        new="    import sys\n\n    return sys.stdin.isatty()\n",
+        intent="The install trust question reads stdin's TTY itself instead of trust_prompt_allowed.",
+    ),
+    MutationCase(
         guard_id="transport-platform-userinfo-redaction-owner",
         rule_id="transport-platform-userinfo-redaction-owner",
         path="src/apm_cli/core/plugin_manifest.py",
@@ -7002,9 +7184,54 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     ),
 )
 
-EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
+# The team-inference guard also owns the single target split (#5955): its
+# matrix case kills the pure-owner (no I/O) condition, this one the split call site.
+TEAM_SPLIT_SEAM_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="install-deployment-team-inference",
+        rule_id="install-deployment-team-inference",
+        path="src/apm_cli/install/team_lock.py",
+        old="    split = team_split(ctx)\n",
+        new="    split = split_declared_targets(None, ctx.target_override)\n",
+        intent="The lockfile seam splits targets again, so it can disagree with personal routing.",
+    ),
+)
+
+# init --discover --apply's lockfile edges (#6550) extend the write-authority and
+# onboarding guards; like the routing edges they allocate no competing guard.
+INIT_PIN_EDGE_MUTATIONS: tuple[MutationCase, ...] = (
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old="return lockfile_writer(LockfileWriter.INIT)(_record)(report, root, manifest)",
+        new="return _record(report, root, manifest)",
+        intent="apm init --discover --apply writes the lockfile without its INIT writer scope.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-lockfile-write-authority",
+        rule_id="contracts-tooling-lockfile-write-authority",
+        path="src/apm_cli/adopt/materialize.py",
+        old='    current["applied"] = write_manifest(',
+        new='    flush_lockfile_writes()\n    current["applied"] = write_manifest(',
+        intent="apm init commits the lockfile early from a function that is not a flush site.",
+    ),
+    MutationCase(
+        guard_id="onboarding-metadata-only",
+        rule_id="onboarding-metadata-only",
+        path="src/apm_cli/adopt/lock_pin.py",
+        old="return pin_local_skills(path, references, manifest, source=source)",
+        new="return LockFile().write(path, pending_manifest=manifest)",
+        intent="Onboarding writes the lockfile itself instead of handing pins to its owner.",
+    ),
+)
+
+EXECUTABLE_MUTATIONS = (
+    MUTATIONS + USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
+)
 EXECUTABLE_CASE_IDS = CASE_IDS + tuple(
-    case.intent.rstrip(".") for case in USER_ROOT_ROUTING_MUTATIONS
+    case.intent.rstrip(".")
+    for case in USER_ROOT_ROUTING_MUTATIONS + TEAM_SPLIT_SEAM_MUTATIONS + INIT_PIN_EDGE_MUTATIONS
 )
 
 
@@ -7686,9 +7913,9 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/commands/uninstall/engine.py",
-            "                fail_on_write_error=True,\n"
-            "                stored_configs=lockfile.mcp_configs,\n",
-            "                fail_on_write_error=True,\n",
+            "                    fail_on_write_error=True,\n"
+            "                    stored_configs=lockfile.mcp_configs,\n",
+            "                    fail_on_write_error=True,\n",
         ),
         (
             "src/apm_cli/core/conflict_detector.py",
@@ -7759,8 +7986,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "        retire_mcp_claims(\n",
-            "        unrecorded_retirement(\n",
+            "        released = retire_mcp_claims(\n",
+            "        released = unrecorded_retirement(\n",
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
@@ -7901,7 +8128,10 @@ def test_frozen_mcp_verification_cannot_bypass_owners(
         ),
         pytest.param(
             "src/apm_cli/install/phases/cleanup.py",
+            # Anchored on _run_cleanup's own signature: _cleanup_stale_files ends alike.
+            "    receipt_retirements: list[Path],\n    *,\n"
             "    frozen_disposition: FrozenDisposition,\n) -> None:",
+            "    receipt_retirements: list[Path],\n    *,\n"
             "    frozen_disposition: FrozenDisposition,\n    frozen: bool = False,\n) -> None:",
             id="new-bare-frozen-parameter",
         ),
@@ -8452,7 +8682,7 @@ def test_host_credential_guard_rejects_proxy_route_bypass(path: str, old: str, n
     [
         pytest.param(
             "src/apm_cli/install/phases/policy_target_check.py",
-            "effective_target=target_decision.canonical_targets,",
+            "effective_target=team.canonical_targets,",
             'effective_target=getattr(ctx.apm_package, "target", None),',
             id="install-gate-raw-manifest",
         ),
@@ -8530,9 +8760,9 @@ def test_install_layering_guard_rejects_bypasses(path: str, old: str, new: str) 
     [
         pytest.param(
             "src/apm_cli/policy/policy_checks.py",
-            "    manifest_decision = EffectiveTargetDecision(",
+            "    manifest_decision = audited_team_decision(project_root, manifest)\n",
             '    raw_target = (raw_yml or {}).get("target")\n'
-            "    manifest_decision = EffectiveTargetDecision(",
+            "    manifest_decision = audited_team_decision(project_root, manifest)\n",
             id="audit-raw-get",
         ),
         pytest.param(
@@ -9241,7 +9471,7 @@ def test_mcp_dependency_target_selection_guard_rejects_mutations(
     [
         pytest.param(
             "src/apm_cli/install/exec_gate.py",
-            "                status, allowed_types = current_exec_decision(",
+            "                status, allowed_types = locked_exec_decision(",
             "                status, allowed_types = package_exec_decision(",
             id="update-probe-reads-verdicts-outside-the-owner",
         ),
@@ -9706,6 +9936,18 @@ def test_drift_reads_bundle_hashes_through_the_deployed_hash_verifier(old: str, 
             "elif recorded_framed and dep.content_hash_framed:",
             "elif dep.content_hash_framed:",
             id="framed-flag-gate",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/content_hash.py",
+            "hasher.update(_frame_entry(relative, data, flag))",
+            "hasher.update(data)",
+            id="native-pin-unframed",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/content_hash.py",
+            "data, mode = _read_native_member(root, relative)",
+            "data, mode = (root / relative).read_bytes(), 0",
+            id="native-member-unanchored",
         ),
     ],
 )

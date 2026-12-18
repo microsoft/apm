@@ -81,6 +81,7 @@ POLICY_STATUS = {
     "error": _STR_OR_NULL,
     "extends_chain": [str],
     "fetch_error": _STR_OR_NULL,
+    "layers": [{"layer": str, "source": str, "state": str}],
     "outcome": str,
     "rule_counts": {},
     "rule_summary": [str],
@@ -334,6 +335,7 @@ LIST = {
             "missing": int,
             "orphaned": int,
             "edits_not_tracked": int,
+            "kept": int,
             "untracked": int,
             "not_checked": int,
             "project_scope": int,
@@ -1125,6 +1127,13 @@ def test_list_json_pins_the_personal_harness_additions(
         for loc in payload["items"][i]["locations"]
     }
     assert origins == {("unknown", None)}, origins
+    # #6612 FYmgi: whatever its status, an edited receipt-only copy never claims the lock.
+    edited = next((cli.project / ".claude" / "skills").rglob("SKILL.md"))
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nMine.\n", encoding="utf-8")
+    after = json.loads(cli.run("list", "--format", "json", env=env).stdout)
+    copies = [loc for item in after["items"] if "personal" in item for loc in item["locations"]]
+    assert {loc["status"] for loc in copies} - {"personal"}, copies
+    assert all((c["origin"], c["lock_target"]) == ("unknown", None) for c in copies), copies
     assert payload["summary"]["copies"]["personal"] >= 1, payload["summary"]
     assert _mismatches(payload, LIST) == []
     assert _seeded_breaks(payload, LIST)

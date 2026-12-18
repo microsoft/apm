@@ -320,6 +320,39 @@ def test_ctrl_c_while_the_termination_owner_is_half_initialised_interrupts_at_on
     assert type(raised) is KeyboardInterrupt
 
 
+def test_signals_while_the_credential_owner_is_half_initialised_still_unwind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#5490: SIGINT or SIGTERM landing mid-import of token_manager (in sys.modules,
+    stop_live_credential_children not defined yet) still unwinds: Ctrl+C raises
+    KeyboardInterrupt, and SIGTERM still reaches request_termination."""
+    import types
+
+    from apm_cli.cli import _interrupt_on_sigint, _interrupt_on_sigterm
+    from apm_cli.core import termination
+
+    half = types.ModuleType("apm_cli.core.token_manager")  # the kill helper not defined yet
+    monkeypatch.setitem(sys.modules, "apm_cli.core.token_manager", half)
+    raised: BaseException | None = None
+    try:
+        _interrupt_on_sigint(signal.SIGINT, None)
+    except BaseException as exc:  # an AttributeError here is the bug
+        raised = exc
+    assert type(raised) is KeyboardInterrupt
+
+    saved = signal.getsignal(signal.SIGTERM)
+    raised = None
+    try:
+        _interrupt_on_sigterm(signal.SIGTERM, None)
+    except BaseException as exc:  # an AttributeError here is the bug
+        raised = exc
+    finally:
+        signal.signal(signal.SIGTERM, saved)
+    assert type(raised) is KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):  # request_termination recorded the request
+        termination.raise_if_terminated()
+
+
 def test_a_lockfile_that_cannot_be_restored_is_named_in_the_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

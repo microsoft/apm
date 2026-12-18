@@ -49,9 +49,9 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | Class | Active | Partial | Skipped | Xfail | Text-only | Unbound |
 |-------|-------:|--------:|--------:|------:|----------:|--------:|
 | Producer | 8 | 1 | 0 | 0 | 3 | 0 |
-| Consumer | 107 | 6 | 2 | 0 | 3 | 0 |
+| Consumer | 108 | 5 | 2 | 0 | 3 | 0 |
 | Registry | 0 | 0 | 0 | 0 | 1 | 0 |
-| Governance | 21 | 1 | 0 | 0 | 0 | 0 |
+| Governance | 20 | 2 | 0 | 0 | 0 | 0 |
 
 ## Per-requirement coverage
 
@@ -81,8 +81,8 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-lk-017](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-017) | MUST | 5.2 | consumer | active | 4 / 5 | - |
 | [req-lk-018](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-018) | SHOULD | 5.5 | consumer | partial | 9 / 10 | - |
 | [req-lk-019](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-019) | MUST | 5.2 | consumer | active | 13 / 14 | - |
-| [req-lk-020](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-020) | MUST | 5.2 | consumer | active | 5 / 6 | - |
-| [req-lk-021](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-021) | MUST | 5.2 | consumer | active | 8 / 8 | - |
+| [req-lk-020](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-020) | MUST | 5.2 | consumer | active | 6 / 7 | - |
+| [req-lk-021](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-021) | MUST | 5.2 | consumer | active | 9 / 9 | - |
 | [req-lk-022](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-022) | MUST | 5.2 | consumer | active | 5 / 6 | - |
 | [req-lk-023](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-023) | MUST | 5.2.1 | consumer | active | 1 / 7 | - |
 | [req-lk-024](docs/src/content/docs/specs/openapm-v0.1.md#req-lk-024) | MUST | 5.2 | consumer | active | 59 / 62 | - |
@@ -99,7 +99,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-mf-010](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-010) | MUST | 4.3.2 | consumer | active | 3 / 4 | - |
 | [req-mf-011](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-011) | MUST | 4.3.2 | consumer | active | 2 / 2 | - |
 | [req-mf-012](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-012) | MUST | 4.3.6 | consumer | active | 16 / 16 | - |
-| [req-mf-013](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-013) | MUST | 4.5 | consumer | active | 2 / 3 | - |
+| [req-mf-013](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-013) | MUST | 4.5 | consumer | active | 7 / 8 | - |
 | [req-mf-014](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-014) | MUST | 4.2.3 | producer | active | 1 / 2 | - |
 | [req-mf-015](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-015) | MUST | 4.2.3 | producer | active | 2 / 3 | - |
 | [req-mf-016](docs/src/content/docs/specs/openapm-v0.1.md#req-mf-016) | MUST | 4.3.5 | consumer | partial | 3 / 3 | - |
@@ -123,7 +123,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-na-005](docs/src/content/docs/specs/openapm-v0.1.md#req-na-005) | MUST | 8.5.11 | consumer | active | 2 / 2 | - |
 | [req-na-006](docs/src/content/docs/specs/openapm-v0.1.md#req-na-006) | MUST | 8.5.11 | consumer | skipped | 0 / 1 | - |
 | [req-na-007](docs/src/content/docs/specs/openapm-v0.1.md#req-na-007) | MUST | 8.5.11 | consumer | active | 2 / 2 | - |
-| [req-pl-001](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-001) | MUST | 6.1 | governance | active | 5 / 6 | - |
+| [req-pl-001](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-001) | MUST | 6.1 | governance | partial | 6 / 7 | - |
 | [req-pl-002](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-002) | MUST | 6.2 | governance | active | 3 / 4 | - |
 | [req-pl-003](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-003) | MUST | 6.4 | governance | active | 2 / 3 | - |
 | [req-pl-004](docs/src/content/docs/specs/openapm-v0.1.md#req-pl-004) | MUST | 6.4 | governance | active | 5 / 6 | - |
@@ -158,7 +158,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-rpl-002](docs/src/content/docs/specs/openapm-v0.1.md#req-rpl-002) | MUST | 4.8.1 | consumer | active | 6 / 6 | - |
 | [req-rpl-003](docs/src/content/docs/specs/openapm-v0.1.md#req-rpl-003) | MUST | 4.8.1 | consumer | active | 5 / 5 | - |
 | [req-rpl-004](docs/src/content/docs/specs/openapm-v0.1.md#req-rpl-004) | MUST | 4.8.1 | consumer | active | 6 / 6 | - |
-| [req-rs-001](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-001) | MUST | 7.2 | consumer | partial | 11 / 12 | - |
+| [req-rs-001](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-001) | MUST | 7.2 | consumer | active | 12 / 13 | - |
 | [req-rs-002](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-002) | MUST | 7.3 | consumer | active | 2 / 3 | - |
 | [req-rs-003](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-003) | MUST | 7.3 | consumer | active | 7 / 8 | - |
 | [req-rs-004](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-004) | MUST | 7.5 | consumer | active | 6 / 7 | - |
@@ -189,17 +189,17 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-sc-011](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-011) | MUST | 10.14 | consumer | active | 2 / 3 | - |
 | [req-sc-012](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-012) | MUST | 10.14 | consumer | active | 1 / 2 | - |
 | [req-sc-013](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-013) | MUST | 10.3 | consumer | active | 4 / 4 | - |
-| [req-sc-014](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-014) | MUST | 10.15 | consumer | active | 4 / 5 | - |
+| [req-sc-014](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-014) | MUST | 10.15 | consumer | active | 9 / 10 | - |
 | [req-sc-015](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-015) | MUST | 10.16 | consumer | active | 7 / 8 | tests/fixtures/spec-conformance/source-plan/req-sc-015.json |
 | [req-sc-016](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-016) | MUST | 10.13 | consumer | active | 7 / 7 | - |
-| [req-tg-001](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-001) | MUST | 8.4 | consumer | partial | 11 / 12 | - |
-| [req-tg-002](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-002) | MUST | 8.5 | consumer | active | 4 / 5 | - |
+| [req-tg-001](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-001) | MUST | 8.4 | consumer | partial | 12 / 13 | - |
+| [req-tg-002](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-002) | MUST | 8.5 | consumer | active | 5 / 6 | - |
 | [req-tg-003](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-003) | MUST | 8.5 | consumer | active | 2 / 3 | - |
 | [req-tg-004](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-004) | MUST | 4.2.1 | consumer | active | 2 / 3 | - |
 | [req-tg-005](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-005) | MUST | 8.5 | consumer | active | 21 / 22 | - |
 | [req-tg-006](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-006) | MUST | 8.5 | consumer | active | 3 / 3 | - |
 | [req-tg-007](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-007) | MUST | 8.5 | consumer | active | 2 / 2 | - |
-| [req-tg-008](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-008) | MUST | 8.5.3 | consumer | partial | 8 / 8 | - |
+| [req-tg-008](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-008) | MUST | 8.5.3 | consumer | partial | 16 / 16 | - |
 | [req-tg-009](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-009) | MUST | 8.5.1 | consumer | active | 3 / 3 | - |
 | [req-tg-010](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-010) | MUST | 8.5.4 | consumer | active | 3 / 4 | - |
 | [req-tg-011](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-011) | MUST | 8.5.5 | consumer | active | 5 / 6 | - |
@@ -222,20 +222,20 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 ### req-mf-016
 - amendment-ahead of proposed amendment 0.1.93 (#2818, editor's draft): a local path anchored on its declaring manifest is admitted even outside the project root, where the v0.1 text refuses it; unanchored user-scope input, registry-declared paths, and remote, symlink and destination escapes are refused. The CLI meets 0.1.93 clauses (e)(2) and (e)(4), the clause (e) diagnostic and exit, and the clause (h) disclosure (#6781; (e)(2) #6818); no passing cell yet evidences marketplace classification through marketplace resolution (clause (e)(3)) or frozen anchor recompute (clause (h))
 
+### req-pl-001
+- amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which replaces discovery and fails closed; pinned by tests/lifecycle/security/test_user_scope_policy_source.py
+
 ### req-pl-009
 - unknown keys warn and never fail parsing, except in a policy that sets schema_required: true with an accepted $schema pin, which fails closed on any unknown top-level or nested key (vendor-extension keys excepted) and is refused when $schema names a newer policy schema version than APM reads; schema_required without $schema is invalid. A malformed, foreign-kind, unknown-major or null $schema, a major-1 identity with a v prefix or without PATCH whatever its order (req-sid-002 (a)), and a published-form major-1 identity that is not published and orders at or below the newest version APM reads (req-sid-002 (b)) fail closed whether or not schema_required is set; any other well-formed pin, including major 0 and a later major-1 identity in the published form, is accepted (amendment ahead: proposed 0.1.92 and 0.1.100 in the editor's draft; pinned by tests/unit/policy/test_policy_schema_pin.py and tests/unit/policy/test_policy_schema_id_owner.py)
-
-### req-rs-001
-- breadth-first traversal in declaration order and fail-closed conflicts are implemented; a package reached through several constraints takes the release of its shallowest, then lexically first, declaration, and the install fails closed when that release misses any declared range, even when another release would satisfy them all (no intersection-pick, clause 1); resolved_by is not recorded
 
 ### req-rs-015
 - deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency reference itself names a registry proxy route (an explicit Artifactory reference) is exempt from the reachability verification even without a consumer proxy configuration, where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and documented by #6057, and pinned by tests/unit/deps/test_github_downloader_single_file_sha.py::TestProxyRouteResidual
 
 ### req-tg-001
-- amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; team targets still activate only by registered predicates
+- amendment-ahead 0.1.94 and 0.1.103: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile (0.1.94); with no `targets:` the team target set comes from the committed lockfile and git-tracked root markers, not detection (0.1.103); its clauses that a marker git does not track never adds a team target and that an empty derived set is authoritative are pending #6607 (an untracked harness folder still counts as a root marker, and several root harnesses select their union)
 
 ### req-tg-008
-- amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected
+- amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected. Amendment-ahead 0.1.89 (INT R-6613): an empty `targets:` list is accepted in a project manifest (a declared empty team) and in a dependency package's manifest (no package-side restriction), where v0.1 requires rejection. A null or empty-string `targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope manifest are still rejected
 
 ## Waivers
 

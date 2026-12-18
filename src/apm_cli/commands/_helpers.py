@@ -606,7 +606,9 @@ def _regular_manifest(directory: Path) -> tuple[Path, os.stat_result] | None:
     return manifest, info
 
 
-def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, Path | None]:
+def discover_project_manifest(
+    start: Path | None = None, *, quiet: bool = False
+) -> tuple[Path | None, Path | None]:
     """``(apm.yml to use, apm.yml refused at or above $HOME)`` for ``start`` (or cwd).
 
     The one project-root discovery owner for ``apm update`` and ``apm lock``
@@ -627,7 +629,8 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
     walk continues. Windows ownership (SIDs) is not checked.
 
     Cost: one ``stat`` and one ``realpath`` of ``$HOME``, and one ``stat`` per
-    ancestor visited; local only.
+    ancestor visited; local only. *quiet* finds the same manifest without the warnings:
+    a caller that only selects a workspace (the reader gate) leaves them to the command.
     """
     cwd = (start or Path.cwd()).resolve()
     is_home = _home_matcher()
@@ -638,7 +641,7 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
                 filter(None, map(_regular_manifest, (candidate, *candidate.parents))), None
             )
             refused = found[0] if found is not None else None
-            if refused is not None:
+            if refused is not None and not quiet:
                 _rich_warning(
                     f"Not using {refused}: APM adopts your home directory, or a folder "
                     "above it, as a project only when you work from that directory.",
@@ -650,11 +653,12 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
             continue
         manifest, info = found
         if candidate != cwd and geteuid is not None and info.st_uid != geteuid():
-            _rich_warning(
-                f"Skipping {manifest}: owned by uid {info.st_uid}, not you, so APM does "
-                "not use it as this project's apm.yml.",
-                symbol="warning",
-            )
+            if not quiet:
+                _rich_warning(
+                    f"Skipping {manifest}: owned by uid {info.st_uid}, not you, so APM does "
+                    "not use it as this project's apm.yml.",
+                    symbol="warning",
+                )
             continue
         return manifest, None
     return None, None
@@ -731,6 +735,7 @@ def explicit_policy_option(command):
         from ..policy.selected_source import bind_selected_policy_source
 
         bind_selected_policy_source(user_scope=bool(kwargs.get("global_")))
+        note_ignored_policy_variable(user_scope=bool(kwargs.get("global_")))
         click.get_current_context().with_resource(explicit_policy_scope(policy_source))
         return command(*args, **kwargs)
 
@@ -752,6 +757,23 @@ def exit_if_policy_bypass_refused(no_policy: bool) -> None:
     if refusal is not None:
         _rich_error(refusal, symbol="error")
         sys.exit(1)
+
+
+def note_ignored_policy_variable(*, user_scope: bool) -> None:
+    """Say once that APM_POLICY_SOURCE does not govern this ``-g`` command (#3703)."""
+    from ..policy.admin_source import refuse_disabled_under_required_admin
+    from ..policy.discovery import policy_disabled_by_env
+    from ..policy.selected_source import ignored_variable_notice
+
+    # The switch is read through its owner first: a refused bypass leaves policy on.
+    refused = refuse_disabled_under_required_admin(no_policy=False) is not None
+    disabled = not refused and policy_disabled_by_env()
+    notice = None if disabled else ignored_variable_notice(user_scope=user_scope)
+    if notice is not None:
+        from ..core.command_logger import library_logger
+
+        # The command's logger renders it, so the logger owns where it goes (#6826).
+        library_logger().info(notice, symbol="info")
 
 
 def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool = False) -> None:

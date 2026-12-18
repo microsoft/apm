@@ -22,6 +22,7 @@ from apm_cli.deps.lockfile_write_authority import (
     remove_lockfile,
     restore_lockfile_bytes,
 )
+from apm_cli.utils.sealed_files import SealedImageChangedError
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -82,6 +83,10 @@ def run(ctx: InstallContext) -> None:
     previous_owned = (
         None if ctx.existing_lockfile is None else native_ownership(ctx.existing_lockfile)
     )
+    if _empty_team_declared(ctx):
+        # targets: [] activates nothing natively: preserved rows only name drift (req-mf-030).
+        _report_preserved_native_drift(ctx, previous_owned)
+        return
     # The lock on disk before this command commits, restored verbatim when the
     # rollback carries no service change (#4685).
     original = (
@@ -111,7 +116,8 @@ def run(ctx: InstallContext) -> None:
             rejected=frozenset(ctx.native_rejected_names),
             retired_harnesses=retired,
         )
-    except ClaudeNativePluginError:
+    except (ClaudeNativePluginError, SealedImageChangedError):
+        # A sealed-image refusal rolls the lock back too (#6825 review).
         previous = _with_reconciled_services(ctx.existing_lockfile, committed)
         if (
             previous is not None
@@ -295,3 +301,25 @@ def _service_records(lock: LockFile) -> str:
             DeploymentLedgerCodec.mcp_native_hashes(lock),
         ]
     )
+
+
+def _empty_team_declared(ctx: InstallContext) -> bool:
+    from apm_cli.install import empty_team
+
+    return empty_team.declared(ctx)
+
+
+def _report_preserved_native_drift(ctx: InstallContext, previous_owned: object) -> None:
+    """Name each preserved native plugin whose root is gone; deploy and activate nothing."""
+    if not previous_owned or ctx.logger is None or ctx.project_root is None:
+        return
+    from apm_cli.native_plugins.layout import plugins_root
+
+    root = plugins_root(ctx.project_root)
+    for own in previous_owned.values():
+        if not (root / own.record.name).exists():
+            ctx.logger.warning(
+                f"Native plugin '{own.record.name}' is recorded in apm.lock.yaml but its root "
+                "is missing; with targets: [] nothing redeploys it. Declare its harness under "
+                "targets: in apm.yml again to restore it."
+            )

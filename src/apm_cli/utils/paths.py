@@ -172,26 +172,39 @@ def repository_root(base: Path) -> Path | None:
         resolved = resolve_path(base)
     except (OSError, RuntimeError):
         return None
-    return _repository_root(resolved, _resolved_home())
+    return _repository_root(resolved, _resolved_home(), _forget_epoch())
+
+
+def _forget_epoch() -> int:
+    """Bumped when user code (a lifecycle script) ran: it may have created a ``.git``."""
+    from apm_cli.core.invocation_memo import forget_epoch
+
+    return forget_epoch()
 
 
 @functools.lru_cache(maxsize=256)
-def _repository_root(resolved: Path, home: Path | None) -> Path | None:
+def _repository_root(resolved: Path, home: Path | None, _epoch: int) -> Path | None:
     candidate = nearest_git_entry(resolved)
     if candidate is not None and home is not None and is_home_or_above(candidate, home):
         return None
     return candidate
 
 
-@functools.lru_cache(maxsize=256)
 def nearest_git_entry(resolved: Path) -> Path | None:
     """The nearest folder of resolved *resolved* (itself included) holding a ``.git``
-    entry of any kind, or ``None``: one lstat per folder, walked once per process.
+    entry of any kind, or ``None``: one lstat per folder, walked once per process
+    until user code runs (``forget_invocation_memos``, #6852): a lifecycle script
+    may create a nested ``.git``, so the walk is redone after it.
 
     Callers that act on the entry lstat it again (it may be a link to refuse, or gone).
     Only a missing entry is absent: a ``.git`` that cannot be examined stops the walk
     here, so the caller's own lstat names why instead of reaching a parent checkout.
     """
+    return _nearest_git_entry(resolved, _forget_epoch())
+
+
+@functools.lru_cache(maxsize=256)
+def _nearest_git_entry(resolved: Path, _epoch: int) -> Path | None:
     for candidate in (resolved, *resolved.parents):
         try:
             os.lstat(candidate / ".git")
@@ -201,6 +214,9 @@ def nearest_git_entry(resolved: Path) -> Path | None:
             pass
         return candidate
     return None
+
+
+nearest_git_entry.cache_clear = _nearest_git_entry.cache_clear  # type: ignore[attr-defined]
 
 
 def bounded_common_ancestor(path: Path, base: Path) -> bool:
@@ -410,3 +426,31 @@ def stored_alias(root: Path, rel_path: str, inventory: Container[str]) -> str | 
         if spelling != queried and spelling in inventory:
             return spelling
     return None
+
+
+# Win32 refuses a directory path of 248+ characters (room for an 8.3 name) and a
+# file path of 260+ (MAX_PATH) unless long paths are enabled; ``\\?\`` lifts both.
+WINDOWS_LONG_PATH_THRESHOLD = 248
+WINDOWS_MAX_PATH = 260
+
+
+def extended_length_path(path: str | os.PathLike[str], *, windows: bool | None = None) -> str:
+    """*path* in Windows extended-length form: ``\\\\?\\`` + its absolute, normalized form.
+
+    Win32 opens that form whatever ``LongPathsEnabled`` says (#6096, #7056). A
+    drive path becomes ``\\\\?\\C:\\...``, a UNC path ``\\\\?\\UNC\\server\\share\\...``;
+    an extended or device path is returned as it is (idempotent). Off Windows
+    (*windows* defaults to ``os.name == "nt"``) the path is returned unchanged.
+    A string transform only: nothing is read.
+    """
+    import ntpath
+
+    text = os.fspath(path)
+    if not (os.name == "nt" if windows is None else windows):
+        return text
+    if text.startswith(("\\\\?\\", "\\\\.\\")):
+        return text
+    full = ntpath.normpath(os.path.abspath(text) if os.name == "nt" else text)
+    if full.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + full[2:]
+    return "\\\\?\\" + full

@@ -105,9 +105,23 @@ if _FAULT:
         _target = os.environ["APM_TEST_DEPLOY_KILL_PATH"]
         _replace = os.replace
 
+        def _in_folder(name, folder_fd):
+            """*name*, joined to the folder *folder_fd* holds open (a held link site)."""
+            if folder_fd is None:
+                return os.fspath(name)
+            try:
+                folder = os.readlink(f"/proc/self/fd/{folder_fd}")
+            except OSError:
+                import fcntl
+
+                raw = fcntl.fcntl(folder_fd, fcntl.F_GETPATH, bytes(1024))
+                folder = raw.split(b"\0", 1)[0].decode()
+            return os.path.join(folder, os.fspath(name))
+
         def _replace_or_kill(src, dst, *args, **kwargs):
             staged = os.path.basename(os.fspath(src)).startswith("apm-atomic-")
-            if staged and os.fspath(dst).replace(os.sep, "/").endswith(f"/{_target}"):
+            named = _in_folder(dst, kwargs.get("dst_dir_fd"))
+            if staged and named.replace(os.sep, "/").endswith(f"/{_target}"):
                 os._exit(_KILLED_EXIT)
             return _replace(src, dst, *args, **kwargs)
 

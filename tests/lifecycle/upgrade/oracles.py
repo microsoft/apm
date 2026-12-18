@@ -261,6 +261,50 @@ def u3_candidate(candidate: Any) -> list[str]:
     return _oracle_errors(candidate) + _audit_refused(candidate)
 
 
+# The #6332 refusal line: a released producer's run that prints it is no reference.
+RECREATED_ROOT_REFUSAL = "appears to have been recreated"
+
+
+def unreferenced_candidate(
+    baseline: Any, candidate: Any, producer_state: Mapping[str, bytes]
+) -> list[str]:
+    """Candidate-only checks for each later command the producer refused (#6332).
+
+    Exit parity and per-command state compare with the producer's own run, so a
+    refused run leaves the candidate's step unjudged. Instead: the candidate never
+    refuses a recreated root, its ``install --frozen`` succeeds and leaves the
+    producer's state (deployed files and lock) as U1 does for ``install``, and only
+    ``update`` may rewrite apm.yml (revision pins).
+    """
+    findings = []
+    for args, step in candidate.steps.items():
+        before = baseline.steps.get(args)
+        if args == ("install",) or before is None or RECREATED_ROOT_REFUSAL not in before.output:
+            continue
+        label = " ".join(args)
+        if RECREATED_ROOT_REFUSAL in step.output:
+            findings.append(
+                f"U3 '{label}' the candidate refused a recreated root: {step.output[-800:]}"
+            )
+        elif args == ("install", "--frozen") and step.returncode != 0:
+            findings.append(
+                f"U3 '{label}' exit {step.returncode} under {candidate.engine.label} after "
+                f"its install changed nothing: {step.output[-800:]}"
+            )
+        if args == ("install", "--frozen"):
+            # It runs before update, on the state U1 holds install to: no write.
+            findings += [
+                f"U1 '{label}' {item}" for item in compare_states(producer_state, step.after)
+            ]
+        if args[0] != "update":
+            findings += [
+                f"U1 '{label}' manifest bytes changed: {key}"
+                for key in producer_state
+                if _is_manifest(key) and step.after.get(key) != producer_state[key]
+            ]
+    return findings
+
+
 def u3_exit_parity(baseline: Any, candidate: Any) -> list[str]:
     """U3: each command exits as under the producer; audit is clean; list JSON keeps its shape."""
     findings = _oracle_errors(baseline) + _oracle_errors(candidate)

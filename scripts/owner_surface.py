@@ -52,6 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OWNERS_DIR = ".apm/architecture/owners"
 OWNERS_INDEX = f"{OWNERS_DIR}/index.json"
 SELECTION_ENV = "OWNER_SURFACE_SELECTION"
+SHARD_REPORT = "shard-report.txt"
 
 ARCHITECTURE_TESTS = "tests/integration/test_architecture_*.py"
 MUTATION_TESTS = "tests/integration/test_architecture_owner_rule_mutations.py"
@@ -314,12 +315,19 @@ def shard_items(items: list[Any], index: int, count: int, durations: str | None)
     from scripts.ci_sharding import load_durations, partition
 
     seconds = load_durations(durations)
+    failure: pytest.UsageError | None = None
     for usable in range(min(count, len(items)), 0, -1):
         try:
             chosen = partition(items, usable, seconds)
-        except pytest.UsageError:
+        except pytest.UsageError as error:
+            failure = error
             continue
         return list(chosen.shards[index - 1]) if index <= usable else []
+    if items:
+        # A nonempty slice no count can partition would otherwise run nothing and pass.
+        raise pytest.UsageError(
+            f"The owner-surface slice of {len(items)} tests cannot be partitioned: {failure}"
+        )
     return []
 
 
@@ -342,6 +350,13 @@ def pytest_collection_modifyitems(config: Any, items: list[Any]) -> None:
     shard = selection.get("shard")
     if shard:
         mine = {id(item) for item in shard_items(kept, *shard, selection.get("durations"))}
+        surplus = " (surplus)" if kept and not mine else ""
+        # xdist workers run this hook, so run() prints the counts after pytest.main.
+        Path(location).with_name(SHARD_REPORT).write_text(
+            f"owner-surface shard {shard[0]}/{shard[1]}: "
+            f"{len(mine)} of {len(kept)} selected{surplus}\n",
+            encoding="utf-8",
+        )
         dropped.extend(item for item in kept if id(item) not in mine)
         kept = [item for item in kept if id(item) in mine]
     if dropped:
@@ -393,6 +408,9 @@ def run(
             code = int(pytest.main([*selection["targets"], "-p", "scripts.owner_surface", *extra]))
         finally:
             os.environ.pop(SELECTION_ENV, None)
+        report = Path(scratch) / SHARD_REPORT
+        if report.is_file():
+            print(report.read_text(encoding="utf-8").strip())
     # Nothing selected is a pass: no reachable owner test.
     return 0 if code == int(pytest.ExitCode.NO_TESTS_COLLECTED) else code
 

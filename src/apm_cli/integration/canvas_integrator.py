@@ -408,7 +408,10 @@ class CanvasIntegrator(BaseIntegrator):
             (
                 rel
                 for _src, dest, rel in planned
-                if dest.exists() and rel not in managed and not force
+                if dest.exists()
+                and rel not in managed
+                and not force
+                and not self.survivor_owns(rel)
             ),
             None,
         )

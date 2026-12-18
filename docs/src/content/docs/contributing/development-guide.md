@@ -337,7 +337,12 @@ configuration, runner and lockfile are unchanged.
 records, per owner, its `kill_rate_floor` and its survivors:
 
 - `equivalent_survivors` maps each mutant no test can kill to the reason it
-  behaves like the original code.
+  behaves like the original code. An entry written as
+  `{"reason": ..., "diff_sha256": ...}` also pins the digest of the mutant's diff
+  lines (file headers and line offsets left out). While the digest matches, the
+  survivor leaves the adjusted kill rate that the floor is held against. Once the
+  function changes, the entry is stale, and the survivor counts again until it is
+  re-argued. The report prints both the raw and the adjusted rate.
 - `accepted_survivors` is an unexplained allowlist kept only for the five
   original pilot owners; every other owner must leave it empty.
 
@@ -348,7 +353,7 @@ resolves its source paths against the process working directory, so patch
 `Path.cwd` and `HOME` instead. Mutant numbers shift when a function changes;
 compare old and new diffs before replacing an ID. `--update-baseline` runs
 every owner, keeps recorded reasons, refuses a new owner's survivor that has
-neither a test nor a reason, and resets each floor to the measured rate:
+neither a test nor a reason, and resets each floor to the measured adjusted rate, so losing one kill fails it:
 
 ```bash
 uv run --frozen --extra dev python scripts/run_mutation_pilot.py \
@@ -552,9 +557,9 @@ python scripts/release_scorecard.py --from v0.40.3 --to v0.41.0 --scorecard
   prints no identifier, title or detail. More than 14 days is not met; no
   advisory in triage is 0 days; a token that cannot read advisories prints
   "not measured", never 0. Reports routed to MSRC through `SECURITY.md`
-  follow MSRC's own timeline and are not counted. The 3-consecutive-minors
-  clock starts at the 1.0.0 release, pending a maintainer decision to keep
-  that start or drop the criterion as a 1.0 gate.
+  follow MSRC's own timeline and are not counted. Its clock starts at the
+  1.0.0 release; criterion 7 is met after 3 consecutive releases from 1.0.0,
+  with no retroactive audit of earlier reports.
 
 After each release, post the `--scorecard` table on #6272. It marks each
 criterion met, not met, pending or not yet measurable, with an evidence link.

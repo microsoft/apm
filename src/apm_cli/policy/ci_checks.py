@@ -24,8 +24,10 @@ from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
+from ..security.trust_fingerprint import read_only_plugin_pass
 from .kept_mcp_audit import audit_claims
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
+from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
@@ -1518,6 +1520,7 @@ def _check_drift(
             scratch,
             deployment_root,
             lockfile,
+            resolved_targets,
         )
     )
     # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
@@ -1745,6 +1748,7 @@ def _check_hook_approval_pins(
     )
 
 
+@read_only_plugin_pass()
 def run_baseline_checks(
     project_root: Path,
     *,
@@ -1882,6 +1886,10 @@ def run_baseline_checks(
     # Check 3: Canonical deployment owner references
     if _run(_check_deployment_ledger_owners(lock)):
         return result
+    # 3b: the legacy hash mirror agrees (#6609). Reported, never a gate: a mirror that
+    # disagrees must not hide what the checks after it find (content-integrity), so
+    # both findings reach the report.
+    result.checks.append(check_lock_mirror(lock, user_scope=user_scope))
 
     claim_targets = resolve_claim_targets(
         project_root, lock, user_scope=user_scope, targets=resolved_targets

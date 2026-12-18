@@ -1079,9 +1079,9 @@ class SkillIntegrator(BaseIntegrator):
                         _rich_warning(detail)
         return promoted, deployed
 
-    def _primary_adopted_count(self) -> int:
+    def _primary_adopted_count(self, *, written: set[str]) -> int:
         """Count promoted skills adopted, not written, in the primary skills root."""
-        return len(self._skill_adopted.get(self._skill_primary_root, ()))
+        return len(self._skill_adopted.get(self._skill_primary_root, set()) - written)
 
     _build_ownership_maps = staticmethod(build_skill_ownership_maps)
 
@@ -1143,8 +1143,11 @@ class SkillIntegrator(BaseIntegrator):
         )
         if unfiltered:
             name_filter = skill_subset = skill_pairing = None
-        if not sub_skills_dir.is_dir() and not has_skill_selection(skill_subset):
-            return 0, []
+        # Receipt-backed source_paths need no .apm/skills mirror (#6828); an empty
+        # mapping names no child, so it is no source either.
+        if not source_paths and not sub_skills_dir.is_dir():
+            if not has_skill_selection(skill_subset):
+                return 0, []
 
         if targets is None:
             from apm_cli.integration.targets import active_targets
@@ -1462,10 +1465,7 @@ class SkillIntegrator(BaseIntegrator):
             references_copied=files_copied,
             links_resolved=0,
             sub_skills_promoted=sub_skills_count,
-            skills_changed=sub_skills_count
-            + (
-                primary_skill_md is not None and primary_skill_md.parent in self._skill_changed_dirs
-            ),
+            skills_changed=self._team_skills_changed(all_target_paths, project_root, targets),
             target_paths=all_target_paths,
             deployed_files=tuple(self._skill_files),
             complete=self._skill_materialization_complete(project_root),
@@ -1526,7 +1526,7 @@ class SkillIntegrator(BaseIntegrator):
             package_info,
             project_root,
             targets,
-            lambda target: project_root / target.skills_rel_root,
+            lambda target: self._target_skills_root(target, project_root),  # dynamic roots too
             source_plan=source_plan,
             skill_pairing=skill_pairing,
             logger=logger,
@@ -1575,12 +1575,34 @@ class SkillIntegrator(BaseIntegrator):
             references_copied=0,
             links_resolved=0,
             sub_skills_promoted=total_promoted,
-            skills_changed=total_promoted,
-            sub_skills_adopted=self._primary_adopted_count(),
+            skills_changed=self._team_skills_changed(all_deployed, project_root, targets),
+            sub_skills_adopted=self._primary_adopted_count(written=self._team_written),
             target_paths=all_deployed,
             deployed_files=tuple(self._skill_files),
             complete=self._skill_materialization_complete(project_root),
         )
+
+    def _team_skills_changed(self, paths, project_root: Path, targets) -> int:
+        """Skills whose bytes changed in ANY team skill root (J37: an added harness's copy
+        is announced); a personal-only root's copy is on the personal line (#6608 R5)."""
+        changed = [p for p in paths if p in self._skill_changed_dirs]
+        self._team_written: set[str] = set()
+        if not changed:
+            return 0
+        if targets is None:
+            from apm_cli.integration.targets import active_targets
+
+            targets = active_targets(project_root)
+        sharers = (
+            skill_root_target_names(targets, lambda t: self._target_skills_root(t, project_root))
+            if any(personal_writer(t.name) for t in targets)
+            else {}
+        )  # else no root to resolve
+        parents = {p.parent for p in changed} if sharers else set()  # one resolve per root
+        personal = {d for d in parents if personal_writer(*sharers.get(d.resolve(), ()))}
+        names = {p.name for p in changed if p.parent not in personal}
+        self._team_written = names  # never also counted as adopted (#6973 review)
+        return len(names)
 
     def serve_natively(self, harnesses: frozenset[str]) -> None:
         """Name the harnesses a native plugin route serves for the next package (#5036).
@@ -1718,8 +1740,8 @@ class SkillIntegrator(BaseIntegrator):
                     references_copied=0,
                     links_resolved=0,
                     sub_skills_promoted=sub_skills_count,
-                    skills_changed=sub_skills_count,
-                    sub_skills_adopted=self._primary_adopted_count(),
+                    skills_changed=self._team_skills_changed(sub_deployed, project_root, targets),
+                    sub_skills_adopted=self._primary_adopted_count(written=self._team_written),
                     target_paths=sub_deployed,
                     deployed_files=tuple(self._skill_files),
                     complete=self._skill_materialization_complete(project_root),

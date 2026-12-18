@@ -12,6 +12,13 @@ $ apm policy status --policy-source ./apm-policy.yml --check --json
   "error": null,
   "extends_chain": [],
   "fetch_error": null,
+  "layers": [
+    {
+      "layer": "--policy",
+      "source": "file:apm-policy.yml",
+      "state": "found"
+    }
+  ],
   "outcome": "found",
   "rule_counts": {
     "compilation_targets_allowed": -1,

@@ -194,6 +194,29 @@ def test_the_team_wins_every_collision(team, personal, tracked, reason) -> None:
     assert [(w.output, w.reason) for w in plan.withheld] == [(personal, reason)]
 
 
+def _own_deploy_roots(harness: str) -> list[str]:
+    """A harness's own root folder and primitive deploy roots, read from the targets
+    owner here rather than through the overlay's helper (#6705 thread 9)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    target = KNOWN_TARGETS[harness]
+    roots = {target.root_dir.rstrip("/")} if target.root_dir else set()
+    for primitive in target.primitives.values():
+        if getattr(primitive, "deploy_root", None):
+            roots.add(primitive.deploy_root.rstrip("/"))
+    return sorted(roots)
+
+
+@pytest.mark.parametrize("root", _own_deploy_roots("cursor"))
+def test_a_personal_write_into_a_team_harness_deploy_root_is_withheld(root: str) -> None:
+    mine = _out(f"{root}/mine.md", harness="claude")
+
+    plan = overlay.plan_personal([], [mine], team_harnesses=["cursor"])
+
+    assert plan.write == ()
+    assert [(w.output, w.reason) for w in plan.withheld] == [(mine, overlay.WITHHELD_SHARED_ROOT)]
+
+
 def test_an_identical_team_output_is_reused_not_written_twice() -> None:
     team = [_out(".agents/skills/review/SKILL.md", "same", skill="review", harness="copilot")]
     mine = _out(".agents/skills/review/SKILL.md", "same", skill="review")
@@ -435,6 +458,78 @@ def test_swapped_monorepo_projects_each_keep_their_own_receipt(tmp_path: Path) -
     assert load_receipt(alpha) == {".codex/rules/b.md": ReceiptEntry("codex", "b" * 64)}
 
 
+@pytest.mark.parametrize("change", ["move", "swap"])
+def test_a_moved_checkout_keeps_the_sibling_receipt_when_one_project_saves(
+    tmp_path: Path, change: str
+) -> None:
+    """#6683 FWN0- and #6853 :814 (data): after the whole checkout moves, or two
+    projects swap folders, saving one project's receipt keeps its sibling's root
+    identity and rows (even at the same relative file name), so each project still
+    loads (and can retire) exactly its own files."""
+    from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt
+
+    clone = tmp_path / "clone"
+    _hand_checkout(clone)
+    (clone / "alpha").mkdir()
+    (clone / "beta").mkdir()
+    a = {".cursor/rules/x.mdc": ReceiptEntry("cursor", "a" * 64)}
+    b = {".cursor/rules/x.mdc": ReceiptEntry("cursor", "b" * 64)}
+    save_receipt(clone / "alpha", a)
+    save_receipt(clone / "beta", b)
+    if change == "move":
+        here = tmp_path / "moved"
+        clone.rename(here)
+        at_a, at_b = here / "alpha", here / "beta"
+    else:
+        (clone / "alpha").rename(clone / "swap")
+        (clone / "beta").rename(clone / "alpha")
+        (clone / "swap").rename(clone / "beta")
+        at_a, at_b = clone / "beta", clone / "alpha"
+
+    save_receipt(at_a, a)
+
+    assert load_receipt(at_b) == b
+    assert load_receipt(at_a) == a
+    save_receipt(at_b, b)
+    assert load_receipt(at_a) == a
+    assert load_receipt(at_b) == b
+
+
+def test_the_aside_name_of_an_unreadable_record_never_reads_the_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6628 J (#4940 records-on/off oracle): the printed `mv` remedy is the same for
+    the same world across a second boundary, and names the first free aside."""
+    import sys
+    import types
+
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_remedy
+
+    ticks = iter(["20261217025959", "20261217030000"])
+
+    class _Clock:
+        @staticmethod
+        def now():
+            return types.SimpleNamespace(strftime=lambda _fmt: next(ticks))
+
+    monkeypatch.setitem(sys.modules, "datetime", types.SimpleNamespace(datetime=_Clock))
+    record = tmp_path / "harness-overlay.json"
+    record.write_text("{", encoding="utf-8")
+    error = OverlayStateUnreadable(record, "it is not valid JSON")
+
+    first, second = unreadable_remedy(error), unreadable_remedy(error)
+
+    def aside(remedy: str) -> str:  # the mv target as a shell reads it, on any OS
+        import shlex
+
+        return Path(shlex.split(remedy.split("`")[1])[2]).name
+
+    assert first == second
+    assert aside(first) == f"{record.name}.bak", first
+    (tmp_path / f"{record.name}.bak").write_text("{", encoding="utf-8")
+    assert aside(unreadable_remedy(error)) == f"{record.name}.bak-2"
+
+
 def test_an_unmoved_project_reads_its_receipt_back(tmp_path: Path) -> None:
     """Control: a project that never moved reads exactly what it saved."""
     from apm_cli.install.overlay_state import ReceiptEntry, load_receipt, save_receipt
@@ -502,19 +597,21 @@ def test_a_declared_empty_team_never_locks_a_new_root_local_output(tmp_path) -> 
 
 def test_an_established_exclude_file_is_not_replaced_when_its_bytes_hold(tmp_path: Path) -> None:
     """#6608 FSN0B: establishing the block on a converged clone keeps the exclude
-    file's bytes, inode and mtime; only a missing file is created."""
+    file's bytes, inode and mtime; a missing file is only probed for, never created,
+    so a run the policy gate refuses later writes nothing under .git (Law C, #6982)."""
     from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
 
     _hand_checkout(tmp_path)
     ctx = SimpleNamespace(project_root=tmp_path)
-    assert establish_exclude(ctx) is None
+    assert establish_exclude(ctx.project_root) is None
     exclude = tmp_path / ".git" / "info" / "exclude"
-    assert exclude.is_file()
+    assert not exclude.parent.exists()
+    exclude.parent.mkdir()
     exclude.write_bytes(b"# mine\r\n/keep\n")
     before = exclude.stat()
-    assert establish_exclude(ctx) is None
+    assert establish_exclude(ctx.project_root) is None
     after = exclude.stat()
     assert exclude.read_bytes() == b"# mine\r\n/keep\n"
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
@@ -572,6 +669,97 @@ def test_a_failed_personal_edit_never_restores_into_a_linked_info_folder(tmp_pat
     assert sorted(p.name for p in elsewhere.iterdir()) == ["exclude"]
 
 
+def test_a_failed_personal_edit_never_restores_through_a_git_folder_swapped_for_a_link(
+    tmp_path: Path,
+) -> None:
+    """#6865 review (overlay_rollback:58, security): .git renamed away and replaced by a
+    link to another checkout's metadata after the snapshot. Each ancestor of the
+    snapshotted files is pinned by its (dev, ino) without following links, so the
+    rollback refuses and writes nothing into the other folder."""
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    _hand_checkout(tmp_path)
+    info = tmp_path / ".git" / "info"
+    info.mkdir()
+    (info / "exclude").write_bytes(b"# before\n")
+    other = tmp_path.parent / f"{tmp_path.name}-other-git"
+    (other / "info").mkdir(parents=True)
+    (other / "info" / "exclude").write_bytes(b"# another checkout\n")
+
+    with pytest.raises(RuntimeError, match="edit failed"):
+        with personal_state_restored(tmp_path):
+            (tmp_path / ".git").rename(tmp_path / ".git-moved")
+            try:
+                (tmp_path / ".git").symlink_to(other, target_is_directory=True)
+            except OSError:
+                pytest.skip("this host cannot create a link")
+            raise RuntimeError("edit failed")
+
+    assert (other / "info" / "exclude").read_bytes() == b"# another checkout\n"
+    assert sorted(p.name for p in (other / "info").iterdir()) == ["exclude"]
+    assert not (other / "apm").exists()
+
+
+def test_a_failed_personal_edit_never_restores_through_a_git_folder_linked_before_it(
+    tmp_path: Path,
+) -> None:
+    """#6865 (QL, from #6862 overlay_state SEC): a .git that is ALREADY a link when the
+    snapshot is taken is refused too: no snapshot, so the rollback writes nothing into
+    the folder it points at (bytes and permissions untouched)."""
+    from apm_cli.install.overlay_state import personal_state_restored
+
+    real = tmp_path.parent / f"{tmp_path.name}-real-git"
+    _hand_checkout(real)
+    (real / ".git" / "info").mkdir()
+    exclude = real / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"# foreign\n")
+    project = tmp_path / "project"
+    project.mkdir()
+    try:
+        (project / ".git").symlink_to(real / ".git", target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a link")
+
+    with pytest.raises(RuntimeError, match="edit failed"):
+        with personal_state_restored(project):
+            exclude.write_bytes(b"# edited elsewhere\n")
+            raise RuntimeError("edit failed")
+
+    assert exclude.read_bytes() == b"# edited elsewhere\n"
+    assert sorted(p.name for p in (real / ".git" / "info").iterdir()) == ["exclude"]
+
+
+def test_an_unsearchable_record_folder_names_an_access_repair_and_never_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6865 review (overlay_state_file:59): when .git/apm cannot be searched, every
+    backup-name probe fails; the remedy stops at the first such failure and names the
+    folder to repair, instead of probing sibling names forever (install hung)."""
+    import os
+
+    from apm_cli.install.overlay_state_file import OverlayStateUnreadable, unreadable_remedy
+
+    record = tmp_path / ".git" / "apm" / "harness-overlay.json"
+    real_lstat = os.lstat
+    probes = []
+
+    def _unsearchable(name, *args, **kwargs):
+        if os.fspath(name).startswith(f"{record}.bak"):
+            probes.append(name)
+            if len(probes) > 50:
+                raise RuntimeError("the backup name is probed without end")
+            raise PermissionError(13, "Permission denied", os.fspath(name))
+        return real_lstat(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", _unsearchable)
+
+    remedy = unreadable_remedy(OverlayStateUnreadable(record, "permission denied"))
+
+    assert len(probes) <= 2, probes  # the name probe, then the access check
+    assert "mv " not in remedy and str(record.parent) in remedy, remedy
+    assert "chmod" in remedy, remedy
+
+
 def test_a_folder_is_tracked_only_when_git_lists_a_file_under_it() -> None:
     """#6836 FWc7j: the tracked set is judged by folder membership built once; a folder
     holding a listed file is tracked, a look-alike sibling prefix never is."""
@@ -591,14 +779,13 @@ def test_a_checkout_whose_git_probe_fails_withholds_every_personal_write(tmp_pat
     """#6613 review FWBFr, #6608 security (QL): in a recognized checkout where git cannot
     locate the exclude file (rev-parse fails), the exclude block is never 'established':
     establish_exclude refuses, so the personal-write gate withholds every personal file."""
-    from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
 
     _hand_checkout(tmp_path)
     (tmp_path / ".git" / "HEAD").write_text("not a ref\n", encoding="utf-8")
 
-    refused = establish_exclude(SimpleNamespace(project_root=tmp_path))
+    refused = establish_exclude(tmp_path)
 
     assert refused is not None and ".git/info/exclude" in refused, refused
     assert not (tmp_path / ".git" / "info").exists()
@@ -606,9 +793,8 @@ def test_a_checkout_whose_git_probe_fails_withholds_every_personal_write(tmp_pat
 
 def test_outside_git_there_is_no_exclude_to_establish(tmp_path: Path) -> None:
     """Control: no checkout at all is no refusal (nothing to exclude, legacy behaviour)."""
-    from types import SimpleNamespace
 
     from apm_cli.install.overlay_withhold import establish_exclude
 
-    assert establish_exclude(SimpleNamespace(project_root=tmp_path)) is None
+    assert establish_exclude(tmp_path) is None
     assert not (tmp_path / ".git").exists()

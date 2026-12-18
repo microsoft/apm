@@ -241,7 +241,9 @@ def build_template(base: Path) -> World:
     env["CLAUDE_CONFIG_DIR"] = str(isolated.home / ".claude")
     env["CODEX_HOME"] = str(isolated.home / ".codex")
     env[registry.TOKEN_ENV] = registry.TOKEN
-    azure_config = isolated.home / ".azure"
+    # The hermetic az stub's config and call log live beside HOME, never in it: the log
+    # is the test double's, not the user's, so no law that watches HOME may see it.
+    azure_config = base / "azure-cli"
     env = shim_environment(env, base, azure_config, install_shims(base, azure_config))
     env = services.child_environment(env)
     if os.name == "nt":
@@ -334,6 +336,7 @@ HOME_HARNESSES = (".copilot", ".claude", ".codex")
 
 
 _SEEDED_HOMES: set[str] = set()  # worlds whose harness homes were seeded once
+_BARE_HOMES: set[str] = set()  # worlds of a bare_home cell: no harness home, ever
 
 
 def seed_home_harnesses(home: Path) -> None:
@@ -345,9 +348,20 @@ def seed_home_harnesses(home: Path) -> None:
 
 def seed_home_harnesses_once(home: Path) -> None:
     """Seed a world's harness homes at most once: a home APM later removed (an
-    emptied harness root it pruned) is never recreated behind the cell's back."""
-    if os.fspath(home) not in _SEEDED_HOMES:
+    emptied harness root it pruned) is never recreated behind the cell's back. A
+    bare home (``bare_home`` mark) is never seeded, so a harness home the product
+    creates there shows in the cell's changed set."""
+    key = os.fspath(home)
+    if key not in _SEEDED_HOMES and key not in _BARE_HOMES:
         seed_home_harnesses(home)
+
+
+def keep_home_bare(home: Path, bare: bool) -> None:
+    """Record whether *home* belongs to a ``bare_home`` cell (no harness home seeded)."""
+    if bare:
+        _BARE_HOMES.add(os.fspath(home))
+    else:
+        _BARE_HOMES.discard(os.fspath(home))
 
 
 def unseed_home_harnesses(home: Path) -> None:

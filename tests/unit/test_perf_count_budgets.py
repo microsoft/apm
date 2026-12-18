@@ -20,6 +20,7 @@ from tests.fixtures.perf.count_budgets import (
     compare,
     flatten,
     load_budgets,
+    readers,
     row_problems,
     slack,
 )
@@ -258,3 +259,66 @@ def test_one_project_root_hashes_one_identity_width(tmp_path, monkeypatch) -> No
     assert unpinned[1] == unpinned[0] + 1, unpinned
     one_root = [_startup_bytes(root, None, monkeypatch) for _ in range(2)]
     assert one_root[0] == one_root[1], one_root
+
+
+_CONNECTS_ROW = {
+    "http.connects": {"budget": 4, "measured": 3, "reason": "r", "pr": "#1"},
+    "http.requests": {"budget": 11, "measured": 10, "reason": "r", "pr": "#1"},
+}
+
+
+@pytest.mark.parametrize("connects", [1, 2, 3, 4])
+def test_pooled_connections_inside_their_band_are_neither_over_nor_a_tighten_note(connects):
+    """#6849: keep-alive connections vary with scheduling (CI: 3 or 2 on identical runs);
+    inside 1..min(requests, budget) they pass, and a lucky schedule is no tighten note."""
+    from tests.fixtures.perf.count_budgets import compare
+
+    over, tighten = compare(
+        "update", {"http.connects": connects, "http.requests": 10}, _CONNECTS_ROW
+    )
+
+    assert (over, tighten) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("connects", "requests"),
+    [(5, 10), (3, 2), (0, 10)],
+    ids=["over-budget", "more-connections-than-requests", "requests-without-a-connection"],
+)
+def test_pooled_connections_outside_their_band_are_over(connects, requests):
+    from tests.fixtures.perf.count_budgets import compare
+
+    over, _ = compare(
+        "update", {"http.connects": connects, "http.requests": requests}, _CONNECTS_ROW
+    )
+
+    assert [line for line in over if "http.connects" in line] == [
+        line for line in over if "pooled connections" in line
+    ]
+    assert any("pooled connections" in line for line in over), over
+
+
+def test_an_over_budget_lockfile_read_count_names_who_read_the_lockfile() -> None:
+    """A ``fs.lockfile_reads`` overage names each reader of apm.lock.yaml, so an extra read
+    seen only on some runners is named by the red itself; the attribution is never a
+    budgeted counter (Smoke 4 ``install-g-23-plugins-repass``, 26 against 25)."""
+    counts = {
+        "fs": {
+            "lockfile_reads": 3,
+            "lockfile_read_by.install/service.py:run": 2,
+            "lockfile_read_by.deps/previous_user_state.py:capture": 1,
+        }
+    }
+    observed = flatten(counts, {})
+    rows = {"fs.lockfile_reads": {"budget": 2, "measured": 2, "reason": "r", "pr": "#1"}}
+
+    over, tighten = compare("journey", observed, rows, readers=readers(counts))
+
+    assert len(over) == 1, over
+    assert over[0].startswith("journey fs.lockfile_reads: budget 2, observed 3 (+1)"), over
+    assert over[0].endswith(
+        "; read by: 2x install/service.py:run, 1x deps/previous_user_state.py:capture"
+    ), over
+    assert tighten == []
+    # Attribution never becomes a counter: every flatten() key stays budgetable.
+    assert not [key for key in observed if "lockfile_read_by" in key], sorted(observed)

@@ -24,7 +24,7 @@ See also: [`apm init` reference](../../reference/cli/init/)
 ### `[!] apm.yml uses the deprecated 'target:' key`
 
 ```
-[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. Replace 'target: claude,copilot' with 'targets: [claude, copilot]'.
+[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in v2.0.0 or later (not before 2027-02-17) in favor of 'targets:'. Replace 'target: claude,copilot' with 'targets: [claude, copilot]'.
 ```
 
 Cause: the project `apm.yml` (or `~/.apm/apm.yml`) declares the singular `target:` key. It still works, prints once per run on stderr, and does not change the exit code.
@@ -285,6 +285,18 @@ Cause: an entry in `.mcp.json` (or another native MCP config) with the same name
 
 Fix: restore the exact value the message names (keep the `:-.` default), or rename or remove the connection, then re-run the same install. Rotate credentials only when the hint names `apm.yml` environment references.
 
+### `MCP server '<name>' in apm.yml uses '<VAR>'`
+
+```
+[x] MCP server 'srv' in apm.yml uses '<TOKEN>' in env.TOK; <VAR> placeholders were removed in v1.0.0. Write '${TOKEN}' instead.
+```
+
+Cause: an MCP server in your `apm.yml` still uses the `<VAR>` placeholder syntax, which was removed in v1.0.0. `apm install`, `apm update` and `apm install --mcp` stop before writing anything.
+
+Fix: write `${TOKEN}` (or `${env:TOKEN}`) in the field the message names, then re-run the same command.
+
+A dependency's server that uses `<VAR>` prints `[!] Held back MCP server '<name>' from package '<pkg>' ...` instead: that server is not installed or recorded, and the rest of the install proceeds. Ask the package author to switch to `${VAR}`.
+
 ### `LSP server '<name>' conflicts with the existing <runtime> entry`
 
 ```
@@ -321,14 +333,6 @@ Fix: pass `--target <harness>` on the command, or declare `targets:` in `apm.yml
 
 See also: [`apm targets` reference](../../reference/cli/targets/), [Targets matrix](../../reference/targets-matrix/)
 
-### `Multiple harnesses detected: <a>, <b>`
-
-Cause: APM found markers for more than one harness and cannot pick.
-
-Fix: deploy to every detected harness with `apm install --target <a>,<b>`, or declare them once under `targets:` in `apm.yml` so plain `apm install` works. Add `--dry-run` to preview.
-
-See also: [`apm targets` reference](../../reference/cli/targets/)
-
 ### `Unknown target '<value>'`
 
 ```
@@ -342,6 +346,16 @@ Cause: the value passed to `--target` (or listed in `apm.yml` `targets:`) is not
 Fix: run `apm targets` for the canonical list. Check for typos.
 
 See also: [`apm targets` reference](../../reference/cli/targets/), [Targets matrix](../../reference/targets-matrix/)
+
+### `'--target agents' was removed in v1.0.0`
+
+```
+Error: '--target agents' was removed in v1.0.0: it meant 'copilot' (.github/), not '.agents/'. Use '--target copilot' for .github/ or '--target agent-skills' for .agents/skills/.
+```
+
+Cause: the `agents` alias was removed from `--target`, `--runtime` and `apm config set target`. A default saved with `apm config set target agents` is refused the same way.
+
+Fix: use `--target copilot` for `.github/`, or `--target agent-skills` for `.agents/skills/`. For a saved default, run `apm config set target copilot`.
 
 ## Audit
 

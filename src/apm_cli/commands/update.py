@@ -71,6 +71,7 @@ from apm_cli.core.remediation import (
     USER_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils import interactive
 
 from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger
@@ -405,6 +406,10 @@ def _gate_retirements_pending(
 
 def _reconcile_note(exec_reconcile_required: bool, gate_retirement: bool) -> str | None:
     """The info line for an update that reconciles deployed state without moving refs."""
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():  # its after-commit steps never ran (#7007)
+        return "Finishing an interrupted update: completing its committed deployment."
     if gate_retirement:
         return "Re-checking deployed items against the current gates, as install does."
     if exec_reconcile_required:
@@ -692,6 +697,10 @@ def _handle_service_only_update(
     """Reconcile service-only manifests and return whether update is complete."""
     if apm_package.has_any_apm_dependencies():
         return False
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():
+        return False  # a killed run's commit settled: the install pass finishes it (#7007)
     from apm_cli.core.scope import InstallScope, get_apm_dir, get_deploy_root
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
@@ -1050,6 +1059,10 @@ def update(
                 symbol="info",
             )
 
+    from apm_cli.marketplace.catalog_policy import declare_catalog_policy
+
+    # Catalog reads judge marketplace.allow at this project's root (G-MARKETPLACE-DENY-FETCH).
+    declare_catalog_policy(project_root, no_policy=False)
     _run_dep_update(
         assume_yes=assume_yes,
         dry_run=dry_run,
@@ -1293,6 +1306,7 @@ def _refuse_manifest_then_reconcile_hooks(
             cli_target=None if dry_run else target,
             create_config=not dry_run,
             preview=dry_run,
+            scope=scope,
         )
         reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
     except (BundleHookRetirementIncomplete, DirectDependencyError) as e:
@@ -1388,13 +1402,13 @@ def _run_dep_update_locked(
     logger = InstallLogger(
         verbose=verbose, dry_run=dry_run, partial=bool(packages), command="update"
     )
-    # Recover what a killed install or migrating update left before apm.yml is
-    # read: planning must see the restored root, never the migrated entry (#5676).
+    # Refuse <VAR> (#6297), then recover what a killed install or migrating update left
+    # before apm.yml is read: planning sees the restored root, never the migrated entry (#5676).
     from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.install.transaction import replay_before_install_entry
+    from apm_cli.install.removed_placeholders import prepare_install_entry
 
     try:
-        replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
+        prepare_install_entry(scope, dry_run=dry_run, logger=logger)
     except InstallFailureAlreadyRendered:
         sys.exit(1)
 
@@ -1486,7 +1500,7 @@ def _run_dep_update_locked(
 
         _refuse_unconfirmed()
 
-        proceed = click.confirm("Apply these changes?", default=False, show_default=True)
+        proceed = interactive.confirm("Apply these changes?", default=False, show_default=True)
         plan_state.proceeded = proceed
         if not proceed:
             _decline_plan()

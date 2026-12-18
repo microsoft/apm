@@ -382,13 +382,13 @@ jobs:
           # A file-list shard preloads every apm_cli module (tests/conftest.py).
           APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
-            -n 4 --dist loadgroup --cov --cov-fail-under=0 --durations=15
+            -n 4 --dist loadgroup --cov --cov-fail-under=0 --durations=15 -o faulthandler_timeout=600
         run: |
           chmod +x scripts/test-integration.sh
           uv run ./scripts/test-integration.sh
         # Keep an outer cap above the runtime setup and sharded integration
         # suite so runner variance does not turn into an unbounded job.
-        timeout-minutes: 25
+        timeout-minutes: 40
 
       - name: Save APM resolved git/HTTP fetches
         if: success() && github.event_name != 'push' && steps.apm-cache.outputs.cache-hit != 'true'

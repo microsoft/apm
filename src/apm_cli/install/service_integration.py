@@ -97,7 +97,11 @@ def run_service_integrations(  # noqa: PLR0913
     from apm_cli.install.lsp.integration import lsp_target_config, prepare_lsp_integration
 
     # Shared MCP/LSP files are the team's: personal harnesses are left out (S4).
+    from apm_cli.install.overlay_services import team_service_runtime
+
+    requested = target_decision
     target_decision = team_service_decision(ctx, target_decision, apm_package)
+    runtime = team_service_runtime(ctx.runtime, requested, target_decision, ctx.logger)
     apm_modules_path = get_modules_dir(ctx.scope)
     apm_config = lsp_target_config(apm_package)
     selected_target = target_decision.value if target_decision else explicit_target
@@ -114,7 +118,7 @@ def run_service_integrations(  # noqa: PLR0913
         executable_context=(ctx.exec_allow_map, ctx.exec_allow_resolved),
         no_policy=ctx.no_policy,
         user_scope=ctx.scope is InstallScope.USER,
-        runtime=ctx.runtime,
+        runtime=runtime,
         exclude=ctx.exclude,
         target_context=(apm_config, selected_target, ctx.scope),
         target_decision=target_decision,
@@ -131,6 +135,11 @@ def run_service_integrations(  # noqa: PLR0913
         ),
     )
     prepared_lsp.require_capable_target()
+    from apm_cli.install.overlay_services import judge_unjudged_service_targets
+
+    judge_unjudged_service_targets(
+        ctx, target_decision, writes=bool(prepared_lsp.dependencies or mcp_deps)
+    )
     if judge_unmanaged_files:
         from apm_cli.install.config_writes import refuse_unmanaged_service_writes
 
@@ -140,6 +149,7 @@ def run_service_integrations(  # noqa: PLR0913
             existing_lock=existing_lock,
             prepared_lsp=prepared_lsp,
             target_context=(apm_config, target_decision, ctx.scope),
+            runtime=runtime,
         )
     prepared_mcp = None
     resolved_mcp_targets = None
@@ -174,7 +184,7 @@ def run_service_integrations(  # noqa: PLR0913
         # Resolved (and announced) once: the MCP install below reuses it.
         resolved_mcp_targets = (
             resolve_mcp_targets(
-                runtime=ctx.runtime,
+                runtime=runtime,
                 exclude=ctx.exclude,
                 apm_config=apm_config,
                 project_root=ctx.project_root,
@@ -257,7 +267,7 @@ def run_service_integrations(  # noqa: PLR0913
             should_install=should_install_mcp,
             logger=ctx.logger,
             diagnostics=diagnostics,
-            runtime=ctx.runtime,
+            runtime=runtime,
             exclude=ctx.exclude,
             trust_transitive_mcp=ctx.trust_transitive_mcp,
             no_policy=ctx.no_policy,
@@ -290,7 +300,7 @@ def run_service_integrations(  # noqa: PLR0913
         should_install=should_install_lsp,
         logger=ctx.logger,
         diagnostics=diagnostics,
-        runtime=ctx.runtime,
+        runtime=runtime,
         exclude=ctx.exclude,
         target_context=(
             mcp_apm_config,

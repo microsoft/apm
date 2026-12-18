@@ -141,7 +141,6 @@ from apm_cli.install.summary import render_post_install_summary as _post_install
 from apm_cli.install.transaction import (
     InstallTransaction,
     journaled_local_bundle,
-    replay_before_install_entry,
 )
 
 # Re-export validation leaf helpers so that existing test patches like
@@ -1195,6 +1194,9 @@ def install(  # noqa: PLR0913
     # One CLI selection whatever its spelling (--runtime is the single-value --target):
     # every preflight and the team/personal split judge it; only --target bootstraps apm.yml.
     selection = target or runtime
+    # A lone --runtime IS the selection: the services and LSP read it through the
+    # target decision (team-projected), never again as a raw runtime filter (FX8G9).
+    runtime_filter = runtime if target else None
     frozen = resolve_frozen(frozen, update or refresh or packages or mcp_name, global_, root)
     ctx.with_resource(InstallService.frozen_writes(frozen))
     ctx.with_resource(
@@ -1272,10 +1274,11 @@ def install(  # noqa: PLR0913
             legacy_skill_paths = should_use_legacy_skill_paths()
 
         create_user_config = not dry_run
-        from apm_cli.install.commit_gate import refuse_denied_install_entry
+        from apm_cli.install import commit_gate
 
+        # Before any entry (bundle, --mcp, pipeline) writes: deny, <VAR> (#6297), replay (#4863).
         _entry_scope = _InstallScope.USER if global_ else _InstallScope.PROJECT
-        refuse_denied_install_entry(  # before any entry (bundle, --mcp, pipeline) writes
+        commit_gate.refuse_denied_install_entry(
             _entry_scope,
             no_policy=no_policy,
             dry_run=dry_run,
@@ -1283,8 +1286,9 @@ def install(  # noqa: PLR0913
             cli_target=None if mcp_name else selection,  # --mcp keeps its own errors
             packages=bool(packages),
         )
-        # Every entry, before it writes: replay what a killed install left (#4863).
-        replay_before_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
+        from ..install.removed_placeholders import prepare_install_entry
+
+        prepare_install_entry(_entry_scope, dry_run=dry_run, logger=logger)
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
             from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
@@ -1592,7 +1596,7 @@ def install(  # noqa: PLR0913
                 dry_run=dry_run,
                 update=update,
                 dev=dev,
-                runtime=runtime,
+                runtime=runtime_filter,
                 exclude=exclude,
                 target=selection,
                 parallel_downloads=parallel_downloads,
@@ -1820,13 +1824,14 @@ def _install_apm_packages(ctx, outcome):
 
     from apm_cli.install.helpers.no_work import local_rows_need_reconciling
 
-    def _local_cleanup_pending(lockfile: "LockFile | None") -> bool:
+    def _local_cleanup_pending(lockfile: "LockFile | None", *, changes_only: bool = False) -> bool:
         return should_install_apm and local_rows_need_reconciling(
             lockfile,
             ctx.project_root,
             apm_package,
             target=ctx.target or ctx.runtime,
             scope=ctx.scope,
+            changes_only=changes_only,
         )
 
     pipeline_options = install_pipeline_options(
@@ -1878,14 +1883,16 @@ def _install_apm_packages(ctx, outcome):
 
             preview_declared_policy(ctx, prospective_plan, logger, apm_package)
 
-        from apm_cli.install.presentation.dry_run import render_and_exit
+        from apm_cli.install.presentation.dry_run import preview_personal_mcp, render_and_exit
 
+        preview_personal_mcp(ctx, apm_package, logger, should_install_mcp)
         render_and_exit(
             logger=logger,
             plan=prospective_plan,
             update=ctx.update,
             apm_dir=ctx.apm_dir,
-            local_cleanup_pending=_local_cleanup_pending,
+            # The preview names only what would change, never a kept edit (Copilot on #6923).
+            local_cleanup_pending=lambda lock: _local_cleanup_pending(lock, changes_only=True),
             project_root=None if ctx.scope is _InstallScope.USER else ctx.project_root,
             no_policy=ctx.no_policy,
             scope=ctx.scope,
@@ -1895,11 +1902,12 @@ def _install_apm_packages(ctx, outcome):
     _check_insecure_dependencies(
         project_manifest_dependencies(apm_package), ctx.allow_insecure, logger
     )
+    from apm_cli.core.scope import is_user_scope, manifest_root
     from apm_cli.install.pipeline_entry import enforce_explicit_policy_without_deps
 
-    enforce_explicit_policy_without_deps(
-        ctx.project_root, apm_package, logger, no_policy=ctx.no_policy
-    )
+    # -g checks the source at the scope manifest root ($APM_HOME), never the deploy root.
+    policy_root = manifest_root(ctx.project_root, user_scope=is_user_scope(ctx.scope))
+    enforce_explicit_policy_without_deps(policy_root, apm_package, logger, no_policy=ctx.no_policy)
     apm_count = 0
 
     reject_manifest_before_write(  # before hooks, scripts or the lock
@@ -2033,6 +2041,11 @@ def _install_apm_packages(ctx, outcome):
     lsp_count = service_result.lsp_count
     if install_result is not None and install_result.post_install is not None:
         install_result.post_install()
+    if should_install_apm and install_result is None and not has_any_apm_deps:  # settled
+        from apm_cli.install.helpers.no_work import retire_after_settle
+
+        held = frozen_disposition.withhold_lockfile_writes  # --frozen: nothing personal
+        retire_after_settle(_cli_project_root, ctx.scope, logger, held=held)
 
     # Local .apm/ integration already ran inside the package pipeline.
 

@@ -15,12 +15,18 @@
   a `policy.hash` mismatch, never falling back to discovery or a stale cache.
   `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
   layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
-  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
+  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it and
+  says so once per `-g` command.
+- **User-scope source:** `apm config set policy-source <local file | https:// URL>`
+  is the policy `install -g`, `update -g` and `uninstall -g` enforce, with the same
+  fail-closed and cache rules; `apm policy status -g` shows it; `apm config unset
+  policy-source` removes it.
 
-Org policy governs project installs only: discovery starts from the project's
-git remote. `apm install -g` (user scope) has no git remote, so user-scope
-installs, updates and uninstalls are not governed by org policy today
-(including lifecycle `executables.deny_all`).
+Discovery starts from the project's git remote. `apm install -g` (user scope) has
+no git remote, so without the `policy-source` key user-scope installs, updates and
+uninstalls are not governed by org policy (including lifecycle
+`executables.deny_all`). The machine (admin) policy below still applies to them
+with no opt-in, including lifecycle `executables.deny_all`.
 
 - **Machine (admin) policy:** `/etc/apm/policy.yml` (Linux),
   `/Library/Application Support/apm/policy.yml` (macOS) or
@@ -31,6 +37,11 @@ installs, updates and uninstalls are not governed by org policy today
   only a local file (URLs and `owner/repo`/`org` shorthand are refused before
   any fetch). `required: true` refuses `--no-policy` and `APM_POLICY_DISABLE=1`. Recovery is
   administrator-only: edit or remove the file; `apm policy status` prints its path.
+  The discovered org policy, `--policy` and the user-scope source compose on top
+  of it and can only tighten it; `apm policy status` lists every layer (`Layers`).
+- **Client roots outside the project:** `unmanaged_files` judges a client root
+  an environment variable places outside the project (for example `CODEX_HOME`)
+  by its absolute path, in `directories`, `exclude` and the lockfile alike.
 
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer
@@ -689,8 +700,8 @@ are OR-merged, so a descendant cannot relax an ancestor that requires them.
 - **Dependencies:** allow, deny, require (presence + optional version pin), max_depth (resolution stops at the limit; canonical source identities are ref-insensitive and first-wins, different origins remain distinct, and the resolved graph is judged, not the old lockfile), require_pinned_constraint
 - **Registry source:** require, allow_non_registry
 - **MCP:** allow, deny, transport.allow, self_defined, trust_transitive, require_pinned_version
-- **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares.
-- **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare valid, non-empty `targets:`/`target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
+- **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares. Under `enforcement: block`, a detected or saved personal harness the rule refuses is withheld with one `[!]` and the team install proceeds; one named with `--target`/`--runtime` refuses the install. `target.enforce: <X>` refuses a declared empty team (`targets: []`) in `apm audit --ci` and, under `enforcement: block`, `apm install`, naming `apm targets add <X>`; it never judges personal harnesses.
+- **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare a valid `targets:` (an explicit `targets: []` counts) or `target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
 - **Unmanaged files:** `action: deny` refuses an install that would leave a governed file no lockfile row claims (`--mcp` and local bundles before any write); deployed files and the lockfile are restored (an install killed before the restore leaves them unrecorded). A merged hook config and its `apm-hooks.json` sidecar count as managed only while the committed lock or apm.yml approval attests every hook in the file; any user-authored hook leaves the file unmanaged. With no executables block, bundle hook files count as unmanaged; approve them to attest. Claude Code's per-user `.claude/settings.local.json` is skipped by default (one `[i] Skipped` line); list it in `unmanaged_files.directories` to govern it
 - **Integrity:** security.integrity.require_hashes
 

@@ -567,7 +567,7 @@ def test_a_rejected_argv_has_no_side_effects(
     """Argument errors come before root, replay, policy and bundle checks: nothing runs or writes."""
     replays: list[object] = []
     monkeypatch.setattr(
-        "apm_cli.commands.install.replay_before_install_entry",
+        "apm_cli.install.transaction.replay_before_install_entry",
         lambda *args, **kwargs: replays.append(args),
     )
     (tmp_path / "apm.yml").write_text("name: demo\n", encoding="utf-8")

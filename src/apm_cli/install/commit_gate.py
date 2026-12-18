@@ -395,7 +395,7 @@ def check_before_deploy(ctx: InstallContext, write_plan: Sequence[PlannedPackage
     if write_plan and not ctx.dry_run and not ctx.force:
         _refuse_unproven_overwrites(ctx, write_plan)
     _check_manifest_policy(ctx)
-    if not getattr(ctx, "overwrite_preflight_refused", False):
+    if not ctx.overwrite_preflight_refused:
         InstallService.enforce_frozen_leftovers(ctx)  # #3188: after every preflight refusal
 
 
@@ -463,6 +463,10 @@ def refuse_denied_install_entry(
         )
     # Two local sources on one slot refuse before the scripts gate discovers policy (#6544).
     reject_manifest_file_before_write(get_manifest_path(scope), scope)
+    from apm_cli.marketplace.catalog_policy import declare_catalog_policy
+
+    # Catalog reads judge marketplace.allow at this scope's root (G-MARKETPLACE-DENY-FETCH).
+    declare_catalog_policy(get_manifest_path(scope).parent, no_policy=no_policy)
     refuse_denied_manifest_scripts(
         get_manifest_path(scope), no_policy=no_policy, dry_run=dry_run, logger=logger
     )
@@ -690,7 +694,7 @@ def _refuse_native_mcp_collisions(
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
     from apm_cli.install.mcp.collision_preflight import refuse_projected_mcp_collisions
-    from apm_cli.install.overlay_services import service_preflight_decision
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
     from apm_cli.install.service import InstallService
 
     filters = ctx.lsp_preflight
@@ -717,7 +721,8 @@ def _refuse_native_mcp_collisions(
         user_scope=is_user_scope(ctx.scope),
         logger=ctx.logger,
         replay_claims=InstallService.frozen_disposition(ctx).withhold_lockfile_writes,
-        runtime=filters.runtime,
+        # The MCP write's own runtime filter (Copilot service_integration:104).
+        runtime=team_service_runtime(filters.runtime, ctx.target_decision, decision),
         exclude=filters.exclude,
         apm_config=lsp_target_config(ctx.apm_package),
         explicit_target=decision.value,
@@ -915,9 +920,20 @@ def check_before_release(ctx: InstallContext, lockfile: LockFile | None) -> None
         dry_run=ctx.dry_run,
         source=getattr(getattr(ctx, "policy_fetch", None), "source", None),
         projected_writes=_projected_config_writes(ctx, policy),
-        # This run's own personal files and the clone's receipted ones adoption proved.
-        personal_files=tuple({*ctx.personal_outputs, *ctx.personal_claimed}),
+        personal_files=_personal_exemptions(ctx, policy),
     )
+
+
+def _personal_exemptions(ctx: InstallContext, policy: Any) -> tuple[str, ...]:
+    """This run's own personal files and the clone's receipted ones adoption proved,
+    while each is still personal: a file git now tracks (force-added), the lock
+    records or a link reaches is the team's, so deny judges it (#6836 FYuqz)."""
+    if not judges_unmanaged_files(policy):
+        return ()
+    from apm_cli.install.overlay_state import personal_entries
+
+    claimed = personal_entries(ctx.project_root, dict.fromkeys(ctx.personal_claimed))
+    return tuple({*ctx.personal_outputs, *claimed})
 
 
 def _projected_config_writes(ctx: InstallContext, policy: Any) -> tuple[str, ...]:

@@ -25,6 +25,7 @@
       "selectors": [
         "src/apm_cli/core/target_detection.py",
         "src/apm_cli/core/team_targets.py",
+        "src/apm_cli/install/empty_team.py",
         "src/apm_cli/install/phases/targets.py",
         "src/apm_cli/install/team_lock.py"
       ],
@@ -74,10 +75,11 @@
       "id": "console-construction",
       "decision": "Rich Console and Table construction: every console and table comes from one ASCII-rendering factory; the stream and wrap mode of every line (error lines on stderr, no hard wrap when not a terminal)",
       "owner": "utils/console.py (new_console, new_table, _get_console, _rich_echo) + core/json_envelope.py (the --format json envelope and its one stdout document; notices stay on stderr)",
-      "selectors": ["src/apm_cli/utils/console.py", "src/apm_cli/core/json_envelope.py"],
+      "selectors": ["src/apm_cli/utils/console.py", "src/apm_cli/core/json_envelope.py", "src/apm_cli/utils/interactive.py"],
       "guards": [
         "registry-delegation-console-construction",
         "registry-delegation-console-streams",
+        "registry-delegation-interactive-questions",
         "registry-delegation-intentional-stdout",
         "registry-delegation-json-error-source-free"
       ]
@@ -102,6 +104,9 @@
       "owner": "compilation/agents_compiler.py with compilation/root_context_protection.py and compilation/build_id.py",
       "selectors": [
         "src/apm_cli/compilation/agents_compiler.py",
+        "src/apm_cli/compilation/agents_md_check.py",
+        "src/apm_cli/commands/compile/check.py",
+        "src/apm_cli/commands/audit_ci_checks.py",
         "src/apm_cli/compilation/config_file.py",
         "src/apm_cli/compilation/root_context_protection.py",
         "src/apm_cli/compilation/user_root_context.py",
@@ -172,7 +177,7 @@
     {
       "id": "harness-user-root-resolution",
       "decision": "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, HERMES_HOME, XDG_CONFIG_HOME for OpenCode): defaults, absolute-only values and the selected user root",
-      "owner": "integration/targets.py (USER_ROOT_VARIABLES, configured_user_root, resolve_user_root); integration/user_root_paths.py holds its path helpers",
+      "owner": "integration/user_root_paths.py (USER_ROOT_VARIABLES, configured_user_root, resolve_user_root, and its path helpers); integration/targets.py re-exports them",
       "selectors": [
         "src/apm_cli/integration/canvas_integrator.py",
         "src/apm_cli/integration/user_root_paths.py",
@@ -234,6 +239,13 @@
       "owner": "models/openapm_schema_id.py (SCHEMA_BASE, SchemaVersion, parse_version, parse_schema_id); used by models/manifest_contract.py; policy/parser.py adopts it after #6656",
       "selectors": ["src/apm_cli/models/openapm_schema_id.py"],
       "guards": ["registry-delegation-openapm-schema-id-grammar"]
+    },
+    {
+      "id": "concurrent-cache-fill",
+      "decision": "Concurrent cache fills: when install workers miss one key of a named fill site (the per-command path-security memo, the per-command memo fills used by parallel resolve, the apm.yml parse cache) a cacheable result is computed once per cache generation, and a link verdict is kept or shared only after its identity is re-checked (#5838)",
+      "owner": "core/single_flight.py (SingleFlight.fill); used by core/invocation_memo.py (fill_per_invocation, memoized_per_invocation), models/apm_package.py (APMPackage.from_apm_yml) and utils/path_security.py (_link_verdict, the one link verdict fill)",
+      "selectors": ["src/apm_cli/core/single_flight.py"],
+      "guards": ["registry-delegation-link-verdict-fill-owner"]
     }
   ]
 }

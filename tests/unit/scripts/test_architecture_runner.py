@@ -599,6 +599,7 @@ def test_literal_group_import_converts_system_exit_to_import_error(
 
 _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
+contracts-tests-edit-seam-writers
 contracts-tests-executable-contract-authorities
 contracts-tests-journal-kill-points
 contracts-tests-journey-oracle-owner
@@ -640,6 +641,7 @@ contracts-tooling-policy-content-hash
 contracts-tooling-policy-identity
 contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
+contracts-tooling-recreated-root-proof-every-os
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
 contracts-tooling-remediation-part-importers
@@ -681,6 +683,7 @@ install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context
 install-deployment-explicit-policy-source-owner
+install-deployment-user-policy-source-scope
 install-deployment-frozen-flag-reader
 install-deployment-frozen-mutation-eligibility
 install-deployment-git-object-field-authority
@@ -702,6 +705,7 @@ install-deployment-package-content-hash
 install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-stat-token-racy
+install-deployment-personal-instruction-writer
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
 install-deployment-skill-layout
@@ -719,9 +723,12 @@ install-deployment-lsp-target-contract
 install-deployment-manifest-inheritance-includes
 install-deployment-manifest-snapshot
 install-deployment-manifest-text-read
+install-deployment-journal-fs-safety
 install-deployment-package-hash-writer
 install-deployment-sealed-registry-probe
 install-deployment-sealed-source-reader
+install-deployment-approved-bytes
+install-deployment-team-inference
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -761,6 +768,8 @@ install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
 install-deployment-harness-overlay-owner
+install-deployment-diff-apply-personal-proof
+install-deployment-overlay-cross-read-judge
 install-deployment-provenance-state
 install-deployment-ref-recheck-ownership
 install-deployment-immutable-requirements
@@ -888,12 +897,15 @@ registry_delegation.init_discovery_user_profiles
 registry_delegation.install_layering
 registry_delegation.install_target_selection
 registry_delegation.intentional_stdout
+registry_delegation.interactive_questions
 registry_delegation.json_error_source_free
 registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
+registry_delegation.link_verdict_fill_owner
 registry_delegation.lockfile_version_authority
 registry_delegation.logger_redaction_attachment
 registry_delegation.manifest_schema_negotiation
+registry_delegation.marketplace_catalog_policy
 registry_delegation.mcp_effective_registries
 registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership

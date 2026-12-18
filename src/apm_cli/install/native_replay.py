@@ -37,12 +37,15 @@ def refusal(project_root: Path, lock: Any, targets: Any, policy: Any = None) -> 
 
         # A Claude registry entry a failed uninstall left: the full run releases it (#5258).
         return "claude marketplace registration" if project_release_pending(project_root) else None
-    from apm_cli.claude_plugins.registrar import project_replay_refusal
+    from apm_cli.claude_plugins.registrar import native_ownership, project_replay_refusal
     from apm_cli.install import verdict_record
 
-    # The verified-state record keys neither Claude's registry nor file modes,
-    # so a native no-op never records: each run re-checks here (#6361).
-    verdict_record.unknown("native plugin")
+    # The verified-state record keys each native root's bytes and file modes, both
+    # settings files, and Claude's registry entries for a row Claude loads
+    # (install/verdict_native.py); a row whose harnesses the lock does not record
+    # never records, so each run re-checks here (#6361, #6332).
+    if any(own.declared is None for own in native_ownership(lock).values()):
+        verdict_record.unknown("native plugin harnesses unknown")
     try:
         return project_replay_refusal(
             modules_dir=modules_dir,

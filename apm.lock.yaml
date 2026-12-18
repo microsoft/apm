@@ -1365,7 +1365,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:b4c647144d9f637346f13094a3da35580fe6b0a4136ff6bd6d8dff3eaf4f7908
+  content_hash: sha256:40b000eed18092947f2833c8988c5e750e9c895353939e0dc7bd26d15a51833e
 - kind: project-relative
   target: copilot
   value: .agents/skills/cut-release/assets/entry-sanitizer.md
@@ -2823,7 +2823,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:0a62e43841a42700d25289c3ed18ef6d83dd4ac7edddd1fabc6fd4f0098469e1
+  content_hash: sha256:e49dd2b5ae0c66ec8646bccfde615b8d0a04fc53b6ccc735eda3883c77dcba29
 - kind: project-relative
   target: copilot
   value: .agents/skills/release-acceptance/assets/report-template.md
@@ -3192,7 +3192,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:c6ecd1c0b35642d0c3576d76c21e6a376909680ca3ab21c1f92bfa9caf282840
+  content_hash: sha256:e7cfa8eef89b3800f047e9a266c8470371da07622e58287c927d355da7534d65
 - kind: project-relative
   target: copilot
   value: .github/instructions/cli.instructions.md
@@ -3485,7 +3485,7 @@ local_deployed_file_hashes:
   .agents/skills/apm-strategy/SKILL.md: sha256:6c7fbc821fef930ab76764c7b33d55bd181f31cdd406cff5ce7cf14d1071c2ef
   .agents/skills/auth/SKILL.md: sha256:f4b0c8d8a8ac9e15119149f29e345c1f567012fff69d4e1accf2b8322812ca5e
   .agents/skills/cli-logging-ux/SKILL.md: sha256:b04d5282a9f21b33c75ac98c41c7eab7e562eafea8c89bbb5732d9956958fe7c
-  .agents/skills/cut-release/SKILL.md: sha256:b4c647144d9f637346f13094a3da35580fe6b0a4136ff6bd6d8dff3eaf4f7908
+  .agents/skills/cut-release/SKILL.md: sha256:40b000eed18092947f2833c8988c5e750e9c895353939e0dc7bd26d15a51833e
   .agents/skills/cut-release/assets/entry-sanitizer.md: sha256:e1dba3eaf345fbbbbeffff0fb25faa1a151927e91858fd7de7da8ff5bc44d176
   .agents/skills/cut-release/assets/pr-body-template.md: sha256:e8f1ad964a6ec521cab30939139e7124f00590a3d01bf6c45e69403011192e91
   .agents/skills/cut-release/assets/semver-rubric.md: sha256:ef1d9338ac0d0c3790ebd677f4f95acaa648118d9c74e018ed877d0587349c95
@@ -3695,7 +3695,7 @@ local_deployed_file_hashes:
   .agents/skills/docs-sync/evals/trigger-evals.json: sha256:b0da21a8a6e588676247a9a15d792ef6596389f16ae100f83fa423ee47992501
   .agents/skills/oss-growth/SKILL.md: sha256:90b5d0369032de850f2255910f4cf5caafb7d60f07bda8a2146d394bfa459918
   .agents/skills/python-architecture/SKILL.md: sha256:f06e50b8c40d7e5a732a5405a603efd80da58de2b6f6b293f0f6b58f28eefe7b
-  .agents/skills/release-acceptance/SKILL.md: sha256:0a62e43841a42700d25289c3ed18ef6d83dd4ac7edddd1fabc6fd4f0098469e1
+  .agents/skills/release-acceptance/SKILL.md: sha256:e49dd2b5ae0c66ec8646bccfde615b8d0a04fc53b6ccc735eda3883c77dcba29
   .agents/skills/release-acceptance/assets/report-template.md: sha256:8a512357cc6f59095b6f3cb7680ceba468bb20e703a868dc5584943f5f348535
   .agents/skills/release-acceptance/evals/README.md: sha256:1e09b02c12fd6d0a78aa425635344088a97d09d6efcbfe56678f42a760711bde
   .agents/skills/release-acceptance/evals/content-evals.json: sha256:4069b6f9b0e6f122ac68baa7e612dc2f026f1d6be090879766cff5d839c2502a
@@ -3735,7 +3735,7 @@ local_deployed_file_hashes:
   .github/agents/test-coverage-expert.agent.md: sha256:3634562d9257dd2a86390e536bb5e802970579ae9d7a5b59835384ee303be194
   .github/instructions/architecture.instructions.md: sha256:71c0da596267f223b6a536234c3ac8e8c565fa7f289bbf23d0fe568bd9681859
   .github/instructions/changelog.instructions.md: sha256:8c603b721ba0d4c32df9d14622d13c0764eecb49e174db90e26b85b6b017a543
-  .github/instructions/cicd.instructions.md: sha256:c6ecd1c0b35642d0c3576d76c21e6a376909680ca3ab21c1f92bfa9caf282840
+  .github/instructions/cicd.instructions.md: sha256:e7cfa8eef89b3800f047e9a266c8470371da07622e58287c927d355da7534d65
   .github/instructions/cli.instructions.md: sha256:8e39e8d5047ce88575cb02f87c2bcede584dfef258bd86f7466c7badf136541a
   .github/instructions/doc-sync.instructions.md: sha256:bb3816254f8df6bffc6faacd556871f36903e9d7f348982f1e2de0339384c696
   .github/instructions/encoding.instructions.md: sha256:93db7377dc896f6efecf2c5d8c5d89255a555562f468d034d64c42edd5cf46d5

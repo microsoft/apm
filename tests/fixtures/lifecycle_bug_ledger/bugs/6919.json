@@ -1,0 +1,21 @@
+{
+  "issue": 6919,
+  "pr": 6919,
+  "fixed_in": "Unreleased",
+  "summary": "`apm update -gf json` (grouped short flags, read by Click as -g -f json) printed the APM_POLICY_SOURCE-does-not-apply note on stdout before the JSON document, so the output no longer parsed: the root output-mode detector matched -f json, -fjson and --format=json but not a format value inside a short-flag group. core/output_mode.detect_output_mode, the one detector, now reads grouped short flags as Click does. The note itself now renders through the running command's logger (library_logger().info), not a direct console call, so one owner picks the output mode and one renders (#6826). The grouped reading now follows each command's own option arity, read from its Click params: `apm pack -ofjson` is `-o fjson` (an output folder) and stays human. A token a value-taking option consumes as its separated value (`pack -o -gfjson`, `--output -gfjson`) is never read as flags; the long names come from the same Click metadata.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "outcome.json_mode_single_document"
+  ],
+  "regression_tests": [
+    "tests/integration/test_update_machine_output_lifecycle.py::test_the_user_scope_policy_notice_never_breaks_the_json_document",
+    "tests/unit/core/test_output_mode.py::test_grouped_short_flags_carry_the_format_value_as_click_parses_them",
+    "tests/unit/policy/test_explicit_policy_source.py::test_the_ignored_policy_source_note_is_rendered_by_the_command_logger",
+    "tests/unit/core/test_output_mode.py::test_an_attached_option_value_never_reads_as_grouped_flags"
+  ],
+  "why_missed": "every machine-output cell spelled the format as its own token (--format json, --format=json, -fjson, -ojson); none grouped it behind another short flag, so the detector's token matching was never compared with Click's parser (red-first: the [grouped-gf-json] cell failed and the controls passed); and no cell asserted which layer rendered the note, so its direct _rich_info call past CommandLogger went unseen (red-first: the recording logger saw no line); the grouped-flag cells used only flag letters before -f, never a value-taking short option with its value attached (pack -ofjson); and no cell gave a value-taking option a separated value that looks like grouped flags (pack -o -gfjson)",
+  "negative_control": "tests/integration/test_update_machine_output_lifecycle.py::test_the_user_scope_policy_notice_never_breaks_the_json_document[text] (the text run still shows the note once); tests/unit/core/test_output_mode.py::test_grouped_short_flags_carry_the_format_value_as_click_parses_them (-gf text, -g json and --frozen json stay human)",
+  "notes": "#6912 Copilot thread (_helpers.py:734), QL ruled legit; plus #6826 Copilot (_helpers.py:771, the note bypassed CommandLogger); folded into #6919 with the #6659 notice cell. cost: none at run time beyond a scan of argv tokens already made once per command; no extra I/O."
+}

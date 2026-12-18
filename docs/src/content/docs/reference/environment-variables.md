@@ -32,7 +32,7 @@ PAT / bearer credentials APM reads when cloning packages, calling host APIs, or 
 | `APM_ADO_HOSTS` | Comma-separated list of on-prem ADO Server FQDNs, all classified as ADO-class. | unset | Entries are trimmed and matched case-insensitively; use for multiple Server instances. |
 | `ARTIFACTORY_APM_TOKEN` | JFrog Artifactory token for `artifactory_modules`. | unset | Deprecated alias of `PROXY_REGISTRY_TOKEN`; sent only to the `PROXY_REGISTRY_URL` (or `ARTIFACTORY_BASE_URL`) origin; ignored with a warning when no proxy URL is set. |
 | `GIT_SSH_COMMAND` | Standard git SSH command override. APM reads it before composing its own SSH env. | unset | If you set it, APM preserves your value. |
-| `APM_GIT_CREDENTIAL_TIMEOUT` | Seconds to wait for a `git credential fill` response. | `60` | Integer-like string, clamped to 1-180; invalid values are ignored. |
+| `APM_GIT_CREDENTIAL_TIMEOUT` | Seconds to wait for a `git credential fill` response; on a timeout APM stops git and the helper's whole process tree. | `60` | Integer-like string, clamped to 1-180; invalid values are ignored. |
 
 ## Transport and credential order
 
@@ -200,7 +200,7 @@ operating-system home and/or set the selected targets' home variables.
 | Variable | Purpose | Default | Notes |
 |---|---|---|---|
 | `APM_POLICY_DISABLE` | Set to `1` to skip policy discovery and enforcement for **the entire shell session**. Loudly logged. | unset | Equivalent to the per-invocation `--no-policy` on commands that expose it. The only escape hatch for `apm deps update`. Refused under a [machine policy](../../enterprise/apm-policy/#set-a-machine-policy-as-an-administrator) with `required: true`. See [`apm policy`](../cli/policy/). |
-| `APM_POLICY_SOURCE` | A local policy file or `https://` URL that replaces Git-remote policy discovery for project `install`, `update`, `audit --ci` and `policy status`. No policy request is derived from the Git remote. | unset | Fails closed when the source cannot load or `policy.hash` does not match. `--no-policy` is then a usage error; `APM_POLICY_DISABLE=1` still wins. User scope (`-g`) ignores it. See [Select a policy source instead of discovery](../../enterprise/apm-policy/#select-a-policy-source-instead-of-discovery). |
+| `APM_POLICY_SOURCE` | A local policy file or `https://` URL that replaces Git-remote policy discovery for project `install`, `update`, `audit --ci` and `policy status`. No policy request is derived from the Git remote. | unset | Fails closed when the source cannot load or `policy.hash` does not match. `--no-policy` is then a usage error; `APM_POLICY_DISABLE=1` still wins. User scope (`-g`) ignores it and says so once; use `apm config set policy-source` there. See [Select a policy source instead of discovery](../../enterprise/apm-policy/#select-a-policy-source-instead-of-discovery). |
 | `APM_GITLAB_POLICY_REPO` | Override the org policy project name auto-discovered on GitLab (gitlab.com and self-managed). | `apm-policy` | A single project-name segment only; no slash or leading `.` / `_`. GitLab rejects the GitHub-family candidate cascade (`.github-private`, `.github`, `.apm`, `_apm`). See [Policy Files](../../enterprise/apm-policy/#where-it-lives). |
 
 ## External scanners

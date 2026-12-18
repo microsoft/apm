@@ -571,21 +571,23 @@
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_keeps_shared_root_paths_another_declared_target_governs",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_reconciles_inactive_target_paths_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_personal_install_on_an_inferred_team_keeps_the_team_lock_rows"
       ],
       "conformance_class": "consumer",
       "id": "req-lk-020",
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 6,
+      "test_count": 7,
       "tests": [
         "tests/spec_conformance/test_lockfile_reqs.py::TestFinalLockfileTargetContraction::test_removes_dropped_target_instruction_file",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_keeps_shared_root_paths_another_declared_target_governs",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_reconciles_inactive_target_paths_fail_safe",
         "tests/spec_conformance/test_lockfile_reqs.py::test_orphan_cleanup_preserves_paths_an_active_dependency_deploys",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_spec_states_a_claim_leaves_only_on_a_clean_disproof"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_spec_states_a_claim_leaves_only_on_a_clean_disproof",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_personal_install_on_an_inferred_team_keeps_the_team_lock_rows"
       ]
     },
     {
@@ -597,14 +599,15 @@
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_native_transition_preserves_retained_target_hook_state[owned]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_cursor_target_merge_hook_state_reconciled_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_target_merge_hook_state_reconciled_fail_safe"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_target_merge_hook_state_reconciled_fail_safe",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_personal_install_keeps_the_inferred_teams_merged_hook_config"
       ],
       "conformance_class": "consumer",
       "id": "req-lk-021",
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 8,
+      "test_count": 9,
       "tests": [
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_native_transition_preserves_retained_target_hook_state[malformed-config]",
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_native_transition_preserves_retained_target_hook_state[malformed-sidecar]",
@@ -613,7 +616,8 @@
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_native_transition_preserves_retained_target_hook_state[owned]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_cli_target_without_manifest_targets_preserves_inactive_state",
         "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_cursor_target_merge_hook_state_reconciled_fail_safe",
-        "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_target_merge_hook_state_reconciled_fail_safe"
+        "tests/spec_conformance/test_lockfile_reqs.py::test_dropped_target_merge_hook_state_reconciled_fail_safe",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_personal_install_keeps_the_inferred_teams_merged_hook_config"
       ]
     },
     {
@@ -1099,18 +1103,28 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${EXAMPLE_KEY}]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${env:EXAMPLE_KEY}]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${env:EXAMPLE_KEY}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_admitted_and_untouched_forms_are_never_refused[${REQ_MODE:-safe}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_admitted_and_untouched_forms_are_never_refused[${{ github.token }}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_is_refused_before_any_write[env]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_is_refused_before_any_write[headers]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_leaves_an_installed_project_byte_for_byte"
       ],
       "conformance_class": "consumer",
       "id": "req-mf-013",
       "keyword": "MUST",
       "section": "4.5",
       "status": "active",
-      "test_count": 3,
+      "test_count": 8,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${EXAMPLE_KEY}]",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_renders_opencode_native_environment_references[${env:EXAMPLE_KEY}]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_supports_local_path_source"
+        "tests/spec_conformance/test_manifest_reqs.py::test_consumer_supports_local_path_source",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_admitted_and_untouched_forms_are_never_refused[${REQ_MODE:-safe}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_admitted_and_untouched_forms_are_never_refused[${{ github.token }}]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_is_refused_before_any_write[env]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_is_refused_before_any_write[headers]",
+        "tests/spec_conformance/test_removed_angle_placeholder_reqs.py::test_an_angle_placeholder_leaves_an_installed_project_byte_for_byte"
       ]
     },
     {
@@ -1602,6 +1616,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_a_project_operation_keeps_the_operator_selected_source_over_the_user_key",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
@@ -1611,10 +1626,12 @@
       "conformance_class": "governance",
       "id": "req-pl-001",
       "keyword": "MUST",
+      "partial": "amendment-ahead 0.1.95: user-scope (-g) operations also take an operator-selected policy source, the apm config policy-source key (never APM_POLICY_SOURCE), which replaces discovery and fails closed; pinned by tests/lifecycle/security/test_user_scope_policy_source.py",
       "section": "6.1",
-      "status": "active",
-      "test_count": 6,
+      "status": "partial",
+      "test_count": 7,
       "tests": [
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_a_project_operation_keeps_the_operator_selected_source_over_the_user_key",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
@@ -2335,6 +2352,7 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_a_diamond_selects_the_highest_release_satisfying_every_range",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-False]",
@@ -2350,11 +2368,11 @@
       "conformance_class": "consumer",
       "id": "req-rs-001",
       "keyword": "MUST",
-      "partial": "breadth-first traversal in declaration order and fail-closed conflicts are implemented; a package reached through several constraints takes the release of its shallowest, then lexically first, declaration, and the install fails closed when that release misses any declared range, even when another release would satisfy them all (no intersection-pick, clause 1); resolved_by is not recorded",
       "section": "7.2",
-      "status": "partial",
-      "test_count": 12,
+      "status": "active",
+      "test_count": 13,
       "tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_a_diamond_selects_the_highest_release_satisfying_every_range",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-False]",
@@ -3114,6 +3132,11 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[BUILDKITE]",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[CI]",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[GITHUB_ACTIONS]",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[JENKINS_URL]",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[TRAVIS]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_bin_consent_composes_after_the_gate[gate-wins]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_bin_consent_composes_after_the_gate[non-tty-default-deny]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_bin_consent_composes_after_the_gate[opt-in]",
@@ -3124,8 +3147,13 @@
       "keyword": "MUST",
       "section": "10.15",
       "status": "active",
-      "test_count": 5,
+      "test_count": 10,
       "tests": [
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[BUILDKITE]",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[CI]",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[GITHUB_ACTIONS]",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[JENKINS_URL]",
+        "tests/spec_conformance/test_exec_decision_reqs.py::test_a_ci_runner_never_asks_for_consent_on_its_terminal[TRAVIS]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_bin_consent_composes_after_the_gate[gate-wins]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_bin_consent_composes_after_the_gate[non-tty-default-deny]",
         "tests/spec_conformance/test_exec_decision_reqs.py::test_bin_consent_composes_after_the_gate[opt-in]",
@@ -3199,15 +3227,16 @@
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[kiro]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[opencode]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[pi]",
-        "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[windsurf]"
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[windsurf]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_the_inferred_team_is_what_the_committed_lock_records"
       ],
       "conformance_class": "consumer",
       "id": "req-tg-001",
       "keyword": "MUST",
-      "partial": "amendment-ahead 0.1.94: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile; team targets still activate only by registered predicates",
+      "partial": "amendment-ahead 0.1.94 and 0.1.103: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile (0.1.94); with no `targets:` the team target set comes from the committed lockfile and git-tracked root markers, not detection (0.1.103); its clauses that a marker git does not track never adds a team target and that an empty derived set is authoritative are pending #6607 (an untracked harness folder still counts as a root marker, and several root harnesses select their union)",
       "section": "8.4",
       "status": "partial",
-      "test_count": 12,
+      "test_count": 13,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_target_detection_predicate_binding",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_explicit_only_targets_are_never_auto_detected_or_in_all",
@@ -3220,7 +3249,8 @@
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[kiro]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[opencode]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[pi]",
-        "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[windsurf]"
+        "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[windsurf]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_the_inferred_team_is_what_the_committed_lock_records"
       ]
     },
     {
@@ -3228,6 +3258,7 @@
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_claude_cleanup_writes_only_to_selected_registered_root",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.PROJECT]",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.USER]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_an_inferred_team_and_a_personal_harness_deploy_only_under_registered_roots",
         "tests/spec_conformance/test_team_targets_overlay_reqs.py::test_a_personal_harness_deploys_only_under_its_registered_roots"
       ],
       "conformance_class": "consumer",
@@ -3235,12 +3266,13 @@
       "keyword": "MUST",
       "section": "8.5",
       "status": "active",
-      "test_count": 5,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_claude_cleanup_roots.py::test_claude_cleanup_writes_only_to_selected_registered_root",
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_deploys_only_under_registered_roots",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.PROJECT]",
         "tests/spec_conformance/test_manifest_reqs.py::test_kiro_prompt_uses_registered_root_and_filename[InstallScope.USER]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_an_inferred_team_and_a_personal_harness_deploy_only_under_registered_roots",
         "tests/spec_conformance/test_team_targets_overlay_reqs.py::test_a_personal_harness_deploys_only_under_its_registered_roots"
       ]
     },
@@ -3369,31 +3401,47 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-string]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-string-targets]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[null-targets]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[no-flag]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[target-flag]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration0-selection0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration1-selection1]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_package_restricted_to_the_team_never_reaches_the_personal_harness"
       ],
       "conformance_class": "consumer",
       "id": "req-tg-008",
       "keyword": "MUST",
-      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected",
+      "partial": "amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected. Amendment-ahead 0.1.89 (INT R-6613): an empty `targets:` list is accepted in a project manifest (a declared empty team) and in a dependency package's manifest (no package-side restriction), where v0.1 requires rejection. A null or empty-string `targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope manifest are still rejected",
       "section": "8.5.3",
       "status": "partial",
-      "test_count": 8,
+      "test_count": 16,
       "tests": [
+        "tests/spec_conformance/test_manifest_reqs.py::test_an_empty_targets_list_is_rejected_in_project_and_dependency_manifests",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-list]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-singular-string]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[empty-string-targets]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_every_other_empty_target_declaration_is_still_rejected[null-targets]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[no-flag]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_user_scope_empty_targets_is_rejected_before_any_write[target-flag]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration0-selection0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration1-selection1]",
-        "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]"
+        "tests/spec_conformance/test_manifest_reqs.py::test_vscode_is_a_deprecated_alias_of_copilot[declaration2-copilot]",
+        "tests/spec_conformance/test_team_inference_reqs.py::test_a_package_restricted_to_the_team_never_reaches_the_personal_harness"
       ]
     },
     {
@@ -3619,16 +3667,16 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 107,
-      "partial": 6,
+      "active": 108,
+      "partial": 5,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,
       "xfail": 0
     },
     "governance": {
-      "active": 21,
-      "partial": 1,
+      "active": 20,
+      "partial": 2,
       "skipped": 0,
       "text-only": 0,
       "unbound": 0,

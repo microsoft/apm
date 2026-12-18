@@ -15,6 +15,7 @@ import pytest
 from apm_cli.core import azure_cli as _azure_cli_mod
 from apm_cli.core.auth import AuthResolver, HostInfo
 from apm_cli.models.dependency.reference import DependencyReference
+from tests.utils.credential_popen import credential_popen
 
 pytestmark = pytest.mark.unit
 
@@ -31,8 +32,8 @@ def _reset_bearer_singleton():
 class _CredentialChildren:
     """Stand-ins for the ``git credential`` and ``gh auth token`` child processes.
 
-    The real resolver and token manager run down to ``subprocess.run``; only
-    these children are replaced, so tests never read the developer's keychain
+    The real resolver and token manager run down to ``subprocess.run`` and the
+    credential child's ``subprocess.Popen``; only these children are replaced, so tests never read the developer's keychain
     or gh login. ``helper`` maps a ``git credential fill`` request (its fields)
     to a password or ``None``; ``gh_token`` is what ``gh auth token`` prints.
     Every request is recorded in order.
@@ -77,6 +78,7 @@ def credential_children(monkeypatch: pytest.MonkeyPatch) -> _CredentialChildren:
     monkeypatch.setattr("apm_cli.utils.git_env._git_executable", "/stand-in/git")
     monkeypatch.setattr("apm_cli.utils.git_env._gh_executable", "/stand-in/gh")
     monkeypatch.setattr("subprocess.run", children)
+    monkeypatch.setattr("subprocess.Popen", credential_popen(children))
     return children
 
 

@@ -305,15 +305,22 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
     any personal write: when it cannot be (a linked exclude file or folder, FN7M0, or
     a failed write, FPpIu) every personal destination is withheld, named once, and the
     harnesses stay personal, so the team targets run as usual.
-    cost: one git rev-parse pair, one exclude read and one staged probe per personal run."""
+    cost: one git rev-parse pair, one exclude read and one staged probe per personal run;
+    none when policy withheld every personal harness (#6880): nothing personal is prepared."""
     from apm_cli.core.deployment_personal import protect_tracked_personal
     from apm_cli.install.overlay_state import TrackingUnknownError, tracked_under
 
+    if not harnesses:
+        return ()
     roots = _primitive_roots(harnesses)
-    if (refused := establish_exclude(ctx)) is not None:
+    if (refused := establish_exclude(ctx.project_root)) is not None:
         if getattr(ctx, "logger", None):
             ctx.logger.warning(f"Not writing your personal files: {refused}.")
         ctx.personal_exclude_refused = refused
+        try:  # git itself may be what cannot answer: an existing file is named by why
+            protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
+        except TrackingUnknownError as unknown:
+            protect_tracked_personal((), harnesses, unknown=str(unknown))
         protect_tracked_personal((), harnesses, refused=refused)
         ctx.personal_missing = frozenset()
         return tuple(harnesses)
@@ -321,6 +328,8 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
         protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
     except TrackingUnknownError as unknown:  # fail closed: keep every existing file
         protect_tracked_personal((), harnesses, unknown=str(unknown))
+    from apm_cli.install.overlay_pull_risk import missing_personal
+
     ctx.personal_missing = missing_personal(ctx.project_root)
     return tuple(harnesses)
 
@@ -339,8 +348,8 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
 
     if (error := unreadable_state(ctx.project_root)) is None:
         return False
-    if (logger := getattr(ctx, "logger", None)) is not None:
-        name_unreadable(error, logger.warning)
+    if (logger := getattr(ctx, "logger", None)) is not None:  # a silent preview holds, never shows
+        name_unreadable(error, logger.warning, shown=getattr(logger, "discards", False) is not True)
     else:
         name_unreadable(error)
     ctx.personal_exclude_refused = unreadable_line(error)
@@ -349,21 +358,21 @@ def withhold_unreadable_state(ctx, harnesses: tuple[str, ...] = ()) -> bool:
     return True
 
 
-def establish_exclude(ctx) -> str | None:
+def establish_exclude(root: Path, *, remember: bool = True) -> str | None:
     """Prove this clone's exclude block can be written before any personal write (#6608
     FPpIu) and hand it to :func:`cover_personal`, which adds each personal file's exact
-    line before its bytes are written. A missing file is created; an existing one is
-    never replaced (FSN0B). Why it cannot be established, else ``None``."""
+    line before its bytes are written. A missing file is only probed for (a refused run
+    writes nothing, Law C): the first cover creates it; an existing one is never
+    replaced (FSN0B). Why it cannot be established, else ``None``."""
     from apm_cli.install.overlay_state import (
         EXCLUDE_DISPLAY,
         exclude_target,
         recognized_checkout,
     )
-    from apm_cli.utils.atomic_io import atomic_write_text
 
-    located = exclude_target(ctx.project_root)
+    located = exclude_target(root)
     if located is None:
-        if recognized_checkout(ctx.project_root):  # git could not locate it: withheld
+        if recognized_checkout(root):  # git could not locate it: withheld
             return (
                 f"git could not locate {EXCLUDE_DISPLAY} in this checkout, so git could "
                 "stage them; make git runnable here (on PATH, the checkout readable), then retry"
@@ -375,15 +384,15 @@ def establish_exclude(ctx) -> str | None:
             return linked
         try:
             text = exclude_bytes(exclude).decode("utf-8", errors="surrogateescape")
-        except FileNotFoundError:
+        except FileNotFoundError:  # created by the first cover, after the policy gate (Law C)
             text = ""
-            exclude.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(exclude, text, normalize_line_endings=False)
+            _probe_writable(next(p for p in exclude.parents if p.is_dir()))
         else:  # unchanged bytes are never replaced (FSN0B): probe the folder instead
             _probe_writable(exclude.parent)
     except (OSError, ValueError) as error:
         return exclude_failure(error)
-    _remember_cover(Path(ctx.project_root), located, text)
+    if remember:
+        _remember_cover(Path(root), located, text)
     return None
 
 
@@ -402,12 +411,18 @@ _COVER = "personal-exclude-cover"
 
 def _remember_cover(root: Path, located, text: str) -> None:
     """The block :func:`cover_personal` grows: the receipt and the lines it holds now
-    (a killed run's over-exclusion stays until the publish settles it)."""
+    (a killed run's over-exclusion stays until the publish settles it). Every line the
+    block holds stays while the cover grows, another project's too: after a folder swap
+    the receipt still names its old folder until the publish re-homes it (#6841 review),
+    so the rows that publish will re-home are covered at their new folder too (#6858).
+    After a checkout move the block the receipt was saved under is replaced by this
+    one, so its lines (an interrupted run's covered file too) are kept as well (#6858)."""
     import re
 
     from apm_cli.core.invocation_memo import invocation_memo
-    from apm_cli.install.overlay_exclude import block_patterns
-    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_exclude import block_patterns, exclude_pattern
+    from apm_cli.install.overlay_rehome import rehomed_paths
+    from apm_cli.install.overlay_state import _moved_worktrees, _root_identity, load_receipt
 
     memo = invocation_memo(_COVER)
     if memo is None:
@@ -419,7 +434,17 @@ def _remember_cover(root: Path, located, text: str) -> None:
     prefix = "" if offset == "." else offset + "/"
     lines = (re.sub(r"\\(.)", r"\1", p[1:]) for p in block_patterns(text, located[1]))
     paths = {*load_receipt(root), *(p[len(prefix) :] for p in lines if p.startswith(prefix))}
-    state = {"located": located, "paths": paths}
+    moved = _moved_worktrees(root, _root_identity(root), located[1])
+    kept = {
+        *block_patterns(text, located[1]),
+        *(pattern for old in moved for pattern in block_patterns(text, old)),
+        *map(exclude_pattern, rehomed_paths(root)),
+    }
+    # Lines the block lacks yet (a re-home, a moved block, or this project's own files at
+    # the folder it now sits in after a swap): the first cover writes them.
+    own = {exclude_pattern(prefix + path) for path in paths}
+    pending = not kept | own <= block_patterns(text, located[1])
+    state = {"located": located, "paths": paths, "kept": sorted(kept), "pending": pending}
     memo[os.fspath(root)] = memo[os.fspath(root.resolve())] = state
 
 
@@ -429,63 +454,116 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
     only over-exclusion, which that publish settles to the receipted lines. Never a
     folder line: it would outrank a ``.gitignore`` negation (C3d). Returns why the block
     cannot take them, else ``None``. cost: one exclude read and write per batch (a
-    skill folder, or one other file) holding a path the block lacks; none otherwise."""
+    skill folder, or one other file) holding a path the block lacks, or once while lines
+    the cover keeps are not yet in the block (#6858 review); none otherwise."""
     from apm_cli.core.invocation_memo import invocation_memo
     from apm_cli.install.overlay_state import sync_exclude
 
     memo = invocation_memo(_COVER) or {}
     state = memo.get(os.fspath(root)) or memo.get(os.fspath(root.resolve()))
-    if state is None or not (new := set(keys) - state["paths"]):
+    if state is None:
+        return None
+    if not (new := set(keys) - state["paths"]) and not state.get("pending"):
         return None
     state["paths"] |= new
+    # A file already on disk is not this command's to cover: a refusal puts it back as it
+    # was and the undo drops its line (Law C, Law A: a team file never stays excluded).
+    state.setdefault("present", set()).update(k for k in new if os.path.lexists(root / k))
     try:
-        sync_exclude(root, state["paths"], state["located"])
+        if "undone" not in state:  # a failed command drops only its own lines (S-H2-3)
+            from apm_cli.install.overlay_exclude import arm_cover_undo
+
+            state["undone"] = arm_cover_undo(root, state)
+        sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
     except (OSError, ValueError) as error:
         return exclude_failure(error)
+    state["pending"] = False
     return None
 
 
+def personal_writes_withheld(ctx) -> bool:
+    """Whether this command withheld every personal write: its exclude block was refused
+    up front, or by a later personal write (one predicate for publish and team cleanup)."""
+    from apm_cli.core.deployment_personal import exclude_refused
+
+    return bool(getattr(ctx, "personal_exclude_refused", None) or exclude_refused())
+
+
 def _probe_writable(folder: Path) -> None:
-    """Raise ``OSError`` unless the publish's staged write can land in *folder*."""
+    """Raise ``OSError`` unless the publish's staged write can land in *folder*. The
+    probe is created exclusively under a random name (never a user file) and is always
+    removed, so a run that stops after it leaves no state behind (Law C)."""
     import tempfile
 
     from apm_cli.utils.atomic_io import STAGING_PREFIX
 
     handle, staged = tempfile.mkstemp(prefix=STAGING_PREFIX, dir=folder)
-    os.close(handle)
-    os.unlink(staged)
+    try:
+        os.close(handle)
+    finally:
+        os.unlink(staged)
 
 
 def publish_established(ctx) -> None:
     """Publish this run's personal state once its lockfile commits, unless its exclude
     block was never established: then no personal file was written and the receipt,
     saved choice and exclude file stay as they were (#6608 FN7M0, FPpIu)."""
-    from apm_cli.core.deployment_personal import exclude_refused
-
-    if getattr(ctx, "personal_exclude_refused", None) or exclude_refused():
+    if personal_writes_withheld(ctx):
         ctx.personal_publish = []
         return
-    from apm_cli.install.harness_overlay import publish_personal
+    from apm_cli.compilation.personal_instructions import rehome_record
+    from apm_cli.install.harness_overlay import _after_commit, publish_personal
 
+    # A moved project's personal instruction record follows it once this run commits.
+    _after_commit(ctx, lambda: rehome_record(ctx.project_root))
+    if served := tuple(getattr(ctx, "personal_targets", None) or ()):
+        _after_commit(ctx, lambda: note_served(ctx.project_root, served))
+        from apm_cli.install.overlay_revisions import note_committed_revisions
+
+        def note_revisions() -> None:  # only the packages this run deployed (#6616)
+            deployed = frozenset(getattr(ctx, "package_deployed_files", None) or {})
+            note_committed_revisions(ctx.project_root, deployed=deployed, personal=served)
+
+        _after_commit(ctx, note_revisions)
+    if getattr(ctx, "overlay_state_seen", False) and not getattr(ctx, "personal_routed", False):
+        from apm_cli.install.overlay_retire import retire_dead
+
+        ctx.overlay_state_seen = False  # once per run: post_deps_local may publish twice
+        _after_commit(ctx, lambda: retire_dead(ctx))
     publish_personal(ctx)
 
 
-def missing_personal(project_root: Path) -> frozenset[str]:
-    """Receipted personal files absent before this run writes (#6608 C3d 2(b)): a
-    restore matches its receipt bytes, yet it is a write the run names and counts.
-    Only a missing entry is absent; an entry that cannot be examined is not claimed.
-    cost: one lstat per personal receipt row, on runs with personal targets only."""
-    from apm_cli.install.overlay_state import load_receipt
+def finish_settled_run(ctx) -> None:
+    """After this run's LAST personal publish: a settled run (#7007) is finished once
+    every personal action queued before it ran, so its marker clear is queued last,
+    through the same frozen-aware path (a frozen verdict, else the lockfile commit)."""
+    from apm_cli.install.deploy_replay_state import clear_settled_commit, settled_commit_pending
 
-    missing = set()
-    for path in load_receipt(project_root):
-        try:
-            os.lstat(project_root / path)
-        except (FileNotFoundError, NotADirectoryError):
-            missing.add(path)
-        except OSError:
-            continue
-    return frozenset(missing)
+    if not settled_commit_pending(ctx.apm_dir) or personal_writes_withheld(ctx):
+        return
+    from apm_cli.install.harness_overlay import _after_commit, publish_personal
+
+    apm_dir = ctx.apm_dir
+    _after_commit(ctx, lambda: clear_settled_commit(apm_dir))
+    publish_personal(ctx)
+
+
+_SERVED = "served"  # overlay state: the personal harnesses the last committed run deployed
+
+
+def note_served(project_root: Path, harnesses: Iterable[str]) -> None:
+    """Record the personal harnesses a committed run deployed, files or none, so a replay
+    never reads a saved harness the package gives nothing as not yet deployed (#6616)."""
+    from apm_cli.install.overlay_state_file import _write_state
+
+    _write_state(project_root, _SERVED, sorted(set(harnesses)))
+
+
+def _noted_served(project_root: Path, state: dict | None = None) -> set[str]:
+    from apm_cli.install.overlay_state_file import _read_state
+
+    noted = (_read_state(project_root) if state is None else state).get(_SERVED)
+    return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
 
 
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
@@ -552,31 +630,7 @@ def _name_import_withholds(ctx) -> None:
         )
 
 
-def name_kept_personal(ctx, kept: Iterable[str]) -> None:
-    """Name once each edited personal file an install's retirement left in place (#6608).
-
-    Uninstall and ``apm targets remove --local`` name theirs; an install that
-    stops deploying a file the developer changed says so the same way.
-    """
-    if not getattr(ctx, "logger", None):
-        return
-    if hasattr(kept, "unknown_lines"):  # a RetireResult: name what unknown tracking kept
-        for line in kept.unknown_lines():
-            ctx.logger.warning(line)
-        kept = kept.kept_edited
-    from apm_cli.core.remediation import kept_note
-
-    for path in kept:
-        ctx.logger.warning(
-            kept_note(
-                f"your edited personal file {path}",
-                "APM did not write its bytes",
-                "Delete it yourself if you no longer need it.",
-            )
-        )
-
-
-def unserved_personal(project_root: Path, manifest) -> list[str]:
+def unserved_personal(project_root: Path, manifest, state: dict | None = None) -> list[str]:
     """Saved personal harnesses this clone's receipt holds no file for (#6608).
 
     A harness the developer saved since the last full install (``apm targets
@@ -589,16 +643,16 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     saved = read_saved_choice(project_root)
     if not saved:
         return []
-    from apm_cli.core.target_detection import split_declared_targets
     from apm_cli.install.overlay_state import load_receipt
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return []
     team = {*split.team, *(split.declared or ())}
     # A shared destination serves every harness that reads it (#6608 FERkR).
     served = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
+    served |= _noted_served(project_root, state)  # deployed by a committed run, even w/o file
     return [name for name in saved if name not in team and name not in served]
 
 
@@ -606,11 +660,26 @@ def unstated_personal(project_root: Path, personal: Iterable[str], team: Iterabl
     """Receipted harnesses this run does not deploy, the clone never saved and the
     team does not own: a --target override (#6608 :634), retired once not stated."""
     from apm_cli.install.harness_overlay import read_saved_choice
-    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state import TrackingUnknownError, load_receipt, tracked_paths
 
-    receipted = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
-    saved = set(read_saved_choice(project_root) or ())
-    return receipted - set(personal) - saved - set(team)
+    stated = {*personal, *(read_saved_choice(project_root) or ()), *team}
+    pending = {
+        path: entry
+        for path, entry in load_receipt(project_root).items()
+        if not entry.consumers <= stated
+    }
+    if not pending:
+        return set()
+    try:
+        # A file force-added to git is the team's now: its claim only vetoes cleanup
+        # and is no personal work to retire (8eXZ, J29), so replay is never refused.
+        adopted = tracked_paths(project_root, pending)
+    except TrackingUnknownError:
+        adopted = frozenset()  # git cannot say: the full run decides
+    names = {
+        name for path, entry in pending.items() if path not in adopted for name in entry.consumers
+    }
+    return names - stated
 
 
 def retire_unstated(ctx, gone: set[str]) -> None:
@@ -628,6 +697,8 @@ def retire_unstated(ctx, gone: set[str]) -> None:
             f"Removed {len(retired.deleted)} personal file(s) of {', '.join(sorted(gone))}: "
             "no --target names it now and it is not saved for this clone.",
         )
+    from apm_cli.install.overlay_retire import name_kept_personal
+
     name_kept_personal(ctx, retired)
 
 
@@ -685,27 +756,55 @@ def personal_replay_refusal(
     (#6608 FK1rW, FK1tR): the one check before both replay branches. *manifest* may be
     ``None``: it is read only once something personal exists.
 
-    cost: the cached ``.git`` walk; three state-file reads; one stat per personal receipt
-    row; one exclude read when a receipt exists; with no saved choice, the config read, one stat per known harness home and, when a
-    harness folder no lock or receipt records is present, one batched git ls-files; nothing
-    more.
+    cost: the cached ``.git`` walk; three state-file reads; one lstat per personal receipt
+    row (its aged stat token proves the bytes; a hash only while it is unaged); one exclude
+    read when a receipt exists, judged on the state already read (t4b (B): three reads saved);
+    with no saved choice, the config read, one stat per known
+    harness home and, when a harness folder no lock or receipt records is present, one
+    batched git ls-files; nothing more.
     """
     from apm_cli.install.overlay_state_file import unreadable_state
 
     if unreadable_state(project_root) is not None:
         return "personal harness record unreadable"  # the full run names it once
+    if _team_notice_due(project_root, manifest):
+        return "team notice pending"  # the full run prints the clone's one team line
     return _readable_replay_refusal(
         project_root, manifest, policy_constrains=policy_constrains, probe_home=probe_home
     )
+
+
+def _team_notice_due(project_root: Path, manifest) -> bool:
+    """An inferred run whose clone has not printed its team-set line yet (#6616): one
+    full run per clone, once; a claimed notice costs one state-file read. CI never
+    claims it (a fresh clone each run), so a notice CI cannot show never blocks a
+    replay there (S111)."""
+    from apm_cli.core.team_inputs import team_notice_pending
+    from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.lens.ci_scope import is_ci
+
+    if is_previewing() or is_ci() or not team_notice_pending(project_root):
+        return False
+    if manifest is None:
+        from apm_cli.core.scope import manifest_file
+        from apm_cli.models.apm_package import APMPackage
+
+        manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+    from apm_cli.install.team_split import manifest_split
+
+    return manifest_split(project_root, manifest).mode == "inferred"
 
 
 def _readable_replay_refusal(
     project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
 ) -> str | None:
     from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
+    from apm_cli.install.overlay_pull_risk import _receipt_refusal, retirement_owed, warned_pending
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
+    from apm_cli.install.overlay_state_file import _read_state
 
-    receipt = load_receipt(project_root)  # outside git: no receipt and no saved choice
+    state = _read_state(project_root)
+    receipt = load_receipt(project_root, state=state)  # outside git: none, no saved choice
     saved = read_saved_choice(project_root)
     # A verdict record keys the home roots, the config and the harness folders; outside
     # git the full run selects no personal harness either (legacy semantics).
@@ -718,43 +817,41 @@ def _readable_replay_refusal(
         from apm_cli.models.apm_package import APMPackage
 
         manifest = APMPackage.from_apm_yml(manifest_file(project_root))
-    if unserved_personal(project_root, manifest) or unstated_receipt(project_root, manifest):
-        return "personal harness set changed"
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    gone = unstated_receipt(project_root, manifest)
+    if gone and saved is None:  # the harnesses the full run would choose are stated (#6616)
+        gone -= set(found if probe else personal_choice(project_root).harnesses)
+    changed = unserved_personal(project_root, manifest, state) or gone
+    if why := (  # a set change, else a denied cleanup's retry (#6913)
+        "personal harness set changed"
+        if changed
+        else retirement_owed(project_root, manifest, receipt)
+    ):
+        return why
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return None
     team = {*split.team, *(split.declared or ())}
     served = {name for entry in receipt.values() for name in entry.consumers}
-    if set(found) - team - served:
-        return "personal harness detected"
+    if unexplained := set(found) - team - served:
+        served |= _noted_served(project_root, state)  # served by a committed run, even w/o file
+        if unexplained - served:
+            return "personal harness detected"
     if not (served or set(saved or ()) - team):
         return None
     if policy_constrains:
         return "policy judges a personal harness"
-    return _receipt_refusal(project_root, receipt)
-
-
-def _receipt_refusal(project_root: Path, receipt) -> str | None:
-    """Why the receipted personal state on disk is not what a replay would leave: a
-    receipted file is missing, or its exclude block is not current (FWc55)."""
-    if any(not os.path.lexists(project_root / path) for path in receipt):
-        return "personal output missing"
-    from apm_cli.install.overlay_state import exclude_current
-
-    if receipt and not exclude_current(project_root, receipt):
-        return "personal exclude block missing"  # present files a removed block exposes
-    return None
+    if warned_pending(project_root, receipt, state):
+        return "personal edit warned"  # the full run names it replaced or clears it
+    return _receipt_refusal(project_root, receipt, state)
 
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:
     """For a replay (no --target): receipted harnesses a full run would retire."""
-    from apm_cli.core.target_detection import split_declared_targets
-    from apm_cli.models.apm_package import package_target_selection
+    from apm_cli.install.team_split import manifest_split
 
-    split = split_declared_targets(package_target_selection(manifest), None, user_scope=False)
+    split = manifest_split(project_root, manifest)
     if split.mode == "legacy":
         return set()
     return unstated_personal(project_root, (), {*split.team, *(split.declared or ())})
@@ -823,13 +920,15 @@ def name_stageable_personal(ctx) -> None:
     from apm_cli.install.frozen_withdrawal import after_frozen_verdict
 
     def check() -> None:
-        from apm_cli.install.overlay_ignore import published_negations
+        from apm_cli.install.overlay_ignore import (
+            ignore_rules,
+            published_negations,
+            stageable_rule,
+        )
         from apm_cli.install.overlay_state import (
             contained_file,
-            ignore_rules,
             load_receipt,
             name_shared_exclusion,
-            stageable_rule,
         )
 
         root = ctx.project_root
@@ -853,36 +952,6 @@ def name_stageable_personal(ctx) -> None:
 
     if not after_frozen_verdict(check):
         after_lockfile_commit(check)
-
-
-def _read_hinted(project_root: Path) -> set[str]:
-    from apm_cli.install.overlay_state import _read_state
-
-    names = _read_state(project_root).get("hinted")
-    return set(names) if isinstance(names, list) else set()
-
-
-def _write_hinted(project_root: Path, names: set[str]) -> None:
-    from apm_cli.install.overlay_state import _write_state
-
-    _write_state(project_root, "hinted", sorted(names))
-
-
-def new_harness_hints(
-    project_root: Path, saved: Iterable[str], team: Iterable[str], detected
-) -> list[str]:
-    """One line per harness found here that is neither saved for this clone nor the team's.
-
-    Each harness is named once per clone (recorded in the clone's state dir);
-    it is never deployed until the developer adds it.
-    """
-
-    hinted = _read_hinted(project_root)
-    known = {*saved, *team, *hinted}
-    new = [name for name in detected.harnesses if name not in known]
-    if new:
-        _write_hinted(project_root, hinted | set(new))
-    return [f"Found {name} ({detected.source}); {local_remedy(name)}" for name in new]
 
 
 def kept_render(ctx, conflict) -> str:

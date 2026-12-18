@@ -1179,7 +1179,7 @@ def test_an_advisory_shared_warning_is_never_told_it_fails_under_block(
         for line in output.splitlines()
         if "check(s) passed" in line or "advisory warning" in line
     ] == [
-        "[*] All 16 check(s) passed",
+        "[*] All 18 check(s) passed",
         "1 advisory warning(s); they never fail the audit.",
     ], output
     assert "switches to block" not in output, output

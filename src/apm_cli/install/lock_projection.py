@@ -23,8 +23,9 @@ import json
 from typing import Any
 
 # 2: rows carry alias and materialization_repo_url (#6360); a version-1 projection
-# lacks them, so it is never decoded or re-recorded.
-VERSION = 2
+# lacks them, so it is never decoded or re-recorded. 3: rows carry the native
+# plugin fields the hit keys (#6824); an older projection lacks them.
+VERSION = 3
 # The record field that carries the projection (install/verdict_write.py).
 FIELD = "lock_projection"
 # The lock fields the replay reads (verdict_record._provable, _deployed_rels,
@@ -43,6 +44,9 @@ ROW_FIELDS = (
     # without them an aliased row would read as unaliased and hash another copy.
     "alias",
     "materialization_repo_url",
+    # The native rows the hit keys (verdict_native): never decided by a byte search.
+    "native_plugin",
+    "native_declared",
 )
 _DOMAIN = b"apm-lock-projection\x00"
 # The projection this process last verified (key, lock tag, value): a run that
@@ -87,8 +91,15 @@ def encode(key: bytes, lock_tag: str, lock: Any) -> str | None:
     return _mac(key, payload.encode("utf-8")) + "\n" + payload
 
 
+class Stale(Exception):
+    """A keyed projection of another VERSION: the record is a miss, never a decode (#6824)."""
+
+
 def decode(value: Any, key: bytes, lock_tag: str) -> dict | None:
-    """The projected lock fields bound to *lock_tag*, else None (parse the YAML lock)."""
+    """The projected lock fields bound to *lock_tag*, else None (parse the YAML lock).
+
+    Raises Stale for a keyed projection of another VERSION: the full run re-records.
+    """
     if not isinstance(value, str):
         return None
     tag, sep, payload = value.partition("\n")
@@ -99,8 +110,10 @@ def decode(value: Any, key: bytes, lock_tag: str) -> dict | None:
         body = json.loads(payload)
     except ValueError:
         return None
-    if not isinstance(body, dict) or body.get("v") != VERSION:
+    if not isinstance(body, dict):
         return None
+    if body.get("v") != VERSION:
+        raise Stale(body.get("v"))
     if not isinstance(lock_tag, str) or body.get("lock_tag") != lock_tag:
         return None  # another lock's projection: the caller reads the YAML lock
     fields = body.get("lock")
@@ -115,3 +128,10 @@ def verified(key: bytes, lock_tag: str) -> str | None:
     if _VERIFIED and _VERIFIED[0][:2] == (key, lock_tag):
         return _VERIFIED[0][2]
     return None
+
+
+def load_lock(lock_text: bytes) -> Any:
+    """The YAML lock as the replay reads it (the projection's writer parses the same way)."""
+    import yaml
+
+    return yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506

@@ -34,10 +34,14 @@ def exit_contract(command: str) -> frozenset[int]:
     return EXIT_CONTRACTS.get(command, DEFAULT_EXIT_CONTRACT)
 
 
-# Primitive kinds only some targets can carry. bin/ deploys only for a Claude target:
-# loose bin/ through exec_gate.plugin_bin_deployable (target.name == "claude"), a whole
-# plugin under .agents/plugins enabled for Claude Code (claude_plugins/admission.py).
+# Primitive kinds only some targets can carry. A package-root bin/ deploys only for a
+# Claude target: loose bin/ through exec_gate.plugin_bin_deployable (target.name ==
+# "claude"), a whole plugin under .agents/plugins enabled for Claude Code
+# (claude_plugins/admission.py). A skill's own bin/ ("skill-bin") is copied with its
+# skill to any target, at project scope too, once the bin is approved and trusted
+# (deployment_plan: skip_bin = compose_trust_bin(...)): the model's trust_bin.
 KIND_TARGETS: Mapping[str, frozenset[str]] = {"bin": frozenset({"claude"})}
+TRUSTED_KINDS = frozenset({"skill-bin"})
 
 
 def expected_deployed(
@@ -51,6 +55,7 @@ def expected_deployed(
         for kind in kinds[package]
         if kind in UNGATED_KINDS
         or (model.gate(package, kind) in ("allowed", "none") and not model.org_denies(kind))
+        if kind not in TRUSTED_KINDS or model.trust_bin
         for target in model.targets
         if target in KIND_TARGETS.get(kind, (target,))
     )
