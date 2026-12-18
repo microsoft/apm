@@ -246,6 +246,13 @@ RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files 
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
 )
+# Sharing a harness converges only once the lock records it: install, then commit both.
+TEAM_HARNESS_SHARE = _entry(
+    "team-harness-share",
+    "apm targets add {harnesses}",
+    "record the team's harnesses in apm.yml",
+    then="run 'apm install' and commit apm.yml and apm.lock.yaml",
+)
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
 # With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
 LOCK_MIRROR_REWRITE_FROZEN = _entry(
