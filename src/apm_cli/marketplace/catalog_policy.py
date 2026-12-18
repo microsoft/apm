@@ -13,6 +13,7 @@ and one pattern match; a denied read does no I/O at all.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -20,20 +21,33 @@ from .errors import MarketplacePolicyRefusedError
 from .models import MarketplaceSource
 
 _MEMO = "marketplace-catalog-policy"
+# The scope root and --no-policy a command declared. Not an invocation memo: a
+# lifecycle script that runs mid-command drops the memos (forget_invocation_memos),
+# which must re-discover the policy but never forget whose policy it is. Cleared
+# when the command's invocation scope ends (forget_declaration).
+_DECLARED: list[tuple[Path, bool]] = []
+_DECLARED_LOCK = threading.Lock()
 
 
 def declare_catalog_policy(policy_root: Path, *, no_policy: bool) -> None:
     """Name the scope root and ``--no-policy`` the catalog gate reads for this command.
 
-    An install entry calls this before resolution; any other command uses the
-    current directory's project and the org policy it discovers.
+    Install and update entries call this before resolution; any other command
+    uses the current directory's project and the org policy it discovers.
     """
     from ..core.invocation_memo import invocation_memo
 
+    with _DECLARED_LOCK:
+        _DECLARED[:] = [(Path(policy_root), no_policy)]
     memo = invocation_memo(_MEMO)
     if memo is not None:
         memo.clear()
-        memo["root"], memo["no_policy"] = Path(policy_root), no_policy
+
+
+def forget_declaration() -> None:
+    """Drop the command's declaration (its invocation scope ended)."""
+    with _DECLARED_LOCK:
+        _DECLARED.clear()
 
 
 def _blocking_policy() -> tuple[Any, str | None]:
@@ -51,8 +65,9 @@ def _blocking_policy() -> tuple[Any, str | None]:
     if memo is None:
         return None, None  # not a command (a direct API caller): no policy is discovered here
     if "policy" not in memo:
-        root = Path(memo.get("root") or Path.cwd()).resolve()
-        memo["policy"], memo["unusable"] = _discover(root, no_policy=bool(memo.get("no_policy")))
+        with _DECLARED_LOCK:
+            root, no_policy = _DECLARED[0] if _DECLARED else (Path.cwd(), False)
+        memo["policy"], memo["unusable"] = _discover(Path(root).resolve(), no_policy=no_policy)
     return memo["policy"], memo["unusable"]
 
 
