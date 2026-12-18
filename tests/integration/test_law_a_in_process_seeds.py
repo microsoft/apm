@@ -189,3 +189,100 @@ def test_a_config_whose_write_record_retired_is_still_judged(tmp_path: Path) -> 
         f"A6 removed the user's MCP entry 'mine' in {os.path.realpath(config)}"
     ], found
     assert not config.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need privileges on Windows")
+@pytest.mark.parametrize("deleted", [True, False], ids=["link-deleted", "link-kept"])
+def test_a_users_symlinked_folder_is_in_the_ownership_snapshot(
+    tmp_path: Path, deleted: bool
+) -> None:
+    """QL in-tag (review thread): os.walk never follows a symlink to a folder, so the
+    link itself is recorded; deleting a user's linked skill folder fires A1."""
+    project = tmp_path / "p"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "SKILL.md").write_text("mine\n", encoding="utf-8")
+    link = project / ".claude" / "skills" / "mine"
+    link.parent.mkdir(parents=True)
+    os.symlink(shared, link)
+    world = SimpleNamespace(project=project, env={}, home=None, apm_home=None)
+    before = law_a.observe(world)
+    if deleted:
+        os.unlink(link)
+
+    found = law_a.judge(before, law_a.observe(world, since=before), ("uninstall", "x"))
+
+    assert found == (["A1 removed user-owned .claude/skills/mine"] if deleted else []), found
+    assert link.is_symlink() is not deleted
+
+
+def test_a_hand_written_user_scope_skill_is_in_the_user_scope_snapshot(tmp_path: Path) -> None:
+    """QL in-tag: user-scope ownership was unobserved. In user scope Law A observes
+    HOME against the user-scope lock, so deleting a hand-written skill fires A1."""
+    project, home = tmp_path / "p", tmp_path / "home"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    skill = home / ".claude" / "skills" / "mine" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("mine\n", encoding="utf-8")
+    (home / ".apm").mkdir()
+    world = SimpleNamespace(project=project, env={}, home=home, apm_home=home / ".apm")
+    before = law_a.observe(world, scope="user")
+    skill.unlink()
+
+    after = law_a.observe(world, since=before, scope="user")
+    found = law_a.judge(before, after, ("uninstall", "x", "--global"))
+
+    assert found == ["A1 removed user-owned .claude/skills/mine/SKILL.md"], found
+    assert not skill.exists()
+
+
+def test_a_user_scope_uninstall_removes_only_its_own_skill(tmp_path: Path) -> None:
+    """Control on the real CLI: install -g then uninstall -g of a package retires the
+    skill the user-scope lock claims and keeps the user's hand-written one; Law A
+    (judging HOME in user scope through the driver) stays silent."""
+    world = TeamWorld(tmp_path / "w")
+    bob = world.dev("bob", harness="claude")
+    pkg = tmp_path / "pkg"
+    (pkg / ".apm" / "skills" / "u").mkdir(parents=True)
+    (pkg / "apm.yml").write_text("name: u\nversion: 1.0.0\n", encoding="utf-8")
+    (pkg / ".apm" / "skills" / "u" / "SKILL.md").write_text(
+        "---\nname: u\ndescription: u\n---\nU.\n", encoding="utf-8"
+    )
+    installed = bob.apm("install", str(pkg), scope="user")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    mine = bob.home / ".claude" / "skills" / "mine" / "SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("mine\n", encoding="utf-8")
+
+    removed = bob.apm("uninstall", str(pkg), scope="user")
+
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert not (bob.home / ".claude" / "skills" / "u").exists()
+    assert mine.read_text(encoding="utf-8") == "mine\n"
+
+
+@pytest.mark.parametrize("config", [".copilot/mcp-config.json", ".copilot/lsp-config.json"])
+def test_a_user_entry_in_a_copilot_user_config_is_still_the_users(
+    tmp_path: Path, config: str
+) -> None:
+    """Negative control for judging Copilot's user configs per entry (not as files):
+    an entry no lock claim or write record names is the user's; removing it fires A6."""
+    project, home = tmp_path / "p", tmp_path / "home"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    table = "lspServers" if "lsp" in config else "mcpServers"
+    path = home / config
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({table: {"mine": {"command": "my-server"}}}))
+    (home / ".apm").mkdir()
+    world = SimpleNamespace(project=project, env={}, home=home, apm_home=home / ".apm")
+    before = law_a.observe(world, scope="user")
+    path.write_text(json.dumps({table: {}}))
+
+    after = law_a.observe(world, since=before, scope="user")
+    found = law_a.judge(before, after, ("install", "--global"))
+
+    assert [f for f in found if f.startswith("A6")] and not [
+        f for f in found if f.startswith("A1")
+    ], found
+    assert json.loads(path.read_text()) == {table: {}}

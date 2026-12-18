@@ -210,3 +210,199 @@ def test_allow_is_judged_when_enforce_passes_in_a_blocking_install(tmp_path: Pat
     assert result.returncode != 0, args
     assert "cursor" in result.stdout + result.stderr, args
     assert not (bob.project / ".cursor" / "skills").exists(), args
+
+
+_SKILL_TEXT = "---\nname: review\ndescription: Review\n---\nReview the change.\n"
+_ALLOW_COPILOT = (
+    'name: allow-copilot\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    enforce: copilot\n    allow:\n      - copilot\n"
+)
+
+
+def _inferred_team(tmp_path: Path, team: str, policy_text: str, harness=None) -> Dev:
+    """An undeclared project whose committed lock makes *team* the inferred team: the
+    first install of a new project selects it with --target (P01). Bob joins."""
+    world = TeamWorld(tmp_path / "team")
+    ana = world.dev("ana")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL_TEXT)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    setup = ana.apm("install", "--target", team)
+    assert setup.returncode == 0, _args(ana, setup)
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness=harness)
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(policy_text, encoding="utf-8")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+    return bob
+
+
+def test_an_inferred_team_meets_enforce_for_a_personal_target(tmp_path: Path) -> None:
+    """[team-includes-enforced] (QL, policy-schema.md:195): the inferred team [copilot]
+    meets enforce: copilot, so a personal `--target claude` (allowed) deploys for Bob,
+    and audit --ci agrees on the same team set."""
+    bob = _inferred_team(tmp_path, "copilot", _PERSONAL_UNDER_ENFORCE)
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Enforced target" not in result.stdout + result.stderr, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    audit = bob.apm("audit", "--ci")
+    assert audit.returncode == 0, _args(bob, audit)
+
+
+def test_control_an_inferred_team_without_the_enforced_target_refuses(tmp_path: Path) -> None:
+    """[team-lacks-enforced]: the inferred team [cursor] lacks copilot; a personal
+    `--target claude` never stands in for it, so the install refuses before any write."""
+    bob = _inferred_team(tmp_path, "cursor", _PERSONAL_UNDER_ENFORCE)
+    before = bob.snapshot()
+
+    result = bob.apm("install", "--target", "claude")
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert "Enforced target 'copilot'" in result.stdout + result.stderr, args
+    assert bob.snapshot() == before, args
+
+
+def test_control_a_detected_personal_harness_outside_allow_is_withheld(tmp_path: Path) -> None:
+    """[personal-not-allowed] (Group B): the team [copilot] is installed; Bob's detected
+    claude is outside allow, so it is withheld and named, and the install succeeds."""
+    bob = _inferred_team(tmp_path, "copilot", _ALLOW_COPILOT, harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert "Not deploying personal harness claude" in result.stdout + result.stderr, args
+    assert not (bob.project / ".claude" / "skills" / "review" / "SKILL.md").exists(), args
+
+
+def test_a_user_scope_run_is_judged_by_what_it_deploys(tmp_path: Path) -> None:
+    """User scope has no team: enforce judges the run's own selection, never the user
+    manifest's unused `targets:`. `-g --target copilot` under enforce: claude refuses
+    and deploys nothing."""
+    world = TeamWorld(tmp_path / "team")
+    bob = world.dev("bob", harness=("claude", "copilot"))
+    package = tmp_path / "pkg"
+    (package / ".apm" / "instructions").mkdir(parents=True)
+    (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+    (package / ".apm" / "instructions" / "rule.instructions.md").write_text(
+        "---\napplyTo: '**'\ndescription: c\n---\n# rule\n", encoding="utf-8"
+    )
+    (bob.home / ".apm" / "apm.yml").write_text(
+        f"name: user\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n"
+        f"    - path: {package.as_posix()}\n",
+        encoding="utf-8",
+    )
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(_ENFORCE_CLAUDE, encoding="utf-8")
+    configured = bob.apm("config", "set", "policy-source", str(policy))
+    assert configured.returncode == 0, _args(bob, configured)
+
+    result = bob.apm("install", "--target", "copilot", scope="user")
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert "Enforced target 'claude'" in result.stdout + result.stderr, args
+    assert not list((bob.home / ".copilot").rglob("*.md")), args
+
+
+_ALLOW_CLAUDE = (
+    'name: allow-claude\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    allow:\n      - claude\n"
+)
+
+
+def _inferred_empty_team(tmp_path: Path, policy_text: str) -> Dev:
+    """An undeclared project whose committed lock records no harness (an empty inferred
+    team); Bob's untracked .claude/ makes claude his personal harness."""
+    world = TeamWorld(tmp_path / "team")
+    ana = world.dev("ana")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL_TEXT)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ./packages/review\n",
+    )
+    ana.write("apm.lock.yaml", "lockfile_version: '4'\ndependencies: []\n")
+    ana.commit_push("team setup")
+    bob = world.dev("bob")
+    (bob.project / ".claude").mkdir()
+    policy = tmp_path / "org-policy.yml"
+    policy.write_text(policy_text, encoding="utf-8")
+    bob.env["APM_POLICY_SOURCE"] = str(policy)
+    return bob
+
+
+def test_an_empty_inferred_team_is_judged_by_enforce_like_a_declared_one(tmp_path: Path) -> None:
+    """#6968 (CEO ruling B): an empty inferred team plus a personal claude deploys {claude};
+    enforce: copilot judges it like a declared `targets: []` and refuses before any write,
+    and audit --ci is red on the same case."""
+    bob = _inferred_empty_team(tmp_path, _ENFORCE_COPILOT)
+    before = bob.snapshot()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 1, args
+    assert "Enforced target 'copilot'" in result.stdout + result.stderr, args
+    assert bob.snapshot() == before, args
+    audit = bob.apm("audit", "--ci")
+    assert audit.returncode != 0, _args(bob, audit)
+
+
+def test_control_an_empty_inferred_team_without_enforce_deploys_personally(
+    tmp_path: Path,
+) -> None:
+    """Control: with no enforce and claude allowed, the same world deploys claude for Bob."""
+    bob = _inferred_empty_team(tmp_path, _ALLOW_CLAUDE)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+
+
+_ENFORCE_AND_ALLOW_CLAUDE = (
+    'name: enforce-allow-claude\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    enforce: claude\n    allow:\n      - claude\n"
+)
+
+
+def test_an_empty_inferred_team_meets_enforce_by_what_deploys(tmp_path: Path) -> None:
+    """One judged set (QL): an empty inferred team plus a personal claude judges {claude},
+    so enforce: claude passes by inclusion and claude deploys, as v0.42.0 auto-detect did;
+    audit --ci agrees."""
+    bob = _inferred_empty_team(tmp_path, _ENFORCE_CLAUDE)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert "Enforced target" not in result.stdout + result.stderr, args
+
+
+def test_an_empty_inferred_team_judges_allow_per_personal_member(tmp_path: Path) -> None:
+    """One judged set (QL): beside an empty inferred team, allow judges each personal
+    harness, so a refused cursor is withheld while claude, meeting enforce, deploys."""
+    bob = _inferred_empty_team(tmp_path, _ENFORCE_AND_ALLOW_CLAUDE)
+    (bob.project / ".cursor").mkdir()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert not list((bob.project / ".cursor").rglob("SKILL.md")), args
+    assert (
+        "[!] Not deploying personal harness cursor: org policy compilation.target "
+        "allows only claude (source: " in result.stdout + result.stderr
+    ), args

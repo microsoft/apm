@@ -232,7 +232,8 @@ def untracked_only_resolution(ctx):
     harness folders detection would find: those folders are untracked, never the team's,
     so nothing deploys as the team's and the lock records no harness row (INT #6616 (2)),
     never detection's set. ``None`` otherwise: with no signal "No harness detected" stands,
-    and a new project (no lock anywhere) keeps today's auto-detection (QL).
+    and a new project (no lock anywhere) keeps today's auto-detection (QL), except in CI:
+    CI detects no personal harness, so only a stated ``--target`` deploys (D3, targets.md).
     """
     from apm_cli.core.target_detection import ResolvedTargets, detect_signals
 
@@ -242,8 +243,9 @@ def untracked_only_resolution(ctx):
     if getattr(ctx, "personal_targets", ()) or not detect_signals(ctx.project_root):
         return None
     from apm_cli.core.team_inputs import no_lock_anywhere
+    from apm_cli.lens.ci_scope import is_ci
 
-    if no_lock_anywhere(ctx.project_root):
+    if no_lock_anywhere(ctx.project_root) and not is_ci():
         return None  # a new project (no team on record) keeps today's auto-detection
     return ResolvedTargets(targets=[], source=split.source, auto_create=True)
 
@@ -262,11 +264,16 @@ def announce_inferred_team(ctx) -> None:
     if inferred is None or quiet or logger is None:
         return
     from apm_cli.core.team_inputs import inferred_team_notice, uncommitted_harness_hint
+    from apm_cli.install.harness_overlay import _after_commit
 
-    team_line = inferred_team_notice(ctx.project_root, inferred)  # claims the clone's line
+    def defer(action) -> None:  # the claim persists once the install commits (Law C)
+        _after_commit(ctx, action)
+
+    team_line = inferred_team_notice(ctx.project_root, inferred, defer=defer)  # claims the line
     if _named_by_recorded_fallback(ctx, inferred):
         team_line = None  # one [i] per decision: the fallback line already names this team
-    for line in (team_line, uncommitted_harness_hint(ctx.project_root, inferred)):
+    hint = uncommitted_harness_hint(ctx.project_root, inferred, defer=defer)
+    for line in (team_line, hint):
         if line:
             logger.info(line)
 

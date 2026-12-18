@@ -93,7 +93,7 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
             "return (list(parsed) or None), list(parsed)",
         ),
     ),
-    # ManifestTargetDeclaration._parsed, team_targets._declared and _write -- the legacy key is
+    # ManifestTargetDeclaration._parsed, team_targets._declared and its rendered set -- the legacy key is
     # read by its own parser, spelled by the rewrite owner and always migrated on edit.
     ("TEAM", "legacy-null"): (
         Branch(
@@ -103,11 +103,16 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
         Branch("src/apm_cli/core/team_targets.py", 'if declaration.spelling == "target":'),
         Branch(
             "src/apm_cli/core/team_targets.py",
-            'if targets != current or declaration.spelling != "targets":',
+            'if self.targets != self.current or self.spelling != "targets":',
         ),
     ),
-    # team_targets._write -- an edit that leaves no harness (main: refused).
-    ("TEAM", "explicit"): (Branch("src/apm_cli/core/team_targets.py", "if not targets"),),
+    # team_targets' rendered team set -- an edit that leaves no harness (main: refused).
+    ("TEAM", "explicit"): (
+        Branch(
+            "src/apm_cli/core/team_targets.py",
+            "if not self.targets and _declares_no_team(declaration):",
+        ),
+    ),
     # team_targets.remove_team_target -- a named harness is kept or dropped, or unchanged.
     ("NAMED", "member"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in current if n not in removed]"),
@@ -115,18 +120,18 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
     ("NAMED", "outsider"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in removed if n not in current]"),
     ),
-    # policy_checks._check_compilation_target -- no restriction; an
+    # compilation_target._check_compilation_target (#6994) -- no restriction; an
     # empty selection; the enforced target must be selected; each selected one allowed.
     ("POLICY", "allow-list"): (
-        Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
-        Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
+        Branch("src/apm_cli/policy/compilation_target.py", "if allow is not None:"),
+        Branch("src/apm_cli/policy/compilation_target.py", "No compilation target set in manifest"),
     ),
     ("POLICY", "enforce"): (
         Branch(
-            "src/apm_cli/policy/policy_checks.py",
+            "src/apm_cli/policy/compilation_target.py",
             "missing = [name for name in required if name not in target_list]",
         ),
-        Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
+        Branch("src/apm_cli/policy/compilation_target.py", "No compilation target set in manifest"),
     ),
     # journal_modes.py private_dir (mkdir .git/apm) -- the state folder is created.
     ("FAULT", "personal-init"): (
@@ -137,9 +142,13 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
     ("FAULT", "personal-save"): (
         Branch("src/apm_cli/install/overlay_state_file.py", "atomic_write_text(path, text)"),
     ),
-    # policy_checks._check_compilation_target -- with enforce set, allow is skipped.
+    # compilation_target._check_compilation_target -- allow is judged whether or not
+    # enforce is set, so both can fail (#6968).
     ("POLICY", "enforce-and-allow"): (
-        Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
+        Branch(
+            "src/apm_cli/policy/compilation_target.py",
+            "# allow is judged whether or not enforce is set (#6968): both can fail.",
+        ),
     ),
     # LockFile.write -- the lockfile lands by one atomic rename.
     ("FAULT", "lock-write"): (

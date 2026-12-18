@@ -22,20 +22,9 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
-from tests.lifecycle.known import KnownFailure
-from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.world import registry, use_policy, use_registry
 from tests.lifecycle.world.services import REGISTRY_SERVER
 from tests.utils.local_package import LocalPackageFactory
-
-# G-OVERLAY-STATE-WRITES: a policy-refused install still writes the exclude block or the
-# overlay record. Strict, only those two paths; it drops when #6980 lands.
-_REFUSAL_WRITES_OVERLAY_STATE = KnownFailure(
-    "#6980",
-    "a policy-refused install writes the exclude block or the overlay record",
-    r"Law C: refused install \(exit 1\) wrote \[(?:'project:\.git/(?:info/exclude|apm/harness-overlay\.json)'(?:, )?)+\]$",
-    raises=LawCViolation,
-)
 
 pytestmark = [
     pytest.mark.e2e,
@@ -790,21 +779,18 @@ _LOCAL_SETTINGS_NOTE = (
             None,
             True,
             id="user-authored",
-            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
         ),
         pytest.param(
             ".claude/settings.json",
             None,
             True,
             id="sibling-settings",
-            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
         ),
         pytest.param(
             _LOCAL_SETTINGS,
             [".claude", _LOCAL_SETTINGS],
             True,
             id="named-by-policy",
-            marks=_REFUSAL_WRITES_OVERLAY_STATE.mark(),
         ),
     ],
 )
@@ -846,7 +832,6 @@ def test_unmanaged_files_deny_skips_harness_owned_local_files(
     assert _text(audit).count(_LOCAL_SETTINGS_NOTE) == 1, _text(audit)
 
 
-@_REFUSAL_WRITES_OVERLAY_STATE.mark()
 def test_unmanaged_files_deny_refuses_an_edited_personal_copy(lifecycle_world) -> None:
     """QL (a), #5955 (c): a personal harness's copy APM wrote is APM's only while the
     clone's receipt proves its bytes; once the developer edits it, unmanaged_files: deny
@@ -871,6 +856,45 @@ def test_unmanaged_files_deny_refuses_an_edited_personal_copy(lifecycle_world) -
     assert ".claude/skills/p-skill/SKILL.md" in text, text
     assert "unmanaged_files.exclude" in text, text
     assert skill.read_bytes() == edited
+
+
+_STALE_PROMOTED = {"stale.md": {"harness": "cursor", "owner": "o/gone", "digest": "sha256:0"}}
+
+
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "allowed"])
+def test_a_stale_promoted_claim_is_pruned_only_by_an_install_that_commits(
+    lifecycle_world, refused: bool
+) -> None:
+    """Law C (#6980, QL): the install's personal-target selection prunes a promoted
+    claim whose harness left the team. The prune waits for the commit: an install
+    unmanaged_files: deny refuses leaves .git/apm/harness-overlay.json byte for byte,
+    and an install that commits drops the stale claim."""
+    project = lifecycle_world.project
+    _unmanaged_policy(lifecycle_world, "personal-edited", action="deny")
+    local = project / _LOCAL_SETTINGS  # an untracked .claude/ makes claude personal
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text('{"permissions": {"allow": []}}\n', encoding="utf-8")
+    first = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert first.returncode == 0, _text(first)
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data["promoted"] = {"files": _STALE_PROMOTED}
+    state.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    before = state.read_bytes()
+    if refused:
+        skill = project / ".claude" / "skills" / "p-skill" / "SKILL.md"
+        skill.write_bytes(skill.read_bytes() + b"\nmy own edit\n")
+
+    again = driver.run(lifecycle_world, ["install"])
+
+    text = _text(again)
+    if refused:
+        assert again.returncode == 1, text
+        assert state.read_bytes() == before, text
+    else:
+        assert again.returncode == 0, text
+        promoted = json.loads(state.read_text(encoding="utf-8")).get("promoted") or {}
+        assert "stale.md" not in (promoted.get("files") or {}), text
 
 
 def test_unmanaged_files_warn_enforcement_audit_keeps_the_harness_local_skip_line(

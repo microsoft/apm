@@ -1208,6 +1208,46 @@ def test_a_service_decision_of_only_personal_harnesses_falls_back_to_the_inferre
     assert (repo / ".cursor").is_dir() and not (repo / ".cursor" / "mcp.json").exists()
 
 
+def test_a_stated_target_mixing_team_and_personal_keeps_only_the_team_services(
+    tmp_path: Path,
+) -> None:
+    """[mixed] (QL 07:20): `--target claude,cursor` with claude the team's and cursor this
+    run's personal harness gives the services claude only; the personal cursor never
+    reaches a shared MCP file."""
+    from types import SimpleNamespace
+
+    from apm_cli.core.target_detection import (
+        FLAG_TARGET_SOURCE,
+        EffectiveTargetDecision,
+        TargetSplit,
+    )
+    from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
+    from apm_cli.install.overlay_services import team_service_decision
+    from apm_cli.models.apm_package import APMPackage
+
+    repo = _repo(tmp_path / "repo")
+    (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
+    (repo / "apm.lock.yaml").write_text("lockfile_version: '1'\n", encoding="utf-8")
+    package = APMPackage.from_apm_yml(repo / "apm.yml")
+    ctx = SimpleNamespace(
+        apm_package=package,
+        project_root=repo,
+        scope=None,
+        target_split=TargetSplit(
+            ("claude",), ("claude",), ("cursor",), INFERRED_FROM_LOCK, "inferred"
+        ),
+        inferred_team=InferredTeam(frozenset({"claude"}), INFERRED_FROM_LOCK),
+        personal_targets=("cursor",),
+    )
+
+    result = team_service_decision(
+        ctx, EffectiveTargetDecision(["claude", "cursor"], FLAG_TARGET_SOURCE), package
+    )
+
+    assert result is not None and result.canonical_targets == ("claude",)
+    assert not (repo / ".cursor" / "mcp.json").exists()
+
+
 @pytest.mark.parametrize(
     ("team", "decided"),
     [((), None), (("claude", "gemini"), "claude")],
@@ -1253,12 +1293,17 @@ def test_a_non_flag_service_decision_is_the_whole_inferred_team(
 
 
 @pytest.mark.parametrize(
-    ("signal", "locked"),
-    [(True, True), (False, True), (True, False)],
-    ids=["untracked-cursor", "no-signal", "new-project"],
+    ("signal", "locked", "ci"),
+    [
+        (True, True, False),
+        (False, True, False),
+        (True, False, False),
+        (True, False, True),
+    ],
+    ids=["untracked-cursor", "no-signal", "new-project", "new-project-ci"],
 )
 def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_set(
-    tmp_path: Path, signal: bool, locked: bool
+    tmp_path: Path, signal: bool, locked: bool, ci: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#6616 Copilot team_split:213 (QL, team-lock integrity): an inferred run with an
     empty team and no personal harness (CI, or a saved empty choice) resolves to an
@@ -1271,8 +1316,13 @@ def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_
     from apm_cli.core.target_detection import TargetSplit
     from apm_cli.core.team_inference import INFERRED_FROM_LOCK, InferredTeam
     from apm_cli.install.team_split import untracked_only_resolution
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
     from apm_cli.models.apm_package import APMPackage
 
+    for name in CI_ENV_VARS:  # [dev] a developer's box; [ci] D3 (QL)
+        monkeypatch.delenv(name, raising=False)
+    if ci:
+        monkeypatch.setenv("CI", "true")
     repo = _repo(tmp_path / "repo")
     (repo / "apm.yml").write_text("name: t\nversion: 1.0.0\n", encoding="utf-8")
     if signal:
@@ -1290,7 +1340,8 @@ def test_an_empty_inferred_team_with_no_personal_harness_never_takes_detections_
 
     resolved = untracked_only_resolution(ctx)
 
-    if signal and locked:
+    if signal and (locked or ci):
+        # D3: in CI a new project's untracked folder is never detection's either.
         assert resolved is not None and resolved.targets == []
     else:
         assert resolved is None

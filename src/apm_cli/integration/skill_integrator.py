@@ -1598,9 +1598,9 @@ class SkillIntegrator(BaseIntegrator):
             if any(personal_writer(t.name) for t in targets)
             else {}
         )  # else no root to resolve
-        names = {
-            p.name for p in changed if not personal_writer(*sharers.get(p.parent.resolve(), ()))
-        }
+        parents = {p.parent for p in changed} if sharers else set()  # one resolve per root
+        personal = {d for d in parents if personal_writer(*sharers.get(d.resolve(), ()))}
+        names = {p.name for p in changed if p.parent not in personal}
         self._team_written = names  # never also counted as adopted (#6973 review)
         return len(names)
 

@@ -27,7 +27,9 @@ def withhold_refused_personal(ctx, policy) -> tuple[str, ...]:
     if not personal or policy.enforcement != "block" or ctx.personal_source == SOURCE_FLAG:
         return ()
     withheld = _refused_beside_team(ctx, personal, policy)
-    if not withheld:
+    if not withheld or (set(withheld) == set(personal) and not _team_names(ctx)):
+        # No team and every candidate refused: nothing would deploy, so the run's one
+        # policy check judges them and refuses before any write (v0.42.0, QL 04:11).
         return ()
     ctx.personal_targets = tuple(name for name in personal if name not in withheld)
     ctx.personal_source = ctx.personal_source if ctx.personal_targets else ""
@@ -101,27 +103,76 @@ def _blocking_policy(ctx):
 
 
 def team_selection(ctx) -> list[str] | None:
-    """The team selection ``enforce`` judges (#6968): the manifest's declared
-    ``targets:`` when it declares one (``[]`` included), else this run's decision.
+    """The team selection ``enforce`` judges (#6968), through the canonical team split.
 
-    A ``--target`` outside the declared team names a personal harness, which
-    ``allow`` alone judges, so it never stands in for the team.
+    Team mode judges the whole team: the manifest's declared ``targets:`` (``[]``
+    included), else the team inferred for this run, so a ``--target`` outside the team
+    names a personal harness, which ``allow`` alone judges. User scope and legacy runs
+    have no team: the effective run decision is judged, never an unused manifest
+    selection. An undeclared project with an empty inferred team keeps the run decision.
     """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.models.apm_package import package_target_selection
+
+    decision = getattr(ctx, "target_decision", None)
+    run = decision.value if decision is not None else None
+    package = getattr(ctx, "apm_package", None)
+    if getattr(ctx, "scope", None) is InstallScope.USER:
+        selected = run
+    else:
+        selected = package_target_selection(package) if package is not None else None
+        if selected is None:
+            team = _inferred_team(ctx)
+            selected = run if team is None else team
+    if selected is None:
+        return None
+    return [selected] if isinstance(selected, str) else list(selected)
+
+
+def _inferred_team(ctx) -> list[str] | None:
+    """This run's inferred team (team mode, undeclared), else ``None``. An empty inferred
+    team with a personal harness deploying is judged as the one set that deploys, empty
+    plus personal (QL): ``enforce`` by inclusion, never skipped for what deploys."""
+    if _empty_inferred(ctx):
+        return list(ctx.personal_targets)
+    from apm_cli.install.team_split import team_split
+
+    split = team_split(ctx)
+    if split is None or split.mode != "inferred" or not split.declared:
+        return None
+    return list(split.declared)
+
+
+def _empty_inferred(ctx) -> bool:
+    """Whether this run's team is an empty inferred one beside a deploying personal
+    harness (a declared ``targets: []`` is the team's own selection, never this)."""
+    if not getattr(ctx, "personal_targets", ()):
+        return False
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.team_split import team_split
     from apm_cli.models.apm_package import package_target_selection
 
     package = getattr(ctx, "apm_package", None)
-    declared = package_target_selection(package) if package is not None else None
-    if declared is None:
-        decision = getattr(ctx, "target_decision", None)
-        declared = decision.value if decision is not None else None
-    if declared is None:
-        return None
-    return [declared] if isinstance(declared, str) else list(declared)
+    if getattr(ctx, "scope", None) is InstallScope.USER or (
+        package is not None and package_target_selection(package) is not None
+    ):
+        return False
+    split = team_split(ctx)
+    return split is not None and split.mode == "inferred" and not split.declared
+
+
+def _team_names(ctx) -> list[str]:
+    """The team's targets this run judges (none for an empty or absent team)."""
+    return [] if _empty_inferred(ctx) else team_selection(ctx) or []
 
 
 def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
     """Of *names*, those *policy* refuses next to the team's targets; none when the team
-    set itself is refused (the team check blocks that run)."""
+    set itself is refused (the team check blocks that run). Beside an empty inferred
+    team, ``allow`` judges each member and the run's check judges ``enforce`` on the
+    one set that deploys."""
+    if _empty_inferred(ctx):
+        return tuple(name for name in names if _refused(None, [name], policy))
     named = team_selection(ctx)
     team = None if named is None else [name for name in named if name not in names]
     if not names or _refused(team, (), policy) or not _refused(team, names, policy):

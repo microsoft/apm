@@ -173,9 +173,9 @@ Code's `CLAUDE.local.md`:
   `--no-links`, `compilation.resolve_links`, `local_only` and `exclude`
   apply, and the constitution leads the section unless `--no-constitution`.
   When nothing is left to render, the section is taken out.
-- The record follows the project, not its path: after you move the project
-  folder, the next compile excludes the file at its new path and drops the
-  old line.
+- The record follows the project, not its path. After moving or renaming a
+  subproject, run `apm install` (or `apm compile`) once so git ignores its
+  personal files at the new path; the old line goes.
 - It is not written when git tracks `CLAUDE.local.md`, or when the
   repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
   stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line
@@ -232,7 +232,11 @@ Sample output in a project with `CLAUDE.md` and `.cursor/`:
 ```
 
 When `targets:` is declared in `apm.yml`, each declared target shows
-`apm.yml` as its source.
+`apm.yml` as its source. A harness that is yours in this clone (saved with
+`--local`, or with files a personal install deployed) shows status `personal`
+and source `yours, in this clone (not in apm.yml)`, also under `targets: []`.
+Removing a team harness you had before the team adopted it makes it yours
+again: the next install deploys it for you.
 
 Machine-readable form:
 

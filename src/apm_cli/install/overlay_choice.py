@@ -49,6 +49,20 @@ def write_choice(
     return path
 
 
+def release_team_held(project_root: Path, harnesses: Iterable[str]) -> None:
+    """The team dropped *harnesses*: this project stops hiding them from the clone's
+    choice, so the developer's own harness is personal here again (D8 family, #6976).
+    Writes only when this project's entry changes."""
+    state = _read_state(project_root)
+    held, key = _team_held(state), _project_key(project_root)
+    names = set(harnesses)
+    kept = [name for name in held.get(key, ()) if name not in names]
+    if kept == held.get(key, []):
+        return
+    held = {k: v for k, v in held.items() if k != key} | ({key: kept} if kept else {})
+    _write_state(project_root, _HELD, {"files": held})
+
+
 def _team_held(state: dict) -> dict[str, list[str]]:
     section = state.get(_HELD)
     files = section.get("files") if isinstance(section, dict) else None

@@ -44,6 +44,7 @@ from apm_cli.core.remediation import (
     MCP_ENTRY_STALE,
     PROJECT_MANIFEST_MISSING,
     UNINSTALL_LOCK_UNSAVED,
+    UNINSTALL_LOCK_UNSAVED_GLOBAL,
 )
 from apm_cli.deps.lockfile import lockfile_parent_identity as lockfile_parent_identity
 
@@ -253,6 +254,8 @@ def _report_uninstall_outcome(
     lsp_cleanup_error: Exception | None,
     mcp_cleanup_fatal: bool,
     consented_deletions: Iterable[str] = (),
+    *,
+    lock_saved: bool = True,
 ) -> bool:
     """Render the final summary and return whether cleanup was incomplete.
 
@@ -267,7 +270,9 @@ def _report_uninstall_outcome(
     package_failures = (
         diagnostics.failed_package_count if diagnostics is not None else 0
     ) + integration_cleanup.package_failures
-    if package_failures:
+    if not lock_saved:  # a lock save that failed before its commit is no success (#6966)
+        logger.error("Uninstall incomplete: apm.lock.yaml was not updated (see above).")
+    elif package_failures:
         noun = "package" if package_failures == 1 else "packages"
         logger.error(f"Uninstall incomplete: {package_failures} {noun} failed (see above).")
     elif not mcp_cleanup_fatal and lsp_cleanup_error is None and not integration_incomplete:
@@ -278,7 +283,8 @@ def _report_uninstall_outcome(
     elif integration_incomplete:
         logger.warning("Package removal finished, but managed hook cleanup is incomplete.")
     return (
-        package_failures > 0
+        not lock_saved
+        or package_failures > 0
         or mcp_cleanup_fatal
         or lsp_cleanup_error is not None
         or integration_incomplete
@@ -373,9 +379,12 @@ def _persist_uninstall_lockfile(
         raise
     except Exception:
         drop_unbound_edit()  # no lockfile was staged: apm.yml stays as it was
+        remedy = (
+            UNINSTALL_LOCK_UNSAVED_GLOBAL if _user_lock(lockfile_path) else UNINSTALL_LOCK_UNSAVED
+        )
         logger.warning(
             "Failed to update lockfile -- it may be out of sync with uninstalled packages. "
-            f"{UNINSTALL_LOCK_UNSAVED.sentence()}"
+            f"{remedy.sentence()}"
         )
         saved = False
     else:
@@ -474,8 +483,10 @@ def _persist_lock_then_resync_native(
     scope,
     native_before,
     still_needed_repairs=_NO_STILL_NEEDED_REPAIR,
-) -> None:
+) -> bool:
     """Persist survivors, converge native registrations, then drop an empty lock.
+
+    Returns False when the survivor lock save failed: the uninstall is incomplete.
 
     An empty last-package lock stays on disk until Claude native cleanup
     converges, so an interrupted removal can retry from authoritative survivors.
@@ -503,7 +514,7 @@ def _persist_lock_then_resync_native(
             # Roll back first, then one combined report of anything left (#4999).
             _undo_reanchor(_UNSAVED_LOCK, moved, modules_dir, still_needed_repairs, logger)
         _abort_unsaved_reanchor(still_needed_repairs, logger)
-        return
+        return saved is None
     try:
         _rename_reanchored_receipts(still_needed_repairs, lockfile_path, deploy_root, scope, logger)
     except BaseException as exc:
@@ -524,6 +535,14 @@ def _persist_lock_then_resync_native(
     )
     if not retired:
         sys.exit(1)
+    return True
+
+
+def _user_lock(lockfile_path) -> bool:
+    """*lockfile_path* is the user-scope lockfile: its remedy is ``apm install -g``."""
+    from ...core.scope import InstallScope, get_lockfile_dir
+
+    return Path(lockfile_path).parent.resolve() == get_lockfile_dir(InstallScope.USER).resolve()
 
 
 def _preflight_uninstall_writes(
@@ -1140,9 +1159,10 @@ def _finish_selected_profile_uninstall(
             IntegrationCleanupOutcome(counts={}, deployed_files={}, failed_paths=[], error_count=0),
             keep_empty=False,
         )
-        if persisted.saved and not _retire_personal_after_commit(
-            lockfile, lockfile_path, logger, persisted.before
-        ):
+        if not persisted.saved:  # no success line after a failed lock save (#6966)
+            logger.error("Uninstall incomplete: apm.lock.yaml was not updated (see above).")
+            sys.exit(1)
+        if not _retire_personal_after_commit(lockfile, lockfile_path, logger, persisted.before):
             sys.exit(1)
     _report_complete_once_committed(
         logger,
@@ -1831,7 +1851,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
 
         # Persist survivors, then rebuild APM-owned native plugin registrations
         # from that locked state: only APM's own rows disappear, user bytes never do.
-        _persist_lock_then_resync_native(
+        lock_saved = _persist_lock_then_resync_native(
             lock_changed=bool(lockfile and (lockfile_updated or profile_lock_updated)),
             persist_allowed=bool(lockfile_ready and mcp_cleanup_error is None),
             lockfile=lockfile,
@@ -1864,6 +1884,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             lsp_cleanup_error,
             mcp_cleanup_fatal,
             deletion_evidence.take_consented_deletions(),
+            lock_saved=lock_saved,
         )
 
         # Fire post-uninstall lifecycle scripts

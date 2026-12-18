@@ -65,12 +65,12 @@ def test_the_ceiling_history_ends_at_the_ceiling_and_raises_once() -> None:
 
 def test_the_command_known_red_set_is_bounded_and_cites_its_triaged_bugs() -> None:
     """G8: the command cells' known-red set equals its ceiling and cites the trackers
-    QL ruled (#6403 empty dirs, fix #7004; #7007 overlay crash replay; #6970 marking)."""
+    QL ruled (#6403: empty dirs, fix #7004; the APM-only .gitattributes marking)."""
     today = datetime.date.today().isoformat()
     assert len(COMMAND_KNOWN_RED) == COMMAND_KNOWN_RED_CEILING, sorted(COMMAND_KNOWN_RED)
     for (key, side), (known, expiry) in COMMAND_KNOWN_RED.items():
         assert key in COMMAND_KILL_POINTS and side in SIDES, (key, side)
-        assert known.tracking in {"#6403", "#6970", "#7007"}, known
+        assert known.tracking in {"#6403"}, known
         assert expiry >= today, f"{key}:{side} known-red expired on {expiry}"
 
 
@@ -97,7 +97,7 @@ def _overlay(rendered_root: list, stamp: int, receipt: dict) -> bytes:
 def test_two_worlds_overlay_records_differ_only_in_meaning_not_identity() -> None:
     """The overlay record is compared semantically (QL triage deputy, G8): device and
     inode stamps of two separate worlds never differ the crash law; a missing receipt
-    row (G8 B, #6982), another content key or another choice still does."""
+    row (G8 B, #7007), another content key or another choice still does."""
     row = {".cursor/rules/rules.mdc": ("fixture-org/pkg", "sha-1")}
     key = "project/.git/apm/harness-overlay.json"
     mine = {key: _overlay([16777233, [753654887, 1]], 753654887, row)}

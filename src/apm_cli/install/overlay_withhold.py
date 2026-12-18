@@ -467,6 +467,10 @@ def cover_personal(root: Path, keys: Iterable[str]) -> str | None:
         return None
     state["paths"] |= new
     try:
+        if "undone" not in state:  # a failed command drops only its own lines (S-H2-3)
+            from apm_cli.install.overlay_exclude import arm_cover_undo
+
+            state["undone"] = arm_cover_undo(root, state)
         sync_exclude(root, state["paths"], state["located"], keep=state.get("kept", ()))
     except (OSError, ValueError) as error:
         return exclude_failure(error)
@@ -504,8 +508,11 @@ def publish_established(ctx) -> None:
     if personal_writes_withheld(ctx):
         ctx.personal_publish = []
         return
+    from apm_cli.compilation.personal_instructions import rehome_record
     from apm_cli.install.harness_overlay import _after_commit, publish_personal
 
+    # A moved project's personal instruction record follows it once this run commits.
+    _after_commit(ctx, lambda: rehome_record(ctx.project_root))
     if served := tuple(getattr(ctx, "personal_targets", None) or ()):
         _after_commit(ctx, lambda: note_served(ctx.project_root, served))
         from apm_cli.install.overlay_revisions import note_committed_revisions
@@ -520,6 +527,21 @@ def publish_established(ctx) -> None:
 
         ctx.overlay_state_seen = False  # once per run: post_deps_local may publish twice
         _after_commit(ctx, lambda: retire_dead(ctx))
+    publish_personal(ctx)
+
+
+def finish_settled_run(ctx) -> None:
+    """After this run's LAST personal publish: a settled run (#7007) is finished once
+    every personal action queued before it ran, so its marker clear is queued last,
+    through the same frozen-aware path (a frozen verdict, else the lockfile commit)."""
+    from apm_cli.install.deploy_replay_state import clear_settled_commit, settled_commit_pending
+
+    if not settled_commit_pending(ctx.apm_dir) or personal_writes_withheld(ctx):
+        return
+    from apm_cli.install.harness_overlay import _after_commit, publish_personal
+
+    apm_dir = ctx.apm_dir
+    _after_commit(ctx, lambda: clear_settled_commit(apm_dir))
     publish_personal(ctx)
 
 
@@ -751,11 +773,14 @@ def personal_replay_refusal(
 
 def _team_notice_due(project_root: Path, manifest) -> bool:
     """An inferred run whose clone has not printed its team-set line yet (#6616): one
-    full run per clone, once; a claimed notice costs one state-file read."""
+    full run per clone, once; a claimed notice costs one state-file read. CI never
+    claims it (a fresh clone each run), so a notice CI cannot show never blocks a
+    replay there (S111)."""
     from apm_cli.core.team_inputs import team_notice_pending
     from apm_cli.integration.write_seam import is_previewing
+    from apm_cli.lens.ci_scope import is_ci
 
-    if is_previewing() or not team_notice_pending(project_root):
+    if is_previewing() or is_ci() or not team_notice_pending(project_root):
         return False
     if manifest is None:
         from apm_cli.core.scope import manifest_file

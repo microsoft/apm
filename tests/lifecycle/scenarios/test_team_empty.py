@@ -669,7 +669,12 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
     remove` runs, then its lockfile commit fails (ENOSPC) or its migration is refused (a
     malformed later hook config). Putting apm.yml back would overwrite that save, so the
     removal keeps it and names it once; it restores only the exact file it wrote (the
-    control is test_a_failed_lockfile_write_leaves_every_file_byte_identical)."""
+    control is test_a_failed_lockfile_write_leaves_every_file_byte_identical).
+
+    Contract: req-mf-030 (d) + G8 C (#6998, QL ruling on the re-key): apm.yml is
+    published only with the lockfile commit, so a migration refused before it keeps the
+    declared team set; the byte oracle is the expected document plus exactly one user line.
+    """
     from tests.lifecycle import driver
 
     team = "[claude]" if failure == "lockfile" else "[claude, codex]"
@@ -678,8 +683,11 @@ def test_a_failed_removal_keeps_an_apm_yml_the_user_saved_meanwhile(
     if failure == "migration":
         (ana.project / ".codex" / "hooks.json").write_text("{ not json", encoding="utf-8")
     designed = yaml.safe_load((ana.project / "apm.yml").read_text(encoding="utf-8"))
-    designed.pop("target", None)
-    designed["targets"] = [t for t in designed.get("targets") or () if t not in names]
+    if failure == "lockfile":  # the removal published apm.yml with the commit that failed
+        designed.pop("target", None)
+        designed["targets"] = [t for t in designed.get("targets") or () if t not in names]
+    # A refused migration commits nothing, so apm.yml is never published (#6998, G8 C):
+    # the team set stays declared and rerunning the removal migrates it (req-mf-030 (d)).
 
     failed = driver.run(
         ana,
@@ -1143,3 +1151,117 @@ def test_removing_the_last_team_harness_keeps_the_users_apm_yml_comments(tmp_pat
     assert result.returncode == 0, f"empty team set refused: {args}"
     assert "targets: []" in after, args
     assert unowned_manifest_bytes_kept(before, after, {"targets"}) == [], (after, args)
+
+
+def test_targets_lists_a_deployed_personal_harness_as_personal_under_an_empty_team(
+    tmp_path: Path,
+) -> None:
+    """D8 (#6976): under targets: [], `apm targets` shows bob's deployed claude as his
+    personal harness, never as inactive, in the table and in --json; the team set stays
+    empty and nothing is written."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _evidence("bob", installed)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+    before = bob.snapshot()
+
+    table = bob.apm("targets")
+    listed = bob.apm("targets", "--json")
+
+    args = (_evidence("bob", table), _evidence("bob", listed))
+    assert table.returncode == 0 and listed.returncode == 0, args
+    rows = {row["target"]: row for row in json.loads(listed.stdout)}
+    assert rows["claude"]["status"] == "personal", args
+    assert [name for name, row in rows.items() if row["status"] == "active"] == [], args
+    line = next(line for line in table.stdout.splitlines() if line.split()[:1] == ["claude"])
+    assert "personal" in line and "inactive" not in line, args
+    assert bob.snapshot() == before, args
+
+
+def test_a_harness_the_team_adopts_then_drops_is_personal_again(tmp_path: Path) -> None:
+    """#6976 (D8 family): bob's personal claude is adopted by `apm targets add claude`,
+    installed for the team, then dropped by `apm targets remove claude`. The removal
+    retires the team copies, and bob's next install deploys his own claude again: it is
+    listed as personal and his git status stays clean."""
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    skill = bob.project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert skill.is_file()
+    assert bob.apm("targets", "add", "claude").returncode == 0
+    assert bob.apm("install").returncode == 0
+    removed = bob.apm("targets", "remove", "claude")
+    assert removed.returncode == 0, _evidence("bob", removed)
+    bob.git("checkout", "--", "apm.yml", "apm.lock.yaml")  # bob keeps the team's files
+
+    installed = bob.apm("install")
+
+    args = _evidence("bob", installed)
+    assert installed.returncode == 0, args
+    assert skill.is_file(), f"bob's personal claude was not deployed again: {args}"
+    listed = {
+        row["target"]: row["status"] for row in json.loads(bob.apm("targets", "--json").stdout)
+    }
+    assert listed["claude"] == "personal", (listed, args)
+    assert bob.status() == [], (bob.status(), args)
+
+
+_HELD_WRITE_FAILS = """
+import apm_cli.install.overlay_choice as _choice
+
+_real = _choice._write_state
+
+
+def _fail_held(project_root, key, value):
+    if key == "team_held":
+        raise OSError(28, "No space left on device")
+    return _real(project_root, key, value)
+
+
+_choice._write_state = _fail_held
+"""
+
+
+def test_a_rerun_removal_still_releases_a_harness_the_team_no_longer_has(tmp_path: Path) -> None:
+    """#6976 (PGM review, QL fold): the release of a harness the team dropped fails after
+    apm.yml committed (the held-state write raises). Rerunning `apm targets remove claude`
+    releases it, so bob's next install deploys his own claude again, and a second rerun
+    changes nothing."""
+    from tests.lifecycle import driver
+
+    world = TeamWorld(tmp_path)
+    ana = _team(world, "[]", harness=None)
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team with no harness files")
+    bob = world.dev("bob", harness="claude")
+    assert bob.apm("install").returncode == 0
+    assert bob.apm("targets", "add", "claude").returncode == 0  # claude is held
+    state = bob.project / ".git" / "apm" / "harness-overlay.json"
+    plain = dict(bob.env)
+    bob.env = {**plain, "APM_TEST_PRELOAD_FAULT": "1"}  # an injected fault (Law C marker)
+    try:
+        failed = driver.run(bob, ("targets", "remove", "claude"), preload=_HELD_WRITE_FAILS)
+    finally:
+        bob.env = plain
+    assert failed.returncode != 0, _evidence("bob", failed)
+    assert "claude" not in (bob.project / "apm.yml").read_text("utf-8"), _evidence("bob", failed)
+
+    rerun = bob.apm("targets", "remove", "claude")
+
+    args = _evidence("bob", rerun)
+    assert rerun.returncode == 0, args
+    released = state.read_bytes()
+    again = bob.apm("targets", "remove", "claude")
+    assert again.returncode == 0 and state.read_bytes() == released, _evidence("bob", again)
+    installed = bob.apm("install")
+    assert installed.returncode == 0, _evidence("bob", installed)
+    listed = {r["target"]: r["status"] for r in json.loads(bob.apm("targets", "--json").stdout)}
+    assert listed["claude"] == "personal", (listed, args)
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args

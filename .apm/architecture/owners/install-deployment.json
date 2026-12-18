@@ -244,6 +244,7 @@
         "src/apm_cli/install/deploy_snapshot.py",
         "src/apm_cli/install/deploy_replay_state.py",
         "src/apm_cli/install/deploy_state.py",
+        "src/apm_cli/install/deploy_undo.py",
         "src/apm_cli/install/journal_modes.py",
         "src/apm_cli/install/manifest_journal.py",
         "src/apm_cli/install/manifest_restore.py",

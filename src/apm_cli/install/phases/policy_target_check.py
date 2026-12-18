@@ -64,11 +64,16 @@ def run(ctx: InstallContext) -> None:
         return  # no target to check -- trivially passes
     # enforce judges the team's selection (targets: [] included); this run's personal
     # harnesses are judged by allow only (#6968).
+    from apm_cli.core.scope import InstallScope
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.install.overlay_policy import team_selection
     from apm_cli.models.apm_package import package_target_selection
 
-    declared = ctx.apm_package is not None and package_target_selection(ctx.apm_package) is not None
+    declared = (
+        getattr(ctx, "scope", None) is not InstallScope.USER
+        and ctx.apm_package is not None
+        and package_target_selection(ctx.apm_package) is not None
+    )
     team = EffectiveTargetDecision(
         team_selection(ctx), "apm.yml" if declared else target_decision.source
     )
