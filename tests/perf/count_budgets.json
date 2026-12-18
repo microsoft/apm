@@ -1925,10 +1925,10 @@
         "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 113013,
-        "measured": 112949,
-        "reason": "111791 -> 112949 (+1158; budget 111855 -> 113013 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 112856 (+1065 vs #6761 x S' aaa43e6d: the build-identity hash over the installed wheel RECORD gaining the lines of 9 apm_cli modules the train adds); the freeze tip f842432f adds +93 B on the CI-calibrated host (F1b, zero jitter; deltas matched CI within 18 B): the RECORD line of S' 702c177c's new module install/overlay_cross_read.py. Measured = 112856 + 93. cost: no new input, open, stat or spawn; one sha256 pass over RECORD, O(files); the faster design stays #6856 item 2.",
-        "pr": "#6824"
+        "budget": 31865,
+        "measured": 30347,
+        "reason": "re-pinned down from 113013 (#7011): apm's own dist-info RECORD, which install/verdict_core.compute_build_identity hashes (hashlib.sha256 over the installed RECORD), is now reported as self_record_bytes and never counted here, so a PR that adds or resizes a src file no longer moves this row by its RECORD line. Cost: unchanged at runtime (the RECORD hash still runs; the perf log prints it on every verdict line). Observed 30347 in CI Lifecycle Smoke Shard 4 (Linux) job 154848766782 on #7011 f73fc608 (RC2 478f611d); budget = observed + counter slack. Earlier: 111791 -> 112949 (+1158; budget 111855 -> 113013 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 112856 (+1065 vs #6761 x S' aaa43e6d: the build-identity hash over the installed wheel RECORD gaining the lines of 9 apm_cli modules the train adds); the freeze tip f842432f adds +93 B on the CI-calibrated host (F1b, zero jitter; deltas matched CI within 18 B): the RECORD line of S' 702c177c's new module install/overlay_cross_read.py. Measured = 112856 + 93. cost: no new input, open, stat or spawn; one sha256 pass over RECORD, O(files); the faster design stays #6856 item 2.",
+        "pr": "#7011"
       },
       "fs.lockfile_reads": {
         "budget": 1,
@@ -1999,10 +1999,10 @@
         "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 189985,
-        "measured": 189921,
-        "reason": "187705 -> 189921 (+2216; budget 187769 -> 189985 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 189830 (+2125 vs #6761 x S' aaa43e6d: about +1065 B wheel RECORD lines of the 9 apm_cli modules the train adds, and about +1060 B from the #6616 R_D2 step fab80d5f (0fd07919) verdict input team-git under the record write's tagged digest, keyed diagnostic hmac per _inputs pass); the freeze tip f842432f adds +91 B on the CI-calibrated host (F1b, zero jitter; its hashed_bytes deltas matched CI within 18 B): S' 702c177c adds the wheel RECORD line of the new module install/overlay_cross_read.py and longer verdict-input text, no new hashing site (B2 R'''' and R_6934: -29 B, shorter verdict inputs). Measured = 189830 + 91. cost: one sha256 pass over RECORD, O(files), plus the team-git input's MAC; faster design: build the per-input diagnostic hmacs lazily, only when a miss is explained (owner L3207, with card PERF-HOME-PROBE); the RECORD pass stays #6856 item 2.",
-        "pr": "#6824"
+        "budget": 112682,
+        "measured": 107316,
+        "reason": "re-pinned down from 189985 (#7011): apm's own dist-info RECORD, which install/verdict_core.compute_build_identity hashes (hashlib.sha256 over the installed RECORD), is now reported as self_record_bytes and never counted here, so a PR that adds or resizes a src file no longer moves this row by its RECORD line. Cost: unchanged at runtime (the RECORD hash still runs; the perf log prints it on every verdict line). Observed 107316 in CI Lifecycle Smoke Shard 4 (Linux) job 154848766782 on #7011 f73fc608 (RC2 478f611d); budget = observed + counter slack. Earlier: 187705 -> 189921 (+2216; budget 187769 -> 189985 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 189830 (+2125 vs #6761 x S' aaa43e6d: about +1065 B wheel RECORD lines of the 9 apm_cli modules the train adds, and about +1060 B from the #6616 R_D2 step fab80d5f (0fd07919) verdict input team-git under the record write's tagged digest, keyed diagnostic hmac per _inputs pass); the freeze tip f842432f adds +91 B on the CI-calibrated host (F1b, zero jitter; its hashed_bytes deltas matched CI within 18 B): S' 702c177c adds the wheel RECORD line of the new module install/overlay_cross_read.py and longer verdict-input text, no new hashing site (B2 R'''' and R_6934: -29 B, shorter verdict inputs). Measured = 189830 + 91. cost: one sha256 pass over RECORD, O(files), plus the team-git input's MAC; faster design: build the per-input diagnostic hmacs lazily, only when a miss is explained (owner L3207, with card PERF-HOME-PROBE); the RECORD pass stays #6856 item 2.",
+        "pr": "#7011"
       },
       "fs.lockfile_reads": {
         "budget": 18,

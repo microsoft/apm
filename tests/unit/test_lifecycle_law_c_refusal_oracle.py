@@ -10,6 +10,9 @@ red on it, and silent on the per-process files and git internals it exempts.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -148,6 +151,46 @@ def test_a_step_of_several_commands_is_judged_per_command_not_as_one(tmp_path: P
         single_command=False,
     )
 
+    assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "judged"),
+    [
+        ({"injected_fault": True}, False),
+        ({"actor_paths": ["project:.git/apm/harness-overlay.json"]}, False),
+        ({"actor_paths": ["project:apm.yml"]}, True),
+        ({}, True),
+    ],
+    ids=["fault-switch", "actor-write", "other-actor-path", "plain"],
+)
+def test_a_generated_step_takes_the_fault_switch_and_actor_writes(
+    tmp_path: Path, kwargs: dict, judged: bool
+) -> None:
+    """J32 step 9 / J28 on the obligation path: an armed fault switch is a failure (I7's),
+    the actor's own write is not APM's; any other write by a refusal still fails."""
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), 1, "[x] refused", "", world.project)
+
+    def check() -> None:
+        oracles.check_obligation(
+            "T3|install|plain|skill",
+            strength="e2e",
+            before=before,
+            after=after,
+            result=result,
+            evidence=oracles.Evidence(exit=1, ascii_output=True),
+            **kwargs,
+        )
+
+    if judged:
+        with pytest.raises(AssertionError, match=r"C: refused T3\|install"):
+            check()
+    else:
+        check()
     assert (world.project / ".git" / "apm" / "harness-overlay.json").is_file()
 
 
@@ -526,3 +569,154 @@ def test_the_approved_window_holds_the_final_commands_writes_only(tmp_path: Path
 
     assert result.stdout == "[x] refused"
     assert written == {"wrote-3"}
+
+
+def test_a_folder_the_actor_created_is_the_actors_until_apm_writes_under_it(
+    tmp_path: Path,
+) -> None:
+    """A seam step's user write creates its folders; they are the actor's, but an APM
+    write beside the user's file in that folder stays red (J28 step 14)."""
+    roots = {"project": tmp_path / "project"}
+    roots["project"].mkdir()
+    before = law_c.capture(roots)
+    skill = roots["project"] / ".claude" / "skills" / "my-other"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("mine", encoding="utf-8")
+    actor = ("project:.claude/skills/my-other/SKILL.md",)
+    only_actor = law_c.capture(roots)
+    (skill / "apm-copy.md").write_text("apm", encoding="utf-8")
+    with_apm = law_c.capture(roots)
+
+    assert law_c.unexempt(before, only_actor, actor=actor) == []
+    assert law_c.unexempt(before, with_apm, actor=actor) == [
+        "project:.claude",
+        "project:.claude/skills",
+        "project:.claude/skills/my-other",
+        "project:.claude/skills/my-other/apm-copy.md",
+    ]
+
+
+@pytest.mark.parametrize(("extra", "red"), [(False, False), (True, True)], ids=["actor", "apm"])
+def test_a_journey_seam_write_is_the_actors_on_the_oracle_path(
+    tmp_path: Path, extra: bool, red: bool
+) -> None:
+    """check_cross_cutting's Law C honours Operation.actor_paths (a journey seam step)."""
+    world = _World(tmp_path)
+    before = world.observe()
+    (world.project / "mine.md").write_text("user", encoding="utf-8")
+    if extra:
+        (world.project / "apm-wrote.md").write_text("apm", encoding="utf-8")
+    after = world.observe()
+    result = CommandResult(("apm", "profile"), 1, "[x] refused", "", world.project)
+    op = oracles.Operation(name="profile", command="profile", actor_paths=("project:mine.md",))
+
+    found = oracles._CHECKS["C"](before, after, result, None, op)
+
+    assert found is not None
+    assert bool(found) is red, found
+    assert all("mine.md" not in violation.message for violation in found)
+
+
+@pytest.mark.parametrize("armed", [True, False], ids=["fault-switch", "no-switch"])
+def test_an_injected_fault_is_judged_by_i7_not_law_c(tmp_path: Path, armed: bool) -> None:
+    """QL (A): an armed product fault switch makes exit 1 a failure. Law C stands aside,
+    I7 still judges the moved state; without the switch, Law C judges the same writes."""
+    world = _World(tmp_path)
+    before = world.observe()
+    (world.project / "apm.yml").write_text("name: p\nversion: 2.0.0\n", encoding="utf-8")
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(
+        ("apm", "uninstall", "pkg"), 1, "[x] lock write failed", "", world.project
+    )
+    op = oracles.Operation(name="uninstall", command="uninstall", injected_fault=armed)
+
+    law_c_found = oracles._CHECKS["C"](before, after, result, None, op)
+    i7_found = oracles._CHECKS["I7"](before, after, result, None, op) or []
+
+    assert any("changed the manifest" in violation.message for violation in i7_found)
+    assert (law_c_found is None) is armed, law_c_found
+
+
+@pytest.mark.parametrize("switch", [*law_c.FAULT_SWITCHES, "APM_TEST_UNLISTED", None])
+def test_the_driver_and_the_oracles_exempt_the_same_closed_list(
+    tmp_path: Path, switch: str | None
+) -> None:
+    """QL (A), one predicate: driver.run (law_c.judges on the env) and the oracles
+    (Operation.injected_fault) exempt exactly the closed list; both still judge a
+    refusal under an unlisted switch or none."""
+    env = {switch: "1"} if switch else {}
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), 1, "[x] refused", "", world.project)
+    op = oracles.Operation(
+        name="install", command="install", injected_fault=law_c.injected_fault(env)
+    )
+
+    driver_judges = law_c.judges(result, env)
+    oracle_found = oracles._CHECKS["C"](before, after, result, None, op)
+
+    assert driver_judges is (switch not in law_c.FAULT_SWITCHES)
+    assert (oracle_found is not None and len(oracle_found) == 1) is driver_judges, oracle_found
+
+
+@pytest.mark.parametrize("off", [True, False], ids=["switched-off", "on"])
+def test_switching_law_c_off_stops_the_driver_and_the_oracles_alike(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: bool
+) -> None:
+    """One predicate honours APM_LIFECYCLE_LAW_C=0 on every path (QL #6999 item 8)."""
+    if off:
+        monkeypatch.setenv(law_c.ENV, "0")
+    else:
+        monkeypatch.delenv(law_c.ENV, raising=False)
+    world = _World(tmp_path)
+    before = world.observe()
+    _overlay(world)
+    after = world.observe()
+    result = CommandResult(("apm", "install"), 1, "[x] refused", "", world.project)
+    op = oracles.Operation(name="install", command="install")
+
+    found = oracles._CHECKS["C"](before, after, result, None, op)
+
+    assert law_c.judges(result, {}) is not off
+    assert (found is None) is off, found
+
+
+_COLLECT = ("--collect-only", "tests/lifecycle/test_partial_progress.py")
+
+
+@pytest.mark.parametrize("switch", ["0", None], ids=["law-off", "control"])
+def test_ci_with_a_lifecycle_law_switched_off_fails_the_run(
+    tmp_path: Path, switch: str | None
+) -> None:
+    """A silent law-off in CI is false credit: the lifecycle session refuses to start."""
+    repo = Path(__file__).resolve().parents[2]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(law_c.LAW_ENV_PREFIX)}
+    env["CI"] = "true"
+    if switch is not None:
+        env[law_c.ENV] = switch
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:xdist",
+            *_COLLECT,
+        ],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    output = run.stdout + run.stderr
+    assert (run.returncode != 0) is (switch is not None), output
+    assert (f"lifecycle laws switched off in CI: {law_c.ENV}" in output) is (switch is not None)

@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Collection, Iterable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -27,6 +27,8 @@ from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshot
 
 ENV = "APM_LIFECYCLE_LAW_C"
+# Every lifecycle law's off switch shares this prefix; CI never runs with one off.
+LAW_ENV_PREFIX = "APM_LIFECYCLE_LAW_"
 # Per-process files any command may touch: the operation lock, the version check,
 # the device id; never user or APM state.
 PER_PROCESS_NAMES = frozenset({".apm-lifecycle.lock", "last_version_check", "device-id"})
@@ -84,6 +86,13 @@ def enabled() -> bool:
     return os.environ.get(ENV, "1") != "0"
 
 
+def disabled_in_ci(environ: Mapping[str, str]) -> list[str]:
+    """Every lifecycle law switched off in CI: a silent law-off is false credit."""
+    if not environ.get("CI"):
+        return []
+    return sorted(k for k, v in environ.items() if k.startswith(LAW_ENV_PREFIX) and v == "0")
+
+
 def injected_fault(env: Mapping[str, str]) -> bool:
     """The command runs with a product fault-injection switch armed."""
     return any(env.get(name) for name in FAULT_SWITCHES)
@@ -91,7 +100,14 @@ def injected_fault(env: Mapping[str, str]) -> bool:
 
 def judges(result: CommandResult | None, env: Mapping[str, str]) -> bool:
     """Law C judges this run: it refused, and the test did not inject the failure."""
-    return refused(result) and not injected_fault(env)
+    return judged(result, injected_fault(env))
+
+
+def judged(result: CommandResult | None, injected: bool) -> bool:
+    """The one Law C predicate (QL ruling A), for the driver and the oracles alike: an
+    injected fault makes exit 1 a failure that I7 judges, never a refusal. Switching
+    the law off (APM_LIFECYCLE_LAW_C=0, never in CI) stops both paths alike."""
+    return enabled() and refused(result) and not injected
 
 
 def refused(result: CommandResult | None) -> bool:
@@ -327,19 +343,30 @@ def unexempt(
 ) -> list[str]:
     """Law C's findings: ``root:path`` for every write no exemption covers. *actor* names
     the ``root:path`` an in-process test actor wrote during the run (QL D, Law B's
-    actor_writes): each covers itself and everything under it."""
+    actor_writes): each covers itself and everything under it, and a folder above one
+    is no write while every change under it is the actor's."""
     allowed = kept_contract(kept) | empty_apm_dirs(after) | marketplace_index(after, result)
     images = tuple(unlocked_local_images(after))
     if result is not None and not denial(result):
         allowed |= content_cache(after)
-    return [
+    found = [
         f"{root_id}:{path}"
         for root_id, path, change in writes(before, after)
         if not exempt(root_id, path, report, change)
         and f"{root_id}:{path}" not in allowed
         and not (kept is not None and kept_receipt(root_id, path))
-        and not any(_within(f"{root_id}:{path}", covered) for covered in tuple(actor) + images)
+        and not any(_within(f"{root_id}:{path}", image) for image in images)
     ]
+    return without_actor(found, actor)
+
+
+def without_actor(found: list[str], actor: Collection[str]) -> list[str]:
+    """*found* less what a test actor wrote: each actor path covers itself and everything
+    under it; a folder above one is the actor's only while no other change lies under it."""
+    own = [path for path in found if not any(_within(path, written) for written in actor)]
+    above = {str(parent) for path in actor for parent in PurePosixPath(path).parents}
+    real = [path for path in own if path not in above]
+    return [path for path in own if path not in above or any(_within(w, path) for w in real)]
 
 
 def _inside(path: Path, other: Path) -> bool:

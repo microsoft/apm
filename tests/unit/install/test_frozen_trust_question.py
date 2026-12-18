@@ -16,6 +16,7 @@ import pytest
 
 from apm_cli.install.phases.integrate import _run_executable_approval_prompt
 from apm_cli.install.trust_question import ask_trust_before_deploying
+from tests.utils.ci_markers import NON_INTERACTIVE_ENV
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-executable-item-admission")]
 
@@ -29,8 +30,10 @@ _APPROVED = {"acme/hooks": {"hooks": True}}
 def a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     # The frozen disposition is noted for the run: keep it to this test.
     monkeypatch.setattr("apm_cli.install.helpers.gitattributes._FROZEN_RUN", [])
-    monkeypatch.delenv("CI", raising=False)
-    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    # [interactive]: a developer terminal, so every CI marker a runner sets is cleared;
+    # its [ci] pair: tests/unit/install/test_trust_prompt_interactivity.py::test_the_trust_question_asks_only_when_both_ends_are_a_terminal (CI marker rows).
+    for name in NON_INTERACTIVE_ENV:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     # The question also needs stdout on a terminal (the one trust-prompt owner).
     monkeypatch.setattr("apm_cli.utils.env_prompt._STDOUT_TTY_PINS", [True])

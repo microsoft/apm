@@ -7,6 +7,8 @@ in ``tests/lifecycle/driver.py`` (every lifecycle command is judged).
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from tests.lifecycle import law_a
@@ -34,6 +36,7 @@ def _state(files, **fields):
         mcp_names=frozenset(fields.pop("names", ())),
         record=fields.pop("record", None),
         ledger=frozenset(fields.pop("ledger", ())),
+        scripts=fields.pop("scripts", ""),
     )
     assert not fields, fields
     return state
@@ -49,6 +52,10 @@ _LOCAL = "CLAUDE.local.md"
 _CONFIG = "/home/.claude.json"
 _ENTRY = '{"url": "http://127.0.0.1:8000/registered"}'
 _SERVER = "io.example/registered"
+_LOCAL_BLOCK = (
+    b"<!-- >>> APM-managed team instructions; each compile replaces edits here -->\n"
+    b"Rule.\n<!-- <<< APM-managed team instructions -->\n"
+)
 _ROW = {"harness": "cursor", "sha256": "a" * 64, "project": ".", "root": [1, 2]}
 
 
@@ -250,6 +257,82 @@ def _block(*lines: str) -> bytes:
             (),
             "A5 .agents/plugins/.gitattributes",
         ),
+        # Negative control for the lifecycle-script contract: a file the script does
+        # not name stays the user's.
+        (
+            _state({"notes.log": _MINE}, scripts="echo user >> lifecycle-user.log"),
+            _state({"notes.log": b"x\n"}),
+            ("install",),
+            "A1 rewrote user-owned notes.log",
+        ),
+        # Negative control for folder claims: a sibling folder's file is the user's.
+        (
+            _state(
+                {".claude/skills/apm-lspx/x.json": _MINE}, team={".claude/skills/apm-lsp": None}
+            ),
+            _state({}),
+            (),
+            "A1 removed user-owned .claude/skills/apm-lspx/x.json",
+        ),
+        # Windows negative control: a CRLF profile copy whose bytes changed after the
+        # raw-digest record is the user's.
+        (
+            _state(
+                {_PERSONAL: b"Notes.\r\nmine\r\n"},
+                personal={_PERSONAL: "sha256:" + hashlib.sha256(b"Notes.\r\n").hexdigest()},
+            ),
+            _state({}),
+            (),
+            "A1 removed user-owned",
+        ),
+        # Control for the whole-file managed block: user bytes outside the personal
+        # compile's block keep the file the user's; removing it fires A3.
+        (
+            _state({"CLAUDE.local.md": b"My notes.\n" + _LOCAL_BLOCK}),
+            _state({}),
+            (),
+            "A3 CLAUDE.local.md: removed bytes outside the managed section",
+        ),
+        # A force-added personal file with a managed block is dual: no rewrite at all,
+        # not even inside the block (review thread BYd).
+        (
+            _state(
+                {_LOCAL: _LOCAL_BLOCK},
+                tracked=[_LOCAL],
+                personal={_LOCAL: _sha(_LOCAL_BLOCK)},
+            ),
+            _state({_LOCAL: _LOCAL_BLOCK.replace(b"Rule.", b"New.")}),
+            (),
+            "A1 rewrote dual-owned CLAUDE.local.md",
+        ),
+        # Full apm.yml by value (QL in-tag): targets add owns only targets.
+        (
+            _state({}, manifest="name: team\ntargets: [claude]\n"),
+            _state({}, manifest="name: renamed\ntargets: [claude, cursor]\n"),
+            ("targets", "add", "cursor"),
+            "A4 apm.yml changed keys it was not asked to: ['name']",
+        ),
+        # A personal target change never edits the team's apm.yml.
+        (
+            _state({}, manifest="name: team\ntargets: [claude]\n"),
+            _state({}, manifest="name: team\ntargets: [claude, cursor]\n"),
+            ("targets", "add", "cursor", "--local"),
+            "A4 apm.yml changed keys it was not asked to: ['targets']",
+        ),
+        # uninstall owns only dependencies.
+        (
+            _state({}, manifest="name: t\ntargets: [claude]\ndependencies: {apm: [a]}\n"),
+            _state({}, manifest="name: t\ndependencies: {apm: []}\n"),
+            ("uninstall", "a"),
+            "A4 apm.yml changed keys it was not asked to: ['targets']",
+        ),
+        # No command deletes apm.yml.
+        (
+            _state({}, manifest="name: t\n"),
+            _state({}),
+            ("uninstall", "a"),
+            "A4 apm.yml was removed",
+        ),
         # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
         (
             _state({".github/apm-hooks.json.bak": b"{}"}),
@@ -283,6 +366,15 @@ def _block(*lines: str) -> bytes:
         "strip-deletes-visible-text",
         "plugin-folder-no-record-names",
         "user-gitattributes-under-plugins",
+        "file-the-script-does-not-name",
+        "sibling-of-a-claimed-folder",
+        "crlf-copy-edited-after-raw-record",
+        "local-block-plus-user-bytes-removed",
+        "dual-managed-block-rewritten",
+        "manifest-targets-add-renames",
+        "manifest-local-target-edits-team",
+        "manifest-uninstall-drops-targets",
+        "manifest-removed",
         "sidecar-lookalike",
     ],
 )
@@ -390,6 +482,40 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         ),
         # A merged LSP config is judged per entry, never as a file.
         (_state({".github/lsp.json": b"{}"}), _state({}), ()),
+        # Windows: a CRLF profile copy recorded by its raw sha256 (file_digest) is the
+        # profile's; reset may remove it (r9 J28).
+        (
+            _state(
+                {_PERSONAL: b"Notes.\r\n"},
+                personal={_PERSONAL: "sha256:" + hashlib.sha256(b"Notes.\r\n").hexdigest()},
+            ),
+            _state({}),
+            (),
+        ),
+        # #6761: promoting claude to the team takes out a CLAUDE.local.md that holds
+        # only APM's managed block (APM's whole file).
+        (_state({"CLAUDE.local.md": _LOCAL_BLOCK}), _state({}), ()),
+        # targets remove owns targets (and the legacy target key).
+        (
+            _state({}, manifest="name: t\ntarget: claude\ntargets: [claude, cursor]\n"),
+            _state({}, manifest="name: t\ntargets: [claude]\n"),
+            ("targets", "remove", "cursor"),
+        ),
+        # The user's declared lifecycle script appends to its log.
+        (
+            _state({"lifecycle-user.log": b"user\n"}, scripts="echo user >> lifecycle-user.log"),
+            _state({"lifecycle-user.log": b"user\nuser\n"}),
+            ("install",),
+        ),
+        # A claim on a skill folder covers its plugin manifest.
+        (
+            _state(
+                {".claude/skills/apm-lsp/.claude-plugin/plugin.json": b"{}"},
+                team={".claude/skills/apm-lsp": None},
+            ),
+            _state({}),
+            (),
+        ),
         # A local-bundle install retires APM's hook sidecar.
         (_state({".github/apm-hooks.json": b"{}"}), _state({}), ()),
         # Uninstall: the lock drops its claim, so the records go with it.
@@ -439,6 +565,11 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "audit-strip",
         "generated-gitattributes",
         "merged-lsp-config",
+        "crlf-copy-raw-record",
+        "local-block-only-removed",
+        "manifest-targets-remove",
+        "declared-lifecycle-script",
+        "claimed-skill-folder",
         "hook-sidecar",
         "uninstall-drops-claim-and-record",
         "personal-retired-with-its-line",

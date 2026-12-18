@@ -201,7 +201,7 @@
         "tests/lifecycle/security/test_consent_while_question_open.py::test_consent_changed_while_the_question_is_open_is_what_the_stores_keep[versioned-alias-revoke]",
         "tests/lifecycle/security/test_consent_while_question_open.py::test_consent_changed_while_the_question_is_open_is_what_the_stores_keep[versioned-alias-deny]"
       ],
-      "oracle_ref": "1cdc252365614bf0c74e51100cc772aab983c1f6",
+      "oracle_ref": "51461393e7d9dd802fd4aa75080767f83bb80a06",
       "fires": "I11 (consent covers deploy"
     },
     {
@@ -219,7 +219,7 @@
       "cells": [
         "tests/lifecycle/security/test_consent_covers_deploy.py::test_every_deployed_skill_bin_is_disclosed_and_approved[forged-receipt]"
       ],
-      "oracle_ref": "1cdc252365614bf0c74e51100cc772aab983c1f6",
+      "oracle_ref": "51461393e7d9dd802fd4aa75080767f83bb80a06",
       "fires": "I11 (consent covers deploy"
     },
     {
@@ -236,7 +236,7 @@
       "cells": [
         "tests/lifecycle/security/test_consent_covers_deploy.py::test_every_deployed_skill_bin_is_disclosed_and_approved[symlinked-apm-skills]"
       ],
-      "oracle_ref": "1cdc252365614bf0c74e51100cc772aab983c1f6",
+      "oracle_ref": "51461393e7d9dd802fd4aa75080767f83bb80a06",
       "notes": "law I11 CONSENT-COVERS-DEPLOY (tests/lifecycle/consent_law.py), branch ver/consent-covers-deploy",
       "fires": "I11 (consent covers deploy"
     },
