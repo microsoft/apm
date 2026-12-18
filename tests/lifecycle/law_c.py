@@ -142,6 +142,8 @@ def exempt(root_id: str, path: str, report: str | None = None, change: str = "ch
         return True
     if _verdict_store(root_id, path):
         return change == "removed"
+    if root_id == "git-info" and path != "exclude":  # git's own files beside APM's block
+        return True
     if (path == ".git" or path.startswith(".git/")) and not any(
         _within(path, keep) or _within(keep, path) for keep in _GIT_APM_STATE
     ):
@@ -378,11 +380,14 @@ def _inside(path: Path, other: Path) -> bool:
 
 
 def world_roots(world) -> dict[str, Path]:
-    """The roots Law C watches for a driver world: project, HOME, APM_HOME."""
+    """The roots Law C watches for a driver world: project, HOME, APM_HOME, and for a
+    project below its git worktree root, that worktree's .git/apm and .git/info (APM's
+    state there; the rest of .git stays git's)."""
     roots: dict[str, Path] = {}
     project = getattr(world, "project", None)
     if project is not None:
         roots["project"] = Path(project)
+        roots.update(_worktree_state_roots(Path(project)))
     env = getattr(world, "env", {}) or {}
     home = getattr(world, "home", None) or env.get("HOME")
     if home and not any(_inside(Path(home), root) for root in roots.values()):
@@ -391,6 +396,24 @@ def world_roots(world) -> dict[str, Path]:
     if apm_home and not any(_inside(Path(apm_home), root) for root in roots.values()):
         roots["apm_home"] = Path(apm_home)
     return roots
+
+
+def _worktree_state_roots(project: Path) -> dict[str, Path]:
+    """``git-apm`` and ``git-info`` when *project* is a subfolder of a git worktree: its
+    own snapshot never sees that worktree's .git (#7032's subproject refusals)."""
+    if (project / ".git").exists():
+        return {}
+    for parent in project.parents:
+        marker = parent / ".git"
+        if marker.is_dir():
+            return {"git-apm": marker / "apm", "git-info": marker / "info"}
+        if marker.is_file():
+            text = marker.read_text(encoding="utf-8", errors="replace").strip()
+            if text.startswith("gitdir:"):
+                git_dir = (parent / text[len("gitdir:") :].strip()).resolve()
+                return {"git-apm": git_dir / "apm", "git-info": git_dir / "info"}
+            return {}
+    return {}
 
 
 def capture(roots: Mapping[str, Path]) -> dict[str, ArtifactSnapshot]:

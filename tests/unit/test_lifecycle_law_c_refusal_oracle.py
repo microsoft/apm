@@ -720,3 +720,37 @@ def test_ci_with_a_lifecycle_law_switched_off_fails_the_run(
     output = run.stdout + run.stderr
     assert (run.returncode != 0) is (switch is not None), output
     assert (f"lifecycle laws switched off in CI: {law_c.ENV}" in output) is (switch is not None)
+
+
+def test_a_subproject_world_watches_its_worktrees_apm_state(tmp_path: Path) -> None:
+    """Law C roots follow the git worktree, not world.project (#7032): a project below
+    the worktree root also has that worktree's .git/apm and .git/info watched; a
+    root-level project's roots are unchanged; a linked worktree resolves its gitdir."""
+    checkout = tmp_path / "checkout"
+    (checkout / ".git" / "apm").mkdir(parents=True)
+    (checkout / "moved").mkdir()
+    linked = tmp_path / "linked"
+    (linked / "sub").mkdir(parents=True)
+    (linked / ".git").write_text(f"gitdir: {checkout / '.git'}\n", encoding="utf-8")
+
+    def roots(project: Path) -> dict[str, Path]:
+        return law_c.world_roots(type("W", (), {"project": project, "env": {}})())
+
+    assert roots(checkout) == {"project": checkout}
+    assert roots(checkout / "moved") == {
+        "project": checkout / "moved",
+        "git-apm": checkout / ".git" / "apm",
+        "git-info": checkout / ".git" / "info",
+    }
+    assert roots(linked / "sub")["git-apm"] == (checkout / ".git" / "apm").resolve()
+    assert roots(tmp_path / "elsewhere") == {"project": tmp_path / "elsewhere"}
+
+
+@pytest.mark.parametrize(
+    ("root_id", "path", "judged"),
+    [("git-info", "exclude", True), ("git-info", "attributes", False), ("git-apm", "x.json", True)],
+)
+def test_only_apms_files_under_the_worktree_git_are_judged(
+    root_id: str, path: str, judged: bool
+) -> None:
+    assert law_c.exempt(root_id, path) is not judged
