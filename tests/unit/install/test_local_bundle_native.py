@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -114,6 +115,15 @@ def _plan(digests: dict[str, str], *, approved=(), withheld=()) -> NativeBundleP
         False,
         digests,
     )
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """Every file under *root* with its bytes: a Law C snapshot of the scopes."""
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
 
 
 def _write(root: Path, files: dict[str, str]) -> dict[str, str]:
@@ -502,13 +512,12 @@ def test_a_capability_admission_refuses_is_refused_before_anything_is_sealed(
     if not extra:
         files["monitors/watch.sh"] = "#!/bin/sh\n"
     info = _claude_bundle(tmp_path / "bundle", files)
-    staged: list[object] = []
-    # The decision reads verified bytes (GSPqf), so the image is sealed to read them; the
-    # projection is never staged and nothing is written under the deploy root.
-    monkeypatch.setattr(
-        "apm_cli.install.local_bundle_native._staged_projection",
-        lambda *a, **k: staged.append(a),
-    )
+    # The decision reads verified bytes (GSPqf, a read-only seal); the refusal leaves the
+    # project, HOME and APM_HOME byte-identical and no temp, cache or staging residue.
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    before = _tree(tmp_path)
     logger = _Logger()
 
     with pytest.raises(InstallFailureAlreadyRendered):
@@ -523,8 +532,8 @@ def test_a_capability_admission_refuses_is_refused_before_anything_is_sealed(
             deploy_root=tmp_path,
         )
 
-    assert staged == []
-    assert not (tmp_path / BUNDLE_PLUGINS_RELATIVE).exists()
+    assert _tree(tmp_path) == before  # Law C: project, HOME and APM_HOME unchanged
+    assert not any(scratch.iterdir())  # no verified copy or staging left behind
     assert len(logger.errors) == 1 and why in logger.errors[0], logger.errors
     assert "nothing was written" in logger.errors[0], logger.errors
     assert "reinstall with --target listing your harnesses without claude" in logger.errors[0]
@@ -844,14 +853,14 @@ def test_a_manifest_swapped_between_decision_and_seal_never_ships_unapproved_hoo
     )
     manifest = source / ".claude-plugin" / "plugin.json"
     manifest.write_text(json.dumps({"name": "rh-pack"}), encoding="utf-8")  # the decoy
-    real_seal = sealed_files.seal_image
+    real_mkdtemp = tempfile.mkdtemp
 
-    def restore_then_seal(*args, **kwargs):
-        if str(kwargs.get("key", "")).startswith("native-bundle:"):  # the projection's seal
+    def restore_then_stage(*args, **kwargs):
+        if kwargs.get("prefix") == "apm-bundle-native-":  # the projection is staged next
             manifest.write_text(packed, encoding="utf-8")  # the concurrent writer
-        return real_seal(*args, **kwargs)
+        return real_mkdtemp(*args, **kwargs)
 
-    monkeypatch.setattr(sealed_files, "seal_image", restore_then_seal)
+    monkeypatch.setattr(tempfile, "mkdtemp", restore_then_stage)
     info = SimpleNamespace(
         source_dir=source, is_archive=False, lockfile={"pack": {"bundle_files": digests}}
     )

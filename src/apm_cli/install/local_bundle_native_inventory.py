@@ -19,6 +19,7 @@ _CANVAS = "canvas"  # security.executables.EXEC_TYPE_CANVAS: the canvas grant
 
 # One verified copy per bundle (keyed by object id; removed when the bundle is).
 _VERIFIED: dict[int, Path] = {}
+_HELD: list[Any] = []  # a bundle object that takes no weak reference stays alive with its copy
 
 
 def verified_source(bundle_info: Any, files: dict[str, str]) -> Path:
@@ -66,13 +67,20 @@ def verified_source(bundle_info: Any, files: dict[str, str]) -> Path:
         sealed_files.unseal_image(source)
     try:
         weakref.finalize(bundle_info, _forget_verified, id(bundle_info), str(copy))
-    except TypeError:  # not weak-referenceable: not cached, removed at exit
+    except TypeError:  # not weak-referenceable: held, so its id is never reused
         import atexit
 
+        _HELD.append(bundle_info)
         atexit.register(shutil.rmtree, str(copy), True)
-        return copy
     _VERIFIED[id(bundle_info)] = copy
     return copy
+
+
+def discard_verified(bundle_info: Any) -> None:
+    """Remove *bundle_info*'s verified copy now: a refused plan leaves no residue."""
+    copy = _VERIFIED.get(id(bundle_info))
+    if copy is not None:
+        _forget_verified(id(bundle_info), str(copy))
 
 
 def _forget_verified(key: int, copy: str) -> None:

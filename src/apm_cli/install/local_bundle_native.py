@@ -51,6 +51,7 @@ from .local_bundle_native_inventory import (  # the executable inventory's owner
     _native_servers,
     _scripts,
     _unshared,
+    discard_verified,
     verified_source,
 )
 from .local_bundle_native_receipt import (  # the receipt layer's owner
@@ -107,7 +108,16 @@ def plan_native_route(bundle_info: Any, targets: list[Any], **plan: Any) -> tupl
     return native, (targets if native is None else native.loose_targets)
 
 
-def plan_bundle_native(
+def plan_bundle_native(bundle_info: Any, targets: list[Any], **plan: Any) -> Any:
+    """:func:`_plan_bundle_native`; a refused or failed plan leaves no verified copy."""
+    try:
+        return _plan_bundle_native(bundle_info, targets, **plan)
+    except BaseException:
+        discard_verified(bundle_info)
+        raise
+
+
+def _plan_bundle_native(
     bundle_info: Any,
     targets: list[Any],
     *,
