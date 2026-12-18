@@ -7,6 +7,8 @@ in ``tests/lifecycle/driver.py`` (every lifecycle command is judged).
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from tests.lifecycle import law_a
@@ -268,6 +270,17 @@ def _block(*lines: str) -> bytes:
             (),
             "A1 removed user-owned .claude/skills/apm-lspx/x.json",
         ),
+        # Windows negative control: a CRLF profile copy whose bytes changed after the
+        # raw-digest record is the user's.
+        (
+            _state(
+                {_PERSONAL: b"Notes.\r\nmine\r\n"},
+                personal={_PERSONAL: "sha256:" + hashlib.sha256(b"Notes.\r\n").hexdigest()},
+            ),
+            _state({}),
+            (),
+            "A1 removed user-owned",
+        ),
         # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
         (
             _state({".github/apm-hooks.json.bak": b"{}"}),
@@ -303,6 +316,7 @@ def _block(*lines: str) -> bytes:
         "user-gitattributes-under-plugins",
         "file-the-script-does-not-name",
         "sibling-of-a-claimed-folder",
+        "crlf-copy-edited-after-raw-record",
         "sidecar-lookalike",
     ],
 )
@@ -410,6 +424,16 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         ),
         # A merged LSP config is judged per entry, never as a file.
         (_state({".github/lsp.json": b"{}"}), _state({}), ()),
+        # Windows: a CRLF profile copy recorded by its raw sha256 (file_digest) is the
+        # profile's; reset may remove it (r9 J28).
+        (
+            _state(
+                {_PERSONAL: b"Notes.\r\n"},
+                personal={_PERSONAL: "sha256:" + hashlib.sha256(b"Notes.\r\n").hexdigest()},
+            ),
+            _state({}),
+            (),
+        ),
         # The user's declared lifecycle script appends to its log.
         (
             _state({"lifecycle-user.log": b"user\n"}, scripts="echo user >> lifecycle-user.log"),
@@ -474,6 +498,7 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "audit-strip",
         "generated-gitattributes",
         "merged-lsp-config",
+        "crlf-copy-raw-record",
         "declared-lifecycle-script",
         "claimed-skill-folder",
         "hook-sidecar",

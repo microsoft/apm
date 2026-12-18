@@ -145,10 +145,15 @@ def _digest(data: bytes) -> str:
 
 
 def _same(data: bytes, recorded: str | None) -> bool:
+    """Whether *data* is the bytes a record holds. Writers record either the
+    canonical digest (CRLF folded to LF) or the raw sha256 (the profile store's
+    file_digest), so on Windows a CRLF copy must match either (#6999, r9 J28)."""
     if recorded is None:
         return True
+    import hashlib
+
     value = recorded.split(":", 1)[-1]
-    return _digest(data) == value
+    return value in (_digest(data), hashlib.sha256(data).hexdigest())
 
 
 def _walk(project: Path) -> dict[str, bytes]:
