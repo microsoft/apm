@@ -126,7 +126,7 @@ def _edit_deployed(project: Path) -> list[str]:
     return edited
 
 
-def _given(tmp_path: Path, team: str) -> Dev:
+def _project(tmp_path: Path, team: str) -> Dev:
     world = TeamWorld(tmp_path)
     ana = world.dev("ana", harness=(MEMBER, OUTSIDER))
     (ana.project / KNOWN_TARGETS[MEMBER].root_dir).mkdir(parents=True, exist_ok=True)
@@ -134,6 +134,11 @@ def _given(tmp_path: Path, team: str) -> Dev:
     for name in PACKAGES:
         ana.write(f"packages/{name}/SKILL.md", f"---\nname: {name}\ndescription: {name}\n---\n")
     ana.write("apm.yml", _manifest(team))
+    return ana
+
+
+def _given(tmp_path: Path, team: str) -> Dev:
+    ana = _project(tmp_path, team)
     first = ana.apm("install")
     assert first.returncode == 0, (first.stdout[-1500:], first.stderr[-1500:])
     assert (ana.project / ".git" / "apm").is_dir(), "the personal layer wrote no state"
@@ -165,3 +170,31 @@ def test_a_failed_post_commit_state_write_never_fails_the_command(
     named = [line for line in out.splitlines() if "[!]" in line and ".git/apm" in line]
     assert len(named) == 1, args
     assert _state(ana) == (state_before, exclude_before), args
+
+
+@pytest.mark.parametrize("team", sorted(TEAMS))
+def test_a_first_install_whose_personal_state_cannot_be_created_still_installs(
+    tmp_path: Path, team: str
+) -> None:
+    """team.personal_failure_never_aborts_team (#6982, the team_shape personal-init rows):
+    a first install whose .git/apm cannot be created deploys the team, exits 0 and names
+    the personal-state failure once with its repair; the fault-free rerun converges."""
+    ana = _project(tmp_path, team)
+
+    result = driver.run(ana, ("install",), preload=STATE_WRITE_FAULT)
+    out = result.stdout + result.stderr
+    args = (team, result.returncode, out[-2500:])
+
+    assert result.returncode == 0, args
+    assert "Traceback" not in out, args
+    named = [line for line in out.splitlines() if "[!]" in line and ".git/apm" in line]
+    assert len(named) == 1, args
+    assert not (ana.project / ".git" / "apm").exists(), args
+    rerun = ana.apm("install")
+    assert rerun.returncode == 0, (rerun.stdout[-1500:], rerun.stderr[-1500:])
+    assert (ana.project / ".git" / "apm").is_dir(), rerun.stdout[-1500:]
+    state = _state(ana)
+    again = ana.apm("install")
+    assert again.returncode == 0, (again.stdout[-1500:], again.stderr[-1500:])
+    assert ".git/apm" not in again.stdout + again.stderr, again.stdout[-1500:]
+    assert _state(ana) == state, again.stdout[-1500:]
