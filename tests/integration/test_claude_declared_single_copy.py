@@ -222,3 +222,32 @@ def test_the_first_compile_after_an_upgrade_clears_the_stale_copy(
         args = ("install", "--no-policy") if step == "install" else tuple(step.split())
         result = output(scenario.run(*args, cwd=project))
         assert _copies(project, _MARKERS) == dict.fromkeys(_MARKERS, 1), (step, result)
+
+
+def test_audit_ci_judges_the_narrowed_agents_md_as_current(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """agents-md-current compares the narrowed AGENTS.md a declared [claude] team
+    compiles (the lock's Claude rules left out): current after compile, out of date
+    after a source edit, current again after the printed 'apm compile'. The root
+    AGENTS.md carries a compile-only instruction beside the left-out always-on one, so
+    a check judging the un-narrowed content fails the first audit."""
+    scenario = Scenario.create(tmp_path, apm_binary_path)
+    project = _seed(scenario.isolated.work_root / "proj")
+    team = project / "team.instructions.md"  # compile-only: AGENTS.md carries it
+    write(team, _instruction('"**"', "TEAM_BODY applies everywhere."))
+    scenario.run("install", "--no-policy", cwd=project)
+    scenario.run("compile", "--clean", cwd=project)
+    narrowed = (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "TEAM_BODY" in narrowed, narrowed
+    assert not any(marker in _agents_md_text(project) for marker in _MARKERS), narrowed
+
+    current = output(scenario.run("audit", "--ci", cwd=project))
+    write(team, _instruction('"**"', "TEAM_BODY applies everywhere, version 2."))
+    stale = output(scenario.run("audit", "--ci", cwd=project, expect=1))
+    scenario.run("compile", cwd=project)
+    again = output(scenario.run("audit", "--ci", cwd=project))
+
+    assert "agents-md-current" in current and "out of date" not in current, current
+    assert "agents-md-current" in stale and "AGENTS.md is out of date" in stale, stale
+    assert "out of date" not in again, again
