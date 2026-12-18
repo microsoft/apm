@@ -76,6 +76,8 @@ _APPROVED_APPLY = {
         "audit",
     ],
     **{law: list(_OPS) for law in ("I5", "I6", "I7", "I8", "I9")},
+    # Law C (a refusal writes nothing) applies wherever I7 does: every refusing op.
+    "C": list(_OPS),
     # No removal through a link (#6453): every op that can remove a deployed path.
     "I10": [
         "install",
@@ -124,7 +126,7 @@ def test_universe_is_the_approved_apply_table_plus_the_gate_cells() -> None:
         law: sorted(ops) for law, ops in _APPROVED_APPLY.items()
     }
     pairs = [key for key in catalog.obligations if key.startswith(PROMISE_PREFIX)]
-    assert len(pairs) == 106
+    assert len(pairs) == 119  # 106 + Law C on its 13 ops
     assert len(catalog.obligations) - len(pairs) == _APPROVED_GATE_CELLS
     required, baseline = set(catalog.required), set(catalog.baseline)
     assert not required & baseline, sorted(required & baseline)
