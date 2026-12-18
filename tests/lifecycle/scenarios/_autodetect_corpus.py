@@ -26,6 +26,9 @@ class Expected:
     pending_record: bool = False
     error: str | None = None
     names: tuple[str, ...] = ()
+    # Developer axis (#5955 record): the team set and this developer's own harnesses.
+    team: tuple[str, ...] | None = None
+    personal: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,11 @@ class CorpusClass:
     unreadable: tuple[str, ...] = ()
     modelled_on: dict[str, object] | None = None
     note: str = ""
+    retired: str = ""
+
+
+def _optional(expected: dict, key: str) -> tuple[str, ...] | None:
+    return None if key not in expected else tuple(expected[key])
 
 
 def load_corpus(path: Path = CORPUS) -> tuple[CorpusClass, ...]:
@@ -61,12 +69,15 @@ def load_corpus(path: Path = CORPUS) -> tuple[CorpusClass, ...]:
                     pending_record=expected.get("pending_record", False),
                     error=expected.get("error"),
                     names=tuple(expected.get("names") or ()),
+                    team=_optional(expected, "team"),
+                    personal=_optional(expected, "personal"),
                 ),
                 content=dict(row.get("content") or {}),
                 env={k: str(v) for k, v in (row.get("env") or {}).items()},
                 unreadable=tuple(row.get("unreadable") or ()),
                 modelled_on=row.get("modelled_on"),
                 note=row.get("note", ""),
+                retired=row.get("retired", ""),
             )
         )
     return tuple(classes)

@@ -56,7 +56,8 @@ def _unclaimed_projected_writes(
     """Projected config writes in a governed directory that nothing claims or excludes."""
     from .matcher import first_matching_pattern
 
-    governed = tuple(d.strip("/") for d in dirs)
+    # An absolute client-root entry keeps its leading "/" (#6734, amendment 0.1.98).
+    governed = tuple(d.rstrip("/") if d.startswith("/") else d.strip("/") for d in dirs)
     unclaimed = []
     for rel in sorted({path.rstrip("/") for path in projected_writes}):
         if rel in flagged or rel in deployed or rel.startswith(deployed_prefixes):

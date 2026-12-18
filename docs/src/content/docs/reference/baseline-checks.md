@@ -35,6 +35,7 @@ first failure to skip expensive I/O.
 | `lockfile-exists` | block | `ci_checks.py` | yes |
 | `ref-consistency` | block | `ci_checks.py` | yes |
 | `deployment-ledger-owners` | block | `ci_checks.py` | yes |
+| `lockfile-mirror-consistent` | block | `lock_mirror_check.py` | yes |
 | `deployed-files-present` | block | `ci_checks.py` | yes |
 | `exec-status-current` | block | `ci_checks.py` | yes |
 | `no-orphaned-packages` | block | `ci_checks.py` | yes |
@@ -44,12 +45,13 @@ first failure to skip expensive I/O.
 | `native-mcp-ownership` | block | `ci_checks.py` | yes |
 | `native-mcp-drift` | block | `ci_checks.py` | only when a recorded self-defined native MCP entry was edited |
 | `kept-mcp-entries` | block | `ci_checks.py` | only when install kept an MCP entry it no longer deploys |
-| `shared-mcp-entries` | warn | `shared_mcp_audit.py` | only when an entry this project's install wrote on this machine to a shared user-wide MCP config is missing there, or that config cannot be read |
+| `shared-mcp-entries` | warn | `shared_mcp_audit.py` | only when an entry this project's install wrote or adopted on this machine in a shared user-wide MCP config is missing there, or that config cannot be read |
 | `content-integrity` | block | `ci_checks.py` | yes |
 | `local-bundle-hooks` | block | `ci_checks.py` | yes |
 | `hook-approval-pins` | block | `ci_checks.py` | yes |
 | `includes-consent` | advisory | `ci_checks.py` | yes (advisory; promotable by policy) |
 | `drift` | block | `_check_drift` in `ci_checks.py`, invoked from `commands/audit.py` | yes, unless `--no-drift` |
+| `agents-md-current` | block (`apm audit --ci` only) | `compilation/agents_md_check.py` | only when a team target reads `AGENTS.md`; fails when the APM-owned content (a generated file or its managed section) differs from what `apm compile` writes; a hand-written `AGENTS.md` is never judged; cost: one dry-run compile |
 
 Policy checks (`dependency-allowlist`, `dependency-denylist`,
 `required-packages`, `required-packages-deployed`,
@@ -125,6 +127,30 @@ the [policy schema](../policy-schema/).
   row alone. See [`apm prune`](../cli/prune/#canonical-deployment-ownership)
   and [Lockfile spec](../lockfile-spec/#canonical-deployment-rows).
 
+
+### `lockfile-mirror-consistent`
+
+- **What it verifies.** That the legacy hash mirror in `apm.lock.yaml` (each
+  dependency's `deployed_file_hashes` and the project's
+  `local_deployed_file_hashes`) holds exactly the hashes the canonical
+  `deployments` rows record. Older readers trust that mirror.
+- **Fails when.** A mirror hash was edited, added or dropped so that it
+  disagrees with `deployments`. Each finding names the file, the mirror
+  hash and the `deployments` hash. A lockfile without a `deployments`
+  ledger is not compared. It never stops the run under fail-fast: the
+  checks after it still report, so a mirror finding never hides a
+  `content-integrity` one.
+- **Remediation.** Restore `apm.lock.yaml` from version control, or run
+  the rewrite the check prints for its scope. It rewrites the mirror from
+  the `deployments` ledger:
+  - Project: `Run 'apm install' to rewrite the lockfile mirror.`
+  - Project with `CI` set (a plain install resolves frozen there):
+    `Run 'apm install --no-frozen' to rewrite the lockfile mirror, then commit apm.lock.yaml.`
+  - User scope (an audit run from `$APM_HOME`):
+    `Run 'apm install --global' to rewrite the lockfile mirror.`
+  - User scope with `CI` set (the user lockfile is not committed):
+    `Run 'apm install --global --no-frozen' to rewrite the lockfile mirror.`
+
 ### `deployed-files-present`
 
 - **What it verifies.** That every path in each lockfile entry's `deployed_files` exists on disk under the project root. Gitignored paths are considered expected-absent and do not cause a failure.
@@ -192,10 +218,10 @@ the [policy schema](../policy-schema/).
 
 ### `shared-mcp-entries`
 
-- **What it verifies.** That every declared MCP server this project's install wrote on this machine to a runtime with no workspace config (Windsurf, Hermes, IntelliJ: one user-wide file every project shares) is still in that file. It appears only when such an entry is missing or the file cannot be read. Only servers the current declarations still select and admit count: a lock claim alone (a server apm.yml no longer declares), a server the trust or executables gate withholds, and a deliberately omitted server are not checked; a user-scope audit (`-g`) is not judged here.
-- **Limit.** Only this machine's MCP write records for the config the runtime selects now count as evidence (a record of another profile, after `HERMES_HOME` or `XDG_CONFIG_HOME` changes, does not). Without them (a fresh clone, a CI runner) or with the shared file absent, nothing is judged. An entry this project found already written by another project carries no record, so its removal is not reported. A server wired by a local bundle (`apm install <bundle>`) is not judged, since plain `apm install` does not redeploy it.
+- **What it verifies.** That every declared MCP server this project's install wrote, or adopted, on this machine for a runtime with no workspace config (Windsurf, Hermes, IntelliJ: one user-wide file every project shares) is still in that file. It appears only when such an entry is missing or the file cannot be read. Only servers the current declarations still select and admit count: a lock claim alone (a server apm.yml no longer declares), a server the trust or executables gate withholds, and a deliberately omitted server are not checked; a user-scope audit (`-g`) is not judged here.
+- **Limit.** Only this machine's MCP records for the config the runtime selects now count as evidence (a record of another profile, after `HERMES_HOME` or `XDG_CONFIG_HOME` changes, does not). An entry the install found already there, identical, is recorded as adopted: it is never this project's write, so APM never removes it on this project's behalf, and the record is dropped once the entry is gone or this project writes it. Without these records (a fresh clone, a CI runner) or with the shared file absent, nothing is judged. A server wired by a local bundle (`apm install <bundle>`) is not judged, since plain `apm install` does not redeploy it.
 - **Warns when.** A declared server's entry is missing from the shared file (the detail names the server, the runtime and the file), or the file cannot be read (it is reported as unusable, never as a config without servers). The check is warn-only: it never fails the audit or changes its exit code. The summary line counts it as an advisory check that never fails the run, not as a policy warning.
-- **Remediation.** Fix or remove an unreadable file, then run `apm install` to write this project's entries again (when IntelliJ is involved, the printed command names it with `--target` alongside the project's own targets, since plain `apm install` does not write IntelliJ and a narrower `--target` would deselect the others). Audit does not change the native configuration.
+- **Remediation.** Fix or remove an unreadable file, then run `apm install` to write this project's entries again (when IntelliJ is involved, the printed command names it with `--target` alongside the project's own targets, since plain `apm install` does not write IntelliJ and a narrower `--target` would deselect the others; for an adopted entry it adds `--no-frozen`, since a frozen install, the default with CI set, cannot write it). Audit does not change the native configuration.
 
 ### `content-integrity`
 
@@ -239,9 +265,9 @@ your own changes in a separate hook entry.
 
 ## Run order and fail-fast
 
-The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `native-mcp-ownership`, `native-mcp-drift` (only when reported), `kept-mcp-entries` (only when reported), `shared-mcp-entries` (only when reported), `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
+The aggregate runner in `run_baseline_checks` evaluates checks in this order: `manifest-parse` (only when `apm.yml` is unparseable), `lockfile-exists`, `ref-consistency`, `deployment-ledger-owners`, `lockfile-mirror-consistent`, `deployed-files-present`, `no-orphaned-packages`, `lockfile-targets-current`, `skill-subset-consistency`, `config-consistency`, `native-mcp-ownership`, `native-mcp-drift` (only when reported), `kept-mcp-entries` (only when reported), `shared-mcp-entries` (only when reported), `content-integrity`, `local-bundle-hooks`, `hook-approval-pins`, `exec-status-current`, `includes-consent`. Drift is invoked separately by the audit command after the baseline batch, but in `--ci` mode it shares the same cold-cache scratch materialization with `skill-subset-consistency` and `config-consistency`.
 
-With fail-fast on (the default), the runner stops at the first failing check. `apm audit --ci --no-fail-fast` evaluates every check so the report lists every problem at once.
+With fail-fast on (the default), the runner stops at the first failing check, except `lockfile-mirror-consistent`, which reports and lets the run continue. `apm audit --ci --no-fail-fast` evaluates every check so the report lists every problem at once.
 
 ## Related
 

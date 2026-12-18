@@ -182,6 +182,8 @@ There are two ways to point a dependency at a registry.
 
 ### String shorthand routed through the default
 
+A project's `registries.default` routes only that manifest's own shorthand dependencies; a transitive shorthand uses the registry only if its intermediate package's `apm.yml` declares `registries.default`, or a user-scope default (`apm config set registry.<name>.default true`) is set, which applies to direct and transitive dependencies alike.
+
 When a default registry is configured -- via `registries.default` in `apm.yml` or `registry.<name>.default true` in `~/.apm/config.json` -- plain `owner/repo#<ref>` shorthand entries route through it:
 
 ```yaml

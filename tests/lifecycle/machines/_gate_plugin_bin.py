@@ -243,8 +243,9 @@ class GatePluginBin(StepRunner):
         kept = {k for k in before.dependencies if PLUGIN in k}
         others = set(before.dependencies) - kept
         if not requested.declared and not others:
-            # prune.md: a prune that leaves zero dependencies deletes apm.lock.yaml.
-            assert not self.bench.lock_path.exists(), "orphan prune kept an empty lockfile"
+            # prune.md: a prune that leaves zero dependencies keeps apm.lock.yaml empty.
+            assert lock is not None, "orphan prune deleted the tracked lockfile"
+            assert not lock.dependencies, f"orphan prune kept rows: {lock.dependencies}"
             return
         assert lock is not None, "prune left no readable lockfile"
         rows = {k for k in lock.dependencies if PLUGIN in k}

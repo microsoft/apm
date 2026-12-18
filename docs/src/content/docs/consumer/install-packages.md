@@ -59,10 +59,17 @@ repository's tags (`v1.2.3`, `review-skills-v1.2.3` or
 `review-skills--v1.2.3`) and locks the highest match. Clones replay that tag;
 [`apm update`](../update-and-refresh/) or an edit to the range moves it.
 
-When two packages require the same dependency, APM keeps the release the
-shallowest declaration selects. If that release misses another declared range
-(`^1.0.0` beside `^2.0.0`), `apm install` and `apm install --frozen` fail and
-name both requiring chains. Align the ranges, then run `apm install`.
+When two packages require the same dependency through ranges, APM keeps the
+release the shallowest declaration selects if it satisfies every range.
+Otherwise it takes the highest release that satisfies them all (`^1.2` beside
+`~1.4.0` picks `v1.4.2`, not `v1.9.0`). A range found deeper that excludes a
+release already selected makes APM select that package again, only ever lower
+(a locked release that a new range excludes is selected fresh once, which can be
+higher).
+If no release satisfies every range (`^1.0.0` beside `^2.0.0`), `apm install`
+fails and names each range with its chain. `apm install --frozen` keeps the
+locked release and fails if a declared range misses it. Align the ranges, then
+run `apm install`.
 
 ## Install one skill from a collection
 
@@ -174,8 +181,10 @@ class.
 In a git repository, `apm install`, `apm update`, `apm uninstall` and
 `apm prune` keep one block at the top of the repository-root
 `.gitattributes` that marks every file `apm.lock.yaml` records as deployed.
-APM adds the block when it creates the project's first `apm.lock.yaml`. A
-project that already has a lockfile gets no block unless you opt in (see below),
+APM adds the block when it creates the project's first `apm.lock.yaml`, or on
+the first install after `apm init --discover --apply` wrote a lockfile holding
+only its pins. A project that already has an installed lockfile gets no block
+unless you opt in (see below),
 so upgrading APM never leaves new files in `git status`.
 
 ```text frame="none"

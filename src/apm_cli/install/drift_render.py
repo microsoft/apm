@@ -77,7 +77,8 @@ class CheckLogger(CommandLogger):
         self._emit("check", "No drift detected")
 
     def findings(self, n: int) -> None:
-        self._emit("warning", f"Drift detected: {n} file(s)")
+        # A progress marker only: the drift report's header is the one summary (#6552).
+        self._emit("info", f"Diff complete: {n} file(s) differ")
 
 
 # Why a shared hook config drifts after a deny or a revoked approval (RA-028).

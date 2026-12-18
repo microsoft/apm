@@ -443,6 +443,7 @@ class TestRenderPostInstallSummary:
     def _make_logger(self):
         mock_logger = MagicMock()
         mock_logger.stale_cleaned_total = 0
+        mock_logger.diagnostics = None  # no collector to fall back to (#6587)
         return mock_logger
 
     def test_no_diagnostics_calls_blank_line(self) -> None:

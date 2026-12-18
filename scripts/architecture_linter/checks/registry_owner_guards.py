@@ -122,6 +122,7 @@ _TARGET_EXEMPT_CONCEPTS: frozenset[str] = frozenset(
         "ledger-row",
         "display-row",
         "bootstrap-writer",
+        "team-set-writer",  # apm targets add/remove edit apm.yml targets: (#5955)
         "compilation-target-field",
     }
 )
@@ -275,7 +276,7 @@ _APM_HOME_CONSUMER_NEEDLES: dict[str, str] = {
 }
 
 
-_USER_ROOT_OWNER = "src/apm_cli/integration/targets.py"
+_USER_ROOT_OWNER = "src/apm_cli/integration/user_root_paths.py"
 
 
 _USER_ROOT_ENV_NAMES = frozenset({"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "HERMES_HOME"})
@@ -1568,7 +1569,7 @@ def _check_apm_home_resolution(provider: FactsProvider) -> Iterable[Violation]:
 
 
 def _check_harness_user_root_resolution(provider: FactsProvider) -> Iterable[Violation]:
-    """Harness user-root variables must be read only by the targets.py owner."""
+    """Harness user-root variables must be read only by the user_root_paths.py owner."""
     rule_id = "registry_delegation.harness_user_root_resolution"
     required_paths = (_USER_ROOT_OWNER, *_USER_ROOT_CONSUMER_NEEDLES)
     facts_by_path, failures = _read_required(provider, rule_id, required_paths)
@@ -1584,7 +1585,7 @@ def _check_harness_user_root_resolution(provider: FactsProvider) -> Iterable[Vio
                 violation(
                     rule_id,
                     _USER_ROOT_OWNER,
-                    f"{name} must be defined only by integration/targets.py",
+                    f"{name} must be defined only by integration/user_root_paths.py",
                 )
             )
 
@@ -1604,7 +1605,7 @@ def _check_harness_user_root_resolution(provider: FactsProvider) -> Iterable[Vio
                 violation(
                     rule_id,
                     path,
-                    "harness user-root path must route through integration/targets.py",
+                    "harness user-root path must route through integration/user_root_paths.py",
                 )
             )
 
@@ -2054,7 +2055,7 @@ RULES: tuple[Rule, ...] = (
         guard_ids=("registry-delegation-harness-user-root-resolution",),
         description=(
             "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, "
-            "HERMES_HOME) must be read only through integration/targets.py."
+            "HERMES_HOME) must be read only through integration/user_root_paths.py."
         ),
         check=_check_harness_user_root_resolution,
     ),

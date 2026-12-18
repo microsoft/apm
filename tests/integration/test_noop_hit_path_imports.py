@@ -82,6 +82,7 @@ def world():
                     timeout=600,
                 )
 
+            install.env = env  # type: ignore[attr-defined]
             first = install()
             assert first.returncode == 0, first.stderr[-2000:]
             yield install, project
@@ -134,6 +135,48 @@ def test_a_verified_state_replay_loads_neither_http_nor_console(world) -> None:
     assert "[i] verdict record: hit" in replay.stderr
     assert _heavy(replay) == []
     assert _tree(project) == before
+
+
+def test_a_home_harness_installed_after_the_record_never_replays_past_it(world) -> None:
+    # #6608 C3d: the hit skips the in-process home probe (its owners import click and
+    # rich), so the record keys every harness home root; a new one misses the hit.
+    install, _project = world
+    recorded = install("verdict")
+    assert recorded.returncode == 0, recorded.stderr[-2000:]
+    home = Path(install.env.get("HOME") or os.path.expanduser("~"))
+    assert not (home / ".cursor").exists(), home
+    (home / ".cursor").mkdir()
+
+    rerun = install("verdict")
+
+    assert rerun.returncode == 0, rerun.stderr[-2000:]
+    assert "[i] verdict record: hit" not in rerun.stderr, rerun.stderr[-2000:]
+    assert "home-harness:" in rerun.stderr, rerun.stderr[-2000:]
+
+
+def test_a_dangling_home_harness_link_resolved_after_the_record_never_replays_past_it(
+    world,
+) -> None:
+    # #6608 (Copilot on verdict_record.py:451, QL ruling): detection follows a ~/.cursor
+    # link, so the record keys whether its target exists; creating it misses the hit.
+    install, _project = world
+    home = Path(install.env.get("HOME") or os.path.expanduser("~"))
+    app = home / "cursor-app"
+    try:
+        (home / ".cursor").symlink_to(app, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot create a directory symlink")
+    recorded = install("verdict")
+    assert recorded.returncode == 0, recorded.stderr[-2000:]
+    dangling = install("verdict")
+    assert "[i] verdict record: hit" in dangling.stderr, dangling.stderr[-2000:]  # control
+    app.mkdir()
+
+    rerun = install("verdict")
+
+    assert rerun.returncode == 0, rerun.stderr[-2000:]
+    assert "[i] verdict record: hit" not in rerun.stderr, rerun.stderr[-2000:]
+    assert "home-harness:" in rerun.stderr, rerun.stderr[-2000:]
 
 
 def test_a_changed_byte_forces_the_full_install(world) -> None:

@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-KINDS = frozenset({"skill", "other-file", "hook", "mcp", "lsp", "bin", "canvas", "native"})
+# "bin" is a package-root bin/ (plugin route); "skill-bin" a bin/ inside a skill folder,
+# which deploys with its skill wherever skills deploy (rows._SURFACE_GLOBS).
+KINDS = frozenset(
+    {"skill", "other-file", "hook", "mcp", "lsp", "bin", "skill-bin", "canvas", "native"}
+)
 SOURCES = frozenset(
     {"git", "local-path", "marketplace", "local-bundle", "registry", "native-plugin"}
 )

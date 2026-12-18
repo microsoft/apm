@@ -6,6 +6,8 @@ import posixpath
 import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath, PurePosixPath
@@ -32,6 +34,10 @@ from apm_cli.utils.sealed_files import member_digest
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
     from apm_cli.integration.cleanup import DeploymentEvidence
+
+
+# The survivor rebuild in scope (BaseIntegrator.survivor_ownership), else None.
+_SURVIVOR_OWNS: ContextVar[Callable[[str], bool] | None] = ContextVar("survivor_owns", default=None)
 
 
 def discover_primitives(*args: Any, **kwargs: Any) -> Any:
@@ -388,21 +394,71 @@ class BaseIntegrator:
                 or not). Integrators never write through a linked
                 destination, regardless of ``force`` or ownership.
         """
-        if target_path.is_symlink():
+        verdict = BaseIntegrator.collision_verdict(target_path, rel_path, managed_files, force)
+        if verdict == "refuse":
             raise PathTraversalError(
                 f"Refusing deployment through a symlinked destination: {rel_path}. "
                 "Replace the symlink with a regular file or remove it, then retry."
             )
-        if managed_files is None:
-            managed_files = set()
-        if not target_path.exists():
-            return False
-        # managed_files is pre-normalized at the call site  -- O(1) lookup
+        from apm_cli.core.deployment_personal import (
+            exclude_before_write,
+            line_break_personal_refusal,
+            negated_personal_refusal,
+        )
+
+        unexcludable = line_break_personal_refusal(rel_path) or negated_personal_refusal(
+            rel_path, target_path
+        )
+        from apm_cli.install.empty_team import preserved_refusal
+
+        unexcludable = unexcludable or preserved_refusal(rel_path)  # req-mf-030 (c)
+        if unexcludable is not None:
+            diagnostics.warn(unexcludable) if diagnostics is not None else _rich_warning(
+                unexcludable
+            )
+            return True
         rel_key = rel_path.replace("\\", "/")
-        if rel_key in managed_files:
+        managed = rel_key in (managed_files or set()) or BaseIntegrator.survivor_owns(rel_key)
+        exclude_before_write([(rel_key, target_path)])  # excluded before written (FPpIu)
+        if BaseIntegrator.keeps_tracked(target_path, rel_key, managed, force, diagnostics):
+            return True
+        if verdict == "write":
+            if force and not managed and target_path.exists():
+                from apm_cli.core.deployment_personal import personal_force_replaced
+
+                if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
+                    diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(
+                        replaced
+                    )
             return False
-        if force:
-            return False
+        if diagnostics is not None:
+            diagnostics.skip(rel_path)
+        else:
+            _rich_warning(
+                f"Skipping {rel_path} -- local file exists (not managed by APM). "
+                f"{LOCAL_FILE_UNMANAGED.sentence()}"
+            )
+        return True
+
+    @staticmethod
+    def collision_verdict(
+        target_path: Path, rel_path: str, managed_files: set[str] | None, force: bool
+    ) -> str:
+        """The one collision decision: ``"refuse"``, ``"skip"`` or ``"write"``.
+
+        Pure (path metadata only), so a preview asks the very predicate the writers
+        act on (#6927 Fkvwl). A linked destination is refused; an existing file no
+        managed key (or managed case/normalization alias) names is the user's and is
+        skipped unless *force*.
+        """
+        if target_path.is_symlink():
+            return "refuse"
+        managed_files = set() if managed_files is None else managed_files
+        rel_key = rel_path.replace("\\", "/")
+        if not target_path.exists() or rel_key in managed_files or force:
+            return "write"
+        if BaseIntegrator.survivor_owns(rel_key):
+            return "write"
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
         anchor = rel_key[: len(PurePath(rel_key).anchor)]
@@ -418,20 +474,123 @@ class BaseIntegrator:
             alias = stored_alias(target_path.parents[len(rel_parts) - 1], rel_key, managed_files)
         else:
             alias = None
-        if alias is not None:
-            # A managed file renamed upstream only by case/normalization is
-            # still APM-owned on case-insensitive filesystems: its stored
-            # spelling is the managed key (set lookups, no inventory scan).
-            return False
+        # A managed file renamed upstream only by case/normalization is still
+        # APM-owned on case-insensitive filesystems (set lookups, no inventory scan).
+        return "write" if alias is not None else "skip"
 
-        if diagnostics is not None:
-            diagnostics.skip(rel_path)
-        else:
-            _rich_warning(
-                f"Skipping {rel_path} -- local file exists (not managed by APM). "
-                f"{LOCAL_FILE_UNMANAGED.sentence()}"
-            )
+    @staticmethod
+    def keeps_tracked(
+        target_path: Path, rel_key: str, managed: bool, force: bool, diagnostics=None
+    ) -> bool:
+        """Whether a personal deploy keeps *target_path* because git tracks it (F-E), even
+        with --force, and even when it was deleted from the tree (a pending deletion), or
+        it is its own output force-added to git (8eXZ). Names the kept path once."""
+        from apm_cli.core.deployment_personal import tracked_personal_refusal
+
+        tracked = tracked_personal_refusal(rel_key, target_path, force=force, managed=managed)
+        if tracked is None:
+            return False
+        if tracked:
+            diagnostics.warn(tracked) if diagnostics is not None else _rich_warning(tracked)
         return True
+
+    @contextmanager
+    def writing_unless_kept(
+        self,
+        writers: Iterable[str],
+        target_path: Path,
+        rel_key: str,
+        owned: set[str],
+        *,
+        existed: bool,
+        force: bool,
+        diagnostics=None,
+    ) -> Iterator[bool]:
+        """Write as *writers* (every harness sharing the root), yielding whether a tracked
+        personal file keeps *target_path* (#6608 F-E, 805): the caller's copy runs inside,
+        so its per-member checks see the personal writer. The veto applies when nothing
+        exists (a deleted tracked file stays deleted); an existing one is the caller's
+        check_collision, the guarded writer-keyed keep."""
+        from apm_cli.core.deployment_personal import writing_for
+
+        with writing_for(*writers):
+            yield not existed and self.keeps_tracked(
+                target_path, rel_key, rel_key in owned, force, diagnostics
+            )
+
+    def _distinct_skill_roots(
+        self, package_info, project_root, targets, root_of, *, source_plan, skill_pairing, logger
+    ) -> Iterator[tuple[Path, bool, tuple[str, ...]]]:
+        """Yield ``(root, is_primary, target_names)`` once per distinct skills root.
+
+        Links in each root name the copies this install deploys there (#5733).
+        """
+        from apm_cli.core.deployment_personal import personal_writer
+        from apm_cli.integration import write_seam
+        from apm_cli.integration.skill_support import skill_root_target_names
+
+        root_targets = skill_root_target_names(targets, root_of)
+        seen: set[Path] = set()
+        primary: set[Path] = set()
+        for target in targets:
+            if not target.supports("skills"):
+                continue
+            root = root_of(target)
+            resolved = root.resolve()
+            if resolved in seen:
+                if logger:
+                    logger.progress(
+                        f"{root} -- already deployed, skipping for {target.name}", symbol="info"
+                    )
+                continue
+            # The first TEAM root owns the count; a personal-only root is named apart (R5).
+            is_primary = not primary and not personal_writer(*root_targets[resolved])
+            seen.add(resolved)
+            if is_primary:
+                primary.add(resolved)
+                self._skill_primary_root = resolved
+            self.init_target_link_resolver(
+                package_info, project_root, target, source_plan, skill_pairing, targets
+            )
+            write_seam.mkdir(root, parents=True, exist_ok=True)
+            yield root, is_primary, root_targets[resolved]
+
+    @staticmethod
+    @contextmanager
+    def survivor_ownership(lockfile, dep_key: str, deploy_root: Path) -> Iterator[None]:
+        """Scope one survivor's rebuild (uninstall, prune) so its own files are its own.
+
+        Removing one package keeps a survivor's files (a gated hook, a canvas); the
+        rebuild then meets them on disk. Judged with no managed set, each was reported
+        as a local file not managed by APM, with a hint to move it aside. Inside this
+        scope a collision consults :meth:`survivor_owns`, which hashes only that path:
+        it is the survivor's when its bytes match the lock's recorded hash, so an edited
+        file stays the user's and is never overwritten. No collision, no hashing.
+        """
+        locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+        recorded = dict(getattr(locked, "deployed_file_hashes", None) or {})
+        verdicts: dict[str, bool] = {}
+
+        def owns(rel_key: str) -> bool:
+            if rel_key not in verdicts:
+                from apm_cli.install.phases.lockfile import compute_deployed_hashes
+
+                digest = recorded.get(rel_key)
+                current = compute_deployed_hashes([rel_key], deploy_root) if digest else {}
+                verdicts[rel_key] = digest is not None and current.get(rel_key) == digest
+            return verdicts[rel_key]
+
+        token = _SURVIVOR_OWNS.set(owns if recorded else None)
+        try:
+            yield
+        finally:
+            _SURVIVOR_OWNS.reset(token)
+
+    @staticmethod
+    def survivor_owns(rel_path: str) -> bool:
+        """Whether the survivor being rebuilt owns *rel_path* with its recorded bytes."""
+        owns = _SURVIVOR_OWNS.get()
+        return owns is not None and owns(rel_path.replace("\\", "/"))
 
     @staticmethod
     def normalize_managed_files(managed_files: set[str] | None) -> set[str] | None:
@@ -596,6 +755,15 @@ class BaseIntegrator:
         owning dependency key used to attribute refusal diagnostics.
         """
 
+        from apm_cli.core.deployment_personal import exclude_before_write
+
+        exclude_before_write(  # one exclude rewrite per personal folder (#6608 FPpIu)
+            (path_entry(target), target)
+            for target in (
+                destination / relative_to(member, source)
+                for member in self.admitted_source_members(source, ignore)
+            )
+        )
         copied: list[Path] = []
         destination_existed = destination.exists()
         for directory, filenames in self.admitted_source_listing(source, ignore):
@@ -1118,8 +1286,13 @@ class BaseIntegrator:
             # The claim stays with its prior lock entry; finalize names the file.
             target_paths.append(target_path)
         else:
-            # A proven edit no session can keep still names the true reason (RA-012).
-            message = kept_edit_message(
+            # A proven edit no session can keep still names the true reason (RA-012);
+            # a personal edit deny refused names the policy (#6608).
+            from apm_cli.core.deployment_personal import personal_edit_refusal
+
+            message = personal_edit_refusal(
+                gate.session if gate else None, rel_path
+            ) or kept_edit_message(
                 rel_path, user_scope=bool(gate and gate.user_scope), proven_edit=edit is not None
             )
             if diagnostics is not None:
@@ -1573,6 +1746,15 @@ class BaseIntegrator:
                     self.link_resolver.deployment_frame = getattr(
                         package_info, "deployment_frame", None
                     )
+                    from apm_cli.models.apm_package import PackageType
+
+                    if (
+                        getattr(package_info, "package_type", None)
+                        is PackageType.MARKETPLACE_PLUGIN
+                    ):
+                        from apm_cli.deps.plugin_parser import skill_mirror_source
+
+                        self.link_resolver.skill_mirror_source = skill_mirror_source(install_path)
                     if target is not None:
                         from apm_cli.integration.skill_preflight import planned_skill_files
 

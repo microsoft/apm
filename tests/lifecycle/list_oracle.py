@@ -36,8 +36,10 @@ STATUSES = (
     "untracked",
     "modified",
     "orphaned",
+    "personal",
     "missing",
     "locked",
+    "kept",  # an edited copy kept from a package the lock dropped (#6972)
 )
 COLUMNS = ("NAME", "KIND", "SCOPE", "STATUS", "PACKAGE@PIN")
 _SUB = " " * 4
@@ -406,7 +408,8 @@ def summary(result: Any) -> dict[str, Any]:
     lines = _lines(result)
     start = _summary_index(lines)
     out = dict.fromkeys(
-        ("locked", "modified", "missing", "orphaned", "edits_not_tracked", "untracked"), 0
+        ("locked", "personal", "modified", "missing", "orphaned", "edits_not_tracked", "untracked"),
+        0,
     )
     out["not_checked"] = 0
     first = lines[start]
@@ -414,7 +417,13 @@ def summary(result: Any) -> dict[str, Any]:
         _, _, clauses = first.rstrip(".").partition(": ")
         for clause in clauses.split(", "):
             count, _, word = clause.partition(" ")
-            if not count.isdigit() or word not in ("locked", "modified", "missing", "orphaned"):
+            if not count.isdigit() or word not in (
+                "locked",
+                "personal",
+                "modified",
+                "missing",
+                "orphaned",
+            ):
                 raise ListOutputError(f"bad summary clause {clause!r}")
             out[word] = int(count)
     index = start + 1
@@ -439,6 +448,7 @@ def summary(result: Any) -> dict[str, Any]:
         index += 1
     table = rows(result)
     out["total"] = len(table)
+    out["kept"] = sum(1 for row in table if row[4] == "kept")  # #6972: never an APM copy
     out["project_scope"] = sum(1 for row in table if row[3] == "project")
     out["user_scope"] = sum(1 for row in table if row[3] == "user")
     return out

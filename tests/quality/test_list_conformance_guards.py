@@ -345,7 +345,8 @@ def test_every_list_promise_and_law_names_a_mutation() -> None:
 
 def test_a_live_mutation_names_an_existing_owner_symbol() -> None:
     for row in _mutations():
-        if row["status"] != "live":
+        # A law row is a fault target (#6315): its owner must resolve even while planned.
+        if row["status"] != "live" and not row["promise"].startswith("P-LAW-list."):
             continue
         path, _, symbol = row["owner"].partition("::")
         tree = ast.parse((_ROOT / path).read_text(encoding="utf-8"))

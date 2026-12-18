@@ -1,0 +1,29 @@
+{
+  "issue": 6448,
+  "pr": [
+    6541,
+    6546
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "apm install refuses a repository declared beside its own subdirectory package before any hook or pre-install script, and two marketplace declarations sharing one Git source before any pre-install script or package fetch.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "transaction.refusal_runs_no_user_script",
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_nested_package_declaration_lifecycle.py::test_nested_declarations_refuse_before_any_pre_install_script",
+    "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_shared_source_refusal_fires_before_any_pre_install_script",
+    "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_a_failed_root_catalog_read_never_runs_pre_install",
+    "tests/integration/test_refusals_before_hooks_lifecycle.py::test_nested_declarations_refuse_before_any_hook_is_reconciled",
+    "tests/integration/test_refusals_before_hooks_lifecycle.py::test_shared_source_refusal_writes_no_hook",
+    "tests/integration/test_nested_package_declaration_lifecycle.py::test_nesting_through_a_local_root_refuses_before_any_pre_install_script",
+    "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_a_deferred_pre_install_that_writes_a_root_skill_deploys_it",
+    "tests/integration/test_marketplace_duplicate_source_lifecycle.py::test_a_catalog_plugin_nested_in_a_declared_git_root_refuses_before_pre_install"
+  ],
+  "why_missed": "the refusal cells asserted the exit code and an unchanged lockfile but never placed a user script before the refusal; and its pre-write cells declared only Git roots, so a local replacement or a sibling aliased _local was never checked",
+  "negative_control": "mutation: src/apm_cli/install/service.py 'with marketplace_scope, runner.hold_pre_install(request):' -> 'with marketplace_scope:' -> test_shared_source_refusal_fires_before_any_pre_install_script[refused-no-script-no-fetch] sees pre-install in the event log"
+}

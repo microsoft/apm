@@ -71,6 +71,7 @@ from apm_cli.core.remediation import (
     USER_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils import interactive
 
 from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger
@@ -405,6 +406,10 @@ def _gate_retirements_pending(
 
 def _reconcile_note(exec_reconcile_required: bool, gate_retirement: bool) -> str | None:
     """The info line for an update that reconciles deployed state without moving refs."""
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():  # its after-commit steps never ran (#7007)
+        return "Finishing an interrupted update: completing its committed deployment."
     if gate_retirement:
         return "Re-checking deployed items against the current gates, as install does."
     if exec_reconcile_required:
@@ -692,6 +697,10 @@ def _handle_service_only_update(
     """Reconcile service-only manifests and return whether update is complete."""
     if apm_package.has_any_apm_dependencies():
         return False
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():
+        return False  # a killed run's commit settled: the install pass finishes it (#7007)
     from apm_cli.core.scope import InstallScope, get_apm_dir, get_deploy_root
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
@@ -1050,6 +1059,10 @@ def update(
                 symbol="info",
             )
 
+    from apm_cli.marketplace.catalog_policy import declare_catalog_policy
+
+    # Catalog reads judge marketplace.allow at this project's root (G-MARKETPLACE-DENY-FETCH).
+    declare_catalog_policy(project_root, no_policy=False)
     _run_dep_update(
         assume_yes=assume_yes,
         dry_run=dry_run,
@@ -1271,11 +1284,15 @@ def _manifest_restored_on_failure(backup: list, staged: tuple = ()):
         raise
 
 
-def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run: bool) -> None:
+def _refuse_manifest_then_reconcile_hooks(
+    apm_package, scope, *, logger, dry_run: bool, target=None
+) -> None:
     """Refuse a manifest update cannot honour, then reconcile bundle hooks.
 
     The refusal runs before any hook, script or lock write (#5455); either
-    failure prints one [x] line and exits 1.
+    failure prints one [x] line and exits 1. ``--target`` (*target*) is judged as
+    install judges it: naming only disabled experimental targets prints the
+    enable hints and exits 0 with nothing written (#6328, #6608).
     """
     from apm_cli.install.local_bundle_hook_trust import (
         BundleHookRetirementIncomplete,
@@ -1283,7 +1300,14 @@ def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run
     )
 
     try:
-        reject_manifest_before_write(apm_package, logger)
+        reject_manifest_before_write(
+            apm_package,
+            logger,
+            cli_target=None if dry_run else target,
+            create_config=not dry_run,
+            preview=dry_run,
+            scope=scope,
+        )
         reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
     except (BundleHookRetirementIncomplete, DirectDependencyError) as e:
         logger.error(str(e))  # one [x] line naming what was kept, as install and prune
@@ -1400,7 +1424,9 @@ def _run_dep_update_locked(
     # package must be declared even when apm.yml declares no APM dependencies
     # (#4263), so this runs before any reconcile or service-only path.
     only_packages = _resolve_only_packages(packages, project_manifest_dependencies(apm_package))
-    _refuse_manifest_then_reconcile_hooks(apm_package, scope, logger=logger, dry_run=dry_run)
+    _refuse_manifest_then_reconcile_hooks(
+        apm_package, scope, logger=logger, dry_run=dry_run, target=target
+    )
     if _handle_service_only_update(
         apm_package=apm_package,
         scope=scope,
@@ -1474,7 +1500,7 @@ def _run_dep_update_locked(
 
         _refuse_unconfirmed()
 
-        proceed = click.confirm("Apply these changes?", default=False, show_default=True)
+        proceed = interactive.confirm("Apply these changes?", default=False, show_default=True)
         plan_state.proceeded = proceed
         if not proceed:
             _decline_plan()

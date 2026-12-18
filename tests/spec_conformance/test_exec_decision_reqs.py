@@ -183,3 +183,27 @@ def test_gate_retirement_names_canvas_only_with_deployment_evidence(
     retired = locked_hooks_retired(lockfile, tmp_path / "apm_modules", lambda: trust, pinned=set())
 
     assert retired == {PKG: ("not approved", expected)}
+
+
+@pytest.mark.req("req-sc-014")
+@pytest.mark.parametrize("marker", ["CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"])
+def test_a_ci_runner_never_asks_for_consent_on_its_terminal(marker: str) -> None:
+    """A CI run is non-interactive whatever terminal it attaches: any CI marker keeps
+    the consent question unasked, so the non-interactive default (deny) applies; the
+    E2E harness switch alone does not."""
+    from types import SimpleNamespace
+
+    from apm_cli.utils.env_prompt import CI_ENV_MARKERS, trust_prompt_allowed
+
+    assert marker in CI_ENV_MARKERS
+    terminal = SimpleNamespace(isatty=lambda: True)
+    os_environ = {"APM_E2E_TESTS": "1"}
+    from apm_cli.utils import env_prompt
+
+    pins = env_prompt._STDOUT_TTY_PINS
+    pins.append(True)
+    try:
+        assert trust_prompt_allowed(os_environ, stdin=terminal) is True
+        assert trust_prompt_allowed({**os_environ, marker: "1"}, stdin=terminal) is False
+    finally:
+        pins.pop()

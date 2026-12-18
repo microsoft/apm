@@ -27,7 +27,15 @@ from pathlib import Path
 from typing import Any
 
 from . import verdict
-from .apm_layers import ApmLayer, PluginClaim, ScopeContext, read_layer
+from .apm_layers import (
+    ApmLayer,
+    PluginClaim,
+    ScopeContext,
+    claimed_in_place,
+    in_place_item,
+    not_followed,
+    read_layer,
+)
 from .model import (
     APM_LAYERS,
     CoverageCell,
@@ -206,6 +214,10 @@ def join(
         for claim in layer.plugins
     }
     seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
+    in_place = {
+        (layer.scope, _norm(claim.path)): claim for layer in layers for claim in layer.in_place
+    }
+    matched: set[int] = set()
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
             continue  # only the ledger makes an APM claim
@@ -219,7 +231,24 @@ def join(
         if not kept:
             continue
         item = replace(native, locations=tuple(kept), state="found")
-        items.append(_judged(item, native, plugins, unreadable))
+        pin = next(
+            (
+                claim
+                for location in kept
+                if (claim := in_place.get((native.scope, _norm(location.path)))) is not None
+            ),
+            None,
+        )
+        if pin is not None:
+            matched.add(id(pin))
+        items.append(
+            claimed_in_place(item, pin) if pin else _judged(item, native, plugins, unreadable)
+        )
+    # A pin no reader saw (a nested skill folder) is still the package's item (#6550).
+    for (scope, _), claim in in_place.items():
+        if claim.pin and id(claim) not in matched:
+            refs = _harness_refs(claim.path, scope, readers, scan_ctx or {}, seen_detected)
+            items.append(in_place_item(claim, (scan_ctx or {}).get("cwd"), refs))
     return items
 
 
@@ -865,7 +894,9 @@ def compare_copies(items: Iterable[Item], budget: _CompareBudget | None = None) 
     groups: dict[tuple[str, str], list[tuple[int, int]]] = {}
     for i, item in enumerate(items):
         for j, loc in enumerate(item.locations):
-            if loc.entry is None:
+            # A location refused for crossing a symlink (any ancestor, checked before any
+            # probe) is never walked or hashed here either (Copilot on #6950).
+            if loc.entry is None and not not_followed(loc.evidence):
                 groups.setdefault((item.kind, item.name), []).append((i, j))
     classes: dict[tuple[int, int], int | None] = {}
     for members in groups.values():
@@ -943,11 +974,17 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
         and not ctx.get("ci")
         and _has_manifest(ctx.get("cwd"))
     ):
+        from .overlay_layer import read_overlay_layer
         from .personal_layer import read_personal_layer
 
         personal, profiles_applied = read_personal_layer(ctx["cwd"])
         if personal is not None:
             layers.append(personal)
+        # A personal harness's files come from this clone's overlay receipt,
+        # never from the lock (#6608).
+        overlay = read_overlay_layer(ctx["cwd"])
+        if overlay is not None:
+            layers.append(overlay)
     detected = detect(ctx, layers, readers)
     chosen = list(ctx.get("harnesses") or ()) or None
     scan_ctx = {**ctx, "harnesses": chosen or list(detected), "detected": list(detected)}

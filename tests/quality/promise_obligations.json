@@ -131,6 +131,38 @@
    "audit",
    "marketplace",
    "list"
+  ],
+  "I10": [
+   "install",
+   "update",
+   "uninstall",
+   "prune",
+   "compile",
+   "lock",
+   "bundle-install",
+   "mcp-install",
+   "approve-deny"
+  ],
+  "C": [
+   "install",
+   "update",
+   "uninstall",
+   "prune",
+   "compile",
+   "lock",
+   "pack",
+   "bundle-install",
+   "mcp-install",
+   "approve-deny",
+   "audit",
+   "marketplace",
+   "list"
+  ],
+  "I11": [
+   "install",
+   "update",
+   "bundle-install",
+   "mcp-install"
   ]
  },
  "lanes": {
@@ -154,6 +186,26 @@
   "T-8c": "#4112"
  },
  "required": {
+  "P-INV-C|op:approve-deny": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-13-refusals]",
+  "P-INV-C|op:audit": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
+  "P-INV-C|op:compile": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-13-refusals]",
+  "P-INV-C|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-C|op:list": "tests/lifecycle/scenarios/test_list_engine.py::test_a_list_that_cannot_answer_refuses_and_writes_nothing",
+  "P-INV-C|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-14-refusals]",
+  "P-INV-C|op:marketplace": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-14-refusals]",
+  "P-INV-C|op:pack": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-14-refusals]",
+  "P-INV-C|op:prune": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-15-refusals]",
+  "P-INV-C|op:uninstall": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-15-refusals]",
+  "P-INV-C|op:update": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-15-refusals]",
+  "P-INV-I10|op:approve-deny": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-I10|op:compile": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
+  "P-INV-I10|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
+  "P-INV-I10|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
+  "P-INV-I10|op:prune": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
+  "P-INV-I10|op:uninstall": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
+  "P-INV-I10|op:update": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
+  "P-INV-I11|op:install": "tests/lifecycle/security/test_consent_covers_deploy.py::test_every_deployed_skill_bin_is_disclosed_and_approved[plain-skill-bin]",
+  "P-INV-I11|op:update": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I1|op:install": "tests/lifecycle/test_core_example.py::test_core_gate_row_keeps_every_invariant",
   "P-INV-I1|op:lock": "tests/lifecycle/replay/test_covering_replay.py::test_covering_row[cover-01-skill-exec-lsp-canvas-git-single-approve-mcp]",
   "P-INV-I1|op:prune": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[project]",
@@ -316,6 +368,12 @@
   "cell:update|path|plugin|pending|user": "tests/lifecycle/machines/test_m_gate.py::test_gate_mandatory_spine_covers_obligations[user]"
  },
  "baseline": {
+  "P-INV-C|op:bundle-install": "T-5",
+  "P-INV-C|op:mcp-install": "T-5",
+  "P-INV-I10|op:bundle-install": "T-5",
+  "P-INV-I10|op:mcp-install": "T-5",
+  "P-INV-I11|op:bundle-install": "T-5",
+  "P-INV-I11|op:mcp-install": "T-5",
   "P-INV-I1|op:bundle-install": "T-5",
   "P-INV-I1|op:mcp-install": "T-5",
   "P-INV-I2|op:approve-deny": "T-1",

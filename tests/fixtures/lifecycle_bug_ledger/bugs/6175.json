@@ -11,7 +11,7 @@
     "outcome.status_matches_state"
   ],
   "regression_tests": [
-    "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges"
+    "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_releases_it_and_converges"
   ],
-  "negative_control": "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges"
+  "negative_control": "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_releases_it_and_converges"
 }

@@ -12,7 +12,7 @@ pytestmark = pytest.mark.component
 
 _ROOT = Path(__file__).resolve().parents[2]
 _RULE_ID = "registry_delegation.harness_user_root_resolution"
-_OWNER_PATH = "src/apm_cli/integration/targets.py"
+_OWNER_PATH = "src/apm_cli/integration/user_root_paths.py"
 _SETTINGS_PATH = "src/apm_cli/copilot_plugins/settings.py"
 
 
@@ -43,7 +43,9 @@ def test_guard_rejects_a_parallel_environment_lookup(variable: str) -> None:
     )
 
     assert any(f"{variable} must be named only" in message for message in messages)
-    assert any("must route through integration/targets.py" in message for message in messages)
+    assert any(
+        "must route through integration/user_root_paths.py" in message for message in messages
+    )
 
 
 def test_guard_requires_the_canonical_owner() -> None:

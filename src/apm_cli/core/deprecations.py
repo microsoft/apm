@@ -23,6 +23,7 @@ from .remediation import (
     DEPS_UPDATE_DEPRECATED,
     LEGACY_BUNDLE_FORMAT,
     MARKETPLACE_CONFIG_LEGACY,
+    TEAM_TARGETS_DECLARE,
     Remediation,
 )
 
@@ -87,6 +88,19 @@ _CATALOG: tuple[Deprecation, ...] = (
         since="0.37.0",
     ),
     Deprecation(
+        key="config-set-target",
+        surface="`apm config` key `target`",
+        replacement=(
+            "`apm targets add <harness> --local` (just you) or "
+            "`apm targets add <harness>` (the team)"
+        ),
+        # The team form is the catalog's TEAM_TARGETS_DECLARE (QL, #6612).
+        template=(
+            "'apm config set target' is deprecated; use 'apm targets add <harness> --local' "
+            "(just you) or '" + TEAM_TARGETS_DECLARE.command + "' (the team)."
+        ),
+    ),
+    Deprecation(
         key="target-alias-vscode",
         surface="`vscode` target alias",
         replacement="`copilot`",
@@ -102,10 +116,10 @@ _CATALOG: tuple[Deprecation, ...] = (
         replacement="`targets:` (exact value shown when possible); delete an empty key",
         template=(
             "{label} uses the deprecated 'target:' key; 'target:' will be removed in "
-            "v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. {hint}"
+            "v2.0.0 or later (not before 2027-02-17) in favor of 'targets:'. {hint}"
         ),
         since="0.37.0",
-        removal="0.43.0",
+        removal="2.0.0",
         removal_floor="2027-02-17",
     ),
     Deprecation(

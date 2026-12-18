@@ -7,13 +7,15 @@
     "outcome"
   ],
   "properties": [
-    "outcome.fork_clone_first_session_loads"
+    "outcome.fork_clone_first_session_loads",
+    "team.committed_files_path_independent"
   ],
   "why_missed": "every world had one developer clone whose origin derived the committed name; no world cloned from another remote, and the registration guard was pinned by a test asserting the refusal.",
   "negative_control": "tests/unit/test_claude_marketplaces_registry.py::test_a_fork_never_overwrites_another_checkouts_entry_under_the_committed_name",
   "regression_tests": [
     "tests/unit/test_claude_marketplaces_registry.py::test_a_fork_clone_lists_the_committed_name_at_this_checkout",
     "tests/unit/test_claude_marketplaces_registry.py::test_the_checkouts_own_name_lists_without_an_information_line",
-    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_a_fork_clone_lists_the_teams_marketplace_on_its_first_install"
+    "tests/integration/test_claude_known_marketplace_lifecycle.py::test_a_fork_clone_lists_the_teams_marketplace_on_its_first_install",
+    "tests/lifecycle/scenarios/test_team_onboard_journey.py::test_j_onboard_a_fork_clone_loads_the_team_plugin_on_session_one"
   ]
 }

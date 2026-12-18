@@ -6,6 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -249,7 +250,9 @@ def test_the_scorecard_computes_criteria_2_and_6_and_links_the_rest() -> None:
         "| 6 | No frozen-surface change needed a rollback in the next patch | not met | #14 reverts behaviour of 0.2.0 |"
         in table
     )
-    assert table.count("not yet measurable") == 7
+    assert table.count("not yet measurable") == 6
+    assert "| 7 | No security advisory waits more than 14 days for triage | not measured |" in table
+    assert "advisory: 0 days" not in table
     confirmed = table.split("Regressions (confirmed, label `regression`): 1\n- #8: ", 1)[1]
     link = urlparse(confirmed.split("\n", 1)[0])
     assert (link.scheme, link.hostname, link.path) == (
@@ -429,3 +432,115 @@ def test_tag_dates_compare_in_utc_with_github_timestamps(monkeypatch) -> None:
 
     assert dates == [("0.2.1", "2026-01-03T10:00:00Z")]
     assert [(r["release"], r["number"]) for r in found] == [("0.2.1", 1)]
+
+
+ADVISORY_NOW = datetime(2026, 12, 16, 23, 0, tzinfo=UTC)
+ADVISORIES = [
+    {
+        "ghsa_id": "GHSA-abcd-efgh-ijkl",
+        "summary": "Token leak in lockfile writer",
+        "created_at": "2026-12-01T22:00:00Z",
+    },
+    {
+        "ghsa_id": "GHSA-mnop-qrst-uvwx",
+        "summary": "Path escape in archive reader",
+        "created_at": "2026-12-15T09:00:00Z",
+    },
+]
+FORBIDDEN = (
+    'gh: Must have admin rights to Repository. (HTTP 403) {"ghsa_id": "GHSA-abcd-efgh-ijkl"}'
+)
+
+
+def _advisory_api(advisories: list[dict], returncode: int = 0):
+    """A fake ``gh api`` for the triage read; it projects only what the script asks for."""
+
+    def run(args, **_):
+        assert args[:3] == ["gh", "api", "--paginate"]
+        assert args[3] == "repos/microsoft/apm/security-advisories?state=triage&per_page=100"
+        assert args[4:] == ["--jq", ".[].created_at"]
+        if returncode:
+            return subprocess.CompletedProcess(args, returncode, "", FORBIDDEN)
+        return _completed(args, "".join(f"{a['created_at']}\n" for a in advisories))
+
+    return run
+
+
+def _score_row(**extra) -> dict:
+    return {
+        "B": 0,
+        "F": 0,
+        "K": 0,
+        "R": [],
+        "R_candidates": [],
+        "evidence_2": "CHANGELOG.md",
+        "evidence_6": "none",
+    } | extra
+
+
+@pytest.mark.parametrize(
+    ("wait", "status", "days"),
+    [
+        (timedelta(days=15), "not met", 15),
+        (timedelta(days=14, seconds=1), "not met", 14),
+        (timedelta(days=14), "met", 14),
+        (timedelta(0), "met", 0),
+    ],
+    ids=["over-14-days", "one-second-over", "at-14-days", "none-in-triage"],
+)
+def test_criterion_7_reports_the_oldest_untriaged_advisory_age(
+    wait: timedelta, status: str, days: int
+) -> None:
+    row = _score_row(advisory_wait_seconds=wait.total_seconds())
+    table = scorecard("0.2.1", row, "microsoft/apm")
+    line = f"oldest untriaged repository advisory: {days} days"
+
+    assert (
+        f"| 7 | No security advisory waits more than 14 days for triage | {status} | {line} |"
+        in table
+    )
+    assert line in table.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("created", "wait"),
+    [
+        (ADVISORIES, timedelta(days=15, hours=1)),
+        (ADVISORIES[1:], timedelta(days=1, hours=14)),
+        ([], timedelta(0)),
+    ],
+    ids=["oldest-wins", "fresh", "none"],
+)
+def test_the_triage_read_ages_the_oldest_advisory_unrounded(
+    monkeypatch, created: list[dict], wait: timedelta
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _advisory_api(created))
+
+    assert _SCRIPT.triage_advisory_age("microsoft/apm", ADVISORY_NOW) == wait
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _advisory_api(ADVISORIES, returncode=1),
+        lambda args, **_: _completed(args, "not-a-date\n"),
+        lambda args, **_: (_ for _ in ()).throw(FileNotFoundError("gh")),
+    ],
+    ids=["forbidden", "unparseable", "no-gh"],
+)
+def test_an_unreadable_triage_read_is_not_measured_never_zero(monkeypatch, capsys, run) -> None:
+    monkeypatch.setattr(subprocess, "run", run)
+
+    wait = _SCRIPT.triage_advisory_age("microsoft/apm", ADVISORY_NOW)
+    table = scorecard("0.2.1", _score_row(advisory_wait_seconds=wait), "microsoft/apm")
+    captured = capsys.readouterr()
+
+    assert wait is None
+    assert (
+        "| 7 | No security advisory waits more than 14 days for triage | not measured "
+        "| the token cannot read repository security advisories |"
+    ) in table
+    assert "oldest untriaged repository advisory: not measured" in table.splitlines()
+    assert "0 days" not in table
+    assert captured.out == captured.err == ""
+    assert "403" not in table and "GHSA" not in table

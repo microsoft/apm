@@ -11,11 +11,13 @@ Key spec rules:
 - Pass-through files: .mcp.json, .lsp.json, settings.json
 """
 
+import contextlib
+import contextvars
 import json
 import logging
 import os
 import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -32,8 +34,8 @@ from apm_cli.deps.plugin_manifest_synthesis import (
 
 from ..bundle.plugin_layout import plugin_command_prompt_name
 from ..utils.atomic_io import atomic_write_text, write_text_lf
-from ..utils.console import _rich_warning
-from ..utils.file_ops import robust_copytree
+from ..utils.console import _rich_info, _rich_warning
+from ..utils.file_ops import robust_copytree, robust_rmtree
 from ..utils.path_security import PathTraversalError, ensure_path_within, is_link_stat
 from ..utils.paths import portable_relpath
 from ..utils.realpath_win import release_held
@@ -62,13 +64,25 @@ def _bounded_read_json(path: Path) -> Any:
     Raises ``ValueError`` on any parse failure (oversize, malformed, deep-nest
     ``RecursionError``, huge-int / ``MemoryError``). ``OSError`` (missing or
     unreadable file) propagates unchanged so callers can distinguish it.
+    The cap is enforced before the file is buffered, sealed or not (#6825
+    review). cost: one fstat per JSON member before the read; discovery reads
+    nothing.
     """
-    size = path.stat().st_size
+    from apm_cli.utils.sealed_probe import MemberTooLargeError, verified_bytes
+
+    # A plugin sealed for its write is judged on the bytes it is copied from (#6802).
+    try:
+        sealed = verified_bytes(path, max_bytes=_MAX_PLUGIN_JSON_BYTES)
+    except MemberTooLargeError as exc:
+        raise ValueError(
+            f"JSON file {path} exceeds {_MAX_PLUGIN_JSON_BYTES}-byte cap ({exc.size} bytes)"
+        ) from exc
+    size = len(sealed) if sealed is not None else path.stat().st_size
     if size > _MAX_PLUGIN_JSON_BYTES:
         raise ValueError(
             f"JSON file {path} exceeds {_MAX_PLUGIN_JSON_BYTES}-byte cap ({size} bytes)"
         )
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8") if sealed is None else sealed.decode("utf-8")
     try:
         return json.loads(text)
     except (ValueError, RecursionError, MemoryError) as exc:
@@ -112,6 +126,24 @@ def _assert_no_symlink_descendants(target: Path) -> None:
                 raise PluginIntegrityError(
                     f"Refusing to copy into plugin destination containing symlinked entry: {entry}"
                 )
+
+
+# #5838: on for a raw-hashed local install only (its lock hashes the source, not
+# the normalized tree): normalization then copies no skill tree. Off, the default,
+# every other normalization keeps the .apm/skills mirror byte-identical to before.
+_ONE_COPY_SKILLS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "plugin_one_copy_skills", default=False
+)
+
+
+@contextlib.contextmanager
+def one_copy_skill_layout(enabled: bool = True):
+    """Normalize plugins under this block with no .apm/skills tree copy (#5838)."""
+    token = _ONE_COPY_SKILLS.set(enabled)
+    try:
+        yield
+    finally:
+        _ONE_COPY_SKILLS.reset(token)
 
 
 def _surface_warning(message: str, logger: logging.Logger) -> None:
@@ -241,6 +273,83 @@ def _immediate_skill_dirs(candidate: Path) -> list[Path]:
         return []
 
 
+def component_sources(
+    plugin_path: Path, manifest: dict[str, Any], component: str, default_dir: str
+) -> list[Path]:
+    """Existing source paths (dirs or files) of one plugin component: the manifest's
+    entries when it declares the component, else the default directory.
+
+    Every manifest-controlled path must resolve inside *plugin_path* (already
+    resolved) with no symlinked component, or it is skipped.
+    """
+    custom = manifest.get(component)
+    if component == "skills" and component in manifest and not isinstance(custom, (list, str)):
+        return []
+    if isinstance(custom, list):
+        paths = []
+        for p in custom:
+            if not isinstance(p, str):
+                continue
+            raw = p
+            src = plugin_path / raw
+            if (
+                src.exists()
+                and not _has_symlink_component(src, plugin_path)
+                and _is_within_plugin(src, plugin_path, component=component)
+            ):
+                paths.append(src.resolve())
+        return paths
+    elif isinstance(custom, str):
+        src = plugin_path / custom
+        if (
+            src.exists()
+            and not _has_symlink_component(src, plugin_path)
+            and _is_within_plugin(src, plugin_path, component=component)
+        ):
+            return [src.resolve()]
+        return []
+    default = plugin_path / default_dir
+    if (
+        default.exists()
+        and not _has_symlink_component(default, plugin_path)
+        and default.is_dir()
+        and _is_within_plugin(default, plugin_path, component=component)
+    ):
+        return [default.resolve()]
+    return []
+
+
+def plugin_skill_dirs(plugin_path: Path, manifest: dict[str, Any]) -> list[Path]:
+    """The skill directories the parser authorizes in a plugin (#6940 review).
+
+    A declared entry that carries its own ``SKILL.md`` is one skill, however deep
+    (``skills/engineering/tdd``); a container (the default ``skills/`` or a declared
+    folder of skills) contributes its immediate skill children. Install's skill
+    mapping and the native trust classifier read the same set.
+    """
+    declared = isinstance(manifest.get("skills"), (list, str))
+    sources = component_sources(Path(plugin_path).resolve(), manifest, "skills", "skills")
+    return _skill_members(sources, declared=declared)
+
+
+def _skill_members(sources: list[Path], *, declared: bool) -> list[Path]:
+    """The one skill-membership decision over resolved skill *sources* (#6940 review).
+
+    A *declared* entry carrying its own ``SKILL.md`` is one skill, however deep; any
+    other directory (the default ``skills/`` or a declared container) contributes its
+    immediate skill children. Install's mapping and ``plugin_skill_dirs`` both ask it.
+    """
+    found: list[Path] = []
+    for directory in (source for source in sources if source.is_dir()):
+        if declared and not _holds_skill_dirs(directory):
+            skill = directory / "SKILL.md"
+            if skill.is_file() and not skill.is_symlink():
+                found.append(directory)
+            continue
+        found.extend(_immediate_skill_dirs(directory))
+    return found
+
+
 def _map_plugin_skills(
     plugin_path: Path,
     apm_dir: Path,
@@ -271,19 +380,20 @@ def _map_plugin_skills(
     skill_dirs = [source for source in skill_sources if source.is_dir()]
     skill_files = [source for source in skill_sources if source.is_file()]
 
-    for directory in skill_dirs:
-        if declared_skills and not _holds_skill_dirs(directory):
-            if (directory / "SKILL.md").is_file() and not (directory / "SKILL.md").is_symlink():
-                add_normalized_skill_source(directory.name, directory)
-            continue
-        for child in _immediate_skill_dirs(directory):
-            add_normalized_skill_source(child.name, child)
+    for skill in _skill_members(skill_dirs, declared=declared_skills):
+        add_normalized_skill_source(skill.name, skill)
 
     # A declaration may change from a container to a file-only entry. Remove
     # the parser-owned former entries before handling either source shape.
-    _remove_stale_normalized_skills(plugin_path, target_skills, normalized_skill_sources)
+    _remove_stale_normalized_skills(
+        plugin_path,
+        target_skills,
+        normalized_skill_sources,
+        declared_paths=(*skill_dirs, *skill_files, *normalized_skill_sources.values()),
+    )
 
-    if skill_dirs or skill_files:
+    one_copy = _ONE_COPY_SKILLS.get()
+    if (skill_dirs and not one_copy) or skill_files:
         target_skills.mkdir(parents=True, exist_ok=True)
     for directory in skill_dirs:
         if declared_skills and not _holds_skill_dirs(directory):
@@ -292,15 +402,17 @@ def _map_plugin_skills(
                 _warn_skills_entry_holds_no_skill(directory, plugin_path)
         else:
             dest = target_skills
-        if is_same_path(directory, dest):
+        # #5838: a raw-hashed local install copies no skill tree; the receipt maps
+        # each skill to its source. Every other normalization (a remote plugin,
+        # whose lock hashes the normalized tree) keeps the mirror byte-identical.
+        if one_copy or is_same_path(directory, dest):
             continue
         # A clone (copy-on-write) where the filesystem can, else a copy: never a link.
         robust_copytree(directory, dest, dirs_exist_ok=True, ignore=ignore_non_content)
     for source_file in skill_files:
         destination = target_skills / source_file.name
-        if is_same_path(source_file, destination):
-            continue
-        shutil.copy2(source_file, destination)
+        if not is_same_path(source_file, destination):
+            shutil.copy2(source_file, destination)
 
     _write_plugin_skill_sources(
         plugin_path,
@@ -349,6 +461,158 @@ def _serialize_skill_sources_receipt(declared: bool, sources: dict[str, str]) ->
     ).encode("utf-8")
 
 
+def deployable_skill_dirs(package_path: Path) -> dict[str, Path]:
+    """Every skill directory a package deploys from, by name.
+
+    The ``.apm/skills/<name>`` children, then a normalized plugin's receipt
+    sources (#5838: normalization maps skills to their source and copies none).
+    Readers that disclose or count skills read here, not ``.apm/skills`` alone.
+    """
+    skills = package_path / ".apm" / "skills"
+    found: dict[str, Path] = {}
+    if skills.is_dir() and not skills.is_symlink():
+        found = {child.name: child for child in sorted(skills.iterdir()) if child.is_dir()}
+    return {**found, **receipt_skill_children(package_path)}
+
+
+def receipt_skill_children(package_path: Path) -> dict[str, Path]:
+    """A normalized plugin's receipt sources that deploy as their own skills.
+
+    The one owner for every reader (selection, the source plan, disclosure and
+    counts). A native root (a root ``SKILL.md``) deploys itself, so a receipt
+    entry for the root (``skills: ["./"]``) is not a child: its tree holds the
+    generated ``apm.yml`` and receipt. Reads the receipt only when it exists.
+    """
+    sources = receipt_skill_sources(package_path)
+    if sources and (package_path / "SKILL.md").is_file():
+        root = package_path.resolve()
+        sources = {name: path for name, path in sources.items() if path != root}
+    return sources
+
+
+def receipt_skill_sources(package_path: Path) -> dict[str, Path]:
+    """Every skill a normalized plugin's receipt maps, a native root (``skills: ["./"]``)
+    included; ``{}`` without a receipt. Only readers that deploy children drop the root
+    (:func:`receipt_skill_children`); a mirror alias still names it (#6828)."""
+    if not (package_path / ".apm" / _PLUGIN_SKILL_SOURCES_FILE).is_file():
+        return {}
+    return normalized_plugin_skill_sources(package_path)[0]
+
+
+def skill_mirror_source(package_path: Path) -> Callable[[Path], Path | None]:
+    """Map a path under ``.apm/skills/<name>/`` to the receipt source the one-copy
+    layout keeps in its place (#5838), else ``None``.
+
+    In-package links written against the mirror (``../skills/x`` from ``.apm/agents``)
+    resolve to the skill's source. cost: nothing until a path under the mirror is
+    asked; then one realpath and one receipt read per package.
+    """
+    found: dict[str, Any] = {}
+
+    def lookup(path: Path) -> Path | None:
+        if ".apm" not in path.parts:
+            return None
+        if not found:
+            found["mirror"] = Path(os.path.realpath(package_path)) / ".apm" / "skills"
+            # The full receipt: a root-declared skill's ../skills/<root>/x lands on the
+            # root's own file, which only child deployment excludes (#6828).
+            found["children"] = receipt_skill_sources(package_path)
+        try:
+            name, *rest = path.relative_to(found["mirror"]).parts
+        except ValueError:
+            return None
+        source = found["children"].get(name)
+        return None if source is None else source.joinpath(*rest)
+
+    return lookup
+
+
+def _retire_legacy_skill_copy(
+    plugin_path: Path, copy: Path, source: Path, declared: set[Path]
+) -> None:
+    """Remove a pre-#5838 ``.apm/skills/<name>`` copy only when it is exactly its source.
+
+    Anything else (an edited, extra or missing file, a link, FIFO or device) is
+    kept and named once: the cleanup never deletes bytes that are not the source's.
+    """
+    try:
+        ensure_path_within(copy, plugin_path)
+    except PathTraversalError:
+        return
+    if not os.path.lexists(copy):
+        return
+    real_copy, real_source = Path(os.path.realpath(copy)), Path(os.path.realpath(source))
+    if real_copy == real_source or real_copy.is_relative_to(real_source):
+        return  # a declared source inside .apm/skills is the skill itself, never a copy
+    if any(held.is_relative_to(real_copy) for held in declared):
+        _note_kept_skill_copy(copy, plugin_path, "it holds a declared skill source")
+        return
+    if _is_exact_copy_of(copy, source):
+        robust_rmtree(copy)
+        return
+    _note_kept_skill_copy(copy, plugin_path, "it differs from its skill source")
+
+
+def _note_kept_skill_copy(copy: Path, plugin_path: Path, why: str) -> None:
+    from ..core.remediation import kept_note
+
+    _rich_info(
+        kept_note(
+            portable_relpath(copy, plugin_path),
+            f"{why}, so it is not removed",
+            "Normalization no longer reads it; delete it once its changes are saved elsewhere.",
+        ),
+        symbol="info",
+    )
+
+
+def _is_exact_copy_of(copy_dir: Path, source_dir: Path) -> bool:
+    """*copy_dir* is exactly the tree a copy of *source_dir* made (lstat, no link followed).
+
+    The same entry set as the source's content (``ignore_non_content`` filters
+    what a copy never held), regular files and directories only on both sides,
+    and equal bytes per file. An empty tree is not a copy.
+    """
+    import stat
+
+    from ..security.gate import ignore_non_content
+
+    def kind(path: Path) -> str | None:
+        mode = os.lstat(path).st_mode
+        if stat.S_ISDIR(mode):
+            return "dir"
+        return "file" if stat.S_ISREG(mode) else None
+
+    def same(copy: Path, source: Path) -> bool | None:
+        copied = sorted(entry.name for entry in os.scandir(copy))
+        listed = [entry.name for entry in os.scandir(source)]
+        wanted = sorted(set(listed) - set(ignore_non_content(str(source), listed)))
+        if copied != wanted:
+            return False
+        found = False
+        for name in copied:
+            left, right = kind(copy / name), kind(source / name)
+            if left is None or left != right:
+                return False
+            if left == "dir":
+                inner = same(copy / name, source / name)
+                if inner is False:
+                    return False
+                found = found or bool(inner)
+            elif (copy / name).read_bytes() != (source / name).read_bytes():
+                return False
+            else:
+                found = True
+        return found
+
+    try:
+        if kind(copy_dir) != "dir" or kind(source_dir) != "dir":
+            return False
+        return same(copy_dir, source_dir) is True
+    except OSError:
+        return False
+
+
 def _is_byte_copy_of(copy_dir: Path, source_dir: Path) -> bool:
     """Every file under *copy_dir* equals the file at the same path in *source_dir*."""
     found = False
@@ -371,8 +635,9 @@ def canonical_normalization_receipt(plugin_path: Path) -> tuple[Path, bytes] | N
 
     The bytes must be the writer's serialization; every recorded name a plain
     directory name; every source a non-symlinked skill directory inside the
-    plugin; and every file of its ``.apm/skills/<name>/`` copy a byte copy of
-    the file at the same path under that source. ``declared`` only selects
+    plugin; and every file of a ``.apm/skills/<name>/`` copy, when one is
+    present (an install before #5838 made it), a byte copy of the file at the
+    same path under that source. ``declared`` only selects
     among those pinned skills. Agent Plugins are loaded live and never
     normalized, so they have no receipt.
     """
@@ -415,8 +680,9 @@ def canonical_normalization_receipt(plugin_path: Path) -> tuple[Path, bytes] | N
                 or not directory.resolve().is_relative_to(root)
                 or not (directory / "SKILL.md").is_file()
                 or copy.is_symlink()
-                or not (copy / "SKILL.md").is_file()
-                or not _is_byte_copy_of(copy, directory)
+                # #5838: no copy is made now; a copy an older install left must still
+                # be a byte copy of its source.
+                or (copy.exists() and not _is_byte_copy_of(copy, directory))
             ):
                 return None
     except OSError:
@@ -428,8 +694,9 @@ def normalized_plugin_skill_sources(plugin_path: Path) -> tuple[dict[str, Path],
     """Return parser-authorized normalized skill names and their byte sources.
 
     The receipt is written only by ``_map_plugin_artifacts`` after it validates
-    declared plugin paths and materializes the matching flat ``.apm/skills``
-    entries. Consumers must not recover membership by scanning raw ``skills/``.
+    declared plugin paths; it maps each skill to its source and no
+    ``.apm/skills`` copy is made (#5838). Consumers must not recover membership
+    by scanning raw ``skills/``.
     """
     plugin_path = plugin_path.resolve()
     raw_sources, declared = _read_plugin_skill_sources(plugin_path)
@@ -444,11 +711,7 @@ def normalized_plugin_skill_sources(plugin_path: Path) -> tuple[dict[str, Path],
         except PathTraversalError:
             continue
         if (
-            normalized.is_dir()
-            and not normalized.is_symlink()
-            and (normalized / "SKILL.md").is_file()
-            and not (normalized / "SKILL.md").is_symlink()
-            and source.is_dir()
+            source.is_dir()
             and not source.is_symlink()
             and (source / "SKILL.md").is_file()
             and not (source / "SKILL.md").is_symlink()
@@ -552,9 +815,26 @@ def _remove_stale_normalized_skills(
     plugin_path: Path,
     target_skills: Path,
     current_sources: dict[str, Path],
+    *,
+    declared_paths: Iterable[Path] = (),
 ) -> None:
-    """Remove only prior parser-generated skill entries no longer declared."""
+    """Remove only prior parser-generated skill entries.
+
+    An entry no longer declared goes. A kept entry's ``.apm/skills/<name>``
+    copy, which an install before #5838 made, goes only while it is still a
+    byte copy of its source; the receipt now maps the deploy to that source.
+    """
     previous_sources, _ = _read_plugin_skill_sources(plugin_path)
+    candidates = sorted(previous_sources.keys() & current_sources.keys())
+    if _ONE_COPY_SKILLS.get() and candidates:
+        # Every declared source path, a skill directory or a single file: a legacy
+        # copy holding any of them is never retired (Copilot :654, :690). Built only
+        # when there is a candidate, one realpath per distinct path.
+        declared = {Path(os.path.realpath(path)) for path in set(declared_paths)}
+        for name in candidates:
+            _retire_legacy_skill_copy(
+                plugin_path, target_skills / name, current_sources[name], declared
+            )
     for name in previous_sources.keys() - current_sources.keys():
         stale = target_skills / name
         if stale.exists():
@@ -662,10 +942,10 @@ def expected_skills_only_normalization(
     Returns the ``apm.yml`` and skill-source receipt bytes, synthesized in
     memory, and the normalized ``.apm/`` path of each payload file it copies,
     so a cached normalized image can be checked against a fresh synthesis (#5838).
+    Normalization copies no skill file now: the receipt maps each skill to its
+    source, so the copied map is empty.
     """
     import tempfile
-
-    from apm_cli.security.gate import ignore_non_content
 
     manifest = _normalization_manifest(plugin_path, plugin_json_path)
     with tempfile.TemporaryDirectory(prefix="apm-synth-") as scratch:
@@ -683,13 +963,8 @@ def expected_skills_only_normalization(
         child.name: f"skills/{child.name}"
         for child in _immediate_skill_dirs(plugin_path / "skills")
     }
-    copied = {
-        path: f".apm/{path}"
-        for path in payload
-        if path.startswith("skills/")
-        and not ignore_non_content(str((plugin_path / path).parent), [Path(path).name])
-    }
-    return apm_yml, _serialize_skill_sources_receipt(False, sources), copied
+    del payload  # every payload file stays where it is; none is copied
+    return apm_yml, _serialize_skill_sources_receipt(False, sources), {}
 
 
 def normalize_plugin_directory(plugin_path: Path, plugin_json_path: Path | None = None) -> Path:
@@ -1008,8 +1283,13 @@ def claude_native_mcp_servers(
     path outside the plugin, ``.mcpb``/``.dxt`` bundle, URL, non-object entry,
     unknown transport). Callers must not assume an unmodeled entry complies.
     *keys*, when given, collects every raw server key, modeled or not.
-    The loose (normalized) route keeps :func:`_extract_mcp_servers`.
+    Under a seal, which files exist and their bytes both come from the sealed image;
+    a member changed or deleted since raises the refusal (#6825 review). cost: one
+    read per MCP file; seal membership is a lookup that reads nothing. The loose
+    (normalized) route keeps :func:`_extract_mcp_servers`.
     """
+    from apm_cli.utils.sealed_probe import is_sealed_member, sealed_member_present
+
     servers: list[dict[str, Any]] = []
     unmodeled: list[str] = []
 
@@ -1039,7 +1319,10 @@ def claude_native_mcp_servers(
         candidate = plugin_path / rel_path
         try:
             inside = candidate.resolve().is_relative_to(plugin_path.resolve())
-            readable = inside and candidate.is_file() and not candidate.is_symlink()
+            # A sealed member is read from the seal (a change since raises the refusal);
+            # membership reads nothing, so the parse is its only read (#6825 review).
+            sealed = inside and is_sealed_member(candidate)
+            readable = sealed or (inside and candidate.is_file() and not candidate.is_symlink())
             data = _bounded_read_json(candidate) if readable else None
         except (OSError, ValueError):
             data = None
@@ -1058,7 +1341,10 @@ def claude_native_mcp_servers(
         else:
             add_file(entry, f"'{entry}'")
 
-    if (plugin_path / ".mcp.json").exists() or (plugin_path / ".mcp.json").is_symlink():
+    # Membership comes from the seal too: a sealed .mcp.json deleted since raises the
+    # refusal instead of dropping out of the policy check (#6825 review).
+    implicit = plugin_path / ".mcp.json"
+    if implicit.exists() or implicit.is_symlink() or sealed_member_present(implicit):
         add_file(".mcp.json", "'.mcp.json'")
     declared = manifest.get("mcpServers")
     if declared is not None:
@@ -1538,41 +1824,7 @@ def _map_plugin_artifacts(
     # there into ``.github/prompts/`` via auto-integration).
     def _resolve_sources(component: str, default_dir: str):
         """Return list of existing source paths (dirs or files) for a component."""
-        custom = manifest.get(component)
-        if component == "skills" and component in manifest and not isinstance(custom, (list, str)):
-            return []
-        if isinstance(custom, list):
-            paths = []
-            for p in custom:
-                if not isinstance(p, str):
-                    continue
-                raw = p
-                src = plugin_path / raw
-                if (
-                    src.exists()
-                    and not _has_symlink_component(src, plugin_path)
-                    and _is_within_plugin(src, plugin_path, component=component)
-                ):
-                    paths.append(src.resolve())
-            return paths
-        elif isinstance(custom, str):
-            src = plugin_path / custom
-            if (
-                src.exists()
-                and not _has_symlink_component(src, plugin_path)
-                and _is_within_plugin(src, plugin_path, component=component)
-            ):
-                return [src.resolve()]
-            return []
-        default = plugin_path / default_dir
-        if (
-            default.exists()
-            and not _has_symlink_component(default, plugin_path)
-            and default.is_dir()
-            and _is_within_plugin(default, plugin_path, component=component)
-        ):
-            return [default.resolve()]
-        return []
+        return component_sources(plugin_path, manifest, component, default_dir)
 
     # Helper: True when *src* and *dst* resolve to the same filesystem path
     # (e.g. a manifest entry pointing at a file already inside the target).

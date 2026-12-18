@@ -18,7 +18,7 @@ from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundar
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
 from . import deployed_paths as _paths
-from .deployed_paths import bundle_entry_within
+from .deployed_paths import bundle_entry_within, log_package_tail, team_paths
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
 from .deployed_paths import destination_tree_lines as _destination_tree_lines
 from .deployed_paths import format_target_collapse as _format_target_collapse
@@ -273,10 +273,11 @@ def integrate_package_primitives(  # noqa: PLR0913
     allowed_dep_targets = set(target_selection.consumer_allowed_targets)
     dep_targets_active = target_selection.consumer_restriction_active
 
+    held = getattr(deployment_plan.claude_native, "held", False)  # keeps every file (#6825)
     reconcile_package_targets = announced_reconcile(integrators.hook, logger, package_name, scope)
 
     def _reconcile_excluded_targets() -> None:
-        if target_selection.excluded_targets and callable(reconcile_package_targets):
+        if target_selection.excluded_targets and callable(reconcile_package_targets) and not held:
             reconcile_stats = reconcile_package_targets(
                 package_info,
                 project_root,
@@ -307,8 +308,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # Compatibility-only Codex data is opaque to every loose target adapter.
     projection_targets = deployment_plan.projection_targets
     source_plan = deployment_plan.source_plan
-    if source_plan is None:
-        raise RuntimeError("Selected targets require an authorized source plan")
+    source_plan = deployment_plan.recheck_hook_pins(source_plan)
     if not _pre_deploy_security_scan(
         source_plan,
         diagnostics,
@@ -425,10 +425,10 @@ def integrate_package_primitives(  # noqa: PLR0913
             package_name,
             " --global" if scope is InstallScope.USER else "",
         )
-        if not projection_targets:
-            from apm_cli.claude_plugins.admission import queue_native_claude
+        from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
 
-            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics)
+        if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
+            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
             return result
 
     if codex_native is not None:
@@ -550,9 +550,10 @@ def integrate_package_primitives(  # noqa: PLR0913
                 _call_kwargs["is_first_party"] = is_first_party
                 _call_kwargs["package_name"] = package_name
             with recorded_writes(integrators.skill, _integrator, [_target], package_info):
-                _int_result = getattr(_integrator, _entry.integrate_method)(
-                    _target, package_info, project_root, **_call_kwargs
-                )
+                with _paths.writing_as(_target):  # the tracked-file keep is the writer's (F-E)
+                    _int_result = getattr(_integrator, _entry.integrate_method)(
+                        _target, package_info, project_root, **_call_kwargs
+                    )
             result["links_resolved"] += _int_result.links_resolved
             for tp in _int_result.target_paths:
                 deployed.append(_deployed_path_entry(tp, project_root, targets))
@@ -579,7 +580,7 @@ def integrate_package_primitives(  # noqa: PLR0913
                     package_name, retired_hook_lines(_retired, project_root, scope)
                 )
             _hook_state += _paths.hook_state_paths(_prim_name, _target, _int_result)
-            if _int_result.files_integrated <= 0 and _adopted <= 0:
+            if _paths.no_team_line(ctx, _target, _int_result, _adopted):
                 continue
             _agg_files += _int_result.files_integrated
             _agg_adopted += _adopted
@@ -667,7 +668,7 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan=source_plan,
         )
     _skill_target_paths = _skill_summary_paths(
-        skill_result.target_paths, project_root, targets
+        team_paths(ctx, skill_result.target_paths, project_root), project_root, targets
     ) or ["skills/"]
     _skill_suffix, _skill_expansion = _format_target_collapse(_skill_target_paths, _verbose)
     if skill_result.skill_created:
@@ -722,8 +723,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["hooks_contributed"] = _hooks_registered
     _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
     _hooks_retired += _direct if isinstance(_direct, int) else 0
-    if _total_integrated == 0 and not _hooks_retired:
-        _log_integration("  |-- (files unchanged)")
+    log_package_tail(ctx, deployed, _total_integrated or _hooks_retired, _log_integration, targets)
 
     from apm_cli.claude_plugins.admission import queue_native_claude
 

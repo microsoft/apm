@@ -290,12 +290,6 @@ def test_an_auth_failure_resolving_the_plugin_ref_is_reported_as_auth(tmp_path: 
     assert raised.value is denied
 
 
-@pytest.mark.xfail(
-    reason="#2818 (e)(2): --frozen never compares a parent-pinned same-repository child's "
-    "locked commit with the parent's, because pinned_by_parent skips the lock check",
-    raises=pytest.fail.Exception,
-    strict=True,
-)
 def test_a_frozen_install_refuses_a_child_locked_at_another_commit_than_its_parent() -> None:
     """Proposed OpenAPM 0.1.93 clause (e)(2): under --frozen, a same-repository child pinned
     to its parent's commit A whose lock row records commit B is refused."""
@@ -319,5 +313,33 @@ def test_a_frozen_install_refuses_a_child_locked_at_another_commit_than_its_pare
     requirements = ImmutableRequirements("consumer", lockfile=lock, frozen=True)
     node = DependencyNode(package=APMPackage(name="review", version="1.0.0"), dependency_ref=child)
 
-    with pytest.raises(ImmutableRequirementError, match=r"apm\.lock\.yaml"):
+    with pytest.raises(ImmutableRequirementError, match=r"apm\.lock\.yaml") as refused:
         requirements.add(node)
+
+    assert FETCHED in str(refused.value) and LOCKED in str(refused.value), refused.value
+
+
+def test_a_frozen_install_keeps_a_child_locked_at_its_parent_s_commit() -> None:
+    """Negative control: a parent-pinned child locked at the commit it is fetched at passes."""
+    from apm_cli.deps.dependency_graph import DependencyNode
+    from apm_cli.deps.immutable_requirements import ImmutableRequirements
+    from apm_cli.models.apm_package import APMPackage
+
+    child = DependencyReference(
+        repo_url="acme/agents-marketplace",
+        host="gitlab.com",
+        reference=FETCHED,
+        virtual_path="plugins/guild/prompts/review.prompt.md",
+        is_virtual=True,
+        pinned_by_parent=True,
+    )
+    lock = LockFile()
+    lock.add_dependency(LockedDependency.from_dependency_ref(child, FETCHED, 2, None))
+    requirements = ImmutableRequirements("consumer", lockfile=lock, frozen=True)
+
+    assert (
+        requirements.add(
+            DependencyNode(package=APMPackage(name="review", version="1.0.0"), dependency_ref=child)
+        )
+        is None
+    )

@@ -15,7 +15,7 @@ from apm_cli.core.deployment_state import (
     DeploymentRecord,
     LocatorKind,
 )
-from apm_cli.core.errors import AmbiguousHarnessError, NoHarnessError, UnknownTargetError
+from apm_cli.core.errors import NoHarnessError, UnknownTargetError
 from apm_cli.core.target_detection import RECORDED_TARGETS_SOURCE, resolve_targets
 from apm_cli.deps.lockfile import LockFile
 
@@ -114,14 +114,16 @@ def test_everything_that_works_today_wins_first(
     assert "recorded in apm.lock.yaml" not in capsys.readouterr().err
 
 
-def test_ambiguous_harness_keeps_exit_2(tmp_path: Path) -> None:
+def test_several_root_harnesses_win_over_the_recorded_targets(tmp_path: Path) -> None:
+    """#5955 T3: markers select their union; the lock is read only with no markers."""
     _write_lock(tmp_path, [("copilot", "project")])
     (tmp_path / "CLAUDE.md").write_text("", encoding="utf-8")
     (tmp_path / ".cursor").mkdir()
 
-    with pytest.raises(AmbiguousHarnessError) as excinfo:
-        resolve_targets(tmp_path)
-    assert excinfo.value.exit_code == 2
+    resolved = resolve_targets(tmp_path)
+
+    assert resolved.targets == ["claude", "cursor"]
+    assert resolved.source == "auto-detect from claude (CLAUDE.md), cursor (.cursor/)"
 
 
 @pytest.mark.parametrize("with_known", [True, False])

@@ -1,0 +1,28 @@
+{
+  "issue": 6880,
+  "pr": 6915,
+  "fixed_in": "Unreleased",
+  "summary": "With an org policy whose blocking compilation.target rule refuses a developer's personal harness (#5955 clause 8), two rough edges remained. When policy withheld every personal harness, apm install still prepared personal output protection: it created a missing .git/info/exclude, or a linked one added a second warning. When two personal harnesses were detected and policy refused one but allowed the other, the whole detected choice went unsaved, so on the next install the allowed harness's project folder counted as APM's own output, the harness became unstated and its unchanged personal files were removed. An all-withheld install now prepares nothing personal and names the withhold once, and the policy-admitted subset of the detected choice is saved.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_an_all_withheld_install_writes_nothing_personal_and_warns_once",
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_an_allowed_harness_detected_beside_a_refused_one_stays_deployed",
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_control_an_allowed_personal_harness_still_gets_its_exclude_block",
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_a_refused_receipted_harness_keeps_its_files_after_an_allowed_one_is_saved",
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_a_harness_the_policy_refuses_is_never_recommended_or_recorded_as_hinted",
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_a_harness_the_policy_allows_beside_the_team_is_still_hinted",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_installs[receipted-shared-root]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_an_org_policy_withholds_a_disallowed_personal_harness_and_the_team_installs[receipted-shared-root-corrupt]",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_a_withheld_harness_keeps_its_unedited_file_and_ledger_row",
+    "tests/unit/install/test_overlay_cleanup_withheld.py::test_a_candidate_is_judged_alone_only_when_the_combined_selection_fails[no-team-enforce]",
+    "tests/unit/install/test_overlay_cleanup_withheld.py::test_a_candidate_is_judged_alone_only_when_the_combined_selection_fails[empty-team-enforce]",
+    "tests/lifecycle/scenarios/test_team_overlay_policy_withhold.py::test_a_receipt_only_refused_harness_keeps_its_claim_when_the_team_takes_its_root"
+  ],
+  "why_missed": "the clause 8 cells withheld a harness detected from the home folder, which stays a detection on every run, and always had at least one personal harness left or no exclude change to observe; no cell detected harnesses from untracked project folders that the first install fills, or checked the exclude file when every personal harness was withheld; saving only the admitted subset was checked for the allowed harness alone: no cell ran another install after it with a refused harness the receipt still held (a --target cursor receipt), so its files were retired once the saved choice stopped naming it, and no cell read the hint line or the hinted state for a still-detected refused harness, which was recommended and recorded (#6915 review, overlay_policy:95 and harness_overlay:650); the hint filter judged every detected harness against the policy, the team's own and the saved ones included, so the team's harness left the compared set and an allowed new harness was refused alone; no cell hinted a harness under a rule that requires the team's (#6915 review FjKu1, red-first at fe007f67); the team deploy adopted this clone's receipted personal files only for the current personal targets, so a policy-withheld harness lost its claim and a team harness newly writing the same shared-root path (the team adding copilot over .agents/skills) refused APM's own copy and failed the install; the clause-8 cells seeded the shared-root receipt with a team that already read that root, which main's FYmfb veto now makes unreachable, so no cell reached a team takeover of a withheld harness's file (red-first at 01e61246); the withhold judged each candidate alone beside the team, so under an enforce rule with no team targets a harness the combined selection satisfies (claude with cursor) was withheld and never saved, and no cell had an enforce rule with an empty team value (#6915 review Flfow); the takeover claim read only this command's withheld set, so a refused harness that only the receipt still held (a one-off --target, then a mixed save of an allowed harness) lost its claim and the team's takeover of its shared-root copy failed, and no cell saved a mixed choice before the takeover (#6915 review Flfph, red-first at efacf593)",
+  "negative_control": "#6862 200e8526 src: test_an_all_withheld_install_writes_nothing_personal_and_warns_once[missing] fails (.git/info/exclude created), [linked] fails (two [!] lines), and test_an_allowed_harness_detected_beside_a_refused_one_stays_deployed fails ('Removed 2 personal file(s) of opencode'); test_control_an_allowed_personal_harness_still_gets_its_exclude_block passes before and after; at 7b9e4093 src test_a_refused_receipted_harness_keeps_its_files_after_an_allowed_one_is_saved fails (cursor's .cursor/ files retired) and test_a_harness_the_policy_refuses_is_never_recommended_or_recorded_as_hinted fails (an 'apm targets add cursor --local' hint for a refused cursor)"
+}

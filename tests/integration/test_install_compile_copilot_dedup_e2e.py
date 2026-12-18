@@ -34,9 +34,10 @@ APM_YML = """name: test-copilot-dedup
 version: 1.0.0
 description: Install->compile dedup regression trap for Copilot/AGENTS.md
 author: Test
-targets:
-  - copilot
 """
+# No ``targets:``: the on-disk dedup this file pins is the legacy path. A project
+# that declares targets keeps every instruction in AGENTS.md (#5393, #6981; see
+# tests/unit/compilation/test_agents_md_determinism.py).
 
 INSTRUCTION_BODY = (
     "---\n"
@@ -264,7 +265,7 @@ def test_compile_after_full_dedup_does_not_warn_about_zero_output(
         INSTRUCTION_BODY, encoding="utf-8"
     )
 
-    installed = runner.run(("install",), cwd=proj, env=env)
+    installed = runner.run(("install", "--target", "copilot"), cwd=proj, env=env)
     assert installed.returncode == 0, installed.stdout + installed.stderr
     assert (proj / ".github" / "instructions" / "style.instructions.md").is_file()
     before = LifecycleStateSnapshot.capture(proj, targets=("copilot",))

@@ -41,6 +41,7 @@ from ..install.orphans import (
     ReachabilityProbe,
     decide_orphan_removal,
 )
+from ..install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
 from ..install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
 from ..integration.base_integrator import BaseIntegrator
 from ..integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
@@ -53,7 +54,7 @@ from ..native_plugins.uninstall import (
 )
 from ..utils.path_security import safe_rmtree
 from ._helpers import _scan_installed_packages
-from .uninstall.lockfile_state import lockfile_has_persisted_state
+from .uninstall.lockfile_state import lockfile_kept
 
 
 def _orphan_decision(
@@ -597,6 +598,7 @@ def prune(ctx, dry_run):
         unclaimed, prior_lockfile = _unclaimed_receipted_files(
             project_root, lockfile, unclaimed_targets
         )
+        dry_run or release_tracked_personal(project_root)  # a tracked personal path is git's
         if (
             not orphaned_packages
             and not missing_orphaned_keys
@@ -604,6 +606,7 @@ def prune(ctx, dry_run):
             and not absent_staging
             and not native_retired
             and prior_lockfile is None
+            and not _personal_retirement_pending(project_root, lockfile)
         ):
             logger.nothing_to_prune()
             _resync_native_plugins(
@@ -658,6 +661,9 @@ def prune(ctx, dry_run):
                     f"forget {len(absent_staging)} stale local bundle staging record(s)"
                 )
             _preview_unclaimed(logger, unclaimed)
+            _preview_dead_personal(
+                project_root, lockfile, logger, planned_pruned_keys | set(missing_orphaned_keys)
+            )
             planned_owner_repairs = (
                 DeploymentLedgerCodec.owner_reference_violations(
                     lockfile,
@@ -776,8 +782,10 @@ def prune(ctx, dry_run):
             for dep_key, (paths, hashes) in cleanup_claims.items():
                 trusted_paths = set(paths)
                 trusted_cleanup_paths.update(trusted_paths)
+                owned = sorted(trusted_paths - retained_paths)
+                kept = cleanup_keeps(project_root, owned)  # never a tracked personal file (t5a)
                 cleanup = remove_stale_deployed_files(
-                    trusted_paths - retained_paths,
+                    {path for path in owned if path not in kept},
                     project_root,
                     dep_key=dep_key,
                     targets=None,
@@ -825,22 +833,14 @@ def prune(ctx, dry_run):
                 pruned_keys,
             )
             try:
-                if lockfile_has_persisted_state(lockfile):
+                if lockfile_kept(lockfile):
                     lockfile.write(lockfile_path)
                     flush_lockfile_writes()
                 else:
                     remove_lockfile(lockfile_path)
             except Exception as e:
                 _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
-                logger.error(f"Failed to update apm.lock.yaml: {e}")
-                if removed_packages:
-                    logger.error_detail(
-                        f"Package directories already removed: {', '.join(removed_packages)}."
-                    )
-                logger.error_detail(
-                    f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}"
-                )
-                sys.exit(1)
+                _exit_partial(logger, f"Failed to update apm.lock.yaml: {e}", removed_packages)
 
         receipt_cleaned = (
             0
@@ -849,6 +849,11 @@ def prune(ctx, dry_run):
             else _remove_unclaimed(
                 project_root, lockfile, prior_lockfile, logger, unclaimed_targets
             )
+        )
+        # Dead owners come from the receipt vs the current lock, never from pruned_keys:
+        # after a pull the lock row is already gone (G9, J38).
+        _retire_personal_outputs(
+            project_root, lockfile, logger, skip=bool(dry_run or failed_count or lsp_cleanup_error)
         )
 
         _resync_native_plugins(
@@ -901,12 +906,13 @@ def prune(ctx, dry_run):
         if lsp_cleanup_error is not None:
             sys.exit(1)
         if failed_count:
-            logger.error(
+            _exit_partial(
+                logger,
                 f"Prune incomplete: removed {removed_count} orphaned package(s); "
-                f"failed to remove {failed_count} package(s)."
+                f"failed to remove {failed_count} package(s).",
+                [],
+                PRUNE_INCOMPLETE,
             )
-            logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_INCOMPLETE.sentence()}")
-            sys.exit(1)
 
         _report_prune(
             logger, removed_count, pruned_keys, owner_violations, unclaimed, receipt_cleaned
@@ -946,21 +952,33 @@ def _apply_ledger_and_rekey(
         # The moves were undone and the lock never written, but the orphan
         # directories are already gone: say so, never "every file is kept" (I7).
         logger.render_summary()
-        logger.error(
+        _exit_partial(
+            logger,
             f"The re-keyed package's apm_modules directory could not be moved {cause}; "
-            "apm.lock.yaml was not changed."
+            "apm.lock.yaml was not changed.",
+            removed_packages,
         )
-        if removed_packages:
-            logger.error_detail(
-                f"Package directories already removed: {', '.join(removed_packages)}."
-            )
-        logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}")
-        sys.exit(1)
 
     moved = _move_reanchored_dirs(
         SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger, on_failure=move_failed
     )
     return (*rekey, moved)
+
+
+def _exit_partial(logger, failure: str, removed_packages: list[str], remedy=PRUNE_PARTIAL) -> None:
+    """Report a prune that failed after removing directories, then exit 1.
+
+    What already went and the catalog *remedy* (PRUNE_PARTIAL, or PRUNE_INCOMPLETE
+    for a failed removal) follow the ``[x]`` line on its stream (stderr), so the
+    failure's next step comes right after it, never a stdout line printed before it.
+    """
+    from ..utils.console import _rich_echo
+
+    logger.error(failure)
+    if removed_packages:
+        _rich_echo(f"Package directories already removed: {', '.join(removed_packages)}.", err=True)
+    _rich_echo(f"Filesystem cleanup may be partial. {remedy.sentence()}", err=True)
+    sys.exit(1)
 
 
 def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
@@ -970,6 +988,47 @@ def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
 
         _report_unrestored(_restore_reanchored_dirs(rekey[2], apm_modules_dir), logger)
     logger.render_summary()
+
+
+def _personal_retirement_pending(project_root: Path, lockfile) -> bool:
+    """Whether a pulled lock dropped a package whose personal files this clone still
+    holds: prune (and its dry run) has that work even with no orphan left (G9)."""
+    from ..install.overlay_retire import retirement_pending
+
+    return retirement_pending(project_root, lockfile)
+
+
+def _preview_dead_personal(project_root: Path, lockfile, logger, removed=()) -> None:
+    """The dry run names each personal file of a dropped package it would retire or keep."""
+    from ..install.overlay_retire import preview_dead_personal
+    from ..install.overlay_state_file import OverlayStateUnreadable
+
+    with contextlib.suppress(OverlayStateUnreadable):  # the real run names an unreadable one
+        for line in preview_dead_personal(project_root, lockfile, removed):
+            logger.dry_run_notice(line)
+
+
+def _retire_personal_outputs(project_root: Path, lockfile, logger, *, skip: bool = False) -> None:
+    """A pruned package's personal-harness files go too, as uninstall's (#5955 S4)."""
+    from ..install.overlay_retire import retire_uninstalled
+    from ..install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+    from ..install.post_commit_state import unfailing_state_write
+
+    if skip:  # a dry run, or a failed removal: nothing personal changes either
+        return
+    try:
+        notes = unfailing_state_write(
+            project_root,
+            lambda: retire_uninstalled(project_root, lockfile, named=logger.progress),
+            logger,
+            what="this clone's personal file records",
+            after="APM will retry on the next command",
+        )
+    except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
+        name_unreadable(error, logger.warning)
+        return
+    for note in notes or ():
+        logger.warning(note)
 
 
 def _harness_targets(project_root: Path, apm_package) -> list:
@@ -991,7 +1050,12 @@ def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None, ta
     """
     missing: list[Path] = []
     unclaimed = receipt_orphans(
-        project_root, InstallScope.PROJECT, lockfile, targets=targets, missing=missing
+        project_root,
+        InstallScope.PROJECT,
+        lockfile,
+        targets=targets,
+        missing=missing,
+        retires_personal=False,
     )
     return unclaimed, copy.deepcopy(lockfile) if unclaimed or missing else None
 
@@ -1012,6 +1076,7 @@ def _remove_unclaimed(project_root: Path, lockfile, prior, logger, targets) -> i
             diagnostics=logger.diagnostics,
             targets=targets,
             prior=prior,
+            retires_personal=False,
         )
     )
 
@@ -1062,17 +1127,23 @@ def _cleanup_stale_server_configs(
         return None
     if lockfile.mcp_servers or lockfile.mcp_target_servers:
         from .uninstall.engine import _cleanup_stale_mcp
+        from .uninstall.engine_support import MCPUninstallCleanupError, warn_released_only
 
-        _cleanup_stale_mcp(
-            apm_package,
-            lockfile,
-            lockfile_path,
-            set(lockfile.mcp_servers),
-            modules_dir=apm_modules_dir,
-            project_root=project_root,
-            scope=InstallScope.PROJECT,
-            persist=False,
-        )
+        try:
+            _cleanup_stale_mcp(
+                apm_package,
+                lockfile,
+                lockfile_path,
+                set(lockfile.mcp_servers),
+                modules_dir=apm_modules_dir,
+                project_root=project_root,
+                scope=InstallScope.PROJECT,
+                persist=False,
+            )
+        except MCPUninstallCleanupError as exc:
+            # Only kept and released proven edits: prune converged (QL ruling (1)).
+            if not warn_released_only(exc, logger):
+                raise
     # Only lock-owned entries of packages no survivor declares go.
     from .uninstall.cli import _cleanup_stale_lsp
 
