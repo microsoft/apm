@@ -77,7 +77,7 @@ def markdown_plugin_root_skip(rel: str, source: Path, fix: str) -> str | None:
     command = _frontmatter_plugin_root_command(source)
     if command is None:
         return None
-    return (
+    return _masked_line(
         f"Skipped packed bundle file {_shown_name(rel)}: its frontmatter hook "
         f"'{_shown(command)}' runs from ${{CLAUDE_PLUGIN_ROOT}}, which "
         f"this install can neither set nor rewrite. {fix}"
@@ -144,19 +144,29 @@ def _warn(logger: Any, message: str) -> None:
     """Emit a skip line with every credential value in it masked (#6826 FfdD).
 
     The command is masked by :func:`_shown`; the event, file and bundle labels are
-    not command text, so the whole line goes through the by-value owner too.
+    not command text, so the whole line goes through :func:`_masked_line` too.
     """
     if logger is False:
         return
-    from ..utils.credential_rendering import credential_env_values, mask_known_values
-
-    message = mask_known_values(message, credential_env_values(os.environ))
+    message = _masked_line(message)
     if logger is None:
         from ..utils.console import _rich_warning
 
         _rich_warning(message)
         return
     logger.warning(message)
+
+
+def _masked_line(message: str) -> str:
+    """A whole skip line as printed: credential-shaped words and this run's credential
+    values masked, labels and file names included (#6826)."""
+    from ..utils.credential_rendering import (
+        credential_env_values,
+        mask_known_values,
+        redact_secrets,
+    )
+
+    return mask_known_values(redact_secrets(message), credential_env_values(os.environ))
 
 
 def _shown(command: str) -> str:

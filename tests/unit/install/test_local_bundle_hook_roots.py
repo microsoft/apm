@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.install.local_bundle_hook_roots import skip_unrewritable_hooks
+from apm_cli.install.local_bundle_hook_roots import (
+    markdown_plugin_root_skip,
+    skip_unrewritable_hooks,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-local-bundle-hook-trust")]
 
@@ -325,3 +328,43 @@ def test_a_script_the_hook_stage_rebased_is_not_reported_skipped(tmp_path: Path)
     assert (project / ".claude" / "hooks" / "demo" / "scripts" / "start.sh").is_file()
     assert reported == 0
     assert logger.lines == []
+
+
+_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+def test_a_credential_in_a_hook_file_name_never_prints_on_the_skip_line(tmp_path: Path) -> None:
+    """#6826: a hook config file named after a credential-shaped token is masked on the
+    skip line by shape, not only by this run's env values."""
+    stage = tmp_path / "stage"
+    _write(
+        stage / "hooks" / f"{_TOKEN}.json",
+        {"hooks": {"Stop": [{"type": "command", "command": f"{ROOT}/run.sh"}]}},
+    )
+    logger = _Warnings()
+
+    skip_unrewritable_hooks(stage, "bundle", "Declare the bundle folder natively.", logger)
+
+    (line,) = logger.lines
+    assert "(Stop in " in line, line
+    assert _TOKEN not in line, line
+
+
+def test_the_markdown_skip_line_masks_its_file_name_and_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 thread at :84: the Markdown skip line is masked whole, so a credential-shaped
+    file name and a short credential value in the remedy never print."""
+    short = "pw42x"
+    monkeypatch.setenv("API_PASSWORD", short)
+    source = tmp_path / f"{_TOKEN}.md"
+    source.write_text(
+        "---\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n"
+        f"          command: {ROOT}/x.sh\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+    line = markdown_plugin_root_skip(f"agents/{_TOKEN}.md", source, f"Ask {short} to repack.")
+
+    assert line is not None and line.startswith("Skipped packed bundle file agents/"), line
+    assert _TOKEN not in line and short not in line, line
