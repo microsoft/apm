@@ -606,6 +606,7 @@ def prune(ctx, dry_run):
             and not absent_staging
             and not native_retired
             and prior_lockfile is None
+            and not _personal_retirement_pending(project_root, lockfile)
         ):
             logger.nothing_to_prune()
             _resync_native_plugins(
@@ -660,7 +661,9 @@ def prune(ctx, dry_run):
                     f"forget {len(absent_staging)} stale local bundle staging record(s)"
                 )
             _preview_unclaimed(logger, unclaimed)
-            _preview_dead_personal(project_root, lockfile, logger)
+            _preview_dead_personal(
+                project_root, lockfile, logger, planned_pruned_keys | set(missing_orphaned_keys)
+            )
             planned_owner_repairs = (
                 DeploymentLedgerCodec.owner_reference_violations(
                     lockfile,
@@ -982,13 +985,21 @@ def _restore_rekeyed_dirs(rekey, apm_modules_dir: Path, logger) -> None:
     logger.render_summary()
 
 
-def _preview_dead_personal(project_root: Path, lockfile, logger) -> None:
+def _personal_retirement_pending(project_root: Path, lockfile) -> bool:
+    """Whether a pulled lock dropped a package whose personal files this clone still
+    holds: prune (and its dry run) has that work even with no orphan left (G9)."""
+    from ..install.overlay_retire import retirement_pending
+
+    return retirement_pending(project_root, lockfile)
+
+
+def _preview_dead_personal(project_root: Path, lockfile, logger, removed=()) -> None:
     """The dry run names each personal file of a dropped package it would retire or keep."""
     from ..install.overlay_retire import preview_dead_personal
     from ..install.overlay_state_file import OverlayStateUnreadable
 
     with contextlib.suppress(OverlayStateUnreadable):  # the real run names an unreadable one
-        for line in preview_dead_personal(project_root, lockfile):
+        for line in preview_dead_personal(project_root, lockfile, removed):
             logger.dry_run_notice(line)
 
 

@@ -174,7 +174,8 @@ def summary(inv: Inventory) -> dict:
     apm = dict.fromkeys(APM_STATES, 0)
     not_apm = not_checked = 0
     for item in inv.items:
-        if is_apm(item):
+        if is_apm(item) and not item.source.removed:  # a kept edit of a removed package
+            # is the developer's now, never counted as APM's (#6972)
             if item.state in apm:
                 apm[item.state] += 1
         elif item.source.layer == "not-checked":
@@ -653,6 +654,7 @@ def counts(cps: Sequence[Copy]) -> dict:
         "orphaned": status["orphaned"],
         "edits_not_tracked": status["edits not tracked"],
         "untracked": status["untracked"],
+        "kept": status[KEPT],
         "not_checked": status[NOT_CHECKED],
         "project_scope": sum(1 for cp in cps if cp.scope == "project"),
         "user_scope": sum(1 for cp in cps if cp.scope == "user"),
@@ -780,7 +782,7 @@ def summary_block(cps: Sequence[Copy]) -> Lines:
     n = counts(cps)
     from_apm = n["locked"] + n["personal"] + n["modified"] + n["missing"] + n["orphaned"]
     out: Lines = [""]
-    kept_removed = sum(1 for cp in cps if cp.status == KEPT)  # outside the APM count
+    kept_removed = n["kept"]  # outside the APM count
     if from_apm + n["edits_not_tracked"] + kept_removed == 0:
         out.append("[i] No copies from APM packages here.")
     else:

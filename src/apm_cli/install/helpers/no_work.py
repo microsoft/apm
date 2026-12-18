@@ -183,12 +183,20 @@ def settle_dependency_free(project_root: Path, scope: object, package, logger) -
     release_undeclared_marketplaces(project_root, scope, logger)
     if not is_user_scope(scope):
         report_lockless_leftovers(project_root, package, logger)
-        from apm_cli.install.overlay_pull_risk import personal_state_present
 
-        if personal_state_present(project_root):  # one stat; the last package's go (J34 S10)
-            from apm_cli.install.overlay_retire import retire_dead_at
 
-            retire_dead_at(project_root, logger)
+def retire_after_settle(project_root: Path, scope: object, logger, *, settled: bool) -> None:
+    """A dependency-free install retires the personal files of packages its lock no
+    longer installs (J34 S10), only once its service reconciliation settled (*settled*),
+    never in CI or under --frozen (nothing personal changes there)."""
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.lens.ci_scope import is_ci
+
+    if not settled or is_user_scope(scope) or is_ci():
+        return
+    from apm_cli.install.overlay_retire import retire_dead_at
+
+    retire_dead_at(project_root, logger)  # one lstat when this clone has no overlay state
 
 
 def is_no_work_install(

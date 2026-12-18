@@ -2040,6 +2040,17 @@ def _install_apm_packages(ctx, outcome):
     lsp_count = service_result.lsp_count
     if install_result is not None and install_result.post_install is not None:
         install_result.post_install()
+    from apm_cli.install.helpers.no_work import retire_after_settle
+
+    retire_after_settle(  # after the services settle: a rejected run retires nothing
+        _cli_project_root,
+        ctx.scope,
+        logger,
+        settled=should_install_apm
+        and install_result is None
+        and not has_any_apm_deps
+        and not frozen_disposition.withhold_lockfile_writes,
+    )
 
     # Local .apm/ integration already ran inside the package pipeline.
 

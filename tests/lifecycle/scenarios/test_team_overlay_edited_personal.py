@@ -110,6 +110,12 @@ def test_an_edited_personal_file_is_kept_alone_and_each_retired_file_is_named(
         assert rows == [
             ["review", "skill", "project", "kept", "-", "(was", "./packages/review)"]
         ], _args(bob, listed)
+        # The JSON view agrees and validates: status kept, not counted as APM's (#6972).
+        from tests.lifecycle import list_oracle
+
+        doc = list_oracle.document(bob.apm("list", "-f", "json"))
+        assert doc["summary"]["copies"]["kept"] == 1, doc["summary"]
+        assert list_oracle.summary(listed) == doc["summary"]["copies"], doc["summary"]
         flat = " ".join(listed.stdout.split())  # the console may wrap a long line
         assert (
             "[i] 1 edited file kept from a removed package (still excluded from git): "
@@ -240,3 +246,26 @@ def test_an_unreadable_overlay_record_never_blocks_an_uninstall(tmp_path, record
     named = [ln for ln in (result.stdout + result.stderr).splitlines() if "harness-overlay" in ln]
     assert len(named) == 1, args
     assert state.read_bytes() == held, args  # an unreadable record keeps its bytes
+
+
+def test_a_lost_lock_never_retires_personal_files(tmp_path) -> None:
+    # #6985 review: with no apm.lock.yaml (lost or deleted by hand) nothing proves a
+    # package removed, so a dependency-free install retires no personal file; the
+    # lockless path only reports (#3188).
+    world = TeamWorld(tmp_path)
+    _team(world)
+    bob = world.dev("bob", harness="claude")
+    first = bob.apm("install")
+    assert first.returncode == 0, _args(bob, first)
+    held = {path: (bob.project / path).read_bytes() for path in _receipt(bob)}
+    assert set(_LIVE_PERSONAL) <= set(held), _args(bob, first)
+    (bob.project / "apm.lock.yaml").unlink()
+    manifest = (bob.project / "apm.yml").read_text("utf-8")
+    bob.write("apm.yml", manifest.split("dependencies:")[0])
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert {p: (bob.project / p).read_bytes() for p in held} == held, args
+    assert set(_receipt(bob)) == set(held), args

@@ -85,6 +85,7 @@ def test_the_summary_block_parses_to_the_json_copies_shape() -> None:
         "orphaned": 0,
         "edits_not_tracked": 0,
         "untracked": 1,
+        "kept": 0,
         "not_checked": 0,
         "project_scope": 2,
         "user_scope": 1,
