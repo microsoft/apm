@@ -448,7 +448,7 @@ described in [OpenAPM 1.0.0-rc.2 notes](#openapm-100-rc2-notes).
 ### 0.1.93 (proposed): req-mf-016 local-path trust model
 
 Proposed amendment for accepted issue #2818 (scope record
-https://github.com/microsoft/apm/issues/2818#issuecomment-6278511521).
+https://github.com/microsoft/apm/issues/2818#issuecomment-7781376821).
 Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
 2026-12-16. Review panels are not run before 1.0, so no Section 9.3
 panel or public comment period was held for it. OpenAPM v0.1 keeps the
@@ -1584,12 +1584,10 @@ adopted in 1.0.0".
   closed clause (e)(4) (a declarer whose Section 7.1 kind is unknown fails
   closed), the clause (e) diagnostic and its non-zero exit on a refused
   local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
-  disclosure, so they carry no deviation text. Each conformance gap still
-  open at the cut is listed as: "APM does not yet meet req-mf-016 as
-  amended by 0.1.93:" followed by the open items among these:
-  - a frozen install does not compare a parent-pinned same-repository
-    child's locked commit with its parent's (clause (e)(2)), until PR
-    #6818 lands.
+  disclosure, and PR #6818 (landed) made a frozen install compare a
+  parent-pinned same-repository child's locked commit with its parent's
+  (clause (e)(2)), so they carry no deviation text and no conformance gap
+  remains open.
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
