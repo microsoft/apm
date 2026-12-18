@@ -398,65 +398,72 @@ def _report_kept_hooks(logger: Any, slug: str, files: str) -> None:
     )
 
 
+def _selected_native(
+    slugs: list[str], bundle_scope: _BundleScope, scope: Any
+) -> tuple[set[str], set[str], Exception | None]:
+    """``(native, registered, refusal)`` for the selected bundles.
+
+    *registered* are on the native route (#6823); *native* adds those an earlier
+    uninstall retired natively but could not drop the record of (#6826). *refusal*
+    is why the receipt cannot back a retirement: then every registered bundle is kept.
+    """
+    from ...core.scope import is_user_scope
+    from ...install.local_bundle_native import checked_native_slugs
+    from ...install.local_bundle_pending import NATIVE_RETIRING, retiring_bundle_slugs
+
+    known, refusal = checked_native_slugs(bundle_scope.root, user_scope=is_user_scope(scope))
+    # An unreadable receipt removes nothing: each selected bundle is kept and named.
+    registered = set(slugs) if known is None else known & set(slugs)
+    resumed = retiring_bundle_slugs(bundle_scope.lock_dir, NATIVE_RETIRING) & set(slugs)
+    return registered | resumed, registered, refusal
+
+
 def _retire_native(
-    slugs: list[str],
-    deployed: dict,
-    resuming: Any,
+    registered: set[str],
+    native_only: list[str],
     bundle_scope: _BundleScope,
     scope: Any,
     logger: Any,
-    dry_run: bool,
-) -> list[str]:
-    """Retire each selected bundle's native registration and copy (#6823).
+) -> None:
+    """Retire each selected bundle's native registration and copy (#6823), then drop the
+    pending record of each bundle that had nothing else installed.
 
-    Returns the slugs that still have hooks for the hook trust owner to retire.
+    A resumed bundle's plugin is already gone: only its record is left to drop.
     """
     from ...core.scope import is_user_scope
-    from ...install.local_bundle_native import native_bundle_slugs, retire_bundle_native
+    from ...install.local_bundle_native import retire_bundle_native
 
-    known = native_bundle_slugs(bundle_scope.root, user_scope=is_user_scope(scope))
-    # An unreadable receipt removes nothing: each selected bundle is kept and named.
-    native = set(slugs) if known is None else known & set(slugs)
+    user_scope = is_user_scope(scope)
     kept = []
-    for slug in sorted(native):
-        if dry_run:
-            logger.dry_run_notice(f"Would remove the native plugin of local bundle '{slug}'")
-        elif retire_bundle_native(
-            slug, deploy_root=bundle_scope.root, user_scope=is_user_scope(scope), logger=logger
+    for slug in sorted(registered):
+        if retire_bundle_native(
+            slug, deploy_root=bundle_scope.root, user_scope=user_scope, logger=logger
         ):
             logger.success(f"Removed the native plugin of local bundle '{slug}'", symbol="check")
         else:
             kept.append(slug)
     if kept:
         sys.exit(1)
-    native_only = [s for s in native if s not in deployed and s not in resuming]
     # Its pending executable record goes with it: every type no loose server still holds.
-    if not dry_run and _finish_records(
-        native_only, bundle_scope.lock_dir, scope=scope, logger=logger, native=True
-    ):
+    if _finish_records(native_only, bundle_scope.lock_dir, scope=scope, logger=logger, native=True):
         sys.exit(1)
-    return [slug for slug in slugs if slug not in native or slug in deployed or slug in resuming]
 
 
-def uninstall_local_bundles(
-    slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
+def _refuse_loose(
+    loose: list[str],
+    deployed: dict,
+    resuming: set[str],
+    bundle_scope: _BundleScope,
+    *,
+    scope: Any,
+    logger: Any,
+    dry_run: bool,
 ) -> None:
-    """Retire each selected bundle's hooks through the hook trust owner; exit 1 on failure."""
-    from ...install.local_bundle_hook_trust import (
-        bundle_hooks_in_use,
-        installed_local_bundles,
-        retire_bundle_hooks,
-    )
-    from ...install.local_bundle_pending import mark_bundle_retiring, retiring_bundle_slugs
+    """Every refusal of the loose hooks, before either route removes anything (#6826)."""
+    from ...core.scope import is_user_scope
+    from ...install.local_bundle_hook_trust import bundle_hooks_in_use
 
-    root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
-    deployed = _owned(bundle_scope)
-    # An earlier uninstall removed these hooks but could not update the record (#4987).
-    resuming = retiring_bundle_slugs(lock_dir, "hooks")
-    slugs = _retire_native(slugs, deployed, resuming, bundle_scope, scope, logger, dry_run)
-    if not slugs:
-        return
-    missing = [slug for slug in slugs if slug not in deployed and slug not in resuming]
+    missing = [slug for slug in loose if slug not in deployed and slug not in resuming]
     for slug in missing:
         logger.error(
             f"Local bundle '{slug}' has no hooks deployed. 'apm uninstall' removes a "
@@ -471,17 +478,16 @@ def uninstall_local_bundles(
         sys.exit(1)
     _refuse_unsafe_cleanup(bundle_scope, logger=logger, dry_run=dry_run)
     # An entry or file APM cannot prove it wrote refuses first, naming it (R94b).
-    from ...core.scope import is_user_scope
-
     _refuse_unproven_bundle_hooks(
-        bundle_scope, [s for s in slugs if s in deployed], logger, user_scope=is_user_scope(scope)
+        bundle_scope, [s for s in loose if s in deployed], logger, user_scope=is_user_scope(scope)
     )
     # A hook still running a bundle's script refuses before the resume note is
     # written, so a refused uninstall leaves every file as it was (#5291);
     # read-only, so a dry run refuses the same way.
+    root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
     in_use = {
         slug: paths
-        for slug in slugs
+        for slug in loose
         if slug in deployed
         and (paths := bundle_hooks_in_use(root, targets, slug, lock_dir=lock_dir))
     }
@@ -489,12 +495,22 @@ def uninstall_local_bundles(
         _report_kept_hooks(logger, slug, ", ".join(paths))
     if in_use:
         sys.exit(1)
-    if dry_run:
-        for slug in slugs:
-            logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
-        return
+
+
+def _mark_retiring(native_only: list[str], loose: list[str], lock_dir: Path, logger: Any) -> None:
+    """The resume notes, written before anything is removed (#4987, #6826)."""
+    from ...install.local_bundle_pending import mark_bundle_retiring, mark_native_retiring
+
     try:
-        for slug in slugs:
+        mark_native_retiring(lock_dir, native_only)
+    except (OSError, ValueError) as exc:
+        logger.error(
+            f"Local bundles were not removed: {_PENDING_RECORD} could not be updated "
+            f"({exc}); nothing was removed. Fix access to that file, then retry."
+        )
+        sys.exit(1)
+    try:
+        for slug in loose:
             mark_bundle_retiring(lock_dir, slug, "hooks")
     except (OSError, ValueError) as exc:
         logger.error(
@@ -502,6 +518,44 @@ def uninstall_local_bundles(
             f"({exc}); no hooks were removed. Fix access to that file, then retry."
         )
         sys.exit(1)
+
+
+def uninstall_local_bundles(
+    slugs: list[str], bundle_scope: _BundleScope, *, scope: Any, logger: Any, dry_run: bool
+) -> None:
+    """Retire each selected bundle's native plugin and hooks; exit 1 on failure.
+
+    Every refusal of either route runs before either removes anything (#6826).
+    """
+    from ...install.local_bundle_hook_trust import installed_local_bundles, retire_bundle_hooks
+    from ...install.local_bundle_native import report_kept_native
+    from ...install.local_bundle_pending import retiring_bundle_slugs
+
+    root, targets, lock_dir = bundle_scope.root, bundle_scope.targets, bundle_scope.lock_dir
+    deployed = _owned(bundle_scope)
+    # An earlier uninstall removed these hooks but could not update the record (#4987).
+    resuming = retiring_bundle_slugs(lock_dir, "hooks")
+    native, registered, refusal = _selected_native(slugs, bundle_scope, scope)
+    loose = [s for s in slugs if s not in native or s in deployed or s in resuming]
+    native_only = [s for s in native if s not in loose]
+    if refusal is not None and registered and not dry_run:
+        report_kept_native(registered, refusal, logger)
+        sys.exit(1)
+    if loose:
+        _refuse_loose(
+            loose, deployed, resuming, bundle_scope, scope=scope, logger=logger, dry_run=dry_run
+        )
+    if dry_run:
+        for slug in sorted(registered):
+            logger.dry_run_notice(f"Would remove the native plugin of local bundle '{slug}'")
+        for slug in loose:
+            logger.dry_run_notice(f"Would remove hooks from local bundle '{slug}'")
+        return
+    _mark_retiring(native_only, loose, lock_dir, logger)
+    _retire_native(registered, native_only, bundle_scope, scope, logger)
+    if not loose:
+        return
+    slugs = loose
     unconfirmed: dict[str, tuple[str, ...]] = {}
     for slug in slugs:
         if slug not in deployed:
