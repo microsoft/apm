@@ -113,8 +113,7 @@ _DESCRIPTIONS = {
     "openclaw": ".agents/skills/ (project) or ~/.openclaw/skills/ (--global) -- experimental",
     "opencode": "AGENTS.md + .opencode/agents/ + .opencode/commands/ + .agents/skills/",
     "pi": "AGENTS.md + .pi/prompts/ + .agents/skills/",
-    "windsurf": "AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + "
-    ".windsurf/hooks.json",
+    "windsurf": "AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/",
     "vscode": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "agents": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "all": "AGENTS.md + CLAUDE.md + GEMINI.md + .github/copilot-instructions.md + .github/ + "

@@ -1,0 +1,20 @@
+{
+  "issue": 6572,
+  "pr": 6588,
+  "fixed_in": "Unreleased",
+  "summary": "After apm install -g --target X for a target the user manifest's targets: leaves out, the root-context hint tells the user to add X to targets: in ~/.apm/apm.yml before running apm compile -g, since compile -g writes only declared targets (a singular target: is respelled to targets:, as both cannot be declared); with no targets: or X declared, the hint is unchanged.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_an_undeclared_target_is_declared_before_compiling",
+    "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_declared_and_undeclared_targets_get_one_hint_each",
+    "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_a_singular_target_is_respelled_before_compiling",
+    "tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_following_the_printed_hint_lets_compile_write_the_target"
+  ],
+  "why_missed": "P-OWN-remediation-advice checked that each remedy names a command, not that running it reaches the outcome it names; no journey ran the install hint, so 'apm compile -g' writing only the manifest's targets (#2772) never met an install made with --target outside them.",
+  "negative_control": "mutation: src/apm_cli/install/phases/finalize.py _split_by_declaration returns (names, []) unconditionally -> tests/unit/install/phases/test_finalize_user_compile.py::TestHintNamesTheDeclarationCompileNeeds::test_an_undeclared_target_is_declared_before_compiling fails (the old 'Run apm compile -g' line), and journey J10 step 6 fails its key line"
+}

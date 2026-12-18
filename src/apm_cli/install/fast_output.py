@@ -133,7 +133,10 @@ def render(
             logger.resolving_heartbeat(dep.to_dependency_ref().get_display_name())
     policy_fetch = run_policy_gate(project_root, manifest, lock, logger)
     _announce_targets(project_root, manifest, logger, targets)
-    for dep in locked:
+    from apm_cli.integration.same_name_winners import locked_integration_order
+
+    # The full run integrates, so prints, in the same-name ranking order (#6610).
+    for dep in locked_integration_order(lock, manifest):
         key = dep.get_unique_key()
         _package_header(dep, logger, cached=key not in fetched)
         body = (bodies or {}).get(key)
@@ -217,6 +220,12 @@ def install_targets(project_root: Path, manifest: Any) -> Any:
         auto_detect=False,
         create_config=False,  # deciding never writes APM_HOME/config.json
     )
+    if yaml_targets is None:
+        # The full install deploys the inferred team over a config default or detection
+        # (install/team_split.team_decision, #6616).
+        from apm_cli.install.team_split import manifest_split, reteamed
+
+        decision = reteamed(decision, manifest_split(project_root, manifest))
     if yaml_targets is None and decision.value is not None:
         return resolve_targets(
             project_root, flag=list(decision.canonical_targets or ()), flag_source=decision.source
@@ -226,11 +235,39 @@ def install_targets(project_root: Path, manifest: Any) -> Any:
 
 def _announce_targets(project_root: Path, manifest: Any, logger: Any, resolved: Any) -> None:
     """*resolved* is :func:`install_targets`' answer when the caller already holds it."""
+    logger.announce_targets(announced_line(project_root, manifest, resolved))
+
+
+def announced_line(project_root: Path, manifest: Any, resolved: Any = None) -> str:
+    """The one target line a replay announces now: the owner both the fast path's
+    announcement and the record writer's targets-settled check (A1) compare (#6616)."""
     from apm_cli.core.target_detection import format_provenance
 
     if resolved is None:
         resolved = install_targets(project_root, manifest)
-    logger.announce_targets(format_provenance(resolved))
+    return _selection(project_root, manifest, resolved) or format_provenance(resolved)
+
+
+def _selection(project_root: Path, manifest: Any, resolved: Any) -> str | None:
+    """The full run's one selection line (harness_overlay.selection_line) for a replay:
+    the manifest split's team plus this clone's personal choice, so a no-op prints the
+    full run's bytes (#6616). ``None`` (the team-only line) outside an overlay run."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.harness_overlay import personal_choice, personal_targets, selection_line
+    from apm_cli.install.overlay_state import in_git_checkout
+    from apm_cli.install.team_split import manifest_split
+    from apm_cli.lens.ci_scope import is_ci
+
+    split = manifest_split(project_root, manifest)
+    if split is None or split.mode == "legacy" or is_ci() or not in_git_checkout(project_root):
+        return None
+    # A replay follows a full run that saved the choice: no untracked-folder git probe.
+    chosen = personal_targets(split, personal_choice(project_root, probe_untracked=False))
+    ctx = SimpleNamespace(
+        target_split=split, personal_targets=chosen.harnesses, personal_source=chosen.source
+    )
+    return selection_line(resolved, ctx)
 
 
 def _package_header(dep: Any, logger: Any, *, cached: bool = True) -> None:
@@ -369,6 +406,7 @@ def check_merged_mcp(
         mcp_gate_apm_deps,
     )
     from apm_cli.install.mcp.integration import prepare_mcp_integration
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
     prepared = prepare_mcp_integration(
         apm_package=manifest,
@@ -388,7 +426,7 @@ def check_merged_mcp(
     )
     view = prepared.current_view
     enforce_mcp_policy(
-        list(prepared.dependencies),
+        mcp_policy_subjects(list(prepared.dependencies), manifest),
         require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=None,

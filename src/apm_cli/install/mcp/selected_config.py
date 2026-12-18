@@ -43,7 +43,9 @@ def names_selected(store: McpWriteReceipts, write: McpWrite) -> bool:
         return write.config == _unchecked_config(store, write.runtime)
 
 
-def written_to_selected(store: McpWriteReceipts) -> dict[str, dict[str, str]]:
+def written_to_selected(
+    store: McpWriteReceipts, *, adopted: bool = False
+) -> dict[str, dict[str, str]]:
     """Servers *store* records written to the config each runtime selects now, by
     runtime, each with its recorded config path.
 
@@ -53,9 +55,12 @@ def written_to_selected(store: McpWriteReceipts) -> dict[str, dict[str, str]]:
     looked up (containment refuses a looping folder, #6472) stays only when it
     names that selected config by path: its config is unverifiable, which the
     caller reports, never a silent drop; another profile's record never stays.
+    *adopted* adds the identical entries this project adopted there (#6408), for a
+    warning only, never for removal.
     """
     written: dict[str, dict[str, str]] = {}
-    for write in store.writes.values():
+    records = (*store.writes.values(), *(store.adopted.values() if adopted else ()))
+    for write in records:
         if write.config is not None and names_selected(store, write):
             written.setdefault(write.runtime, {})[write.name] = write.config
     return written

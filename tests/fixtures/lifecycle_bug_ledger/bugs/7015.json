@@ -1,0 +1,18 @@
+{
+  "issue": 7015,
+  "pr": 7015,
+  "fixed_in": "Unreleased",
+  "summary": "Under a CI system that sets its own marker but not CI (Jenkins JENKINS_URL, Buildkite, Travis, GitHub Actions without CI), apm install attached to a terminal asked the executable-trust question and waited for an answer nobody could give. trust_prompt_allowed now reads env_prompt.ci_run, the one owner of the CI marker list; the E2E switch alone still asks.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.unattended_commands_never_prompt"
+  ],
+  "regression_tests": [
+    "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_ci_runner_without_ci_set_never_waits_for_a_trust_answer",
+    "tests/unit/install/test_trust_prompt_interactivity.py::test_the_trust_question_asks_only_when_both_ends_are_a_terminal"
+  ],
+  "why_missed": "trust_prompt_allowed had its own CI check, separate from ci_or_e2e_run: it read CI alone while the marker list named five CI systems, and every PTY cell ran in a world with CI and GITHUB_ACTIONS removed and no other marker set (red-first at RC3 6da0a3ac: 4 PTY cells, 4 unit rows)",
+  "negative_control": "tests/integration/test_trust_prompt_live_display_lifecycle.py::test_a_terminal_with_no_ci_marker_is_asked_the_trust_question (no marker asks; the E2E switch alone asks)"
+}

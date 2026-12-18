@@ -483,18 +483,16 @@ class TestPluginHeroScenarios:
         (project / ".github").mkdir()
         (project / ".github" / "copilot-instructions.md").write_text("# test\n")
 
-        plugin_install = _run_apm_command(
-            apm_binary_path, ["install", str(plugin_dir)], project, timeout=120
-        )
-        assert plugin_install.returncode == 0, (
-            f"Plugin install failed:\n{plugin_install.stdout}\n{plugin_install.stderr}"
-        )
-        skill_install = _run_apm_command(
-            apm_binary_path, ["install", str(skill_dir)], project, timeout=120
-        )
-        assert skill_install.returncode == 0, (
-            f"Skill install failed:\n{skill_install.stdout}\n{skill_install.stderr}"
-        )
+        # The plugin's own sub-skill is the same skill at equal depth: the first
+        # declared writes it (#6300), so the standalone skill is declared first there.
+        order = (skill_dir, plugin_dir) if plugin_subskill else (plugin_dir, skill_dir)
+        for source in order:
+            installed = _run_apm_command(
+                apm_binary_path, ["install", str(source)], project, timeout=120
+            )
+            assert installed.returncode == 0, (
+                f"Install of {source.name} failed:\n{installed.stdout}\n{installed.stderr}"
+            )
 
         lockfile = yaml_lib.safe_load((project / "apm.lock.yaml").read_text())
         plugin_dep = _locked_dependency(lockfile, "_local/plugin-src")

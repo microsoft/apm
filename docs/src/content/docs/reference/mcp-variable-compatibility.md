@@ -72,7 +72,7 @@ These existed before #3252 and are recorded here rather than changed by it:
   Windsurf) resolve `env` and `headers`
   but copy references in `command`, `args` and `url` unchanged, including
   spellings such as `${env:VAR}` that the harness may not read. Exception:
-  Antigravity at user scope also resolves `${VAR}`, `${env:VAR}` and `<VAR>`
+  Antigravity at user scope also resolves `${VAR}` and `${env:VAR}`
   in `args`; if the variable is not set, install fails for Antigravity and
   names the variable.
 - **Cursor and OpenCode** copy references in `url` (and Cursor in `command`)
@@ -116,8 +116,12 @@ the harness's reference (`${FOO}`, `${env:FOO}` or `{env:FOO}`), never as the
 value. Codex CLI and Pi expand no reference in a project file's `args`, so the
 server is skipped for them with one warning that names the config file (an
 entry an earlier release wrote there is removed). Declare the server in
-`apm.yml` with `registry: false` and the argument as a literal, or install it
-with `apm install -g`. Only the launcher the harness uses counts: an unused
+`apm.yml` with `registry: false` and the argument as a literal, or follow the
+warning's user-scope step as printed: it names the variable to set, then prints
+`apm install -g --mcp <server> --target <harness>` (with the declaration's
+`registry:`, `transport:` and `version:` as flags) on its own line. A
+declaration with any other setting, such as `package:`, is copied into the
+user manifest first, and the command is `apm install -g --target <harness>`. Only the launcher the harness uses counts: an unused
 package alternative never skips the server. On other harnesses, an entry an
 earlier release wrote with the value is rewritten to the reference on the next
 install, whatever the variable holds now. A required variable that is not set

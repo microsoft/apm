@@ -1,0 +1,7 @@
+# apm journey golden v1: J02 step 1
+$ git clone . ../teammate
+[exit 0]
+--- stdout
+--- stderr
+Cloning into '../teammate'...
+done.

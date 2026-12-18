@@ -232,7 +232,7 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/core/script_executors.py",
         (
-            "return mask_known_values(text, credential_env_values(os.environ))",
+            "return redact_secrets(mask_known_values(text, credential_env_values(os.environ)))",
             "_redact_url_credentials = redact_url_userinfo",
         ),
     ),
@@ -544,6 +544,7 @@ _REF_RULE_ID = "transport-platform-resolved-ref-display"
 # a new reader is reviewed and added here.
 _RAW_REF_READERS: frozenset[tuple[str, str]] = frozenset(
     {
+        ("src/apm_cli/commands/_update_report.py", "lock_rows"),
         ("src/apm_cli/commands/outdated.py", "_check_marketplace_ref"),
         ("src/apm_cli/commands/outdated.py", "_check_selected_dep"),
         ("src/apm_cli/commands/view.py", "_lookup_lockfile_ref"),

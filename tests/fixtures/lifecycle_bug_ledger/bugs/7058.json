@@ -1,0 +1,18 @@
+{
+  "issue": 7058,
+  "pr": 7058,
+  "fixed_in": "Unreleased",
+  "summary": "On the pre-tag train, a policy-refused 'apm install --target opencode' (team copilot, unmanaged_files deny) covered the team's existing .agents/skills/p-child/SKILL.md in .git/info/exclude before the policy gate refused, and the armed undo kept that line because it dropped only lines whose file was gone; the refused run wrote the exclude (Law C) and hid a team file from git (Law A). The undo now also drops the lines this command added for files already on disk when it covered them.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_policy_fields_lifecycle.py::test_unmanaged_files_deny_names_the_team_lsp_config_a_personal_target_leaves_out[opencode]",
+    "tests/integration/test_install_policy_fields_lifecycle.py::test_unmanaged_files_deny_names_the_team_lsp_config_a_personal_target_leaves_out[claude]"
+  ],
+  "why_missed": "The hang in the same module hid the Law C red: test_install_policy_fields_lifecycle.py never completed on CI while a FIFO blocked the snapshot, so this refusal was never judged.",
+  "negative_control": "On ver/postfinal-delta 7a39672c the [opencode] cell fails with 'Law C: refused install (exit 1) wrote ['project:.git/info/exclude']'; it passes with this fix; a mutant that drops the already-on-disk clause from the undo fails it the same way; the [claude] param and #6980's undo cells (test_overlay_cover_undo, test_post_commit_state_failure, 22) pass."
+}

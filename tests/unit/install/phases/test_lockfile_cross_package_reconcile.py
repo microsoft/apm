@@ -49,17 +49,17 @@ def _reconciled_current(package_deployed_files: dict[str, list[str]]) -> dict[st
 
 
 class TestReconcileCrossPackageDeployedFiles:
-    def test_colliding_path_kept_only_on_last_writer(self) -> None:
-        """Two dep_keys both report the same path; only the last (the actual
-        on-disk owner, under sequential integration order) keeps it."""
+    def test_colliding_path_kept_only_on_the_precedence_winner(self) -> None:
+        """Two dep_keys both report the same path; only the first keeps it: packages
+        report in install's integration order, the precedence owner's rank (#6693)."""
         package_deployed_files = {
             "orga/shared-skill": [".claude/skills/shared-topic/SKILL.md"],
             "orgb/shared-skill": [".claude/skills/shared-topic/SKILL.md"],
         }
         reconciled = _reconciled_current(package_deployed_files)
 
-        assert reconciled["orga/shared-skill"] == []
-        assert reconciled["orgb/shared-skill"] == [".claude/skills/shared-topic/SKILL.md"]
+        assert reconciled["orga/shared-skill"] == [".claude/skills/shared-topic/SKILL.md"]
+        assert reconciled["orgb/shared-skill"] == []
 
     def test_non_colliding_paths_are_untouched(self) -> None:
         """Normal case: no two dep_keys share a path -- nothing is stripped."""
@@ -73,8 +73,8 @@ class TestReconcileCrossPackageDeployedFiles:
         assert reconciled["orgb/repo-b"] == [".claude/skills/topic-b/SKILL.md"]
 
     def test_partial_collision_only_strips_the_shared_path(self) -> None:
-        """A dep_key with multiple deployed files only loses the ONE path
-        another dep_key also claims -- its other files are untouched."""
+        """Only the ONE path two dep_keys claim is decided; it stays on the first
+        reporter (the precedence winner), and every unique file is untouched."""
         package_deployed_files = {
             "orga/shared-skill": [
                 ".claude/skills/shared-topic/SKILL.md",
@@ -84,13 +84,16 @@ class TestReconcileCrossPackageDeployedFiles:
         }
         reconciled = _reconciled_current(package_deployed_files)
 
-        assert reconciled["orga/shared-skill"] == [".claude/skills/unique-to-a/SKILL.md"]
-        assert reconciled["orgb/shared-skill"] == [".claude/skills/shared-topic/SKILL.md"]
+        assert reconciled["orga/shared-skill"] == [
+            ".claude/skills/shared-topic/SKILL.md",
+            ".claude/skills/unique-to-a/SKILL.md",
+        ]
+        assert reconciled["orgb/shared-skill"] == []
 
     def test_attach_deployed_files_end_to_end_only_winner_recorded(self, tmp_path) -> None:
-        """End-to-end through _attach_deployed_files: the lockfile entry for
-        the losing package must not claim deployed_files for the collided
-        path, and must not resurrect it from a prior lockfile either."""
+        """End-to-end through _attach_deployed_files: only the winner (the first
+        reporter) claims the collided path; the losing package's entry never
+        claims it, from this run or from a prior lockfile."""
         key_a = "orga/shared-skill"
         key_b = "orgb/shared-skill"
         collided_path = ".claude/skills/shared-topic/SKILL.md"
@@ -118,5 +121,5 @@ class TestReconcileCrossPackageDeployedFiles:
 
         dep_a = new.get_dependency(key_a)
         dep_b = new.get_dependency(key_b)
-        assert collided_path not in (dep_a.deployed_files or [])
-        assert collided_path in dep_b.deployed_files
+        assert collided_path not in (dep_b.deployed_files or [])
+        assert collided_path in dep_a.deployed_files

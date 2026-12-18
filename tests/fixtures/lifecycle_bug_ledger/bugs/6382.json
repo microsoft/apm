@@ -3,7 +3,10 @@
   "fixed_in": "Unreleased",
   "pr": [
     6404,
-    6504
+    6504,
+    6596,
+    6680,
+    6713
   ],
   "summary": "apm audit --ci reports a file an older APM rendered (lock hash matches and bytes equal a retired renderer's output for the same locked inputs) as a warned stale-render check, not failing drift; every other mismatch stays drift; apm install --frozen keeps such a file unchanged with one notice and exits 0.",
   "failure_modes": [
@@ -23,8 +26,18 @@
     "tests/unit/install/test_retired_renders.py::test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition",
     "tests/unit/install/test_retired_renders.py::test_an_unreadable_drifted_file_stays_drift_in_audit",
     "tests/unit/install/test_retired_renders.py::test_an_unreadable_file_is_not_kept_by_a_frozen_install",
-    "tests/lifecycle/upgrade/test_upgrade_lane.py::test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided"
+    "tests/unit/install/test_retired_renders.py::test_any_owning_render_can_prove_a_retired_file",
+    "tests/lifecycle/upgrade/test_upgrade_lane.py::test_a_0_39_copilot_hook_upgrade_prints_one_command_and_keeps_edits_guided",
+    "tests/integration/test_matching_hash_edit_lifecycle.py::test_an_edit_committed_with_its_lock_hash_is_an_edit_and_the_remedy_restores_it",
+    "tests/integration/test_frozen_restore_user_scope.py::test_the_user_scope_frozen_restore_runs_as_printed_under_ci",
+    "tests/unit/install/test_frozen.py::test_the_frozen_tip_takes_its_scope_from_the_user_workspace_owner",
+    "tests/integration/test_frozen_restore_root_word.py::test_a_root_word_round_trips_literally_and_never_nests",
+    "tests/unit/install/test_frozen.py::test_a_windows_root_word_is_a_powershell_literal",
+    "tests/quality/test_remedy_inventory.py::test_a_double_delimited_remedy_is_inventoried",
+    "tests/integration/test_frozen_restore_root_word.py::test_a_command_holding_a_substitution_stays_single_delimited_and_runs_nothing",
+    "tests/unit/install/test_frozen.py::test_the_double_delimiter_never_wraps_text_a_shell_would_expand",
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run"
   ],
-  "why_missed": "the drift oracle compares deployed bytes only with the current renderer's replay, so a file an older APM rendered from the same locked inputs, with a matching lock hash, had no oracle that could tell it from a user edit and failed as drift",
+  "why_missed": "the drift oracle compares deployed bytes only with the current renderer's replay, so a file an older APM rendered from the same locked inputs, with a matching lock hash, had no oracle that could tell it from a user edit and failed as drift; and the stale-render oracle had no tamper-with-matching-hash case: a file edited together with its lock hash matched the lock, so audit and frozen install named a rendering change instead of an edit; and the tip's tail was asserted identically for every scope, so the -g restore kept a commit step with nothing to commit, and its --root word was checked only as a shell word, never inside the tip's own quotes; and the word was checked in a non-interactive bash only, so double quotes passed while PowerShell expands $ and backticks and interactive bash history-expands ! inside them; and the delimiter choice was judged on quote nesting, not on what the outer quotes interpret.",
   "negative_control": "mutation: src/apm_cli/install/retired_renders.py:172 deployed = _normalize_line_endings(deployed) -> deployed = b'' (no retired render can match) -> tests/integration/test_audit_stale_renderer_lifecycle.py::test_a_retired_copilot_hook_render_is_stale_not_drift red at world.run(*_AUDIT, expected=0): audit --ci exit 1, drift detected"
 }

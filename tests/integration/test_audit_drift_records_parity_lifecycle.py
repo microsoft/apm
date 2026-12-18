@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -115,7 +116,7 @@ def _clashing_hooks_package(root: Path, name: str) -> None:
     write(root / ".apm/instructions/style.instructions.md", '---\napplyTo: "**"\n---\nOther.\n')
 
 
-def test_a_live_package_rendering_onto_a_served_file_replays_all_live(
+def test_a_served_file_keeps_its_recorded_owner_served(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
@@ -134,10 +135,67 @@ def test_a_live_package_rendering_onto_a_served_file_replays_all_live(
     served, live = _same_verdict(world, "--ci", "--no-fail-fast")
     assert served.returncode == live.returncode
     assert _SUMMARY.search(live.stderr) is None
-    # The clash sent the whole replay live: nothing is reported as served.
-    assert _replay_counts(world, records=True) == ("0", "2")
+    # The recorded owner keeps its served file; only the live package replays (#6751).
+    assert _replay_counts(world, records=True) == ("1", "1")
     assert _replay_counts(world, records=False) == ("0", "2")
     _same_verdict(world)
+
+
+def _project_tree(root: Path) -> dict[str, tuple[str, bytes | str]]:
+    """Every node under *root* (lstat kind, plus bytes or link target), apm_modules aside."""
+    tree: dict[str, tuple[str, bytes | str]] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("apm_modules"):
+            continue
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            tree[rel] = ("link", os.readlink(path))
+        elif stat.S_ISFIFO(mode):
+            tree[rel] = ("fifo", b"")
+        elif stat.S_ISDIR(mode):
+            tree[rel] = ("dir", b"")
+        else:
+            tree[rel] = ("file", path.read_bytes())
+    return tree
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and FIFOs")
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "directory"])
+def test_a_served_destination_replaced_on_disk_is_refused_by_audit_and_frozen(
+    tmp_path: Path, apm_binary_path: Path, kind: str
+) -> None:
+    """#5103 at the CLI (#6693 (b)): a link, FIFO or directory where a served file was
+    deployed fails `audit --ci` (records on or off) and `install --frozen`, naming the
+    path, and the refused frozen install writes nothing."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    dep = world.publish("plain", _verbatim_package)
+    write(
+        world.project / "apm.yml",
+        f"name: proj\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n    - {dep}\n",
+    )
+    world.apm("install")
+    rel = ".github/agents/plain-rev.agent.md"
+    dest = world.project / rel
+    dest.unlink()
+    if kind == "symlink":
+        write(world.project / "elsewhere.md", "x\n")
+        dest.symlink_to(world.project / "elsewhere.md")
+    elif kind == "fifo":
+        os.mkfifo(dest)
+    else:
+        dest.mkdir()
+    before = _project_tree(world.project)
+
+    for records in (True, False):
+        audit = _audit(world, "--ci", "--no-fail-fast", records=records)
+        assert audit.returncode == 1, (records, audit.stdout, audit.stderr)
+        assert rel in audit.stdout + audit.stderr, (records, audit.stdout, audit.stderr)
+    frozen = world.apm("install", "--frozen", expect=1)
+    said = frozen.stdout + frozen.stderr
+    assert f"{rel}: unsafe or unresolved deployed path" in said, said
+    assert "nothing was deployed" in said, said
+    assert _project_tree(world.project) == before
 
 
 @pytest.mark.parametrize(

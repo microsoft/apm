@@ -1578,7 +1578,13 @@ class TestCursorCommandPanelFindings:
         assert all("Claude arguments" not in i.message for i in info_items), (
             "Cursor installs must not surface Claude-branded diagnostic strings"
         )
-        assert any("Mapped input -> command arguments" in i.message for i in info_items)
+        # #6935 (QL ruling): Cursor commands have no argument placeholders, so the
+        # reference is kept as written and one warning names it; nothing is "mapped".
+        assert not any("Mapped input -> command arguments" in i.message for i in info_items)
+        warned = [w.message for w in diag.by_category().get("warning", [])]
+        assert len(warned) == 1 and "${input:feature}" in warned[0] and "cursor" in warned[0]
+        deployed = (temp_project / ".cursor" / "commands" / "review.md").read_text(encoding="utf-8")
+        assert "${input:feature}" in deployed
 
     def test_skip_note_when_cursor_dir_missing(self, temp_project_no_cursor):
         """No .cursor/ -> info note explaining the skip (no silent skip)."""
@@ -2086,3 +2092,41 @@ class TestNonStringFrontmatterKeys:
             "bad.prompt.md" in m and f"non-string frontmatter key(s): {label})" in m
             for m in warnings
         ), warnings
+
+
+class TestOpenCodeInputPlaceholderBoundaries:
+    """#6935 (Copilot): positional mapping only where OpenCode reads it as written."""
+
+    @pytest.mark.parametrize(
+        ("body", "expected", "warned"),
+        [
+            ("Look up ${input:ticket}; shell $0.", "Look up $1; shell $0.", False),
+            ("Look up ${input:ticket}0 now.", "Look up ${input:ticket}0 now.", True),
+            # OpenCode expands $ARGUMENTS with no word boundary: this is a native form.
+            (
+                "Look up ${input:ticket} in $ARGUMENTS_suffix.",
+                "Look up ${input:ticket} in $ARGUMENTS_suffix.",
+                True,
+            ),
+        ],
+        ids=[
+            "dollar-zero-is-no-positional",
+            "digit-after-reference-keeps-the-text",
+            "arguments-prefix-is-native",
+        ],
+    )
+    def test_opencode_positional_boundaries(
+        self, tmp_path: Path, body: str, expected: str, warned: bool
+    ) -> None:
+        source = tmp_path / "p.prompt.md"
+        source.write_text(f"---\ndescription: x\ninput: [ticket]\n---\n{body}\n", encoding="utf-8")
+
+        _name, post, warnings, _dropped = CommandIntegrator()._transform_prompt_to_command(
+            source, "opencode"
+        )
+
+        assert post.content.strip() == expected
+        assert "arguments" not in post.metadata
+        assert len(warnings) == (1 if warned else 0), warnings
+        if warned:
+            assert "${input:ticket}" in warnings[0]

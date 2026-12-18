@@ -1,0 +1,21 @@
+# apm journey golden v1: J01 step 5
+$ git add apm.yml apm.lock.yaml .gitignore .gitattributes
+[exit 0]
+--- stdout
+--- stderr
+$ git commit -q -m "Add agent dependencies"
+[exit 0]
+--- stdout
+--- stderr
+$ git add .github .claude .agents
+[exit 0]
+--- stdout
+--- stderr
+$ git commit -q -m "Commit the deployed files"
+[exit 0]
+--- stdout
+--- stderr
+$ git status --porcelain
+[exit 0]
+--- stdout
+--- stderr

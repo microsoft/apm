@@ -96,8 +96,8 @@ def _is_mcp_entry_hash(value: object) -> bool:
 DEPLOYMENT_OWNER_REMEDIATION = DEPLOYMENT_OWNERS_INVALID.sentence()
 LOCAL_STATE_DIR = ".apm-local"
 """Per-deployment-root directory for local, never-shared APM state."""
-# Linux (btrfs subvolumes) and macOS can report a new st_dev for the same root
-# after a reboot or remount. Windows root identity is intentionally unchanged.
+# Linux (btrfs) and macOS can report a new st_dev for the same root after a remount;
+# this gates that rebind and birth time only (a new inode is proven on every OS, #6332).
 _ROOT_DEVICE_REBIND_SUPPORTED = sys.platform != "win32"
 # Receipts examined per command; collection is incremental across commands.
 _RECEIPT_COLLECTION_LIMIT = 256
@@ -1242,9 +1242,10 @@ class DeploymentLedgerCodec(RowProjection):
         for record in ledger.records.values():
             locator = record.locator
             if locator.target in service_targets and locator.runtime:
-                service_targets[locator.target].setdefault(locator.runtime, []).append(
-                    locator.value
-                )
+                if not _deployment_legacy.is_pending_mcp(lockfile, locator):  # #4864
+                    service_targets[locator.target].setdefault(locator.runtime, []).append(
+                        locator.value
+                    )
                 continue
             path = DeploymentLedgerCodec.legacy_value(locator)
             for owner in record.owners:
@@ -1560,34 +1561,8 @@ class DeploymentLedgerCodec(RowProjection):
         lockfile: LockFile,
         native_hashes: dict[str, dict[str, str]],
     ) -> None:
-        """Replace MCP URI content hashes from an authoritative map.
-
-        Coordinates present in *native_hashes* receive the supplied hash
-        (validated — malformed envelopes are rejected, stored as ``None``).
-        Coordinates absent from the map receive ``None``.
-        """
-        records = dict(lockfile.deployment_ledger.records)
-        changed = False
-        for key, record in list(records.items()):
-            locator = record.locator
-            if (
-                locator.kind is not LocatorKind.URI
-                or locator.target != "mcp"
-                or locator.runtime is None
-            ):
-                continue
-            supplied = (native_hashes.get(locator.runtime) or {}).get(locator.value)
-            new_hash = supplied if _is_mcp_entry_hash(supplied) else None
-            if new_hash != record.content_hash:
-                records[key] = DeploymentRecord(
-                    locator=locator,
-                    owners=record.owners,
-                    active_owner=record.active_owner,
-                    content_hash=new_hash,
-                )
-                changed = True
-        if changed:
-            lockfile.deployment_ledger = DeploymentLedger(records=records)
+        """Replace MCP URI content hashes; see :func:`_deployment_legacy.apply_mcp_native_hashes`."""
+        _deployment_legacy.apply_mcp_native_hashes(lockfile, native_hashes)
 
     @staticmethod
     def replace_context_local_files(context: Any, files: list[str]) -> None:

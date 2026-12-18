@@ -115,11 +115,13 @@ def test_clean_gemini_leaves_no_dangling_import_or_contradictory_hint(
 def test_claude_native_rules_compile_reports_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Native .claude/rules/ coverage is not a zero-output warning (#3994)."""
+    """Native .claude/rules/ coverage is not a zero-output warning (#3994).
+
+    A project without ``targets:`` (the legacy on-disk dedup): a declared team's
+    AGENTS.md keeps every instruction (#5393, #6981).
+    """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "apm.yml").write_text(
-        "name: native-rules\nversion: 1.0.0\ntargets:\n  - claude\n", encoding="utf-8"
-    )
+    (tmp_path / "apm.yml").write_text("name: native-rules\nversion: 1.0.0\n", encoding="utf-8")
     instruction = tmp_path / ".apm" / "instructions" / "base.instructions.md"
     instruction.parent.mkdir(parents=True)
     # Path-scoped: always-on instructions load from AGENTS.md since #3939.
@@ -128,10 +130,10 @@ def test_claude_native_rules_compile_reports_once(
         encoding="utf-8",
     )
     runner = CliRunner()
-    assert runner.invoke(cli, ["install"]).exit_code == 0
+    assert runner.invoke(cli, ["install", "--target", "claude"]).exit_code == 0
     assert (tmp_path / ".claude" / "rules" / "base.md").is_file()
 
-    result = runner.invoke(cli, ["compile"])
+    result = runner.invoke(cli, ["compile", "--target", "claude"])
 
     assert result.exit_code == 0, result.output
     assert "reads .claude/rules/ directly" in " ".join(result.output.split())

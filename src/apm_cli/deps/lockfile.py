@@ -940,7 +940,10 @@ class LockedDependency:
                 registry_resolution.resolved_hash if registry_resolution is not None else None
             ),
             constraint=(
-                git_semver_resolution.constraint if git_semver_resolution is not None else None
+                # A diamond's final chain (#6797) wins over the download-time range.
+                (_final_range(dep_ref) or git_semver_resolution.constraint)
+                if git_semver_resolution is not None
+                else None
             ),
             resolved_tag=(
                 git_semver_resolution.resolved_tag if git_semver_resolution is not None else None
@@ -1112,6 +1115,10 @@ class LockFile:
     # The subset a writable install proved receipts for; in memory, never written.
     proven_identity_renames: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     _mcp_target_servers_present: bool = field(default=False, repr=False, compare=False)
+    # runtime -> servers whose MCP row is a pending retirement (#4864); not serialized.
+    _pending_mcp_retirements: dict[str, set[str]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     _lsp_target_servers_present: bool = field(default=False, repr=False, compare=False)
     _apm_version_null: bool = field(default=False, repr=False, compare=False)
     _extensions: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
@@ -1631,6 +1638,9 @@ class LockFile:
             )
         else:
             lock.deployment_ledger = DeploymentLedgerCodec.from_lockfile(lock)
+        from ..core._deployment_legacy import pending_mcp_rows
+
+        lock._pending_mcp_retirements = pending_mcp_rows(lock)
         if rekeyed:
             from ..core.deployment_reanchor import rename_ledger_owners
 
@@ -1642,6 +1652,7 @@ class LockFile:
         path: Path,
         *,
         existing_lockfile: LockFile | None | _ExistingLockfileUnset = (_EXISTING_LOCKFILE_UNSET),
+        pending_manifest: Any = None,
     ) -> bool:
         """Write lock file to disk, preserving legacy timestamp behavior.
 
@@ -1711,7 +1722,9 @@ class LockFile:
         self.manifest_targets = (
             existing.manifest_targets
             if unchanged
-            else _declared_target_names(path.parent, user_scope=user_scope)
+            else _declared_target_names(
+                path.parent, user_scope=user_scope, pending=pending_manifest
+            )
         )
         if existing is not None and existing.generated_at is not None:
             if unchanged:
@@ -2078,3 +2091,9 @@ def _note_rows(lock: LockFile | None, path: Path) -> LockFile | None:
     memo[path] = ({**rows, **current}, frozenset(current))
     memo["generation"] = memo.get("generation", 0) + 1
     return lock
+
+
+def _final_range(dep_ref: Any) -> str | None:
+    """The range a version-range diamond records for *dep_ref* (#6797), if any."""
+    value = getattr(dep_ref, "range_constraint", None)
+    return value if isinstance(value, str) else None

@@ -1526,9 +1526,14 @@ class GitReferenceResolver:
                         except Exception as e:
                             _raise_if_empty_clone(host, temp_dir, dep_ref)
                             sanitized_error = host._sanitize_git_error(git_subprocess_error_text(e))
+                            # The clone succeeded and names no such ref: only then a
+                            # bare number gets the range forms (#6702).
+                            from ..marketplace.semver import literal_version_hint
+
+                            hint = literal_version_hint(ref) if isinstance(e, ValueError) else ""
                             raise ValueError(  # noqa: B904
                                 f"Could not resolve reference '{ref}' in repository "
-                                f"{dep_ref.repo_url}: {sanitized_error}"
+                                f"{dep_ref.repo_url}: {sanitized_error}{hint}"
                             )
 
                     except git_command_error() as e:

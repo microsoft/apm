@@ -15,6 +15,7 @@ share one discovery+chain implementation via
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 from urllib.parse import urlparse
@@ -525,3 +526,29 @@ def test_policy_disabled_by_env_accepts_only_the_documented_value(
 
     monkeypatch.setenv("APM_POLICY_DISABLE", value)
     assert policy_disabled_by_env() is disabled
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX modes; the Windows twin is test_admin_policy_windows_acl::"
+    "test_a_required_admin_file_refuses_the_switch_on_windows",
+)
+def test_a_required_admin_file_leaves_the_switch_requested_but_never_disabling(
+    monkeypatch, tmp_path
+) -> None:
+    """#6724 review: the one switch owner refuses APM_POLICY_DISABLE=1 under a required
+    admin file, so no command that reads it skips policy; the refusal line still sees it."""
+    from apm_cli.policy import admin_source
+    from apm_cli.policy.discovery import policy_disabled_by_env
+
+    seam = tmp_path / "admin" / "policy.yml"
+    seam.parent.mkdir()
+    seam.write_text("required: true\n", encoding="utf-8")
+    seam.chmod(0o644)
+    monkeypatch.setenv("APM_POLICY_DISABLE", "1")
+    monkeypatch.setenv(admin_source.SEAM_ENV, str(seam))
+    assert policy_disabled_by_env() is False
+    assert policy_disabled_by_env(requested=True) is True
+
+    seam.write_text("dependencies:\n  deny: []\n", encoding="utf-8")
+    assert policy_disabled_by_env() is True

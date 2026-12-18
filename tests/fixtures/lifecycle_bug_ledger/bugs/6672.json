@@ -1,0 +1,51 @@
+{
+  "issue": 6672,
+  "pr": 6761,
+  "fixed_in": "Unreleased",
+  "summary": "A developer whose harness the team does not declare had nowhere safe to get the team's instructions: apm compile wrote only team files. It now writes them into an APM-marked section of Claude Code's CLAUDE.local.md, kept out of git, never over your own lines, a tracked file or one that would hide AGENTS.md, and removal takes out only APM's section.",
+  "failure_modes": [
+    "ownership",
+    "routing"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_claude_gets_the_teams_instructions_in_claude_local_md",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_lines_survive_and_removal_takes_only_apms_section",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_edited_apm_section_is_kept_and_named_on_removal",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_unreadable_claude_local_md_is_kept_byte_identical_and_named",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_compile_with_root_writes_no_personal_file_into_the_checkout",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_file_the_team_now_tracks_is_never_edited_on_removal",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_compile_exclude_patterns_keep_instructions_out_of_the_personal_file",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_promoting_claude_to_the_team_takes_out_the_personal_section",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_target_flag_writes_only_its_personal_file",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_personal_phase_waits_for_the_lifecycle_lock_and_writes_nothing",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_two_projects_in_one_worktree_keep_their_own_personal_files",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_unreadable_personal_file_stays_excluded_and_named_on_removal",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_personal_file_is_never_written_before_git_excludes_it",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_watch_mode_refuses_a_personal_target",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_only_target_runs_the_pre_compile_scripts",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_context_link_in_the_personal_file_resolves_from_the_project",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_no_personal_file_is_written_when_git_cannot_name_its_exclude_file",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_removal_keeps_the_exclusion_while_your_notes_remain",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_manifest_resolve_links_setting_is_honoured",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_compile_with_no_instructions_left_takes_out_the_stale_section",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_gitignore_that_un_ignores_the_file_stops_the_write",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_no_personal_file_is_written_when_git_cannot_say_what_it_tracks",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_edited_section_kept_when_no_instruction_is_left_is_named",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_the_personal_file_carries_the_constitution_as_the_team_compile_does",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_moved_project_keeps_only_its_new_path_out_of_git",
+    "tests/integration/test_harness_overlay.py::test_an_edit_saved_between_the_read_and_the_write_is_kept",
+    "tests/integration/test_harness_overlay.py::test_a_section_with_a_build_id_line_is_retired_by_targets_remove",
+    "tests/integration/test_harness_overlay.py::test_a_path_recorded_for_another_project_is_never_published",
+    "tests/integration/test_harness_overlay.py::test_your_build_id_placeholder_outside_the_section_is_kept",
+    "tests/integration/test_harness_overlay.py::test_an_editor_save_while_the_output_is_staged_is_kept",
+    "tests/integration/test_harness_overlay.py::test_a_target_remove_under_an_unreadable_lock_keeps_the_personal_file",
+    "tests/integration/test_harness_overlay.py::test_an_unreadable_overlay_record_skips_the_personal_compile",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_foreign_bytes_in_the_exclude_file_are_kept_and_the_personal_file_excluded"
+  ],
+  "why_missed": "no cell compiled for a personal harness at all, and the first owner cut kept its section rows in a bare overlay-state map that the state writer drops as empty (it stores only sections holding files): a cloud run at f743b80b was red on exactly these three cells (no exclude line, removal found nothing to retire) while the write itself looked right; no cell edited the personal file between compile's read and write, compiled an instruction holding a Build ID line, or compiled where another project's record held the path; the #6761 review folds (2): the whole file was stabilized, so a Build ID placeholder in your own notes was rewritten; the stat token was compared before staging, not at publication; retirement read the lock non-strictly, so an unreadable lock looked like no team claims; an unreadable overlay record or a linked exclude file raised out of the personal phase; and the merged removal result dropped the lockfile reason",
+  "negative_control": "tests/lifecycle/scenarios/test_personal_instructions.py::test_your_own_claude_local_md_without_apms_markers_is_never_overwritten; control pin, green before the fold: tests/lifecycle/scenarios/test_personal_instructions.py::test_a_personal_target_flag_writes_only_its_personal_file[tracked] (root_context_protection already refused a hand-authored tracked CLAUDE.md; the red-first param is [absent], where compile created CLAUDE.md)"
+}

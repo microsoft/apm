@@ -6,6 +6,8 @@ import sys
 
 import click
 
+from apm_cli.utils import interactive
+
 from ....core.command_logger import CommandLogger
 from ....install.locking import serialized_lifecycle
 from ....marketplace.errors import MarketplaceYmlError
@@ -37,7 +39,7 @@ def remove(name, yes, verbose):
             )
             sys.exit(1)
         try:
-            click.confirm(
+            interactive.confirm(
                 f"Remove package '{name}' from marketplace authoring config?",
                 abort=True,
             )

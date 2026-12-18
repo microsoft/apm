@@ -59,12 +59,13 @@ def admit_bundle(
     when the bundle fails it.
     """
     from ..policy.install_preflight import run_policy_preflight
+    from ..policy.mcp_version_pinning import bundle_mcp_policy_subjects
     from .integrity import require_hashes_enabled
 
     policy_fetch, _enforcement_active = run_policy_preflight(
         project_root=policy_root,
         apm_deps=list(apm_deps),
-        mcp_deps=mcp_deps,
+        mcp_deps=bundle_mcp_policy_subjects(mcp_deps),
         no_policy=no_policy,
         logger=logger,
         dry_run=dry_run,

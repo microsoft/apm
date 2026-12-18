@@ -17,11 +17,13 @@ def records_mcp_target_servers(lock: Any) -> bool:
     """Whether *lock* writes ``mcp_target_servers``.
 
     A non-empty map is always written. An explicit empty map is written only
-    beside MCP servers, where it differs from a legacy-absent one; with no
-    server left it is omitted, as a fresh deploy omits it (#4852).
+    beside MCP servers or pending MCP retirements, where it differs from a
+    legacy-absent one (a reader ignores pending rows without it, #4864); with
+    neither left it is omitted, as a fresh deploy omits it (#4852).
     """
+    pending = getattr(lock, "_pending_mcp_retirements", None) or {}
     return bool(lock.mcp_target_servers) or (
-        lock._mcp_target_servers_present and bool(lock.mcp_servers)
+        lock._mcp_target_servers_present and (bool(lock.mcp_servers) or any(pending.values()))
     )
 
 

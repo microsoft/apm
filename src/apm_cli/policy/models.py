@@ -23,6 +23,7 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "lockfile-exists": "apm.lock.yaml",
     "ref-consistency": "apm.lock.yaml",
     "deployment-ledger-owners": "apm.lock.yaml",
+    "lockfile-mirror-consistent": "apm.lock.yaml",
     "deployed-files-present": "apm.lock.yaml",
     "no-orphaned-packages": "apm.lock.yaml",
     "lockfile-targets-current": "apm.lock.yaml",
@@ -39,6 +40,7 @@ _CHECK_ARTIFACT_MAP: dict[str, str] = {
     "mcp-denylist": "apm.yml",
     "mcp-transport": "apm.yml",
     "mcp-self-defined": "apm.yml",
+    "mcp-pinned-version": "apm.yml",
     "mcp-trust-transitive": "apm.yml",
     "compilation-target": "apm.yml",
     "compilation-strategy": "apm.yml",
@@ -67,6 +69,8 @@ class PolicyRemedy(StrEnum):
     REMOVE = "remove"
     ADD = "add"
     PIN = "pin"
+    # The reason already names its own next step (a check's ``next_step``, #6968).
+    DECLARE = "declare"
 
 
 @dataclass(frozen=True)
@@ -154,8 +158,8 @@ class CheckResult:
     # Informational lines text output prints whatever the verdict (#5472).
     # Not serialized: structured formats keep stdout machine-readable.
     notes: tuple[str, ...] = ()
-    # False keeps a passing warned check out of ``--sarif-include-warnings``: its
-    # owner rules it is no SARIF result (stale-render, #6382).
+    # False keeps a passing warned check out of SARIF: its owner rules it is no
+    # SARIF result (stale-render, #6382).
     sarif_reportable: bool = True
     # The rule behind each violation, for ``apm audit --ci`` JSON
     # ``policy_attribution`` (#6000). Not serialized by ``to_json`` itself.
@@ -181,9 +185,12 @@ class CheckResult:
         reason = self.message
         if self.details:
             reason = f"{self.message}: {', '.join(self.details[:5])}"
+        remedy = None
+        if self.next_step:  # the install gate names the remedy audit prints (#6968)
+            reason, remedy = f"{reason}. {self.next_step}", PolicyRemedy.DECLARE
         if field_fix is None:
-            return (PolicySubject(ref=self.name, reason=reason, remedy=None),)
-        return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=None),)
+            return (PolicySubject(ref=self.name, reason=reason, remedy=remedy),)
+        return (PolicySubject(ref=field_fix[0], reason=f"{reason}. {field_fix[1]}", remedy=remedy),)
 
 
 def _advisory_sarif_result(check: CheckResult, text: str | None = None) -> dict:
@@ -278,13 +285,12 @@ class CIAuditResult:
             },
         }
 
-    def to_sarif(self, *, include_warned: bool = False) -> dict:
+    def to_sarif(self) -> dict:
         """Serialize to SARIF v2.1.0 format for GitHub Code Scanning.
 
-        Failed and advisory checks always appear. With *include_warned*
-        (``--sarif-include-warnings``, #6463) each check passed under
-        ``enforcement: warn`` adds one ``warning``-level result; the default
-        output is unchanged.
+        Failed and advisory checks always appear, and each check passed under
+        ``enforcement: warn`` adds one ``warning``-level result (#6463). The
+        verdict and exit code do not depend on it.
         """
         from apm_cli.security.audit_report import finding_to_sarif
 
@@ -297,9 +303,7 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
-            if check.advisory or (
-                include_warned and check.warned and check.passed and check.sarif_reportable
-            ):
+            if check.advisory or (check.warned and check.passed and check.sarif_reportable):
                 # The details name what the warning is about (runtime, file, server).
                 details = "; ".join(check.details)
                 text = f"{check.message}: {details}" if details else check.message

@@ -1,0 +1,6 @@
+{
+  "id": "runtime.setup_success_means_runnable",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Runtime setup reports success only when the runtime it installed runs."
+}

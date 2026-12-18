@@ -536,6 +536,165 @@ def test_handled_install_error_uses_failure_completion(
     assert "Install interrupted" not in result.output
 
 
+def _invoke_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str):
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    (tmp_path / "apm.yml").write_text("name: demo\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("apm_cli.cli._check_and_notify_updates", lambda: None)
+    return CliRunner().invoke(cli, ["install", *args])
+
+
+def test_a_usage_error_before_any_work_prints_no_interruption_banner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected argv is not an interrupted install: Click's usage error is the whole output."""
+    result = _invoke_install(
+        tmp_path, monkeypatch, "--mcp", "x", "--url", "http://a", "--transport", "stdio"
+    )
+
+    assert result.exit_code == 2
+    assert "stdio transport doesn't accept --url" in result.output
+    assert "Install interrupted" not in result.output
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == "name: demo\n"
+
+
+def test_a_rejected_argv_has_no_side_effects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Argument errors come before root, replay, policy and bundle checks: nothing runs or writes."""
+    replays: list[object] = []
+    monkeypatch.setattr(
+        "apm_cli.install.transaction.replay_before_install_entry",
+        lambda *args, **kwargs: replays.append(args),
+    )
+    (tmp_path / "apm.yml").write_text("name: demo\n", encoding="utf-8")
+    before = sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*"))
+
+    result = _invoke_install(
+        tmp_path,
+        monkeypatch,
+        *("--root", "new-root", "--mcp", "x", "--url", "http://a", "--transport", "stdio"),
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "stdio transport doesn't accept --url" in result.output
+    assert replays == []
+    assert not (tmp_path / "new-root").exists()
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*")) == before
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == "name: demo\n"
+
+
+def _archive_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A plugin-format .tar.gz in a project without apm.yml, and an empty temp root to watch."""
+    import json
+    import tarfile
+    import tempfile
+
+    bundle = tmp_path / "src" / "bundle"
+    (bundle / "skills" / "coding").mkdir(parents=True)
+    (bundle / "plugin.json").write_text(json.dumps({"name": "b", "id": "b"}), encoding="utf-8")
+    (bundle / "skills" / "coding" / "SKILL.md").write_text("# Coding\n", encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    archive = project / "bundle.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(bundle, arcname="bundle")
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+    monkeypatch.chdir(project)
+    return archive, temp_root
+
+
+def test_an_archive_with_an_mcp_only_flag_is_refused_before_any_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    archive, temp_root = _archive_bundle(tmp_path, monkeypatch)
+    monkeypatch.setattr("apm_cli.cli._check_and_notify_updates", lambda: None)
+
+    result = CliRunner().invoke(cli, ["install", archive.name, "--url", "http://a"])
+
+    assert result.exit_code == 2, result.output
+    assert "--url requires --mcp" in result.output
+    assert list(temp_root.iterdir()) == []
+
+
+def test_the_bootstrap_target_preflight_never_extracts_an_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its probe only asks whether the path looks like a bundle, valid or corrupt archive alike."""
+    import tempfile
+
+    from apm_cli.install.manifest_helpers import preflight_bootstrap_targets
+
+    archive, temp_root = _archive_bundle(tmp_path, monkeypatch)
+    corrupt = archive.with_name("corrupt.tar.gz")
+    corrupt.write_bytes(b"not a tarball")
+    extractions: list[object] = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def counted(*args, **kwargs):
+        extractions.append(kwargs.get("prefix"))
+        return real_mkdtemp(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", counted)
+
+    # None, as before, for every --target: the result never used the bundle's contents.
+    for probe in (archive, corrupt):
+        for target in (None, "copilot", "claude,copilot"):
+            assert (
+                preflight_bootstrap_targets((probe.name,), target, mcp_name=None, global_=False)
+                is None
+            )
+    assert extractions == []
+    assert list(temp_root.iterdir()) == []
+
+
+def test_an_archive_bundle_install_leaves_no_extraction_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The success path: the local-bundle install alone extracts the archive and removes it."""
+    from click.testing import CliRunner
+
+    from apm_cli.cli import cli
+
+    archive, temp_root = _archive_bundle(tmp_path, monkeypatch)
+    monkeypatch.setattr("apm_cli.cli._check_and_notify_updates", lambda: None)
+
+    result = CliRunner().invoke(cli, ["install", archive.name, "--target", "copilot"])
+
+    # Pinned to main's transcript: the bundle path, not the bootstrap, handles --target.
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        "[>] Installing local bundle from bundle.tar.gz",
+        "[!] Bundle has no apm.lock.yaml -- skipping integrity check. It was produced by an "
+        "older APM version or by another tool; repack it with 'apm pack' to embed an "
+        "integrity manifest.",
+        "[*] Created apm.yml",
+        "[*] Installed 1 file(s) from local bundle",
+        "  |-- 1 file(s) deployed -> .agents/skills/",
+    ]
+    assert list(temp_root.iterdir()) == []
+
+
+def test_a_usage_error_after_the_install_wrote_keeps_the_elapsed_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative control: --root creates its folder first, so F5 (#1116) still times the run."""
+    result = _invoke_install(tmp_path, monkeypatch, "--root", "new-root", "--as", "x", "owner/repo")
+
+    assert result.exit_code == 2
+    assert "--as requires a local bundle path" in result.output
+    assert "Install interrupted after" in result.output
+
+
 def test_failed_install_does_not_fire_post_install_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

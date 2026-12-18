@@ -112,7 +112,7 @@ def test_immutable_witnesses_and_current_inventory() -> None:
     assert set(schema["properties"]["witnesses"]["items"]["enum"]) == expected
     inventory = command_inventory()
     assert set(contract["commands"]) == set(inventory)
-    assert len(inventory) == 92
+    assert len(inventory) == 94
     assert sum(e["disposition"] == "applicable" for e in contract["commands"].values()) == 22
     assert (
         command_path(["lock", "--global", "export", "--format", "spdx"], inventory) == "lock export"
@@ -1422,6 +1422,62 @@ def test_output_oracle_accepts_contract_output_and_ignores_non_apm_commands(
     args, stdout, code, prefix
 ) -> None:
     check_cli_output(args, _cli(args, stdout, code=code, prefix=prefix))
+
+
+def test_apm_run_forwards_script_repeats_but_still_fails_on_a_traceback() -> None:
+    """apm run prints its script's own output; only an APM traceback is judged (I9)."""
+    args = ("run", "start")
+    check_cli_output(args, _cli(args, "tick\ntick\n[!] retry\n[i] a\n[!] retry\n"))
+    with pytest.raises(OutputOracleError, match="I9: stderr has a Python traceback"):
+        check_cli_output(args, _cli(args, "", "Traceback (most recent call last):\n", 1))
+
+
+def test_an_unresolvable_path_is_not_the_configured_binary(tmp_path, monkeypatch) -> None:
+    """A symlink loop (RuntimeError on Python 3.11/3.12) never crashes the oracle."""
+
+    def loop(self, strict=False):
+        raise RuntimeError(f"Symlink loop from {self}")
+
+    monkeypatch.setenv("APM_BINARY_PATH", str(tmp_path / "apm-renamed"))
+    monkeypatch.setattr(Path, "resolve", loop)
+    args = ("install",)
+    check_cli_output(args, _cli(args, "[+] done\n", prefix=(str(tmp_path / "loop"),)))
+
+
+def test_the_configured_binary_is_judged_whatever_its_file_name(tmp_path, monkeypatch) -> None:
+    """A renamed APM_BINARY_PATH launcher still runs APM, so its output is judged."""
+    binary = tmp_path / "apm-linux-x86_64"
+    binary.write_text("")
+    crash = _cli(("install",), "", "Traceback (most recent call last):\n", 1, (str(binary),))
+    monkeypatch.delenv("APM_BINARY_PATH", raising=False)
+    check_cli_output(("install",), crash)
+    monkeypatch.setenv("APM_BINARY_PATH", str(binary))
+    with pytest.raises(OutputOracleError, match="I9: stderr has a Python traceback"):
+        check_cli_output(("install",), crash)
+
+
+def test_wraps_are_undone_at_the_command_own_console_width() -> None:
+    """An 80-column line is a wrap at COLUMNS=80 and a whole line at COLUMNS=400."""
+    full = "[!] Policy off for this invocation because the catalog said so: ".ljust(80, "k")
+    args = ("install",)
+    result = _cli(args, f"{full}\n alpha\n[i] a\n{full}\n beta\n")
+    check_cli_output(args, result, env={"COLUMNS": "80"})
+    with pytest.raises(OutputOracleError, match=r"I9: stdout repeats a diagnostic: '\[!\] Policy"):
+        check_cli_output(args, result, env={"COLUMNS": "400"})
+
+
+@pytest.mark.parametrize("ambient", ["33", "400"])
+def test_an_ambient_columns_never_changes_the_width_of_a_command_without_env(
+    monkeypatch, ambient: str
+) -> None:
+    """Without the command's env the width is Rich's 80, whatever the runner's terminal says."""
+    monkeypatch.setenv("COLUMNS", ambient)
+    head, tail = "/" + "p" * 79, "/" + "q" * 79
+    stdout = (
+        f"[*] Validating 1 package...\n[+] \n{head}\n{tail}\n"
+        f"[>] Installing 1 new package...\n  [+] \n{head}\n{tail}\n (local)\n"
+    )
+    check_cli_output(("install",), _cli(("install",), stdout))
 
 
 def test_output_oracle_refuses_a_module_launch_instead_of_skipping_it() -> None:

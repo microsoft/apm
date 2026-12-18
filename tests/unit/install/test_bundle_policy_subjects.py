@@ -290,3 +290,66 @@ def test_v0401_record_that_parses_but_disagrees_needs_a_reinstall(
     assert stored.policy_subjects is None
     record = (scope / "apm_modules" / ".local-bundle-pending.json").read_text(encoding="utf-8")
     assert "deny_case_insensitive_identity_prefix_segments" not in record
+
+
+@pytest.mark.parametrize("stored", ["current", "before-virtual-path"])
+def test_a_recorded_bundle_package_at_a_virtual_path_is_denied_by_its_repository(
+    stored: str,
+) -> None:
+    """req-pl-018 (a): a parked bundle's recorded package keeps its virtual path, so a
+    deny naming the repository matches it; a record written before the field derives it."""
+    from apm_cli.install.local_bundle_pending import (
+        _deserialize_policy_subjects,
+        _serialize_policy_subjects,
+    )
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.policy.matcher import check_dependency_allowed
+    from apm_cli.policy.models import LocalBundleSubjects
+    from apm_cli.policy.schema import DependencyPolicy
+
+    name = DependencyReference(repo_url="_local/bun", is_local=True, source="local")
+    package = DependencyReference.parse("github.com/contoso/kit/skills/lint")
+    record = _serialize_policy_subjects(LocalBundleSubjects((name,), (package,)))
+    if stored == "before-virtual-path":
+        for item in record["packages"]:
+            item.pop("virtual_path")
+
+    (subject,) = _deserialize_policy_subjects(record).packages
+    allowed, reason = check_dependency_allowed(subject, DependencyPolicy(deny=("contoso/kit",)))
+
+    assert subject.virtual_path == "skills/lint"
+    assert not allowed, reason
+
+
+@pytest.mark.parametrize(
+    ("canonical_ref", "host", "deny_prefix", "deny"),
+    [
+        ("org/repo/skills/lint", "ghes.corp.test", 2, "org/repo"),
+        ("grp/sub/proj/skills/lint", "gitlab.example.com", 3, "grp/sub/proj"),
+    ],
+    ids=["ghes", "gitlab"],
+)
+def test_an_older_bundle_record_keeps_the_virtual_path_on_any_host(
+    canonical_ref: str, host: str, deny_prefix: int, deny: str
+) -> None:
+    """A record written before virtual_path was stored derives it from the stored
+    repository prefix, with no re-parse, so the deny matches on every host."""
+    from apm_cli.install.local_bundle_pending import _deserialize_policy_subjects
+    from apm_cli.policy.matcher import check_dependency_allowed
+
+    def item(ref: str, prefix: int) -> dict:
+        return {
+            "canonical_ref": ref,
+            "host": host,
+            "case_insensitive_identity_prefix_segments": 0,
+            "unique_key": f"{host}/{ref}",
+            "deny_case_insensitive_identity_prefix_segments": prefix,
+        }
+
+    record = {"names": [item("_local/bun", 1)], "packages": [item(canonical_ref, deny_prefix)]}
+
+    (subject,) = _deserialize_policy_subjects(record).packages
+    allowed, reason = check_dependency_allowed(subject, DependencyPolicy(deny=(deny,)))
+
+    assert subject.virtual_path == "skills/lint"
+    assert not allowed, reason

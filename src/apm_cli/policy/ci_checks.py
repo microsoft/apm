@@ -24,8 +24,10 @@ from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
-from .kept_mcp_audit import audit_claims
+from ..security.trust_fingerprint import read_only_plugin_pass
+from .kept_mcp_audit import audit_claims, pending_mcp_retirements
 from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
+from .lock_mirror_check import check_lock_mirror
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
 from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
 from .ci_checks_support import (
     DeployedHashDrift,
     _audit_trust_provider,
+    _filter_gitignored,
     _missing_recorded_skill_subset_paths,
     _PolicyRouteBlocks,
     _without_pre037_renders,
@@ -222,53 +225,6 @@ def _check_ref_consistency(
         message=(f"{n} ref {noun} -- run '{repair_command}' to update lockfile"),
         details=mismatches,
     )
-
-
-def _filter_gitignored(project_root: Path, rel_paths: list[str]) -> list[str]:
-    """Return only paths from rel_paths that are NOT gitignored.
-
-    A gitignored path is absent by design on a fresh clone and must not be
-    reported as a missing deployment.  Uses ``git check-ignore --stdin -z``
-    for reliable, gitignore-spec-compliant evaluation.
-
-    Falls back to returning the original list unchanged when git is not
-    available or when ``project_root`` is not inside a git repository, so
-    the behaviour reverts to the pre-fix state rather than silently passing.
-
-    Args:
-        project_root: Absolute path to the root of the git repository.
-        rel_paths: Paths relative to ``project_root`` to evaluate.
-
-    Returns:
-        The subset of ``rel_paths`` whose entries are NOT gitignored.
-    """
-    if not rel_paths:
-        return rel_paths
-    try:
-        import subprocess
-
-        from ..utils.git_env import get_git_executable, git_subprocess_env
-
-        git_exe = get_git_executable()
-        result = subprocess.run(
-            [git_exe, "check-ignore", "--stdin", "-z"],
-            input="\x00".join(rel_paths),
-            cwd=str(project_root),
-            env=git_subprocess_env(),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        # git check-ignore exits 0 if at least one path is ignored, 1 if none
-        # are ignored, and 128 on fatal errors.  We only care about stdout.
-        ignored = {p for p in result.stdout.split("\x00") if p}
-        return [p for p in rel_paths if p not in ignored]
-    except (OSError, subprocess.SubprocessError, ImportError):
-        _logger.warning(
-            "Could not query gitignore status for %d path(s); reporting all absent paths as missing",
-            len(rel_paths),
-        )
-        return rel_paths
 
 
 def _resolve_deployed_file_path(
@@ -740,6 +696,7 @@ def audit_mcp_view(
     return view, admission
 
 
+@pending_mcp_retirements
 def _check_config_consistency(
     manifest: APMPackage,
     lock: LockFile,
@@ -793,8 +750,10 @@ def _check_config_consistency(
         else None
     )
 
-    # No MCP deps at all -- nothing to check
-    if not view.configs and not stored_configs and not view.problems:
+    # No MCP deps at all -- nothing to check, unless a claim or a pending row's config
+    # is stale or unreadable (#4864: never read as absence).
+    claim_notes = claims.notes() if claims is not None else []
+    if not view.configs and not stored_configs and not view.problems and not claim_notes:
         if changed_notice is not None:
             return changed_notice
         return CheckResult(
@@ -820,7 +779,7 @@ def _check_config_consistency(
 
     for name in sorted(diff.source_only):
         details.append(f"{name}: in manifest but not in lockfile")
-    details.extend(claims.notes() if claims is not None else ())
+    details.extend(claim_notes)
 
     if not details:
         if changed_notice is not None:
@@ -1249,17 +1208,21 @@ def _check_content_integrity(
         parts.extend(local_drift)
         remedies.append(
             "restore the locked local content, or "
-            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.clause()
+            + remediation.FROZEN_LOCAL_CONTENT_CHANGED.for_scope(user_scope=user_scope).clause()
         )
     if staged_drift:
         parts.append(f"{len(staged_drift)} staged file(s) with hash drift")
-        remedies.append(remediation.STAGED_BUNDLE_DRIFT.clause())
+        remedies.append(remediation.STAGED_BUNDLE_DRIFT.for_scope(user_scope=user_scope).clause())
     if missing_ownership:
         parts.append(f"{len(missing_ownership)} file(s) without deployment ownership")
-        remedies.append(remediation.DEPLOYMENT_OWNERSHIP_MISSING.clause())
+        remedies.append(
+            remediation.DEPLOYMENT_OWNERSHIP_MISSING.for_scope(user_scope=user_scope).clause()
+        )
     if unresolved_hash_paths:
         parts.append(f"{len(unresolved_hash_paths)} unsafe or unresolved deployed path(s)")
-        remedies.append(remediation.MANAGED_PATHS_UNRESOLVED.clause())
+        remedies.append(
+            remediation.MANAGED_PATHS_UNRESOLVED.for_scope(user_scope=user_scope).clause()
+        )
     summary = "; ".join(parts)
     remedy = "; ".join(remedies)
     return CheckResult(
@@ -1416,6 +1379,7 @@ def _check_drift(
         diff_scratch_against_project,
         run_replay,
     )
+    from ..install.drift_records import ServedDestinationChangedError as ServedChanged
     from ..install.errors import PolicyViolationError
     from ..install.phases.local_content import LocalPackageError
     from ..integration.targets import resolve_audit_targets
@@ -1447,8 +1411,8 @@ def _check_drift(
                 ),
                 [],
             )
-        except PolicyViolationError as exc:
-            # Org policy asked to block when it cannot be resolved.
+        except (PolicyViolationError, ServedChanged) as exc:
+            # Org policy asked to block, or a served destination changed (#6693).
             return (
                 CheckResult(
                     name="drift",
@@ -1563,6 +1527,7 @@ def _check_drift(
             scratch,
             deployment_root,
             lockfile,
+            resolved_targets,
         )
     )
     # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
@@ -1790,6 +1755,7 @@ def _check_hook_approval_pins(
     )
 
 
+@read_only_plugin_pass()
 def run_baseline_checks(
     project_root: Path,
     *,
@@ -1927,6 +1893,10 @@ def run_baseline_checks(
     # Check 3: Canonical deployment owner references
     if _run(_check_deployment_ledger_owners(lock)):
         return result
+    # 3b: the legacy hash mirror agrees (#6609). Reported, never a gate: a mirror that
+    # disagrees must not hide what the checks after it find (content-integrity), so
+    # both findings reach the report.
+    result.checks.append(check_lock_mirror(lock, user_scope=user_scope))
 
     claim_targets = resolve_claim_targets(
         project_root, lock, user_scope=user_scope, targets=resolved_targets
@@ -1956,6 +1926,8 @@ def run_baseline_checks(
     ):
         return result
 
+    from ..install.mcp.mcp_destinations import mcp_runtime_selection
+
     # Check 7: Config consistency (MCP); 7b: a differing same-name native MCP
     # entry --frozen refuses (#4477). Kept claims get one check id (#4864 I3.1).
     claims = (
@@ -1968,6 +1940,10 @@ def run_baseline_checks(
             user_scope=user_scope,
             prepared_replay=prepared_replay,
             no_policy=no_policy,
+            # The runtimes install selects, from the one source both read (#6655).
+            selected_runtimes=mcp_runtime_selection(
+                deployment_root, user_scope=user_scope, manifest=manifest
+            ),
         )
     )
     if (
@@ -1982,6 +1958,7 @@ def run_baseline_checks(
                     replay_error_owner=replay_error_owner,
                     no_policy=no_policy,
                     claims=claims,
+                    user_scope=user_scope,
                 )
             )
         )

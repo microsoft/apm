@@ -18,6 +18,8 @@ Usage in an adapter's ``_process_arguments`` loop::
 
 from __future__ import annotations
 
+from ...mcp_required_marker import registry_field_is_required
+
 
 def process_v01_value_hint_arg(arg: dict, runtime_vars: dict | None) -> str | None:
     """Process a single v0.1-format runtimeArguments entry.
@@ -43,7 +45,7 @@ def process_v01_value_hint_arg(arg: dict, runtime_vars: dict | None) -> str | No
         hint or empty value).
     """
     # Skip optional legacy hints that are not required.
-    if not arg.get("is_required", True):
+    if not registry_field_is_required(arg):
         return None
 
     value: str = arg.get("value_hint", "")

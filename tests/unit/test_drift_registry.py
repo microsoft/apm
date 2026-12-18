@@ -128,6 +128,28 @@ class TestRegistryRangeMatching:
         assert detect_ref_change(dep, locked) is False
 
 
+# #3648: each OpenAPM range-table form is judged by range coverage, never by
+# the literal compare a non-semver selector gets.
+_RANGE_TABLE_FORMS = [
+    pytest.param(">=1.0.0, <2.0.0", "1.5.3", "2.0.0", id="comma-and"),
+    pytest.param("^1 || ^2", "2.3.0", "3.0.0", id="or-union"),
+    pytest.param("~0.2", "0.2.7", "0.3.0", id="tilde-0_x"),
+    pytest.param("1.0.0 - 1.5.0", "1.5.0", "1.5.1", id="hyphen"),
+]
+
+
+class TestRangeTableFormsDrift:
+    @pytest.mark.parametrize(("spec", "inside", "outside"), _RANGE_TABLE_FORMS)
+    def test_a_range_table_form_drifts_only_when_it_stops_covering_the_lock(
+        self, spec, inside, outside
+    ):
+        dep = DependencyReference(repo_url="acme/web", reference=spec, source="registry")
+        covered = _LockedDep(source="registry", version=inside)
+        uncovered = _LockedDep(source="registry", version=outside)
+        assert detect_ref_change(dep, covered) is False, f"{spec} covers {inside}"
+        assert detect_ref_change(dep, uncovered) is True, f"{spec} excludes {outside}"
+
+
 # ───────────────────────────────────────────────────────────────────────────
 # Backwards-compat: git deps unchanged
 # ───────────────────────────────────────────────────────────────────────────

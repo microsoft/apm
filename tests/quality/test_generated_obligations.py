@@ -150,6 +150,51 @@ def test_journey_space_is_one_row_per_index_step_oracle() -> None:
     assert all(re.fullmatch(r"J\|[JPE]\d\d\|\d+\|(O\d+[ab]?|I\d)", row) for row in rows), rows
 
 
+def test_a_followed_remedy_is_witnessed_on_its_red_step() -> None:
+    """#5510 close-out: a step that runs a red step's remedy (remediate_from) is no O8a cell.
+
+    O8a runs the printed remedy in a copy of the red step's state and credits the red
+    step (``J|<J>|<red>|O8a``, required). The step that follows the same advice in the
+    journey earns nothing more, so the catalog does not list O8a on it.
+    """
+    from tests.lifecycle.journeys.test_journeys import journey_files, load_journey
+    from tests.lifecycle.obligations import load_generated
+
+    universe, required, _, _ = load_generated()
+    followed: list[str] = []
+    unwitnessed: list[str] = []
+    for path in journey_files():
+        journey = load_journey(path)
+        for step in journey["steps"]:
+            red = step.get("remediate_from")
+            if red is None:
+                continue
+            if f"J|{journey['id']}|{step['n']}|O8a" in universe:
+                followed.append(f"J|{journey['id']}|{step['n']}|O8a")
+            if f"J|{journey['id']}|{red}|O8a" not in required:
+                unwitnessed.append(f"J|{journey['id']}|{red}|O8a")
+    assert followed == []
+    assert unwitnessed == []
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ("J|J01|4|O5", "is credited now; drop its row"),  # a checked cell is never excused
+        ("J|J99|1|O2", "name no catalogue cell"),  # a stale row fails closed
+    ],
+)
+def test_an_unchecked_journey_row_must_name_a_cell_the_runner_cannot_credit(
+    monkeypatch: pytest.MonkeyPatch, row: str, message: str
+) -> None:
+    """#5510 close-out: _UNCHECKED excuses only cells the runner cannot check yet."""
+    from tests.lifecycle.journeys import test_journeys
+
+    monkeypatch.setitem(test_journeys._UNCHECKED, row, "#6511")
+    with pytest.raises(AssertionError, match=message):
+        test_journeys.journey_witnesses()
+
+
 def test_generated_file_names_only_known_ids_and_real_witnesses() -> None:
     universe, required, baseline, known = load_generated()
     data = json.loads(GENERATED_PATH.read_text(encoding="ascii"))

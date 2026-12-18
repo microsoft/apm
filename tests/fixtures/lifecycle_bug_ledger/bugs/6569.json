@@ -1,0 +1,24 @@
+{
+  "issue": 6569,
+  "pr": 6569,
+  "fixed_in": "Unreleased",
+  "summary": "apm view --registry reported a registry as not configured when the project apm.yml could not be used; it now names the refusal, the malformed block, the disabled feature or the YAML error location, as install does.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "no view cell ran --registry against an apm.yml that the manifest parser refuses, or with the registries feature off",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_an_unreadable_project_registry_names_the_refusal",
+    "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_a_malformed_registries_block_is_named",
+    "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_a_disabled_registries_feature_is_named_not_a_parse_failure",
+    "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_a_yaml_syntax_error_is_located_without_quoting_the_file",
+    "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_a_yaml_error_never_prints_a_value_from_the_file",
+    "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_a_refused_project_registry_never_falls_back_to_a_same_name_registry",
+    "tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_a_disabled_feature_never_falls_back_to_a_same_name_registry"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/view.py _display_registry_versions 'except Exception as exc: manifest_error = exc' -> 'except Exception: pass' -> tests/unit/test_view_command.py::TestDisplayRegistryVersions::test_an_unreadable_project_registry_names_the_refusal fails on 'assert \"Failed to parse apm.yml\" in result.output'"
+}

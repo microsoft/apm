@@ -31,6 +31,7 @@ from pathlib import Path
 
 from ...core.command_logger import library_logger
 from ...mcp_env_reference import ROOT_AUTHORED_INFO_KEY, UnresolvedArgumentReference
+from ...mcp_required_marker import registry_required_marker
 from ...mcp_transport import canonical_remote_transport
 from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsupported_remote
 from .base import _MCPLauncherArgumentGroup, warn_unreadable_config_once
@@ -81,7 +82,7 @@ def _renders_as_before(entry, runtime_vars) -> bool:
         for info in variables.values()
     ):
         return True
-    required = entry.get("isRequired", entry.get("is_required", entry.get("required")))
+    required = registry_required_marker(entry)
     return required is False and not any(runtime_vars.get(name) for name in variables)
 
 

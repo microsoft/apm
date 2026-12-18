@@ -1,0 +1,18 @@
+{
+  "issue": 6930,
+  "pr": 6930,
+  "fixed_in": "Unreleased",
+  "summary": "Under CI with a lock present, apm audit --ci told an out-of-sync lock (an uninstalled init --discover --apply pin) to run 'apm install', which resolves frozen there and refuses the same lock. Same family (#6917 review, remediation.py:928): under CI init --discover --apply over a legacy hashed lock named the format upgrade ('apm install'), which runs frozen there and keeps the legacy stream; pin_local_skills now names CI's freeze first (apply discovery outside CI).",
+  "why_missed": "J15 ran the pin and its audit only outside CI, and the remedy oracle executed printed advice in the failing step's environment only where a journey step carried CI; no step ran this replay remedy under CI, so the frozen refusal was never seen. The legacy-lock pin cell ran only outside CI (tests/conftest.py drops CI), so the format refusal's order against the CI freeze was never exercised.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.printed_remedy_converges"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J15]",
+    "tests/integration/test_brownfield_lifecycle.py::test_apply_under_ci_over_a_legacy_hashed_lock_names_a_remedy_that_converges"
+  ],
+  "negative_control": "tests/integration/test_brownfield_lifecycle.py::test_a_pin_is_declared_not_installed_until_a_plain_install"
+}

@@ -26,7 +26,6 @@ Step = Mapping[str, object]
 Journey = Mapping[str, object]
 Predicate = Callable[[Journey, Step], bool]
 
-_READ_ONLY_FLAGS = frozenset({"--help", "--version", "--dry-run"})
 # Steps that run commands. Their ``argv`` is optional in the catalogue: a step
 # without one states its command line only in ``cmd`` (pipelines, env prefixes,
 # placeholders), so ``apm`` invocations are read from that text instead.
@@ -82,16 +81,16 @@ def command_step(journey: Journey, step: Step) -> bool:
 
 
 def mutating_step(journey: Journey, step: Step) -> bool:
-    """The step runs an ``apm`` command that may write (not help, version or dry run)."""
-    from tests.lifecycle.oracles import MUTATING_COMMANDS  # the runner's own list
+    """A project-scope step that runs an ``apm`` command that may write (``oracles.mutates``).
+
+    O6 and O9 compare the project snapshots only, so a user-scope step (``-g``)
+    earns neither: its writes land under HOME, where neither oracle looks.
+    """
+    from tests.lifecycle.oracles import mutates, user_scope
 
     del journey
     return any(
-        argv[0] == "apm"
-        and len(argv) > 1
-        and argv[1] in MUTATING_COMMANDS
-        and not _READ_ONLY_FLAGS & set(argv)
-        for argv in _argvs(step)
+        argv[0] == "apm" and mutates(argv[1:]) and not user_scope(argv[1:]) for argv in _argvs(step)
     )
 
 
@@ -100,19 +99,31 @@ def golden_step(journey: Journey, step: Step) -> bool:
     return bool(journey.get("golden")) and command_step(journey, step)
 
 
+def _killed_step(step: Step) -> bool:
+    """A step whose commands a killing seam ends (exit 137): no output contract (#6668)."""
+    return step.get("exit") == 137
+
+
+def _apm_output_step(journey: Journey, step: Step) -> bool:
+    return apm_step(journey, step) and not _killed_step(step)
+
+
+def _command_output_step(journey: Journey, step: Step) -> bool:
+    return command_step(journey, step) and not _killed_step(step)
+
+
 # Oracles the runner checks on every step it applies to: derived and credited.
 DERIVED: dict[str, Predicate] = {
-    "O3": apm_step,
-    "O4": apm_step,
-    "O5": command_step,
-}
-# The next wave: the ids exist (baseline, under the ceiling); the runner does
-# not check them until the wave moves them to DERIVED.
-PENDING: dict[str, Predicate] = {
+    "O3": _apm_output_step,
+    "O4": _apm_output_step,
+    "O5": _command_output_step,
     "O1": golden_step,
     "O6": mutating_step,
     "O9": mutating_step,
 }
+# The next wave: the ids exist (baseline, under the ceiling); the runner does
+# not check them until the wave moves them to DERIVED.
+PENDING: dict[str, Predicate] = {}
 
 
 def listed_oracles(step: Step) -> frozenset[str]:

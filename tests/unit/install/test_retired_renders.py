@@ -223,3 +223,76 @@ def test_an_unreadable_file_is_not_kept_by_a_frozen_install(tmp_path, monkeypatc
 
     assert kept is False
     assert scope.kept == []
+
+
+def test_any_owning_render_can_prove_a_retired_file(tmp_path) -> None:
+    """Every captured candidate render is tried, not only the first (#6504 review)."""
+    rel = ".github/hooks/kit-events.json"
+    other = dict(_SAMPLES[("copilot", "hooks")], payload={"hooks": {}, "description": "other"})
+    deployed = tmp_path / "live" / rel
+    deployed.parent.mkdir(parents=True)
+    # Bytes, not write_text: the raw sha256 below must equal the LF-normalized lock hash on Windows.
+    deployed.write_bytes(RETIRED_RENDERS[0].render(_SAMPLES[("copilot", "hooks")]).encode())
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: project-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: project\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(deployed.read_bytes()).hexdigest()}\n"
+    )
+    first, second = tmp_path / "a", tmp_path / "b"
+    renders = [first / rel, second / rel]
+    for root, values in ((first, other), (second, _SAMPLES[("copilot", "hooks")])):
+        retired_renders.begin_capture(root)
+        retired_renders.note_render_inputs("copilot", "hooks", root / rel, **values)
+    try:
+        owned = retired_renders.retired_render_owned(renders, deployed, lock, rel)
+    finally:
+        for root in (first, second):
+            retired_renders._CAPTURES.pop(str(root), None)
+
+    assert owned is True
+
+
+def _external_copilot_world(tmp_path, deployed: bytes):
+    """User scope with COPILOT_HOME outside HOME: one replayed, locked Copilot hook (#6449)."""
+    from apm_cli.install.audit_target_roots import external_replay_root
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    scratch, home = (tmp_path / "scratch").resolve(), (tmp_path / "home").resolve()
+    copilot_home = (tmp_path / "profiles" / "copilot-home").resolve()
+    target = replace(KNOWN_TARGETS["copilot"], resolved_deploy_root=copilot_home)
+    rel = "hooks/kit-events.json"
+    live = copilot_home / rel
+    live.parent.mkdir(parents=True)
+    live.write_bytes(deployed)
+    lock = LockFile.from_yaml(
+        "lockfile_version: '4'\ndeployments:\n- kind: target-relative\n  target: copilot\n"
+        f"  value: {rel}\n  scope: user\n  owners: [a]\n  active_owner: a\n"
+        f"  content_hash: sha256:{hashlib.sha256(live.read_bytes()).hexdigest()}\n"
+    )
+    replay_root = external_replay_root(scratch, target)
+    retired_renders.begin_capture(scratch)
+    retired_renders.note_render_inputs(
+        "copilot", "hooks", replay_root / rel, **_SAMPLES[("copilot", "hooks")]
+    )
+    return scratch, home, lock, target, live
+
+
+@pytest.mark.parametrize(
+    ("edit", "kind"), [(b"", "stale"), (b" ", "modified")], ids=["untouched", "edited"]
+)
+def test_an_external_copilot_home_retired_render_is_stale_only_when_untouched(
+    tmp_path, edit, kind
+) -> None:
+    """The finding names the absolute live path; the capture sits under the replay root (#6449)."""
+    from apm_cli.install.drift import DriftFinding
+
+    retired = RETIRED_RENDERS[0].render(_SAMPLES[("copilot", "hooks")]).encode()
+    scratch, home, lock, target, live = _external_copilot_world(tmp_path, retired + edit)
+    finding = DriftFinding(path=str(live), kind="modified", inline_diff="diff")
+
+    try:
+        marked = retired_renders.mark_stale([finding], scratch, home, lock, [target])
+    finally:
+        retired_renders._CAPTURES.pop(str(scratch), None)
+
+    assert [(f.path, f.kind) for f in marked] == [(str(live), kind)]

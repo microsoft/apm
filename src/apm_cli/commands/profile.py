@@ -10,6 +10,7 @@ import click
 
 from ..install.locking import serialized_lifecycle, serialized_lifecycle_unless
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
+from ..utils.diagnostics import printable_ascii_text
 
 _NOT_A_CHECKOUT = (
     "This folder is not inside a Git checkout. Personal skills are applied to one "
@@ -142,7 +143,9 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
             for skill in plan.skills:
                 for rel_dir in skill.dirs:
                     source = display_source(skill.source)  # render-only masking
-                    _rich_echo(f"  {rel_dir}  (skill {skill.name} from {source})")
+                    _rich_echo(
+                        printable_ascii_text(f"  {rel_dir}  (skill {skill.name} from {source})")
+                    )
             _rich_info("Nothing was written.", symbol="info")
             _render_policy_findings(logger)
             return
@@ -152,7 +155,7 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
     finally:
         plan.cleanup()
     for rel_dir in folders:
-        _rich_echo(f"  {rel_dir}")
+        _rich_echo(f"  {printable_ascii_text(rel_dir)}")
     for path, reason in kept:
         _rich_warning(kept_note(path, reason), symbol="warning")
     _rich_success(
@@ -198,6 +201,8 @@ def reset_cmd(name: str | None) -> None:
         result = reset_profiles(checkout, record, names)
     except ProfileError as exc:
         _fail(str(exc))
+    for path in sorted(result.removed):  # a mutating command names its writes
+        _rich_echo(f"  {printable_ascii_text(path)}")  # package-controlled: never forges a line
     for path, reason in result.kept:
         _rich_warning(kept_note(path, reason), symbol="warning")
     if result.incomplete:

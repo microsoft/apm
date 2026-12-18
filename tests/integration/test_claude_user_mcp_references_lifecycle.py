@@ -212,6 +212,7 @@ def test_user_install_heals_resolved_values_and_keeps_hand_keys(
     servers["http-key"]["oauth"] = HAND_OAUTH
     document["handTopLevel5883"] = HAND_TOP
     config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    lock_before = (world.home / ".apm" / "apm.lock.yaml").read_bytes()
 
     output = _ok(world.run("install", "-g"))
 
@@ -224,10 +225,16 @@ def test_user_install_heals_resolved_values_and_keeps_hand_keys(
     for name in ("http-key", "stdio-env"):
         managed = {k: v for k, v in healed["mcpServers"][name].items() if k != "oauth"}
         assert _entry_hash(managed).encode() in recorded, f"{name}: recorded state not rewritten"
+    files = world.files()
+    # The kept previous generation (#6330) is the pre-heal lock itself, not a leftover:
+    # it may hold the earlier hashes, never a resolved value (_assert_no_sentinel scans it).
+    kept_pair = ("home/.apm/previous/apm.lock.yaml", "home/.apm/previous/apm.yml")
+    assert sorted(p for p in files if p.startswith("home/.apm/previous/")) == sorted(kept_pair)
+    assert files[kept_pair[0]] == lock_before
+    for path in kept_pair:
+        del files[path]
     stale = sorted(
-        path
-        for path, data in world.files().items()
-        if any(old.encode() in data for old in old_hashes)
+        path for path, data in files.items() if any(old.encode() in data for old in old_hashes)
     )
     assert not stale, f"the earlier entries' hashes are still recorded in {stale}"
     assert "the user .claude.json" in output and "rotate these credentials" in output, output

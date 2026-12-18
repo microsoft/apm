@@ -1,0 +1,5 @@
+# apm journey golden v1: J26 step 10
+$ git clone -q ../project ../renovate
+[exit 0]
+--- stdout
+--- stderr

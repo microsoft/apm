@@ -20,7 +20,14 @@ pytestmark = [
     pytest.mark.promise("P-OWN-remediation-advice"),
 ]
 
-_OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
+# The W4 blocks live in the owner's catalog part, imported by core/remediation.py.
+_OWNER = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "apm_cli"
+    / "core"
+    / "remediation_install_policy.py"
+)
 _BLOCK = re.compile(
     r"# -- W4 phases-targets --\n(?P<body>.*?)# -- end W4 phases-targets --",
     re.S,
@@ -63,8 +70,14 @@ COMPONENT_ONLY: dict[str, str] = {
     "codex-native-loose-files": _CODEX,
     "root-context-compile": _HINT,
     "user-root-context-compile": _HINT,
+    "user-root-context-declare": "executed as printed by journey J10 step 7 (#6572): add the "
+    "target to targets:, then apm compile -g writes ~/.codex/AGENTS.md",
     "executables-parked": "printed only by the interactive executables approval prompt",
     "local-package-unreadable": _ROOT,
+    "cowork-personal-package": "executed as printed by journey J10 step 19 (#6912): a local "
+    "skill package the user manifest does not hold deploys to the Cowork folder",
+    "cowork-personal-user-scope": "executed as printed by journey J10 step 18 (#6912): the "
+    "--local refusal's user-scope install of APM packages deploys the skill to Cowork",
     "cowork-target-user-scope": "a user-scope Cowork skill deployment to a configured "
     "directory is refused by the containment check in the hermetic home",
     "agent-source-unreadable": _ROOT,
@@ -97,7 +110,7 @@ COMPONENT_ONLY: dict[str, str] = {
 
 def _block_ids() -> list[str]:
     match = _BLOCK.search(_OWNER.read_text(encoding="utf-8"))
-    assert match, "W4 phases-targets block markers missing from core/remediation.py"
+    assert match, "W4 phases-targets block markers missing from core/remediation_install_policy.py"
     return re.findall(r'_entry\(\s*"([a-z0-9-]+)"', match.group("body"))
 
 

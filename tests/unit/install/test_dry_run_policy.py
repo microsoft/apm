@@ -32,6 +32,7 @@ from apm_cli.policy.install_preflight import (
     PolicyBlockError,
     run_policy_preflight,
 )
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 from apm_cli.policy.parser import load_policy
 from apm_cli.policy.schema import ApmPolicy
 
@@ -402,7 +403,7 @@ class TestDryRunMcpDenied:
             result_fetch, result_active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/fake"),
-                mcp_deps=[denied_mcp],
+                mcp_deps=McpPolicySubjects([denied_mcp], [denied_mcp]),
                 no_policy=False,
                 logger=logger,
                 dry_run=True,
@@ -438,7 +439,7 @@ class TestDryRunMcpDenied:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/fake"),
-                mcp_deps=[denied_mcp],
+                mcp_deps=McpPolicySubjects([denied_mcp], [denied_mcp]),
                 no_policy=False,
                 logger=logger,
                 dry_run=False,

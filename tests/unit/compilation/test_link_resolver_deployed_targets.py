@@ -81,3 +81,36 @@ class TestDeployedFileLinks:
         )
         assert result == "[design](../../.agents/skills/demo/design.context.md)"
         _assert_link_resolves(result, "design", deployed_agent)
+
+
+def test_a_missing_skill_mirror_path_is_asked_once_and_lands_on_its_source(tmp_path):
+    """#5838: a one-copy plugin has no .apm/skills mirror; the mirror lookup is asked
+    only for that miss (cost 0 on links that exist) and links the skill's source."""
+    project = tmp_path / "project"
+    package = project / "apm_modules" / "_local" / "pkg"
+    agent = package / ".apm" / "agents" / "reviewer.agent.md"
+    source = package / "skills" / "demo" / "SKILL.md"
+    notes = package / ".apm" / "notes.md"
+    for path in (agent, source, notes):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    asked: list[Path] = []
+    mirror = package.resolve() / ".apm" / "skills"
+
+    def lookup(path: Path) -> Path | None:
+        asked.append(path)
+        return source.parent.joinpath(*path.relative_to(mirror).parts[1:])
+
+    resolver = UnifiedLinkResolver(project)
+    resolver.package_root = resolver.deployment_package_root = package
+    resolver.skill_mirror_source = lookup
+    deployed_agent = project / ".github" / "agents" / "reviewer.agent.md"
+
+    result = resolver.resolve_links_for_installation(
+        "See [demo](../skills/demo/SKILL.md) and [notes](../notes.md).", agent, deployed_agent
+    )
+
+    assert asked == [mirror / "demo" / "SKILL.md"]
+    assert "[demo](../../apm_modules/_local/pkg/skills/demo/SKILL.md)" in result, result
+    _assert_link_resolves(result, "demo", deployed_agent)
+    assert "[notes](../../apm_modules/_local/pkg/.apm/notes.md)" in result, result

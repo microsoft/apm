@@ -460,15 +460,78 @@ def test_a_conflicting_entry_added_mid_merge_is_named(
     assert len(warnings) == 1 and "another checkout of this project with different" in warnings[0]
 
 
-def test_only_the_name_derived_from_this_checkout_is_registered(env: Path, tmp_path: Path) -> None:
-    """A name a committed lock or catalog supplies for another identity writes no entry."""
-    other = "apm-p-" + hashlib.sha256(b"apm.yml:someone-else").hexdigest()[:8]
+def test_a_conflicting_entry_added_mid_merge_is_named_within_one_invocation(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6431: with the invocation's registry snapshot on, a merge that finds another
+    writer's entry reports it from the fresh document, never the stale snapshot."""
+    from apm_cli.core.invocation_memo import invocation_scope
 
-    warnings = _sync(env, name=other)
+    registry = _registry(tmp_path)
+    other = tmp_path / "other-clone" / ".agents" / "plugins"
+    theirs = {_NAME: {"source": {"source": "directory", "path": str(other)}}}
+    _write_before_second_read(monkeypatch, registry, theirs)
 
-    assert not _registry(tmp_path).exists()
+    with invocation_scope():
+        warnings = _sync(env)
+
+    assert json.loads(registry.read_text("utf-8")) == theirs
     assert not _receipt(tmp_path).exists()
-    assert len(warnings) == 1 and f"own marketplace name is '{_NAME}'" in warnings[0]
+    assert len(warnings) == 1 and "another checkout of this project with different" in warnings[0]
+
+
+# The name a team's committed lock records, derived from the team's own remote.
+_TEAM = "apm-p-" + hashlib.sha256(b"github.com/team/repo").hexdigest()[:8]
+
+
+def _sync_logged(root: Path, name: str = _NAME) -> _Logger:
+    logger = _Logger()
+    sync_project_marketplace(name, root, user_scope=False, claude_declared=True, logger=logger)
+    return logger
+
+
+def test_a_fork_clone_lists_the_committed_name_at_this_checkout(env: Path, tmp_path: Path) -> None:
+    """#6609: a fork's origin derives another name; the team's committed name is listed here."""
+    logger = _sync_logged(env, _TEAM)
+
+    known = json.loads(_registry(tmp_path).read_text("utf-8"))
+    assert list(known) == [_TEAM]
+    assert known[_TEAM]["source"] == {"source": "directory", "path": str(env.absolute())}
+    assert logger.warnings == []
+    assert len(logger.infos) == 1, logger.infos
+    assert f"'{_TEAM}' from apm.lock.yaml" in logger.infos[0]
+    assert f"its own name would be '{_NAME}'" in logger.infos[0]
+    # The receipt makes the entry APM's, so an uninstall removes exactly it.
+    _sync(env, declared=False, name=_TEAM)
+    assert json.loads(_registry(tmp_path).read_text("utf-8")) == {}
+
+
+def test_a_fork_never_overwrites_another_checkouts_entry_under_the_committed_name(
+    env: Path, tmp_path: Path
+) -> None:
+    """#6609 guard: an entry under the team's name that names another root stays byte-identical."""
+    upstream = tmp_path / "upstream" / ".agents" / "plugins"
+    upstream.mkdir(parents=True)
+    entry = {"source": {"source": "directory", "path": str(upstream)}}
+    before = _seed(_registry(tmp_path), json.dumps({_TEAM: entry}, indent=2) + "\n")
+
+    logger = _sync_logged(env, _TEAM)
+
+    assert _registry(tmp_path).read_bytes() == before
+    assert not _receipt(tmp_path).exists()
+    assert logger.infos == []
+    assert len(logger.warnings) == 1, logger.warnings
+    assert "another checkout of this project with different" in logger.warnings[0]
+
+
+def test_the_checkouts_own_name_lists_without_an_information_line(
+    env: Path, tmp_path: Path
+) -> None:
+    """A clone whose origin derives the committed name behaves as before #6609: no line."""
+    logger = _sync_logged(env)
+
+    assert list(json.loads(_registry(tmp_path).read_text("utf-8"))) == [_NAME]
+    assert logger.infos == [] and logger.warnings == []
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
@@ -601,8 +664,7 @@ def test_another_checkout_with_different_plugins_warns_with_the_remedy(
     assert len(logger.warnings) == 1, logger.warnings
     line = logger.warnings[0]
     assert f"lists marketplace '{_NAME}' at {other}, another checkout of this project with " in line
-    assert "Sessions started in this checkout load its own plugins." in line
-    assert f"load {other}, the last checkout a Claude Code session ran in." in line
+    assert f"run plugin hooks from {other}, the last checkout a Claude Code session ran in." in line
     remedy = (
         f"run 'claude plugin marketplace remove {_NAME}'"
         if claude
@@ -614,6 +676,31 @@ def test_another_checkout_with_different_plugins_warns_with_the_remedy(
     )
     assert line.isascii()
     assert _registry(tmp_path).read_bytes() == before  # never edits another checkout's entry
+
+
+def test_a_checkout_with_different_plugins_names_where_its_hooks_run(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6431 amendment 2 (real Claude Code 2.1.323 and 2.1.326, run 49747476516): a
+    session in this checkout loads its plugin files and skills, but runs the plugin hooks
+    of the checkout the per-home entry names. The one [!] line says so."""
+    _plugin(env, "kit", "v2\n")
+    other = _other_checkout(tmp_path, "v1\n")
+    before = _registry(tmp_path).read_bytes()
+
+    logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert _registry(tmp_path).read_bytes() == before  # the report never edits the entry
+    assert len(logger.warnings) == 1, logger.warnings
+    line = logger.warnings[0]
+    assert (
+        "Sessions started in this checkout load its own plugin files and skills but run "
+        f"plugin hooks from {other}, the last checkout a Claude Code session ran in." in line
+    )
+    assert "(a user-scope enable, a session outside the checkout, or 'claude plugin " in line
+    assert f"marketplace update') load {other} too." in line
+    assert "load its own plugins." not in line
+    assert line.isascii() and "\n" not in line
 
 
 def test_another_checkout_with_the_same_plugins_is_one_info_line(
@@ -782,3 +869,125 @@ def test_identical_checkouts_with_a_copilot_only_plugin_stay_one_info_line(
     assert report is not None and report.level == "info"
     assert "same plugins" in report.message and "Delete the key" not in report.message
     assert _registry(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize("flaw", ["absent", "a-directory", "not-json", "relative-config-dir"])
+def test_a_registry_apm_cannot_read_gives_no_report_and_names_no_file(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flaw: str
+) -> None:
+    """#6431 done-when, the negative half: an absent or unreadable per-home registry
+    gives no report at all, so no remedy ever names a file APM could not locate."""
+    from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
+
+    registry = _registry(tmp_path)
+    if flaw == "a-directory":
+        registry.mkdir(parents=True)
+    elif flaw == "not-json":
+        _seed(registry, "{not json\n")
+    elif flaw == "relative-config-dir":
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "relative/claude")
+
+    def state() -> tuple[bool, bool, bytes | None]:
+        return (
+            registry.exists(),
+            registry.is_dir(),
+            registry.read_bytes() if registry.is_file() else None,
+        )
+
+    before = state()
+
+    assert shared_marketplace_report(_NAME, env, {}) is None
+    assert state() == before  # read only: nothing created, deleted or rewritten
+    assert registry.exists() is before[0], registry
+
+
+def _opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every path opened or listed at the stdlib I/O boundary (os.open, open, scandir)."""
+    import builtins
+    import io
+
+    seen: list[str] = []
+    real_os_open, real_open = os.open, builtins.open
+
+    def os_open(path, flags, *args, **kwargs):
+        seen.append(os.fspath(path))
+        return real_os_open(path, flags, *args, **kwargs)
+
+    def plain_open(file, *args, **kwargs):
+        if isinstance(file, str | os.PathLike):
+            seen.append(os.fspath(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", os_open)
+    monkeypatch.setattr(builtins, "open", plain_open)
+    monkeypatch.setattr(io, "open", plain_open)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        seen.append(os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    return seen
+
+
+def test_the_report_reads_the_registry_once_and_fingerprints_nothing_for_its_own_entry(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unit pin on the report helper alone: its own entry costs one registry read and
+    no fingerprint of any other copy. The per-install read count (#6431 done-when) is
+    test_an_install_opens_the_registry_file_once, which counts the file at install."""
+    from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
+
+    entry = {"source": {"source": "directory", "path": str(env.absolute())}}
+    before = _seed(_registry(tmp_path), json.dumps({_NAME: entry}) + "\n")
+    seen = _opened(monkeypatch)
+
+    assert shared_marketplace_report(_NAME, env, {"kit": "a-fingerprint"}) is None
+    assert seen.count(str(_registry(tmp_path))) == 1, seen
+    assert [path for path in seen if path != str(_registry(tmp_path))] == [], seen
+    assert _registry(tmp_path).read_bytes() == before  # read only
+
+
+def test_the_report_fingerprints_the_other_copy_only_when_the_paths_differ(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.native_plugins.claude_marketplaces import shared_marketplace_report
+
+    _plugin(env, "kit", "v2\n")
+    other = _other_checkout(tmp_path, "v1\n")
+    _catalog(env)
+    _catalog(other)  # same catalog bytes, so the comparison reaches the fingerprint
+    fingerprints = _fingerprints(env)
+    before = _registry(tmp_path).read_bytes()
+    seen = _opened(monkeypatch)
+
+    report = shared_marketplace_report(_NAME, env, fingerprints)
+
+    assert report is not None and report.level == "warning", report
+    assert seen.count(str(_registry(tmp_path))) == 1, seen
+    assert any(path.startswith(str(other / "kit")) for path in seen), seen
+    assert not any(path.startswith(str(env / "kit")) for path in seen), seen
+    assert _registry(tmp_path).read_bytes() == before  # read only
+
+
+@pytest.mark.parametrize("entry", ["this-checkout", "another-checkout"])
+def test_an_install_opens_the_registry_file_once(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """#6431 done-when at the install entry: registering this checkout's marketplace,
+    entry already present, opens known_marketplaces.json once; the report reuses that
+    read (the read-count cell counted the helper, not the file)."""
+    _plugin(env, "kit", "v2\n")
+    if entry == "another-checkout":
+        _other_checkout(tmp_path, "v1\n")
+    else:
+        _sync_with(env, monkeypatch, claude=True)  # registers this checkout first
+    before = _registry(tmp_path).read_bytes()
+    seen = _opened(monkeypatch)
+
+    logger = _sync_with(env, monkeypatch, claude=True)
+
+    assert seen.count(str(_registry(tmp_path))) == 1, seen
+    assert _registry(tmp_path).read_bytes() == before
+    assert (len(logger.warnings) == 1) is (entry == "another-checkout"), logger.warnings

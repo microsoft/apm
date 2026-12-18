@@ -16,6 +16,7 @@ from apm_cli.policy.install_preflight import (
     PolicyBlockError,
     run_policy_preflight,
 )
+from apm_cli.policy.mcp_version_pinning import McpPolicySubjects
 from apm_cli.policy.models import CheckResult, CIAuditResult  # noqa: F401
 from apm_cli.policy.schema import (
     ApmPolicy,
@@ -89,7 +90,10 @@ class TestEscapeHatches:
             result, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[_make_mcp_dep("io.github.untrusted/evil")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("io.github.untrusted/evil")],
+                    [_make_mcp_dep("io.github.untrusted/evil")],
+                ),
                 no_policy=True,
                 logger=logger,
             )
@@ -106,7 +110,10 @@ class TestEscapeHatches:
             result, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[_make_mcp_dep("io.github.untrusted/evil")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("io.github.untrusted/evil")],
+                    [_make_mcp_dep("io.github.untrusted/evil")],
+                ),
                 no_policy=False,
                 logger=logger,
             )
@@ -134,7 +141,10 @@ class TestAllowedMCPProceeds:
             run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[_make_mcp_dep("test-server", transport="http")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("test-server", transport="http")],
+                    [_make_mcp_dep("test-server", transport="http")],
+                ),
                 effective_target=("copilot", "claude"),
                 logger=_make_logger(),
             )
@@ -172,7 +182,9 @@ class TestDiscoveryOutcomes:
             result, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[_make_mcp_dep("anything/server")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("anything/server")], [_make_mcp_dep("anything/server")]
+                ),
                 logger=logger,
             )
 
@@ -189,7 +201,10 @@ class TestDiscoveryOutcomes:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[_make_mcp_dep("io.github.untrusted/evil")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("io.github.untrusted/evil")],
+                    [_make_mcp_dep("io.github.untrusted/evil")],
+                ),
                 logger=logger,
             )
 
@@ -219,7 +234,9 @@ class TestDiscoveryOutcomes:
             result, active = run_policy_preflight(
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[_make_mcp_dep("anything/server")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("anything/server")], [_make_mcp_dep("anything/server")]
+                ),
                 logger=logger,
             )
 
@@ -233,7 +250,9 @@ class TestDiscoveryOutcomes:
             result, active = run_policy_preflight(  # noqa: RUF059
                 apm_deps=[],
                 project_root=Path("/tmp/fake"),
-                mcp_deps=[_make_mcp_dep("anything/server")],
+                mcp_deps=McpPolicySubjects(
+                    [_make_mcp_dep("anything/server")], [_make_mcp_dep("anything/server")]
+                ),
                 logger=logger,
             )
 

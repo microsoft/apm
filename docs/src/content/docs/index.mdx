@@ -43,7 +43,7 @@ No account and no registry. Packages come from git: GitHub, GitHub Enterprise, A
 GitLab. [Other install options](./getting-started/installation/).
 
 **Works with your harness**, the agent tool that reads the files: GitHub Copilot, Claude Code,
-Grok Build, Cursor, OpenCode, Codex, Gemini CLI, Windsurf and Kiro.
+Grok Build, Cursor, OpenCode, Codex, Gemini CLI, Windsurf, Kiro and Pi.
 
 ## Skills, plugins and MCP servers, one tool
 
@@ -114,6 +114,18 @@ APM writes each harness's own format, so nobody changes tools. Keep your harness
 marketplaces; APM adds the manifest, the lockfile and the policy underneath.
 [See what lands where](./reference/targets-matrix/).
 
+## Your tool is yours
+
+The team commits one `apm.yml` and one lockfile. A teammate on Cursor runs
+`apm targets add cursor --local` and gets the team's setup in Cursor, in their clone only; Cursor
+never enters git or `apm.lock.yaml`. Their own skills sit alongside the team's without touching
+its files.
+
+<CardGrid>
+  <LinkCard title="Adopt APM in a mixed-tool team" description="Share one locked setup while each developer keeps their own agent tool." href="./consumer/mixed-tool-teams/" />
+  <LinkCard title="Use your own skills alongside the team's" description="Add your skills to one checkout or every project, without touching the team's files." href="./consumer/personal-setup/" />
+</CardGrid>
+
 ## Three ways in
 
 <CardGrid>
@@ -135,9 +147,11 @@ dependency layer under that marketplace.
 | 2 | `apm install --frozen` and `apm audit --ci` in CI | CI fails when the files and the lockfile disagree |
 | 3 | An organization `apm-policy.yml` | One place to allow or deny sources, MCP servers and executables |
 | 4 | An `executables:` policy, approvals and an exported inventory | Hooks and MCP servers need an approval before they deploy; a CycloneDX or SPDX list on demand |
+| 5 | `apm config set policy-source` and an administrator's machine policy | The same rules for `apm install -g` on every developer machine |
 
 APM governs what gets installed. Your harness governs what runs.
-[Read the security model](./enterprise/security/).
+[Read the security model](./enterprise/security/), or
+[enforce policy on every developer machine](./enterprise/govern-every-machine/).
 
 ## Recognized by practitioners
 
@@ -148,7 +162,7 @@ APM governs what gets installed. Your harness governs what runs.
   and [Renovate](./consumer/update-and-refresh/#renovate); Agent Packages repositories in
   [JFrog Artifactory](./enterprise/org-marketplace/); runs in
   [GitHub Agentic Workflows](./consumer/run-in-ci/).
-- An open specification, [OpenAPM v0.1](./specs/openapm-v01/), with conformance tests.
+- An open, versioned specification, [OpenAPM 1.0.0](./specs/openapm-v100/), with conformance tests.
 - [Organizations using APM](./about/adopters/), listed with their consent.
 
 ---

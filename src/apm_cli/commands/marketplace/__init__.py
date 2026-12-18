@@ -25,6 +25,7 @@ from apm_cli.core.remediation import (
     MARKETPLACE_SEARCH_FORMAT,
     MARKETPLACES_NONE_REGISTERED,
 )
+from apm_cli.utils import interactive
 
 from ...core.command_logger import CommandLogger
 from ...install.locking import serialized_lifecycle
@@ -682,7 +683,7 @@ def _confirm_alias_replacement(
     if yes:
         logger.warning(f"Replacing marketplace '{existing.name}' ({where}).", symbol="warning")
         return
-    if sys.stdin.isatty() and click.confirm(
+    if sys.stdin.isatty() and interactive.confirm(
         f"Marketplace '{existing.name}' is registered to {where}. Replace it?", default=False
     ):
         return
@@ -988,7 +989,7 @@ def remove(name, yes, verbose):
                     symbol="error",
                 )
                 sys.exit(1)
-            confirmed = click.confirm(
+            confirmed = interactive.confirm(
                 f"Remove marketplace '{source.name}' ({source.display_source})?",
                 default=False,
             )

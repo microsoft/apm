@@ -394,11 +394,12 @@ class TestCiWithoutPolicy:
         data = json.loads(result.stdout)
         # Baseline checks only, including deployment ownership and the
         # recorded executables decisions (#4053); no policy checks.
-        assert data["summary"]["total"] == data["summary"]["passed"] == 14
+        assert data["summary"]["total"] == data["summary"]["passed"] == 15
         assert [check["name"] for check in data["checks"]] == [
             "lockfile-exists",
             "ref-consistency",
             "deployment-ledger-owners",
+            "lockfile-mirror-consistent",
             "deployed-files-present",
             "no-orphaned-packages",
             "lockfile-targets-current",
@@ -688,7 +689,7 @@ class TestPolicyEnforcementReport:
         assert json.loads(result.stdout)["policy"]["enforced"] is False
 
 
-# -- --sarif-include-warnings (#6463) --------------------------------
+# -- SARIF reports warn-mode checks (#6463) --------------------------
 
 
 def _warn_mode_project(project: Path, enforcement: str) -> Path:
@@ -714,9 +715,11 @@ def _sarif_ci(runner, policy_path: Path, *extra: str):
     )
 
 
-class TestSarifIncludeWarnings:
-    def test_default_sarif_omits_warned_checks(self, runner, tmp_path, monkeypatch):
-        """Without the flag a warn-mode violation is not a SARIF result (unchanged)."""
+class TestSarifWarnModeChecks:
+    def test_default_sarif_reports_each_warned_check_as_a_warning_with_its_rule_id(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """A warn-mode violation is one SARIF warning, under the rule it fails as."""
         monkeypatch.chdir(tmp_path)
         policy_path = _warn_mode_project(tmp_path, "warn")
 
@@ -724,22 +727,8 @@ class TestSarifIncludeWarnings:
 
         assert result.exit_code == 0, result.stdout + result.stderr
         results = json.loads(result.stdout)["runs"][0]["results"]
-        assert [r for r in results if r["ruleId"] == "dependency-denylist"] == []
-
-    def test_the_flag_adds_one_warning_per_warned_check_with_its_failing_rule_id(
-        self, runner, tmp_path, monkeypatch
-    ):
-        monkeypatch.chdir(tmp_path)
-        policy_path = _warn_mode_project(tmp_path, "warn")
-        plain = _sarif_ci(runner, policy_path)
-
-        flagged = _sarif_ci(runner, policy_path, "--sarif-include-warnings")
-
-        assert flagged.exit_code == plain.exit_code == 0, flagged.stdout + flagged.stderr
-        plain_results = json.loads(plain.stdout)["runs"][0]["results"]
-        results = json.loads(flagged.stdout)["runs"][0]["results"]
-        warned = [r for r in results if r not in plain_results]
-        assert [(r["ruleId"], r["level"]) for r in warned] == [("dependency-denylist", "warning")]
+        warned = [r for r in results if r["ruleId"] == "dependency-denylist"]
+        assert [r["level"] for r in warned] == ["warning"]
         assert "owner/repo" in warned[0]["message"]["text"]
         # The same rule identity (and artifact) the check reports when it fails.
         blocked = tmp_path / "blocked"
@@ -756,36 +745,43 @@ class TestSarifIncludeWarnings:
         assert error["level"] == "error"
         assert error["locations"] == warned[0]["locations"]
 
-    def test_the_flag_never_changes_the_verdict_or_exit_code(self, runner, tmp_path, monkeypatch):
+    def test_warned_checks_never_change_the_verdict_or_exit_code(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """SARIF output keeps the verdict and exit code the JSON report gives."""
         monkeypatch.chdir(tmp_path)
-        policy_path = _warn_mode_project(tmp_path, "block")
+        policy_path = _warn_mode_project(tmp_path, "warn")
 
-        plain = _sarif_ci(runner, policy_path)
-        flagged = _sarif_ci(runner, policy_path, "--sarif-include-warnings")
+        sarif = _sarif_ci(runner, policy_path)
+        report = runner.invoke(
+            audit,
+            ["--ci", "--no-drift", "--policy", str(policy_path), "-f", "json"],
+            catch_exceptions=False,
+        )
 
-        assert flagged.exit_code == plain.exit_code == 1, flagged.stdout + flagged.stderr
-        assert json.loads(flagged.stdout) == json.loads(plain.stdout)
+        assert sarif.exit_code == report.exit_code == 0, sarif.stdout + sarif.stderr
+        assert json.loads(report.stdout)["passed"] is True
 
     @pytest.mark.parametrize(
         "argv",
         [
+            ["--ci", "--no-drift", "-f", "sarif"],
             ["--ci", "--no-drift"],
-            ["--ci", "--no-drift", "-f", "json"],
             ["-f", "sarif"],
         ],
-        ids=["ci-text", "ci-json", "no-ci"],
+        ids=["ci-sarif", "ci-text", "no-ci"],
     )
-    def test_the_flag_without_ci_sarif_is_a_usage_error(self, runner, tmp_path, monkeypatch, argv):
+    def test_the_unreleased_flag_is_an_unknown_option(self, runner, tmp_path, monkeypatch, argv):
+        """--sarif-include-warnings never shipped: it was removed before 0.42.0."""
         monkeypatch.chdir(tmp_path)
         _setup_clean_project(tmp_path)
 
         result = runner.invoke(audit, [*argv, "--sarif-include-warnings"], catch_exceptions=False)
 
         assert result.exit_code == 2, result.stdout + result.stderr
-        assert "--sarif-include-warnings requires --ci with --format sarif" in result.stderr
-        assert not (tmp_path / "report.sarif").exists()
+        assert "No such option: --sarif-include-warnings" in result.stderr
 
-    def test_the_flag_accepts_a_sarif_output_file(self, runner, tmp_path, monkeypatch):
+    def test_a_sarif_output_file_reports_warned_checks(self, runner, tmp_path, monkeypatch):
         """-o report.sarif selects SARIF the same way --format sarif does."""
         monkeypatch.chdir(tmp_path)
         policy_path = _warn_mode_project(tmp_path, "warn")
@@ -793,15 +789,7 @@ class TestSarifIncludeWarnings:
 
         result = runner.invoke(
             audit,
-            [
-                "--ci",
-                "--no-drift",
-                "--policy",
-                str(policy_path),
-                "-o",
-                str(report),
-                "--sarif-include-warnings",
-            ],
+            ["--ci", "--no-drift", "--policy", str(policy_path), "-o", str(report)],
             catch_exceptions=False,
         )
 

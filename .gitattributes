@@ -294,3 +294,5 @@
 /.github/instructions/tests.instructions.md linguist-generated
 # END apm generated files: /
 .github/workflows/*.lock.yml linguist-generated=true
+# Published OpenAPM schemas are served byte for byte; keep them LF on every checkout (#6299).
+docs/public/specs/schemas/*.json text eol=lf

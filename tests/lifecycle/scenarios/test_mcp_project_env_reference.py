@@ -23,6 +23,7 @@ import yaml
 from tests.lifecycle import driver
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
+from tests.utils.user_scope_remedy import printed_user_scope_remedies
 
 pytestmark = [
     pytest.mark.e2e,
@@ -82,12 +83,19 @@ _EARLIER_RELEASE = (
 )
 
 
-def _notice(name: str, field: str) -> str:
+def _notice(name: str, field: str, user_manifest: Path | None = None) -> str:
+    """The skip line; a self-defined server's remedy names *user_manifest* (#6673)."""
+    remedy = (
+        f"copy the server's declaration under dependencies.mcp into {user_manifest.as_posix()}, "
+        "then run: apm install -g --target antigravity"
+        if user_manifest is not None
+        else f"run: apm install -g --mcp {name} --target antigravity"
+    )
     return (
         f"Skipping MCP server '{name}' for antigravity: its {field} value comes from the "
         "environment, and this project file cannot reference environment variables; nothing "
-        "was written for it. Install it at user scope with 'apm install -g', or add it in "
-        "Antigravity's own settings."
+        "was written for it. Add it in Antigravity's own settings, or, to install it at user "
+        f"scope, {remedy}"
     )
 
 
@@ -173,7 +181,7 @@ def test_an_env_sourced_server_is_skipped_for_the_project_file(lifecycle_world: 
     output = _flat(result)
     assert result.returncode == 0, output
     for name, field in (("http-key", "headers"), ("stdio-env", "env")):
-        assert output.count(_notice(name, field)) == 1, output
+        assert output.count(_notice(name, field, world.apm_home / "apm.yml")) == 1, output
     assert "skipped 2 servers" in output.lower(), output
     written = _servers(world.project / CONFIG)
     assert sorted(written) == ["lit"], written
@@ -242,15 +250,18 @@ def test_the_lock_holds_no_hash_of_a_resolved_value(lifecycle_world: World) -> N
 
 
 def test_the_printed_user_scope_hint_installs_the_server(lifecycle_world: World) -> None:
-    """Step 9: run the hint the [!] line prints: 'apm install -g' with the same server."""
+    """Step 9: follow the hint the [!] line prints for this self-defined server exactly as
+    printed: declare it in the user manifest it names, then run its command (#6673)."""
     world = _world(lifecycle_world)
     _declare(world, world.project / "apm.yml", [ENV_SERVER], [TARGET])
     project = _install(world)
-    assert _notice("stdio-env", "env") in _flat(project), _flat(project)
+    assert _notice("stdio-env", "env", world.apm_home / "apm.yml") in _flat(project), _flat(project)
+    [remedy] = printed_user_scope_remedies(project.stdout + project.stderr)
+    assert Path(remedy.manifest) == world.apm_home / "apm.yml", remedy
     before = _tree_bytes(world.project)
-    _declare(world, world.apm_home / "apm.yml", [ENV_SERVER], [TARGET])
+    _declare(world, Path(remedy.manifest), [ENV_SERVER], [TARGET])
 
-    result = _install(world, scope="user")
+    result = driver.run(world, remedy.command)
 
     assert result.returncode == 0, _flat(result)
     user_config = world.home / ".gemini" / "config" / "mcp_config.json"

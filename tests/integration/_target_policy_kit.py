@@ -193,3 +193,34 @@ def target_policy_world(
         env = fixture.child_environment(world.git_env())
         env.pop("CLAUDE_CONFIG_DIR", None)
         yield TargetPolicyWorld(world=world, runner=runner, env=env)
+
+
+def ci_mode_env(base: Mapping[str, str], mode: str | None) -> dict[str, str]:
+    """A cell's env for *mode*: ``None`` inherits; ``dev`` scrubs the CI markers (a
+    developer's box); ``ci``/``ci-tracked`` set ``CI=true`` (D3: in CI only tracked
+    harness folders count, S111). Opt-in per cell, never kit-wide (#7015)."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    if mode is None:
+        return dict(base)
+    env = {k: v for k, v in base.items() if k not in CI_ENV_VARS}
+    if mode != "dev":
+        env["CI"] = "true"
+    return env
+
+
+def commit_harness_folders(project: Path, dirs: Sequence[str], env: Mapping[str, str]) -> None:
+    """Track each harness folder (a settings file in it) the way a real clone has them."""
+    import subprocess
+
+    for directory in dirs:
+        (project / directory).mkdir(parents=True, exist_ok=True)
+        (project / directory / "settings.json").write_text("{}\n", encoding="utf-8")
+    identity = ("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false")
+    subprocess.run(["git", "add", "-A"], cwd=project, env=dict(env), check=True)
+    subprocess.run(
+        ["git", *identity, "commit", "-q", "-m", "team harnesses"],
+        cwd=project,
+        env=dict(env),
+        check=True,
+    )

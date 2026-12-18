@@ -240,10 +240,11 @@ class TestCheckRegistryLockedDep:
         assert "(lockfile)" in result.source
 
     def test_unknown_when_invalid_manifest_range(self):
-        # A range-shaped but malformed ref ('^1.0') is genuinely invalid.
+        # A range-shaped but malformed ref ('^1.0.a': a non-numeric part) is
+        # genuinely invalid; a two-part '^1.0' is a valid range (#6702).
         dep = DependencyReference(
             repo_url="nadavy/e2e-demo",
-            reference="^1.0",
+            reference="^1.0.a",
             source="registry",
             registry_name="test-reg",
         )

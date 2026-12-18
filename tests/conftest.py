@@ -89,8 +89,20 @@ for _xdg_variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):
 if os.name == "nt":
     os.environ["LOCALAPPDATA"] = str(_TMP_HOME / "AppData" / "Local")
     os.environ["APPDATA"] = str(_TMP_HOME / "AppData" / "Roaming")
+# The session values; each test gets its own under its home (windows_app_data).
+_APP_DATA_VARIABLES = ("LOCALAPPDATA", "APPDATA")
+_SESSION_APP_DATA = {name: os.environ.get(name) for name in _APP_DATA_VARIABLES}
 # A developer's APM_HOME must not redirect user-scope metadata during tests.
 os.environ.pop("APM_HOME", None)
+# A lifecycle law switched off in CI credits nothing; read before CI is dropped below.
+try:  # a copied mini-tree without the lifecycle laws (a mutation harness) has none to arm
+    from tests.lifecycle.law_c import disabled_in_ci as _laws_off_in_ci
+except ModuleNotFoundError as missing:
+    if missing.name not in ("tests.lifecycle", "tests.lifecycle.law_c"):
+        raise  # a broken law, never a silently disarmed one
+    _LAWS_OFF_IN_CI: list[str] = []
+else:
+    _LAWS_OFF_IN_CI = _laws_off_in_ci(os.environ)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
 os.environ.pop("CI", None)
 # The session's home roots; a broader fixture that moves them owns them (#5425).
@@ -203,6 +215,24 @@ def _state_leak_baseline() -> dict[str, frozenset[str]]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_secret_registry():
+    """Forget the credential values a test resolved (#6768), before and after it.
+
+    The registry is process-global, so a value one test registers would mask
+    text in every later test on the worker. Never imports the registry itself.
+    """
+    import sys
+
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    if registry is not None:
+        registry.clear_registered_secrets()
+    yield
+    registry = sys.modules.get("apm_cli.utils.secret_registry")
+    if registry is not None:
+        registry.clear_registered_secrets()
+
+
+@pytest.fixture(autouse=True)
 def _reset_console_state():
     """Reset APM and Rich console singletons before and after each test.
 
@@ -260,6 +290,43 @@ def _reset_config_cache():
     config._invalidate_config_cache()
 
 
+@contextlib.contextmanager
+def windows_app_data(root: Path, *, windows: bool = os.name == "nt"):
+    """%LOCALAPPDATA% and %APPDATA% under *root* for one test (Windows only).
+
+    One session-wide value let a test's JetBrains config (under %LOCALAPPDATA%) make
+    every later probe on that xdist worker see JetBrains installed (#6766). A fixture
+    or test that already moved either variable keeps its own; off Windows nothing is
+    set (the install verdict key hashes both variables).
+    """
+    current = {name: os.environ.get(name) for name in _APP_DATA_VARIABLES}
+    if not windows or current != _SESSION_APP_DATA:
+        yield
+        return
+    os.environ["LOCALAPPDATA"] = str(root / "AppData" / "Local")
+    os.environ["APPDATA"] = str(root / "AppData" / "Roaming")
+    try:
+        yield
+    finally:
+        for name, value in _SESSION_APP_DATA.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def _isolate_app_data(_isolate_apm_home, tmp_path_factory):
+    """Per-test Windows app-data roots, under the test's isolated home when it has one
+    (so ``_isolate_apm_home``'s version-check stamp stays where APM looks)."""
+    if os.name != "nt":
+        yield
+        return
+    root = _isolate_apm_home or tmp_path_factory.mktemp("app-data")
+    with windows_app_data(root):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_apm_home(tmp_path_factory):
     """Isolate ``APM_HOME`` per test and clear legacy attribute overrides.
@@ -278,7 +345,7 @@ def _isolate_apm_home(tmp_path_factory):
         _SESSION_HOME_ROOTS
     ):
         try:
-            yield
+            yield None
         finally:
             config_vars.pop("CONFIG_DIR", None)
             config_vars.pop("CONFIG_FILE", None)
@@ -299,7 +366,7 @@ def _isolate_apm_home(tmp_path_factory):
     os.environ["HOME"] = home_str
     os.environ["USERPROFILE"] = home_str
     try:
-        yield
+        yield isolated_home
     finally:
         config_vars.pop("CONFIG_DIR", None)
         config_vars.pop("CONFIG_FILE", None)
@@ -386,6 +453,15 @@ def _reset_once_per_process_warnings():
     yield
     for notices in shown:
         notices.clear()
+
+
+@pytest.fixture(autouse=True)
+def _restore_apm_logger_state():
+    """An ``apm_cli`` logger a test disabled or re-levelled is restored after it."""
+    from tests.utils.logger_state import apm_logger_state_restored
+
+    with apm_logger_state_restored():
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -703,6 +779,12 @@ _REAL_HOME_GUARD_PLUGIN = "apm-real-home-guard"
 def pytest_configure(config: pytest.Config) -> None:
     """Enforce KnownFailure signatures on every strict known cell (tests/lifecycle/known.py)."""
     from tests.lifecycle import known
+
+    if _LAWS_OFF_IN_CI:
+        raise pytest.UsageError(
+            f"lifecycle laws switched off in CI: {', '.join(_LAWS_OFF_IN_CI)}. Unset them: "
+            "a law that does not run credits nothing."
+        )
 
     if not config.pluginmanager.has_plugin(_KNOWN_CELLS_PLUGIN):
         config.pluginmanager.register(known, _KNOWN_CELLS_PLUGIN)

@@ -1,0 +1,26 @@
+{
+  "issue": 6997,
+  "pr": 6997,
+  "fixed_in": "Unreleased",
+  "summary": "Uninstalling or pruning one package rebuilt each gated survivor with no managed set, so the survivor's own kept hook or canvas was reported as a local file not managed by APM, with a hint to move APM's own file aside; uninstall also printed the same org-policy miss twice. A survivor's rebuild now owns its files whose bytes match the lock, hashed only at a collision, and one policy miss prints once per command. Two failing command scripts of one lifecycle event printed byte-identical warning lines; each failure now names its script by position (script N of M), never by command text.",
+  "failure_modes": [
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.diagnostics_match_lock",
+    "outcome.diagnostics_once"
+  ],
+  "why_missed": "no oracle cross-checked diagnostics against lock ownership; cells checked bytes, not claims, and no uninstall or prune cell kept a gated survivor beside the removed package. The duplicate policy miss passed because no uninstall cell had a gated survivor resolving trust policy a second time. Cost: hashing happens only at a collision, one sha256 per colliding survivor path; zero on the single-package uninstall count-budget rows. The two-failing-scripts shape lost its only witness when journey P04 step 6 was narrowed to one script (b7fd294b), so the doubled lifecycle warning went unobserved",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_ownership_siblings.py::test_uninstalling_one_gated_package_keeps_the_gated_survivor",
+    "tests/lifecycle/scenarios/test_ownership_siblings.py::test_prune_keeps_unmanaged_and_sibling",
+    "tests/lifecycle/scenarios/test_ownership_siblings.py::test_an_edited_survivor_file_is_kept_when_a_sibling_is_uninstalled",
+    "tests/unit/test_lifecycle_oracle_ownership_claims.py::test_a_lock_recorded_path_called_unmanaged_is_a_violation",
+    "tests/unit/integration/test_survivor_files.py::test_inside_the_scope_only_files_holding_the_recorded_bytes_are_the_survivors",
+    "tests/unit/policy/test_outcome_routing.py::test_a_policy_miss_is_reported_once_per_command",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[P04]",
+    "tests/unit/core/test_script_executors.py::TestCommandExecutor::test_two_failing_scripts_of_one_event_print_two_distinct_lines"
+  ],
+  "negative_control": "tests/unit/test_lifecycle_oracle_ownership_claims.py::test_an_unrecorded_path_called_unmanaged_is_not_a_violation: a genuinely unmanaged path stays silent; tests/lifecycle/scenarios/test_ownership_siblings.py::test_an_edited_survivor_file_is_kept_when_a_sibling_is_uninstalled: an edited survivor file fails the hash and is kept byte-for-byte"
+}

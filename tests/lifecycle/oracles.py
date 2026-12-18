@@ -22,19 +22,22 @@ import hashlib
 import itertools
 import json
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.argv import _split_argv_at_double_dash
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
-from tests.lifecycle import list_oracle, receipts
+from tests.lifecycle import consent_law, law_c, list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
+from tests.lifecycle.partial_progress import RemedyRun, designed_partial_progress
+from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
-from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+from tests.utils.artifact_snapshot import ArtifactSnapshot, ArtifactSnapshotSet, world_bytes
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
 _REPO_ROOT = Path(__file__).parents[2]
@@ -71,9 +74,7 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "packages with their remediation; it earns no I3 receipt; "
         "I3-X2, P-COMPAT-audit-ci-refuses-unknown-fields: audit --ci refuses non-x- "
         "unknown lockfile fields that install --frozen accepts (ruling D1); "
-        "I3-X3, P-COMPAT-recorded-target-fallback: after a multi-target fallback the same "
-        "checkout holds both harness dirs, so install --frozen exits 2 until apm.yml "
-        "declares targets: (promise 6); neither earns an I3 receipt)",
+        "it earns no I3 receipt)",
         ("outcome.status_matches_state", "lockfile.frozen_preserves_bytes"),
     ),
     "I4": OracleLaw(
@@ -84,7 +85,8 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         ("routing.authorized_targets_only",),
     ),
     "I5": OracleLaw(
-        "each command writes only its declared write set",
+        "each command writes only its declared write set "
+        "(I5-X1: no ownership diagnostic calls a path the lock records unmanaged)",
         ("filesystem.open_world_observation", "ownership.preserve_unowned"),
     ),
     "I6": OracleLaw(
@@ -94,8 +96,14 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         "no silent success; a failed command preserves durable state "
         "(I7-X1: except retiring an executable it denies or revoked; "
         "I7-X2: an install that keeps a user edit may write the lockfile and the "
-        "files it names as written)",
-        ("transaction.failed_command_preserves_state", "transaction.committed_command_finishes"),
+        "files it names as written; I7-X3: a path holding exactly the bytes a scenario "
+        "declared as a user write is the user's, not the command's; Law B: the reference "
+        "is the state before plus the actor's writes during the step, each of which holds)",
+        (
+            "transaction.failed_command_preserves_state",
+            "transaction.committed_command_finishes",
+            "transaction.failed_command_keeps_concurrent_user_edit",
+        ),
     ),
     "I8": OracleLaw(
         "exit code is in the command's documented contract, and no command stops on an "
@@ -103,8 +111,32 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
         ("outcome.status_matches_state", "links.loop_fails_closed"),
     ),
     "I9": OracleLaw("no duplicated diagnostics", ("outcome.diagnostics_once",)),
+    "I10": OracleLaw(
+        "no removal through a link: a path present before and absent after never lies "
+        "below a link or below a link's target; removing a link itself is allowed (#6453) "
+        "(I10-X1, links.scope_policy #5578: uninstall -g may remove a path the lock records, "
+        "never an unrecorded file below a recorded directory, through a user-owned link in "
+        "the deploy root)",
+        ("links.scope_policy",),
+    ),
+    "I11": OracleLaw(
+        "consent covers deploy: after an install-family step every executable on disk "
+        "(skill bin/, hook, MCP server; enumerated from the filesystem, never from a "
+        "receipt) is disclosed for the package that ships it and approved for it (R4)",
+        ("routing.authorized_targets_only", "outcome.status_matches_state"),
+    ),
     "R": OracleLaw(
         "the CLI agrees with the reference gate model", ("outcome.status_matches_state",)
+    ),
+    "C": OracleLaw(
+        "Law C, a refusal writes nothing at any exit code: after a command that refuses "
+        "(exit code != 0) every observed root is byte-identical "
+        "(project incl. .git/apm and .git/info/exclude, HOME, APM_HOME: manifest, lock, "
+        "receipts, records, deployed files, MCP configs, consent, overlay state). No "
+        "bookkeeping exemption; exempt only per-process files (operation lock, version check, "
+        "device id, the entrypoint verdict store), git's own internals, a requested -o report "
+        "and the I7-X1/I7-X2 contract writes",
+        ("transaction.failed_command_preserves_state",),
     ),
 }
 
@@ -166,6 +198,11 @@ class Observation:
     # I4-X2: (exit code, output) of ``audit --ci`` run right after the step,
     # when a cell the gate does not allow holds only declared user bytes.
     audit_ci: tuple[int, str] | None = None
+    # Law C: APM_HOME captured whole (user manifest and lock, approvals, receipts,
+    # records), wherever it lives; HOME's capture misses it once it is moved out (#6635).
+    apm_home: ArtifactSnapshot | None = None
+    # I11: where the world keeps its stores; None leaves I11 unjudged for the step.
+    consent: consent_law.ConsentRoots | None = None
 
 
 @dataclass(frozen=True)
@@ -198,6 +235,19 @@ class Operation:
     # compile only: ``--validate`` (renders nothing) and the ``--root DIR`` output root.
     validate_only: bool = False
     output_root: str = ""
+    # Law B: deploy-root relative path -> sha256 of the bytes an actor (the user) saved
+    # there while this step ran. I7's reference is the state before plus these writes.
+    actor_writes: Mapping[str, str] = field(default_factory=dict)
+    # Law C: ``root:path`` a test actor (a journey seam) wrote during this step.
+    actor_paths: tuple[str, ...] = ()
+    # The step ran with a product fault switch armed (law_c.FAULT_SWITCHES, QL (A)): its
+    # failure is the test's; I7 and the designed-remedy check judge it, Law C does not.
+    injected_fault: bool = False
+    # Designed partial progress (tests/lifecycle/partial_progress.py): the paths
+    # ("<root id>:<path>", files or folders) a failed step may leave moved, and its
+    # named remedy run twice. Only with a remedy may I7 accept moved state.
+    own_writes: tuple[str, ...] = ()
+    remedy: RemedyRun | None = None
 
     @property
     def family(self) -> str:
@@ -219,10 +269,39 @@ _MODIFIER_FLAGS = {
 MUTATING_COMMANDS = frozenset(
     {"install", "update", "uninstall", "prune", "compile", "lock", "approve", "deny"}
 )
+# Subcommands that write the project: profile apply and reset write this checkout's
+# personal skill copies (save and delete write only APM_HOME).
+MUTATING_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "profile": frozenset({"apply", "reset"}),
+    # `apm targets` lists; `add` and `remove` edit apm.yml's team set and may migrate (#6613).
+    "targets": frozenset({"add", "remove"}),
+}
 # Read-only by contract (the list read_only law): I5 holds them to an empty write
 # set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
 # is the ``run`` command, not ``list`` (the scripts_transition law).
 READ_ONLY_COMMANDS = frozenset({"list"})
+# Flags under which a mutating command writes nothing: help, version and a dry run.
+_NO_WRITE_FLAGS = frozenset({"--help", "--version", "--dry-run"})
+
+
+def mutates(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) may change durable state.
+
+    The one owner: ``operation_for``, the journey runner and the journey oracle
+    predicate (``tests/lifecycle/journeys/effective.py`` ``mutating_step``) ask here.
+    """
+    # Arguments after ``--`` belong to the forwarded command (apm install --mcp x -- srv --help).
+    own = _split_argv_at_double_dash(list(args))[0]
+    if not own or _NO_WRITE_FLAGS & set(own):
+        return False
+    return own[0] in MUTATING_COMMANDS or (
+        len(own) > 1 and own[1] in MUTATING_SUBCOMMANDS.get(own[0], ())
+    )
+
+
+def user_scope(args: Sequence[str]) -> bool:
+    """Whether the APM command *args* (without ``apm``) runs at user scope, as the CLI parses it."""
+    return _scope_of(tuple(args)) == "user"
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -238,7 +317,7 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         first == "--format" and second == "json" for first, second in itertools.pairwise(args)
     )
     defaults: dict[str, object] = {
-        "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
+        "mutating": mutates(args),
         "json_output": json_output,
     }
     if command in READ_ONLY_COMMANDS:
@@ -350,6 +429,39 @@ _NEWER_WRITER_LINE = re.compile(
 def newer_writer_says(version: str) -> str:
     """The output pattern of the newer-writer warning for a lock stamped *version*."""
     return rf"\[!\][^\[\n]*?was written by APM {re.escape(version)}, newer than this APM"
+
+
+_TOP_KEY = re.compile(r"^([A-Za-z_][\w.-]*)\s*:")
+
+
+def unowned_manifest_bytes_kept(before: str, after: str, owned: Collection[str]) -> list[str]:
+    """An APM rewrite of apm.yml keeps every byte APM does not own (S1, QL 22:11).
+
+    *owned* names the top-level keys the command edits. Every comment of *before*
+    (a full line or an end-of-line note, by its text) must still be in *after*, and
+    every other top-level key keeps its block (the key line and its indented lines,
+    comment lines aside) verbatim. Returns the problems; empty when the bytes are kept.
+    """
+    problems: list[str] = []
+    for line in before.splitlines():
+        at = line.find("#")
+        comment = line[at:].strip() if at >= 0 else ""
+        if comment and comment not in after:
+            problems.append(f"comment dropped: {comment!r}")
+    blocks: dict[str, list[str]] = {}
+    key = None
+    for line in before.splitlines():
+        match = _TOP_KEY.match(line)
+        if match:
+            key = match.group(1)
+            blocks[key] = [line]
+        elif key is not None and line.startswith((" ", "\t")) and not line.lstrip().startswith("#"):
+            blocks[key].append(line)
+    for name, lines in blocks.items():
+        block = "\n".join(lines)
+        if name not in owned and block not in after:
+            problems.append(f"unowned key {name!r} changed: {block!r}")
+    return problems
 
 
 def newer_writer_problems(
@@ -595,14 +707,8 @@ def _evidence(result: CommandResult | None) -> str:
 _Check = Callable[..., "list[Violation] | None"]
 
 
-def _i1_lock_deployed(
-    before: Observation, after: Observation, result, model, op: Operation
-) -> list[Violation] | None:
-    del before, result, model, op
-    lock = after.lock
-    found, user = _user_write_violations(after)
-    if lock is None and not after.managed_paths and not after.services:
-        return found or None
+def _lock_recorded(lock: LockFile | None) -> dict[str, str | None]:
+    """Deploy-root-relative path -> hash of every file or directory *lock* records."""
     recorded: dict[str, str | None] = {}
     if lock is not None:
         for record in lock.deployment_ledger.records.values():
@@ -611,10 +717,39 @@ def _i1_lock_deployed(
         for dependency in lock.get_package_dependencies():
             recorded.update(dependency.deployed_file_hashes)
         recorded.update(lock.local_deployed_file_hashes)
+    return recorded
+
+
+def _i1_lock_deployed(
+    before: Observation, after: Observation, result, model, op: Operation
+) -> list[Violation] | None:
+    lock = after.lock
+    found, user = _user_write_violations(after)
+    if lock is None and not after.managed_paths and not after.services:
+        return found or None
+    recorded = _lock_recorded(lock)
+    # A record without a hash may be a directory (a deployed skill); it must exist.
+    missing = {
+        relative
+        for relative, digest in recorded.items()
+        if not (
+            (after.deploy_root / relative).is_file()
+            if digest
+            else (after.deploy_root / relative).exists()
+        )
+    }
+    # I1-X4: a failed step's designed partial progress (I7) leaves these until its remedy.
+    designed = (
+        missing
+        if missing and _designed_progress(before, after, result, model, op, missing)
+        else set()
+    )
+    user |= designed  # exempt, so the step earns no I1 receipt
     for relative, digest in sorted(recorded.items()):
         path = after.deploy_root / relative
-        # A record without a hash may be a directory (a deployed skill); it must exist.
-        if not (path.is_file() if digest else path.exists()):
+        if relative in designed:
+            continue
+        if relative in missing:
             found.append(Violation("I1", f"recorded file is missing: {relative}"))
         # The lock records line-ending-normalized hashes (apm#1952), so CRLF on Windows matches.
         elif digest and digest != compute_file_hash(path) and relative not in user:
@@ -641,7 +776,7 @@ def _user_write_violations(after: Observation) -> tuple[list[Violation], set[str
         path = after.deploy_root / relative
         if not path.is_file():
             found.append(Violation("I1", f"I1-X2: the user's file was removed: {relative}"))
-        elif hashlib.sha256(path.read_bytes()).hexdigest() != declared:
+        elif hashlib.sha256(world_bytes(path)).hexdigest() != declared:
             found.append(Violation("I1", f"I1-X2: the user's bytes were changed: {relative}"))
         else:
             exempt.add(relative)
@@ -842,26 +977,18 @@ def _i3_frozen_retention(
 _UNCERTIFIABLE = re.compile(
     r"'apm audit --ci' cannot certify \S+: it records fields this APM does not know"
 )
-# I3-X3 (#5549 promise 6): the recorded-target fallback deployed every recorded target,
-# so a second install in the same checkout sees an ambiguous harness (v0.39.1 exit 2).
-_AMBIGUOUS_HARNESS = re.compile(r"Multiple harnesses detected")
 
 
 def _i3_designed_divergence(
     audit: int, frozen: int, audit_text: str | None, result
 ) -> list[Violation] | None:
-    """I3-X2 / I3-X3: ``None`` unless the pair diverges by design; then the failing
+    """I3-X2: ``None`` unless the pair diverges by design; then the failing
     side's remediation violations (an empty list when it names its repair)."""
     if audit_text is None:
         return None
-    frozen_text = " ".join((result.stdout + result.stderr).split())
     audit_flat = " ".join(audit_text.split())
     if frozen == 0 and audit != 0 and _UNCERTIFIABLE.search(audit_flat):
         failing = audit_flat
-    elif audit == 0 and frozen == 2 and _AMBIGUOUS_HARNESS.search(frozen_text):
-        failing = frozen_text
-        if "targets:" not in failing:
-            return [Violation("I3", "ambiguous harness without the 'targets:' remedy")]
     else:
         return None
     if _REMEDIATION.search(failing):
@@ -882,11 +1009,19 @@ def _i4_gate_monotonicity(
 
     A deny, revoke or tightening shrinks the allowed set, so the next mutating
     step must retire what it no longer allows. One violation per surface, so a
-    known cell never hides another surface.
+    known cell never hides another surface. A failed mutating step need not
+    retire anything, but it never widens what is deployed: every surface it
+    leaves that was not deployed before must be allowed (#6372). A step that
+    only edits inputs (an approve or deny decision) retires nothing itself.
     """
-    del before
-    if not op.mutating or (result is not None and result.returncode != 0):
+    if not op.mutating or op.edit_only:
         return None
+    if result is not None and result.returncode != 0:
+        widened = after.deployed - before.deployed - model.allowed_surfaces()
+        return [
+            Violation("I4", f"{surface} deployed by a failed {op.name} but not allowed")
+            for surface in sorted(widened)
+        ]
     output = "" if result is None else f"{result.stdout}\n{result.stderr}"
     found: list[Violation] = []
     exempt = False
@@ -910,14 +1045,56 @@ def user_kept_cells(after: Observation, allowed: frozenset[str]) -> frozenset[st
     )
 
 
+def _i7_x3_user_write(path: str, before: Observation, after: Observation) -> bool:
+    """I7-X3: *path* ("project:<rel>") is a declared user write holding its declared
+    bytes, or a folder above one that did not exist before (its creation)."""
+    root, _, relative = path.partition(":")
+    # Declared user writes are deploy-root relative: the same relative path under
+    # another snapshot root (HOME in a user-scope scenario) is never covered.
+    if before.artifacts.snapshot(root).root.resolve() != before.deploy_root.resolve():
+        return False
+    held = [rel for rel in after.user_bytes if _holds_user_bytes(after, rel)]
+    return relative in held or _created_folder_above(path, before, after, held)
+
+
+def _created_folder_above(
+    path: str, before: Observation, after: Observation, writes: Collection[str]
+) -> bool:
+    """*path* is a real folder (never a link) that did not exist before, above one of
+    *writes* (relative to the same snapshot root): created for that write."""
+    root, _, relative = path.partition(":")
+    if relative in before.artifacts.snapshot(root).paths:
+        return False
+    # An exempt ancestor is a real folder the command created, never a link (#6668 review).
+    base = after.artifacts.snapshot(root).root
+    real = (base / relative).is_dir() and not _crosses_link(base, relative)
+    return real and any(rel.startswith(relative + "/") for rel in writes)
+
+
 def _holds_user_bytes(after: Observation, relative: str) -> bool:
-    declared = after.user_bytes.get(relative)
+    return _holds_bytes(after, relative, after.user_bytes.get(relative))
+
+
+def _holds_bytes(after: Observation, relative: str, declared: str | None) -> bool:
     path = after.deploy_root / relative
+    # A link is never the user's bytes, even to equal content, nor is a file
+    # reached through a linked folder (#6668 review).
     return (
         declared is not None
+        and not _crosses_link(after.deploy_root, relative)
         and path.is_file()
-        and hashlib.sha256(path.read_bytes()).hexdigest() == declared
+        and hashlib.sha256(world_bytes(path)).hexdigest() == declared
     )
+
+
+def _crosses_link(root: Path, relative: str) -> bool:
+    """Whether any component of *relative* below *root* is a symlink."""
+    path = root
+    for part in relative.split("/"):
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
 
 
 def _i4_keep_gap(surface: str, after: Observation, output: str) -> str | None:
@@ -976,6 +1153,33 @@ def _exact_write(
 _VERDICT_STORE = (".apm/verdicts", ".apm/verdict.key")
 
 
+# The user lockfile, per snapshot root that holds the user scope (never a project).
+_USER_LOCKFILES = {"home": ".apm/apm.lock.yaml", "apm-home": "apm.lock.yaml"}
+
+
+def kept_previous_pair(root_id: str, before, after) -> frozenset[str]:
+    """The kept previous/ pair a step declares as written (#6330, QL rule (e)).
+
+    Read from the product's own predicate on the user lockfile's fingerprints;
+    empty for a project root and for a step that leaves an existing user
+    lockfile unchanged (or creates or removes it).
+    """
+    from apm_cli.deps.previous_user_state import PREVIOUS_DIR, keeps_previous_pair
+
+    def fingerprint(snapshot, path: str):
+        entry = next((e for e in snapshot.entries if e.relative_path == path), None)
+        return None if entry is None else entry.fingerprint
+
+    lockfile = _USER_LOCKFILES.get(root_id)
+    if lockfile is None:
+        return frozenset()
+    if not keeps_previous_pair(fingerprint(before, lockfile), fingerprint(after, lockfile)):
+        return frozenset()
+    folder = lockfile.rsplit("/", 1)[0] + "/" if "/" in lockfile else ""
+    kept = f"{folder}{PREVIOUS_DIR}"
+    return frozenset({kept, f"{kept}/apm.yml", f"{kept}/apm.lock.yaml"})
+
+
 def _i5_write_set(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
@@ -997,6 +1201,7 @@ def _i5_write_set(
         kinds = {entry.relative_path: entry.kind for entry in later.entries}
         if root_id == "home":
             observed = {p for p in observed if not any(_within(p, s) for s in _VERDICT_STORE)}
+        observed -= kept_previous_pair(root_id, snapshot, later)
         # An allowed prefix admits its subtree and its exact ancestor directories.
         observed -= {
             path
@@ -1039,18 +1244,27 @@ def _i7_failure_preserves_state(
         return None
     found = []
     kept_writes = _i7_x2_kept_writes(op, result)
-    if after.state.manifest_bytes != before.state.manifest_bytes:
-        found.append(Violation("I7", f"failed {op.name} changed the manifest"))
+    # Law B: the reference is the state before plus the actor's writes during the step.
+    actor = {rel for rel, sha in op.actor_writes.items() if _holds_bytes(after, rel, sha)}
+    for rel in sorted(set(op.actor_writes) - actor):
+        found.append(Violation("I7", f"failed {op.name} overwrote the user's save of {rel}"))
+    moved: list[Violation] = []  # state moves designed partial progress may excuse
+    moved_paths: set[str] = set()
+    manifest_changed = after.state.manifest_bytes != before.state.manifest_bytes
+    if manifest_changed and "apm.yml" not in op.actor_writes:  # a save is judged above
+        moved.append(Violation("I7", f"failed {op.name} changed the manifest"))
+        moved_paths.add("project:apm.yml")
     if after.state.lockfile_bytes != before.state.lockfile_bytes:
         message = f"failed {op.name} changed the lockfile"
         # I7-X2: an install that kept a user edit records what it wrote.
         if kept_writes is None:
-            found.append(Violation("I7", message))
+            moved.append(Violation("I7", message))
+            moved_paths.add("project:apm.lock.yaml")
     retirement = _i7_x1_retirement(before, after, model)
     if retirement is None and kept_writes:
         retirement = _i7_x2_retirement(before, after, model, kept_writes)
     if retirement is None:
-        found.append(Violation("I7", f"failed {op.name} changed deployed surfaces"))
+        moved.append(Violation("I7", f"failed {op.name} changed deployed surfaces"))
         retirement = frozenset()
     report = _requested_report(result.command)
     changed = [
@@ -1062,14 +1276,74 @@ def _i7_failure_preserves_state(
         and not _within_retirement(path, retirement)
         and not (retirement and _RETIREMENT_BOOKKEEPING in path)
         and not _i7_x2_written(path, before, after, kept_writes)
+        and not _i7_x3_user_write(path, before, after)
+        and not _actor_write(path, before, after, actor)
     ]
     if changed:
-        found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
-    if not _FAILURE_ANNOUNCEMENT.search(result.stdout + result.stderr):
+        moved.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
+        moved_paths.update(changed)
+    found += _i7_designed_partial_progress(before, after, result, op, moved, moved_paths)
+    if not _announced(op, result):
         found.append(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
         )
     return found
+
+
+def _actor_write(path: str, before: Observation, after: Observation, actor: set[str]) -> bool:
+    """A save the actor made that holds its bytes, or a real folder created above one."""
+    if not path.startswith("project:"):
+        return False
+    return path.split(":", 1)[1] in actor or _created_folder_above(path, before, after, actor)
+
+
+def _protected_edits(before: Observation, after: Observation) -> list[str]:
+    """The user's declared edits (``user_bytes``), as deploy-root snapshot paths."""
+    root = after.deploy_root.resolve()
+    ids = [rid for rid, snap in after.artifacts.snapshots if snap.root.resolve() == root]
+    return [f"{rid}:{rel}" for rid in ids[:1] for rel in {*before.user_bytes, *after.user_bytes}]
+
+
+def _flat_artifacts(artifacts: ArtifactSnapshotSet, paths: set[str]) -> dict[str, str]:
+    return {
+        f"{root_id}:{entry.relative_path}": f"{entry.kind}:{entry.fingerprint}"
+        for root_id, snapshot in artifacts.snapshots
+        for entry in snapshot.entries
+        if f"{root_id}:{entry.relative_path}" in paths
+    }
+
+
+def _i7_designed_partial_progress(
+    before: Observation,
+    after: Observation,
+    result: CommandResult,
+    op: Operation,
+    moved: list[Violation],
+    moved_paths: set[str],
+) -> list[Violation]:
+    """I7's state moves, unless they are designed partial progress (QL ruling, #6966).
+
+    The predicate sees only the paths I7 found moved (its bookkeeping exemptions
+    stand) and holds only with the remedy the step ran: then the moves are excused.
+    """
+    if not moved or op.remedy is None:
+        return moved
+    # A folder above an owned path is judged by the files under it, each one (QL 23:45).
+    judged = {p for p in moved_paths if not any(own.startswith(p + "/") for own in op.own_writes)}
+    problems = designed_partial_progress(
+        _flat_artifacts(before.artifacts, judged),
+        _flat_artifacts(after.artifacts, judged),
+        own_writes=op.own_writes,
+        edited=[f"project:{rel}" for rel in op.actor_writes] + _protected_edits(before, after),
+        failure_output=result.stdout + result.stderr,
+        remedy=op.remedy,
+    )
+    if not problems:
+        return []
+    return moved + [
+        Violation("I7", f"failed {op.name} is not designed partial progress: {problem}")
+        for problem in problems
+    ]
 
 
 _KEPT_LINE = re.compile(r"\bKept \S.*?: ")
@@ -1174,6 +1448,19 @@ def _bookkeeping(path: str, prefix: str) -> bool:
 _RETIREMENT_BOOKKEEPING = "deployment-receipts/"
 
 
+def _designed_progress(before, after, result, model, op, missing: set[str]) -> bool:
+    """I1-X4: the failed step passes I7 as designed partial progress, and owns *missing*."""
+    if before is None or result is None or op is None or op.remedy is None:
+        return False
+    if result.returncode == 0 or _i7_failure_preserves_state(before, after, result, model, op):
+        return False
+    owned = op.own_writes
+    return all(
+        any(f"project:{path}" == own or f"project:{path}".startswith(own + "/") for own in owned)
+        for path in missing
+    )
+
+
 def _within_retirement(path: str, retirement: frozenset[str]) -> bool:
     """A retired file, or an ancestor directory its cleanup left empty and removed."""
     return path in retirement or any(retired.startswith(path + "/") for retired in retirement)
@@ -1211,6 +1498,23 @@ _FAILURE_ANNOUNCEMENT = re.compile(
     r"\[x\]|\berror\b|\bfail|\bdenied\b|\bnot found\b|\babort|\bcannot\b|\binvalid\b|\brefus",
     re.I,
 )
+# I7 and O5: 'apm audit' exits 2 on warning-only findings (reference/cli/audit.md, Exit
+# codes) and says so in its summary line; only that command and exit qualify.
+_AUDIT_WARNING_EXIT = re.compile(r"^\[!\] \d+ warning\(s\) in \d+ file\(s\)", re.M)
+
+
+def audit_warning_exit(command: str, returncode: int, output: str) -> bool:
+    """An 'apm audit' that exits 2 and announces its warning-only findings (I7, O5)."""
+    return command == "audit" and returncode == 2 and bool(_AUDIT_WARNING_EXIT.search(output))
+
+
+def _announced(op: Operation, result: CommandResult) -> bool:
+    """Whether a failed command says why it failed (I7)."""
+    output = result.stdout + result.stderr
+    command = op.command or op.name.split("-", 1)[0]
+    return bool(_FAILURE_ANNOUNCEMENT.search(output)) or audit_warning_exit(
+        command, result.returncode, output
+    )
 
 
 def _i8_exit_code(
@@ -1272,12 +1576,13 @@ def _i9_no_noise(before, after, result: CommandResult | None, model, op) -> list
     # targets or servers share it (#6368): any repeated [!] line is noise.
     # Console wraps are undone first, so two warnings sharing a wrapped opening
     # line stay distinct.
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     warnings = [
         line.strip()
         for text in (result.stdout, result.stderr)
-        for line in _logical_lines(text)
+        for line in _logical_lines(text, WORLD_COLUMNS)
         if line.lstrip().startswith("[!]")
     ]
     found.extend(
@@ -1341,12 +1646,13 @@ def _owned_by_family_cell(result: CommandResult) -> bool:
 
 def _family_cells(result: CommandResult, found: list[Violation]) -> list[Violation]:
     """Excuse what a STRICT family-only known cell owns; a cell that owns nothing fails."""
+    from tests.lifecycle.world.builder import WORLD_COLUMNS
     from tests.utils.lifecycle_evidence import _logical_lines
 
     for cell in _covering_family_cells(result):
         # The cell owns exactly its defect: one summary on each stream, both in
         # its warning form; any extra summary of any status is not owned.
-        streams = [_logical_lines(text) for text in (result.stdout, result.stderr)]
+        streams = [_logical_lines(text, WORLD_COLUMNS) for text in (result.stdout, result.stderr)]
         warned = [sum(bool(re.fullmatch(cell.output, line)) for line in lines) for lines in streams]
         printed = [
             sum(bool(re.fullmatch(cell.stdout_summary or cell.output, line)) for line in lines)
@@ -1371,16 +1677,336 @@ def _duplicated_line(message: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _fold(path: str) -> str:
+    """A path as the volume compares it: case-insensitive on Windows (C:\\Dotfiles is c:\\dotfiles)."""
+    import sys
+
+    return path.casefold() if sys.platform == "win32" else path
+
+
+def _link_targets(artifacts: ArtifactSnapshotSet) -> dict[tuple[str, str], list[str]]:
+    """``(root id, folded root-relative target) -> ["<root id>:<link>", ...]``, every
+    captured link whose target lies inside a captured root (two links may share one
+    target), from the recorded readlink strings only. A target through other captured
+    links (chained hops) is followed to where it lands. O(links^2) per snapshot set."""
+    import os
+
+    from apm_cli.utils.path_security import strip_extended_prefix_text
+
+    def canonical(path: object) -> str:
+        # Windows readlink and resolve may spell a path \\?\C:\... or \\?\UNC\...
+        return _fold(os.path.normpath(strip_extended_prefix_text(os.fspath(path))))
+
+    roots = [(root_id, canonical(snap.root)) for root_id, snap in artifacts.snapshots]
+    links: dict[str, tuple[str, str, str]] = {}  # link path -> (root id, link, target)
+    for root_id, snapshot in artifacts.snapshots:
+        for entry in snapshot.entries:
+            if entry.kind != "symlink" or not entry.fingerprint:
+                continue
+            link = os.path.join(canonical(snapshot.root), *entry.relative_path.split("/"))
+            target = canonical(os.path.join(os.path.dirname(link), canonical(entry.fingerprint)))
+            links[link] = (root_id, entry.relative_path, target)
+
+    def resolved(lexical: str) -> str:
+        # Follow captured link hops: a target, or an ancestor of it, that is itself a
+        # captured link (home/.claude -> .config/claude with home/.config -> dotfiles).
+        # A cycle keeps the lexical target.
+        target, seen = lexical, set()
+        while True:
+            hop = max(
+                (path for path in links if target == path or target.startswith(path + os.sep)),
+                key=len,
+                default=None,
+            )
+            if hop is None:
+                return target
+            if hop in seen:
+                return lexical
+            seen.add(hop)
+            target = canonical(links[hop][2] + target[len(hop) :])
+
+    targets: dict[tuple[str, str], list[str]] = {}
+    for root_id, relative_path, lexical in links.values():
+        target = resolved(lexical)
+        best: tuple[str, str, str] | None = None
+        for other_id, base in roots:
+            if target == base or target.startswith(base + os.sep):
+                rel = os.path.relpath(target, base).replace(os.sep, "/")
+                rel = "" if rel == "." else rel
+                if best is None or len(base) > len(best[1]):
+                    best = (other_id, base, rel)
+        if best is not None:
+            # The most specific (longest) containing root names the target.
+            targets.setdefault((best[0], best[2]), []).append(f"{root_id}:{relative_path}")
+    return targets
+
+
+def removals_through_links(
+    before: ArtifactSnapshotSet,
+    after: ArtifactSnapshotSet,
+    *,
+    proven: tuple[str, frozenset[str]] | None = None,
+) -> list[str]:
+    """I10: each path present in *before* and absent in *after* that lies below a link
+    or below a captured link's target (links.scope_policy, #6453).
+
+    Removing a link itself (unlinking it) deletes nothing through it and is allowed.
+    I10-X1: *proven* is ``(deploy root id, lock-recorded paths)`` for ``uninstall -g``;
+    a removal through a user-owned link in that root of a recorded path, or of a
+    directory that holds recorded paths, is the authorized #5578 cleanup and is allowed.
+    A recorded directory never vouches for an unrecorded file below it: that file is
+    judged on its own and flagged.
+
+    O(links) to map targets plus O(removed paths x depth); no filesystem call.
+    """
+    targets = _link_targets(before)
+    found = []
+    for root_id, snapshot in before.snapshots:
+        removed = snapshot.diff(after.snapshot(root_id)).removed
+        links = {entry.relative_path for entry in snapshot.entries if entry.kind == "symlink"}
+        directories = {e.relative_path for e in snapshot.entries if e.kind == "directory"}
+        for path in sorted(removed):
+            if path.rsplit("/", 1)[-1] in _BOOKKEEPING_NAMES:
+                continue
+            parts = path.split("/")
+            chain = ["/".join(parts[: n + 1]) for n in range(len(parts))]
+            linked = next((p for p in chain[:-1] if p in links), None)
+            if linked is not None:
+                found.append(f"removed {root_id}:{path} at link {root_id}:{linked}")
+                continue
+            if path in links:
+                continue  # unlinking, even a link another link targets, deletes nothing
+            # Most specific link target first: a deeper link can prove a removal a
+            # shallower one (a link to an enclosing directory) cannot.
+            hits = [p for p in reversed(("", *chain)) if (root_id, _fold(p)) in targets]
+            if not hits:
+                continue
+            directory = path in directories
+            if proven is not None and any(
+                _proven_through(via, path[len(hit) :], proven, directory)
+                for hit in hits
+                for via in targets[(root_id, _fold(hit))]
+            ):
+                continue
+            found.append(
+                f"removed {root_id}:{path} through link {targets[(root_id, _fold(hits[0]))][0]}"
+            )
+    return found
+
+
+def _proven_through(
+    via: str, tail: str, proven: tuple[str, frozenset[str]], directory: bool
+) -> bool:
+    """Whether *tail* below link *via* ("<root id>:<link>") is a lock-recorded deploy path,
+    or, for a *directory*, holds one (the cleanup of a directory APM's records live in).
+
+    *proven* holds folded paths; the path through the link is folded the same way.
+    """
+    link_root, _, link = via.partition(":")
+    deploy_root, recorded = proven
+    if link_root != deploy_root or _fold(link) in recorded:
+        return False  # only a user-owned link in the deploy root carries the exemption
+    path = _fold(f"{link}/{tail.lstrip('/')}".rstrip("/"))
+    if path in recorded:
+        return True
+    return directory and any(r.startswith(path + "/") for r in recorded)
+
+
+def _deploy_root_id(observation: Observation) -> str | None:
+    import os
+
+    target = os.path.normpath(observation.deploy_root)
+    for root_id, snapshot in observation.artifacts.snapshots:
+        if os.path.normpath(snapshot.root) == target:
+            return root_id
+    return None
+
+
+def _i10_no_removal_through_a_link(
+    before: Observation, after: Observation, result, model, op: Operation
+) -> list[Violation] | None:
+    del result, model
+    # A command's law: a scenario's own edit (it may remove its own link) is not judged.
+    if before is None or after is None or op.edit_only:
+        return None
+    proven = None
+    # Only the op #5578 authorizes; install and update retire nothing through a link.
+    uninstall = (op.command or op.name.split("-", 1)[0]) == "uninstall"
+    deploy_root = _deploy_root_id(before) if before.user_scope and uninstall else None
+    if deploy_root is not None:
+        recorded = _lock_recorded(before.lock)
+        proven = (deploy_root, frozenset(_fold(p.rstrip("/")) for p in recorded))
+    found = removals_through_links(before.artifacts, after.artifacts, proven=proven)
+    return [Violation("I10", f"{op.name} {message}") for message in found]
+
+
+_UNMANAGED_CLAIM = "not managed by APM"
+
+
+def _lock_recorded_paths(observation: Observation | None) -> frozenset[str]:
+    """Every deploy-root-relative path a lock dependency records as deployed."""
+    lock = observation.lock if observation is not None else None
+    if lock is None:
+        return frozenset()
+    return frozenset(
+        path for dependency in lock.dependencies.values() for path in dependency.deployed_files
+    )
+
+
+def _i5_ownership_claims(before, after, result: CommandResult | None) -> list[Violation]:
+    """I5-X1: a line saying "not managed by APM" never names a path the lock records."""
+    if result is None:
+        return []
+    recorded = _lock_recorded_paths(before) | _lock_recorded_paths(after)
+    # A path holding bytes the scenario declared as a user write is the user's
+    # content now; calling it unmanaged is the truthful claim (I1-X2).
+    for observation in (before, after):
+        recorded -= set(getattr(observation, "user_bytes", None) or ())
+    found = []
+    for text in (result.stdout, result.stderr):
+        for line in text.splitlines():
+            if _UNMANAGED_CLAIM not in line:
+                continue
+            named = sorted(path for path in recorded if path in line)
+            if named:
+                found.append(
+                    Violation("I5", f"calls lock-recorded {named} unmanaged: {line.strip()!r}")
+                )
+    return found
+
+
+def _i5_write_set_and_claims(
+    before: Observation, after: Observation, result, model, op: Operation
+) -> list[Violation] | None:
+    found = _i5_write_set(before, after, result, model, op)
+    claims = _i5_ownership_claims(before, after, result)
+    if found is None:
+        return claims or None
+    return [*found, *claims]
+
+
+def apm_home_snapshot(apm_home: Path | None) -> ArtifactSnapshot | None:
+    """Law C's APM_HOME capture for an Observation (None when the world has none)."""
+    return None if apm_home is None else ArtifactSnapshot.capture(Path(apm_home))
+
+
+def refused(result: CommandResult | None, injected_fault: bool = False) -> bool:
+    """Law C judges this command: it refused and no fault was injected (law_c.judged)."""
+    return law_c.judged(result, injected_fault)
+
+
+def _c_writes(
+    before: ArtifactSnapshotSet,
+    after: ArtifactSnapshotSet,
+    homes: tuple[ArtifactSnapshot | None, ArtifactSnapshot | None] = (None, None),
+) -> list[tuple[str, str, str]]:
+    """Every raw entry change across the observed roots, APM_HOME included."""
+    earlier, later = dict(before.snapshots), dict(after.snapshots)
+    if homes[0] is not None and homes[1] is not None:
+        earlier["apm_home"], later["apm_home"] = homes
+    return law_c.writes(earlier, later)
+
+
+def refusal_writes(
+    before: Observation | ArtifactSnapshotSet,
+    after: Observation | ArtifactSnapshotSet,
+    result: CommandResult,
+    op: Operation,
+    model=None,
+) -> list[str]:
+    """Law C: the writes a refusing command made that no exemption covers."""
+    observed = isinstance(before, Observation) and isinstance(after, Observation)
+    homes = (before.apm_home, after.apm_home) if observed else (None, None)
+    report = _requested_report(result.command)
+    kept = _i7_x2_kept_writes(op, result)
+    retirement = _i7_x1_retirement(before, after, model) if observed and model else None
+    if observed and model and retirement is None and kept:
+        retirement = _i7_x2_retirement(before, after, model, kept)
+    captured = dict(_artifacts(after).snapshots)
+    images = law_c.unlocked_local_images(captured)
+    allowed = (
+        law_c.kept_contract(kept)
+        | law_c.empty_apm_dirs(captured)
+        | law_c.marketplace_index(captured, result)
+    )
+    if not law_c.denial(result):
+        allowed |= law_c.content_cache(captured)
+    found = [
+        f"{root_id}:{path}"
+        for root_id, path, change in _c_writes(_artifacts(before), _artifacts(after), homes)
+        if not law_c.exempt(root_id, path, report, change)
+        and f"{root_id}:{path}" not in allowed
+        and not (kept is not None and law_c.kept_receipt(root_id, path))
+        and not any(law_c.within(f"{root_id}:{path}", image) for image in images)
+        and not _within_retirement(f"{root_id}:{path}", retirement or frozenset())
+        and not _retirement_record(path, retirement)
+    ]
+    return law_c.without_actor(found, op.actor_paths)
+
+
+def _retirement_record(path: str, retirement: frozenset[str] | None) -> bool:
+    """Law C: the I7-X1 retirement's own bookkeeping, only when a retirement happened."""
+    return bool(retirement) and _RETIREMENT_BOOKKEEPING in path
+
+
+def _c_message(op_name: str, result: CommandResult, writes: list[str]) -> str:
+    return law_c.message(op_name, result, writes)
+
+
+def _c_refusal_writes_nothing(
+    before: Observation, after: Observation, result: CommandResult | None, model, op: Operation
+) -> list[Violation] | None:
+    """Law C: a refusal writes nothing, whatever its exit code."""
+    if before is None or after is None or not refused(result, op.injected_fault) or op.edit_only:
+        return None
+    writes = refusal_writes(before, after, result, op, model)
+    return [Violation("C", _c_message(op.name, result, writes))] if writes else []
+
+
+# Steps that deploy (a deny or revoke defers to the next of them, I4).
+_I11_OPS = frozenset({"install", "update", "bundle-install", "mcp-install"})
+
+
+def _i11_consent_covers_deploy(
+    before: Observation | None,
+    after: Observation | None,
+    result: CommandResult | None,
+    model,
+    op: Operation,
+) -> list[Violation] | None:
+    """CONSENT-COVERS-DEPLOY: every deployed executable is disclosed and approved.
+
+    Judged on a successful install-family step at project scope; a refused one
+    keeps its state (I7), so it deploys nothing I11 has not judged.
+    """
+    del before, model
+    if (
+        after is None
+        or after.consent is None
+        or not op.mutating
+        or op.family not in _I11_OPS
+        or op.scope != "project"
+        or (result is not None and result.returncode != 0)
+    ):
+        return None
+    return [
+        Violation("I11", f"{op.name}: {problem}") for problem in consent_law.problems(after.consent)
+    ]
+
+
 _CHECKS: dict[str, _Check] = {
     "I1": _i1_lock_deployed,
     "I2": _i2_idempotence,
     "I3": _i3_frozen_audit,
     "I4": _i4_gate_monotonicity,
-    "I5": _i5_write_set,
+    "I5": _i5_write_set_and_claims,
     "I6": _i6_ascii,
     "I7": _i7_failure_preserves_state,
     "I8": _i8_exit_code,
     "I9": _i9_no_noise,
+    "I10": _i10_no_removal_through_a_link,
+    "C": _c_refusal_writes_nothing,
+    "I11": _i11_consent_covers_deploy,
 }
 _OUTPUT_LAWS = ("I6", "I8", "I9")
 
@@ -1395,6 +2021,27 @@ def durable_changes(before: Observation, after: Observation) -> list[str]:
     if after.state.semantic_bytes != before.state.semantic_bytes:
         changed.append("lock or manifest semantics")
     return changed
+
+
+# A converged command writes nothing (P-LAW-idempotency.byte_stable). A same-bytes
+# rewrite passes every digest comparison, so this oracle compares identity stamps
+# (inode, mtime_ns, ctime_ns) of every file under the project, apm_modules and its
+# _local package images included. Git's own state is not the command's write.
+_NOT_THE_COMMANDS = (".git/",)
+
+
+def project_stamps(project: Path) -> dict[str, FileStamp]:
+    """Identity stamp of every file under *project* (``apm_modules`` included)."""
+    return {
+        path: stamp
+        for path, stamp in capture_stamps(project, ("**/*",)).items()
+        if not path.startswith(_NOT_THE_COMMANDS)
+    }
+
+
+def project_writes(before: Mapping[str, FileStamp], after: Mapping[str, FileStamp]) -> list[str]:
+    """Files created, removed, rewritten or replaced between two :func:`project_stamps`."""
+    return touched(dict(before), dict(after))
 
 
 def _changed_paths(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> list[str]:
@@ -1534,11 +2181,26 @@ def check_obligation(
     result: CommandResult | None = None,
     evidence: Evidence,
     scope: str = "project",
+    single_command: bool = True,
+    injected_fault: bool = False,
+    actor_paths: Collection[str] = (),
 ) -> None:
-    """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds."""
+    """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds.
+
+    Law C judges the window only when it brackets *result* alone (*single_command*): a
+    step that runs several commands has each judged in its own window by
+    ``check_cross_cutting`` and the driver, never their sum against the last one. An
+    *injected_fault* makes the step a failure for I7, not a refusal (QL ruling A);
+    *actor_paths* are the test actor's own writes."""
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
+    judged = single_command and refused(result, injected_fault)
+    if judged and before is not None and after is not None:
+        # Law C runs on every generated step too, not only on machine and row steps.
+        op = _obligation_op(cell_id, result, actor_paths)
+        writes = refusal_writes(before, after, result, op)
+        problems += [f"C: {_c_message(cell_id, result, writes)}"] if writes else []
     params: dict[str, object] = {"obligation": cell_id, "strength": strength}
     params.update(observed_dimensions(scope, before, result))
     problems += receipts.unexercised_dimensions(cell_id, params)
@@ -1557,6 +2219,15 @@ def check_obligation(
             lane=receipts.current_lane(),
         )
     )
+
+
+def _obligation_op(
+    cell_id: str, result: CommandResult, actor_paths: Collection[str] = ()
+) -> Operation:
+    """The step a generated obligation ran, as Law C needs it (its CLI command name)."""
+    words = [arg for arg in list(result.command or ())[1:] if not arg.startswith("-")]
+    command = words[0] if words else ""
+    return Operation(name=cell_id, command=command, actor_paths=tuple(actor_paths))
 
 
 def _strength_problems(strength, before, after, result, evidence: Evidence) -> list[str]:
@@ -1661,7 +2332,7 @@ def _secret_problems(
             file = snapshot.root / path
             if not file.is_file():
                 continue
-            data = file.read_bytes()
+            data = world_bytes(file)
             problems += [
                 f"{root_id}:{path} carries secret #{index}"
                 for index, value in enumerate(secrets)
@@ -1678,3 +2349,57 @@ def _artifact_digest(artifacts: ArtifactSnapshotSet | None) -> str:
         for entry in snapshot.entries:
             digest.update(f"{root_id}:{entry.relative_path}:{entry.fingerprint}\n".encode())
     return "sha256:" + digest.hexdigest()
+
+
+# --- transport parity (#3110) -----------------------------------------------
+
+
+@dataclass(frozen=True)
+class TransportOutcome:
+    """What one transport installed for one package, or why it refused (#3110).
+
+    ``files`` maps each package-relative path to its bytes and executable
+    bit; ``refusal`` is the reason class of a refused link, else None.
+    """
+
+    files: Mapping[str, tuple[bytes, bool]]
+    content_hash: str | None
+    refusal: str | None
+    links_written: tuple[str, ...] = ()
+
+
+_LINK_REFUSAL_CLASSES = (
+    ("resolves outside", "escape"),
+    ("forms a cycle", "loop"),
+    ("is not a tracked file or directory", "broken"),
+    ("expands to more than", "too-large"),
+    ("not portable", "unsafe"),
+)
+
+
+def link_refusal_class(message: str) -> str:
+    """The reason class of a link refusal, worded alike by every transport."""
+    for needle, kind in _LINK_REFUSAL_CLASSES:
+        if needle in message:
+            return kind
+    raise AssertionError(f"unclassified link refusal: {message}")
+
+
+def transport_parity(outcomes: Mapping[str, TransportOutcome]) -> list[str]:
+    """One package through git and every archive container lands the same (#3110).
+
+    Every transport must reach the same outcome class (success, or refusal
+    with the same reason class), deploy the same bytes and executable bits,
+    record the same ``content_hash``, and write no filesystem link.
+    """
+    names = sorted(outcomes)
+    first = outcomes[names[0]]
+    problems = [
+        f"{name} wrote links {o.links_written}" for name, o in outcomes.items() if o.links_written
+    ]
+    for name in names[1:]:
+        other = outcomes[name]
+        for attribute in ("refusal", "content_hash", "files"):
+            if getattr(other, attribute) != getattr(first, attribute):
+                problems.append(f"{name} differs from {names[0]} in {attribute}")
+    return problems

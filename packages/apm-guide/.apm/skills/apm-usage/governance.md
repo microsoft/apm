@@ -7,7 +7,7 @@
   `--policy ./apm-policy.yml` replaces discovery; `--policy-add ./apm-policy.yml`
   tightens the discovered or explicitly selected base. Repeat `--policy-add` in
   order. Each named source must load. Do not combine additions with `--no-policy`.
-- **Local override:** `--policy ./path/to/apm-policy.yml`
+- **Local override:** `--policy ./path/to/apm-policy.yml`. A local policy file is passed as `./path`; a bare `owner/repo` or `host/path` is a repository reference.
 - **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
   Git-remote discovery for project `install`, `update`, `audit --ci` and
   `policy status` (no policy request derived from the Git remote; `extends: org`
@@ -15,12 +15,33 @@
   a `policy.hash` mismatch, never falling back to discovery or a stale cache.
   `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
   layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
-  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
+  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it and
+  says so once per `-g` command.
+- **User-scope source:** `apm config set policy-source <local file | https:// URL>`
+  is the policy `install -g`, `update -g` and `uninstall -g` enforce, with the same
+  fail-closed and cache rules; `apm policy status -g` shows it; `apm config unset
+  policy-source` removes it.
 
-Org policy governs project installs only: discovery starts from the project's
-git remote. `apm install -g` (user scope) has no git remote, so user-scope
-installs, updates and uninstalls are not governed by org policy today
-(including lifecycle `executables.deny_all`).
+Discovery starts from the project's git remote. `apm install -g` (user scope) has
+no git remote, so without the `policy-source` key user-scope installs, updates and
+uninstalls are not governed by org policy (including lifecycle
+`executables.deny_all`). The machine (admin) policy below still applies to them
+with no opt-in, including lifecycle `executables.deny_all`.
+
+- **Machine (admin) policy:** `/etc/apm/policy.yml` (Linux),
+  `/Library/Application Support/apm/policy.yml` (macOS) or
+  `%ProgramData%\apm\policy.yml` (Windows) applies at user and project scope,
+  beneath every other source (they only tighten it). APM refuses a linked file
+  or one writable by a non-administrator, and one it cannot read, parse or
+  validate (or whose local `extends:` parent is missing). `extends:` may name
+  only a local file (URLs and `owner/repo`/`org` shorthand are refused before
+  any fetch). `required: true` refuses `--no-policy` and `APM_POLICY_DISABLE=1`. Recovery is
+  administrator-only: edit or remove the file; `apm policy status` prints its path.
+  The discovered org policy, `--policy` and the user-scope source compose on top
+  of it and can only tighten it; `apm policy status` lists every layer (`Layers`).
+- **Client roots outside the project:** `unmanaged_files` judges a client root
+  an environment variable places outside the project (for example `CODEX_HOME`)
+  by its absolute path, in `directories`, `exclude` and the lockfile alike.
 
 Do not embed credentials in direct policy URLs. APM omits URL userinfo, query
 strings, and fragments from policy cache metadata and diagnostics; prefer
@@ -38,11 +59,25 @@ environment-only so redirecting binary downloads remains invocation-scoped.
 
 ## Policy schema overview
 
-Unknown top-level keys are reported as warnings. Known fields with the wrong
+Unknown top-level keys, and unknown keys inside a known block, are reported as warnings. Known fields with the wrong
 native YAML type are rejected; for example, `cache` must be a mapping and
 `dependencies.allow` must be a list.
 
+`$schema` (optional) pins the published policy schema the file targets. This
+APM reads policy major 0 (`policy-v0.1`, any 0.1.x revision; the revision `policy-v0.1.92.schema.json` documents both fields) and policy major 1 (`policy-1.0.0-rc.2`, published ids only). With no `$schema`,
+`policy-v0.1` or `policy-1.0.0-rc.2`, the policy is enforced exactly as without the pin. A later version of a known
+major (`policy-v0.2`, `policy-1.1.0`) is enforced under the newest rules this APM reads, and every command that enforces policy warns once, naming a published schema to pin instead. Any
+other major, an unpublished major-1 id (`policy-1.0.0-rc.1`), a major-1 id with a `v` prefix or without PATCH,
+or a value outside the schema identity grammar, gives outcome `unsupported_schema`, which always blocks. The message names
+the supported majors and a published schema URL of each major this APM reads. `apm policy status` shows the pin as `Schema pin`
+(`schema_pin` in JSON). Add `schema_required: true` (only with `$schema`) to require that
+version: an older APM refuses the policy (`unsupported_schema`, always blocks,
+offline) and names the APM release to install, and any unknown top-level or
+nested key refuses the policy. Without it, unknown keys at any level warn
+(`Unknown policy key: 'mcp.transpot' (ignored; did you mean 'mcp.transport'?)`); `x-` keys stay silent.
+
 ```yaml
+$schema: https://microsoft.github.io/apm/specs/schemas/policy-v0.1.schema.json
 name: "Contoso Engineering Policy"
 version: "1.0.0"
 extends: org                             # inherit from parent policy
@@ -53,8 +88,8 @@ cache:
   ttl: 3600                             # policy cache in seconds (max 86400)
 
 dependencies:
-  allow: null                           # allowed patterns (null = no opinion; [] = allow nothing)
-  deny: []                              # denied patterns (takes precedence)
+  allow: null                           # allowed patterns (null = no opinion; [] = allow nothing); a subpath package needs owner/repo/**
+  deny: []                              # denied patterns (takes precedence); owner/repo also denies its subpath packages
   require: []                           # required packages; met anywhere in the resolved graph (direct or transitive)
   require_resolution: project-wins      # project-wins | policy-wins | block
   max_depth: 50                         # transitive depth limit
@@ -66,7 +101,8 @@ mcp:
   transport:
     allow: null                         # stdio | streamable-http | sse (http = streamable-http); checks the effective transport, registry servers included
   self_defined: warn                    # deny | warn | allow
-  trust_transitive: false               # parsed but not enforced; consent is `apm approve`
+  trust_transitive: false               # false: transitive servers must match mcp.allow
+  require_pinned_version: false         # when true, root registry MCP servers must name an exact version (no latest, ranges, wildcards)
 
 compilation:
   target:
@@ -476,13 +512,33 @@ undeclared local content at install / audit time.
 | `warn` | Violations reported but do not fail |
 | `block` | Violations abort `apm install` (exit 1) AND fail `apm audit --ci` |
 
+`enforcement` is one level for the whole policy; there is no per-dependency
+level. To block on one critical dependency while the org policy warns, run a
+second, standalone policy (no `extends:`, no `--policy-add`, which both merge
+it into one policy): `apm audit --ci --policy ./critical-policy.yml`, with
+`enforcement: block` and a `require` or `deny` entry naming the package. It runs
+every policy check with its defaults: set `mcp.trust_transitive: true` in it, or
+an unset value rejects every transitive MCP server not in `mcp.allow`. A
+`policy.hash` pin in `apm.yml` is checked against that file too.
+
+Policy has no freshness rule, and freshness should be reported, not gated:
+tags can be moved or deleted by their publisher, so the verdict can change
+for the same commit. Run `apm outdated --format json > outdated.json` as a
+non-fatal step (it exits 1 on a missing lockfile, an unparsable `apm.yml` or a
+refused marketplace check) and turn
+`(.data.packages // [])[] | select(.status == "outdated")` into CI warnings or
+keep the file as a report artifact. Unreachable sources are `unknown` (not
+outdated) and set `.data.coverage.complete` to `false` (#6646: a SemVer
+pre-release highest tag reports `up-to-date`).
+
 ## Inheritance rules
 
 Inheritance is tighten-only: a child policy can add restrictions but never
 remove ones its parent set. On `deny` and `require` lists a child `[]` adds
 nothing and the parent's entries still apply; on allow lists a child `[]`
-narrows to nothing (no package is allowed). One exception widens:
-`unmanaged_files.exclude` is unioned. Fields merge as follows:
+narrows to nothing (no package is allowed). `unmanaged_files.exclude` is
+unioned, but each policy is still checked with its own exclusions, so a child's
+exclusion never hides a file the parent flags. Fields merge as follows:
 
 | Field | Merge rule |
 |-------|-----------|
@@ -523,11 +579,11 @@ These checks run without a policy file:
 - `no-orphaned-packages` -- no packages in lockfile absent from manifest
 - `lockfile-targets-current` -- no lockfile-recorded files of a target `apm.yml` no longer declares; `apm install --frozen` refuses the same state without writing
 - `skill-subset-consistency` -- selected skill subsets match the lockfile
-- `config-consistency` -- MCP configs match lockfile; servers the executables gate left out pass, and a server the lock admits but `apm.yml` does not approve fails
+- `config-consistency` -- MCP configs match lockfile; servers the executables gate left out pass, and a server the lock admits but `apm.yml` does not approve fails; a refused deselection's pending-retirement row passes with a note while its entry still matches its fingerprint (the next install removes it), and any other MCP row outside the claims fails (remedy `apm install`, `-g` for the user lockfile)
 - `native-mcp-ownership` -- no unrecorded same-name native MCP entry differs from its self-defined declaration on a runtime the declaration targets; `apm install --frozen` refuses the same entry
 - `native-mcp-drift` -- reported only when a native MCP entry the lockfile records APM writing for a self-defined server was edited since (detail names the server and config file); undo the edit or remove the entry, then run `apm install` (`-g` at user scope)
 - `kept-mcp-entries` -- reported only when an install without `apm.lock.yaml` kept an MCP entry it could not confirm it wrote for a server it no longer deploys, kept a declared server's entry for a runtime `targets:` no longer selects, or met an unusable MCP write record (still reported after the lockfile is rewritten; every later install announces kept entries); remove the entry, declare the server or target its runtime again, remove an unusable record file, then run `apm install`. An entry the lockfile still claims for a runtime the manifest no longer selects (a refused deselection) also fails `apm install --frozen`, with the same remedy: remove each from its file, then run 'apm install' to confirm no kept MCP entry remains. Without this machine's records (CI) the kind of kept entry is not shown
-- `shared-mcp-entries` -- warn-only (never fails the audit or changes its exit code; the summary calls it advisory); reported only when an entry this project's install wrote on this machine for a runtime with one user-wide MCP config (Windsurf, Hermes, IntelliJ) is missing from that shared file (detail names the server, runtime and file), or when that file cannot be read (reported as unusable); without this machine's MCP write records (fresh clone, CI) or with the file absent nothing is judged; a server apm.yml no longer declares, that the trust or executables gate withholds, or that a local bundle wired, is not judged; fix or remove an unreadable file, then run the printed command (`apm install`, or with IntelliJ `apm install --target <project targets>,intellij`).
+- `shared-mcp-entries` -- warn-only (never fails the audit or changes its exit code; the summary calls it advisory); reported only when an entry this project's install wrote, or adopted (found already there, identical), on this machine for a runtime with one user-wide MCP config (Windsurf, Hermes, IntelliJ) is missing from that shared file (detail names the server, runtime and file), or when that file cannot be read (reported as unusable); without this machine's MCP records (fresh clone, CI) or with the file absent nothing is judged; a server apm.yml no longer declares, that the trust or executables gate withholds, or that a local bundle wired, is not judged; fix or remove an unreadable file, then run the printed command (`apm install`, or with IntelliJ `apm install --target <project targets>,intellij`; it adds `--no-frozen` for an adopted entry).
 - `content-integrity` -- no critical Unicode in deployed files, and no SHA-256 drift between on-disk content and the hash recorded at install time (line endings are normalized, so CRLF/LF platform differences never false-positive)
 - `hook-approval-pins` -- every hook file the lockfile records as deployed still matches its pinned approval; `apm install --frozen` refuses on the same mismatch. It also fails, naming the path, on a file the lockfile does not record at a denied or unapproved package's own hook path, or on a merged hook config entry (`.claude/settings.json`, `.cursor/hooks.json`, `.codex/hooks.json`, ...) matching that package's hook that no other source owns (`apm install` keeps it and warns; it never deletes it)
 - `includes-consent` -- advisory notice when local content lacks an explicit `includes:` declaration
@@ -644,9 +700,9 @@ are OR-merged, so a descendant cannot relax an ancestor that requires them.
 
 - **Dependencies:** allow, deny, require (presence + optional version pin), max_depth (resolution stops at the limit; canonical source identities are ref-insensitive and first-wins, different origins remain distinct, and the resolved graph is judged, not the old lockfile), require_pinned_constraint
 - **Registry source:** require, allow_non_registry
-- **MCP:** allow, deny, transport.allow, self_defined (`trust_transitive` is parsed but not enforced)
-- **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares.
-- **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare valid, non-empty `targets:`/`target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
+- **MCP:** allow, deny, transport.allow, self_defined, trust_transitive, require_pinned_version
+- **Compilation:** target.allow / target.enforce (target-aware). `target:`, `targets:`, and CSV forms are one declaration; aliases resolve before comparison (`vscode`/`agents` are `copilot`); `all` in `allow` allows everything. Install judges its effective selection; audit judges the targets `apm.yml` declares. Under `enforcement: block`, a detected or saved personal harness the rule refuses is withheld with one `[!]` and the team install proceeds; one named with `--target`/`--runtime` refuses the install. `target.enforce: <X>` refuses a declared empty team (`targets: []`) in `apm audit --ci` and, under `enforcement: block`, `apm install`, naming `apm targets add <X>`; it never judges personal harnesses.
+- **Manifest:** require_explicit_includes, require_explicit_targets (`apm audit --ci` only: apm.yml must declare a valid `targets:` (an explicit `targets: []` counts) or `target:`; markers, a saved default and lockfile targets do not count; install and compile still autodetect), scripts (`deny` refuses a `scripts:` block in the installed manifest before any fetch or write, `--mcp` and local bundles included)
 - **Unmanaged files:** `action: deny` refuses an install that would leave a governed file no lockfile row claims (`--mcp` and local bundles before any write); deployed files and the lockfile are restored (an install killed before the restore leaves them unrecorded). A merged hook config and its `apm-hooks.json` sidecar count as managed only while the committed lock or apm.yml approval attests every hook in the file; any user-authored hook leaves the file unmanaged. With no executables block, bundle hook files count as unmanaged; approve them to attest. Claude Code's per-user `.claude/settings.local.json` is skipped by default (one `[i] Skipped` line); list it in `unmanaged_files.directories` to govern it
 - **Integrity:** security.integrity.require_hashes
 
@@ -870,8 +926,10 @@ emit a `[!]` warning to stderr by default and exit 1 with `[x]` when
 the project sets `policy.fetch_failure_default: block` -- pre-fix they
 silently exited 0, leaving CI green with no enforcement applied. JSON
 and SARIF output on stdout stays clean (all diagnostics on stderr).
-`--policy org` keeps the legacy fall-through (no warning); any other
-explicit `--policy` that yields no policy fails closed (see CLI usage).
+`--policy org` keeps the legacy fall-through (no warning), except when it
+replaces a set `APM_POLICY_SOURCE` and resolves no org policy: then it fails
+closed. Any other explicit `--policy` that yields no policy fails closed (see
+CLI usage).
 
 ### 10. Errors and exit codes
 
@@ -882,10 +940,10 @@ with at least one violation (exit `1`) and `hash_mismatch` (always exit
 Discovery outcomes APM can emit (see `PolicyFetchResult.outcome`):
 `found`, `absent`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`,
 `malformed`, `disabled`, `no_git_remote`, `empty`, `hash_mismatch`,
-`incomplete_chain`, `ambiguous_git_remote`, `remote_unreadable`. `install`, `audit --ci`, `approve` and `update` handle
+`incomplete_chain`, `ambiguous_git_remote`, `remote_unreadable`, `unsupported_schema`. `install`, `audit --ci`, `approve` and `update` handle
 each outcome the same way:
 
-- `hash_mismatch` and `incomplete_chain` always block.
+- `hash_mismatch`, `incomplete_chain` and `unsupported_schema` always block.
 - `cached_stale` enforces the cached policy; it blocks when that policy sets
   `fetch_failure: block`.
 - `absent`, `no_git_remote`, `empty`, `malformed`, `cache_miss_fetch_fail`,
@@ -910,7 +968,7 @@ Violation classes:
 | `pinned-constraint` | `dependencies.require_pinned_constraint: true` + a direct dep with no ref, a wildcard, a bare branch, or a bare `>=X.Y` | Pin the dep to an exact version (`1.2.3` or npm/cargo-style `=1.2.3`; pip-style `==1.2.3` is not supported), caret/tilde/bounded semver range, literal tag (`vX.Y.Z`, or `{name}-vX.Y.Z` / `{name}--vX.Y.Z` for the dep's own package name), an exact package release tag (`name@X.Y.Z` / `@scope/name@X.Y.Z`), or a full SHA. Leading zeros or non-ASCII digits (`v01.2.3`) are not SemVer and fail as bare branches. The check judges declared release intent, not immutability (a tag can move; `apm install --frozen` replays the locked commit). The constraint is judged as declared in `apm.yml` (a `replace:` rule by the ref it selects), not the tag a range resolved to. Roll out enforcement with `warn` before `block`. |
 | `transport` | Effective MCP transport (the registry remote, package = stdio, or a self-defined server's declared transport) not in `mcp.transport.allow`, or the registry cannot resolve the server | Switch transport, pick one with `transport:` in apm.yml when the server offers several, check registry reachability, or request `mcp.transport.allow` update |
 | `target` | Resolved target not in `compilation.target.allow` (or violates `target.enforce`) | Re-run with `--target <allowed>`, or adjust `targets:` in `apm.yml` |
-| `transitive_mcp` | MCP server pulled in by a transitive dep, blocked by `mcp.deny` / `transport` / `self_defined` | Remove the dep that brings it in, or request a policy update. `--trust-transitive-mcp` does not bypass policy, and `mcp.trust_transitive` is parsed but not enforced |
+| `transitive_mcp` | MCP server pulled in by a transitive dep, blocked by `mcp.deny` / `transport` / `self_defined`, or not in `mcp.allow` while `mcp.trust_transitive` is false | Remove the dep that brings it in, or request a policy update. `--trust-transitive-mcp` does not bypass policy |
 
 Full message text per outcome and per class lives in
 `docs/src/content/docs/enterprise/policy-reference.md` section10. Violation messages

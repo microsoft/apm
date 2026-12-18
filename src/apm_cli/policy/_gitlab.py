@@ -361,7 +361,9 @@ def _fetch_gitlab_ancestry(
             continue
         # The nearest non-absent namespace is the leaf: only it is pinned.
         pin = None
-        if result.outcome == "hash_mismatch":
+        from .outcome_routing import refuses_stale_fallback
+
+        if refuses_stale_fallback(result):
             return result
         if result.policy is None:
             failure = failure or result
@@ -556,7 +558,7 @@ def _gitlab_content_result(
         policy, warnings = load_policy(content)
     except PolicyValidationError as exc:
         return _malformed_refresh(
-            cache_entry, f"Invalid policy in {repo_ref}: {exc}", source_label, exc.warnings
+            cache_entry, f"Invalid policy in {repo_ref}: {exc}", source_label, exc
         )
 
     actual_hash = _compute_hash_normalized(content, expected_hash)

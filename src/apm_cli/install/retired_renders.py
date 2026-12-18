@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.install.drift import DriftFinding
+    from apm_cli.integration.targets import TargetProfile
 
 STALE_KIND = "stale"
 STALE_CHECK = "stale-render"
@@ -135,19 +136,37 @@ def render_retired(entry: RetiredRender, inputs: RenderInputs) -> str:
     return entry.render(inputs.values)
 
 
-def _locked_hashes(lock: LockFile) -> dict[str, list[str]]:
-    """Project-relative path -> every active ledger hash recorded for it."""
+def _locked_hashes(
+    lock: LockFile, deployment_root: Path | None = None, external: Iterable[TargetProfile] = ()
+) -> dict[str, list[str]]:
+    """Locked path -> every active ledger hash recorded for it.
+
+    A project-relative record is keyed by its project-relative path. A record
+    of an *external* target (a root outside *deployment_root*, #6449) is keyed
+    by the resolved live path its owning target's locator resolves to.
+    """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.core.deployment_state import LocatorKind
 
+    owners = {target.name: target for target in external}
     hashes: dict[str, list[str]] = {}
     for record in DeploymentLedgerCodec.from_lockfile(lock).records.values():
-        if (
-            record.active_owner
-            and record.locator.kind == LocatorKind.PROJECT_RELATIVE
-            and record.content_hash
-        ):
-            hashes.setdefault(record.locator.value, []).append(record.content_hash)
+        locator = record.locator
+        if not (record.active_owner and record.content_hash):
+            continue
+        if locator.kind == LocatorKind.PROJECT_RELATIVE:
+            hashes.setdefault(locator.value, []).append(record.content_hash)
+            continue
+        target = owners.get(locator.target)
+        if target is None or deployment_root is None or locator.kind != LocatorKind.TARGET_RELATIVE:
+            continue
+        try:
+            live = DeploymentLedgerCodec.resolve_locator(
+                locator, project_root=deployment_root, target=target
+            )
+        except (OSError, RuntimeError, ValueError):
+            continue  # an unresolvable or escaping locator proves nothing
+        hashes.setdefault(str(live), []).append(record.content_hash)
     return hashes
 
 
@@ -279,15 +298,19 @@ def retired_render_owned(
     """
     if lock is None:
         return False
+    deployed: bytes | None = None
     for path in rendered:
         key = str(path)
         root = next((root for root in _CAPTURES if key.startswith(root + os.sep)), None)
         inputs = _CAPTURES[root].get(key) if root is not None else None
         if inputs is None:
             continue
-        if not _locked_hash_matches(_hashes_for(lock).get(claim, []), physical):
-            return False
-        return _retired_entry(inputs, physical.read_bytes()) is not None
+        if deployed is None:  # one hash check and one read, whatever the candidates
+            if not _locked_hash_matches(_hashes_for(lock).get(claim, []), physical):
+                return False
+            deployed = physical.read_bytes()
+        if _retired_entry(inputs, deployed) is not None:
+            return True  # any owning render may prove it, not only the first
     return False
 
 
@@ -302,36 +325,79 @@ def _proves_stale(inputs: RenderInputs, expected: list[str], file_path: Path) ->
         return False
 
 
+def _claim(
+    path: str, scratch_root: Path, deployment_root: Path, external: Mapping[Path, TargetProfile]
+) -> tuple[Path, str, Path] | None:
+    """``(replayed file, locked-hash key, live file)`` for a finding's *path*.
+
+    A relative path sits under *deployment_root*. An absolute path names a file
+    under an external target's live root (#6449); its render was replayed under
+    that target's projection root, the key of *external* mapping to the target.
+    """
+    live = Path(path)
+    if not live.is_absolute():
+        return scratch_root / path, path, deployment_root / path
+    from apm_cli.utils.path_security import resolve_for_containment
+
+    for replay_root, target in external.items():
+        live_root = target.managed_deploy_root
+        if live_root is None or not live.is_relative_to(live_root):
+            continue
+        try:
+            key = str(resolve_for_containment(live))  # as the target's locator resolves
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return replay_root / live.relative_to(live_root), key, live
+    return None
+
+
 def mark_stale(
     findings: Iterable[DriftFinding],
     scratch_root: Path,
     deployment_root: Path,
     lock: LockFile,
+    targets: Iterable[TargetProfile] = (),
 ) -> list[DriftFinding]:
-    """Re-kind each ``modified`` finding a retired renderer proves stale."""
-    captured = _CAPTURES.get(str(scratch_root.resolve()), {})
+    """Re-kind each ``modified`` finding a retired renderer proves stale.
+
+    A finding for a target whose root lies outside *deployment_root* (a
+    *targets* profile with a managed deploy root) names the absolute live path;
+    its render was replayed under the target's scratch projection (#6449).
+    """
+    from apm_cli.install.audit_target_roots import external_replay_root
+
+    scratch = scratch_root.resolve()
+    captured = _CAPTURES.get(str(scratch), {})
+    external = {
+        external_replay_root(scratch, target): target
+        for target in targets
+        if target.managed_deploy_root is not None
+    }
     locked: dict[str, list[str]] | None = None
     marked: list[DriftFinding] = []
     for finding in findings:
-        inputs = (
-            captured.get(str(scratch_root.resolve() / finding.path))
+        claim = (
+            _claim(finding.path, scratch, deployment_root, external)
             if finding.kind == "modified"
             else None
         )
+        inputs = captured.get(str(claim[0])) if claim is not None else None
         if inputs is not None and locked is None:
-            locked = _locked_hashes(lock)  # once per audit, only when a capture applies
-        if inputs is not None and _proves_stale(
-            inputs, locked.get(finding.path, []), deployment_root / finding.path
-        ):
+            # Once per audit, only when a capture applies.
+            locked = _locked_hashes(lock, deployment_root, external.values())
+        if inputs is not None and _proves_stale(inputs, locked.get(claim[1], []), claim[2]):
             finding = replace(finding, kind=STALE_KIND, inline_diff="")
         marked.append(finding)
     return marked
 
 
-def _refresh() -> Any:
+def _refresh(user_scope: bool = False) -> Any:
+    """The refresh remedy, in the ``-g`` form for a user-scope audit (#6449)."""
     from apm_cli.core.remediation import STALE_RENDER_REFRESH
 
-    return STALE_RENDER_REFRESH
+    return (
+        STALE_RENDER_REFRESH.with_command("apm install -g") if user_scope else STALE_RENDER_REFRESH
+    )
 
 
 def split_stale(findings: Iterable[DriftFinding]) -> tuple[list[DriftFinding], list[str]]:
@@ -346,24 +412,24 @@ def split_stale(findings: Iterable[DriftFinding]) -> tuple[list[DriftFinding], l
     return drift, stale
 
 
-def stale_line(path: str) -> str:
+def stale_line(path: str, user_scope: bool = False) -> str:
     """The one report line for a stale file."""
-    return f"{path}: rendered by an older apm; {_refresh().clause()}"
+    return f"{path}: rendered by an older apm; {_refresh(user_scope).clause()}"
 
 
-def add_checks(ci_result: Any, drift_check: Any, findings: list) -> list:
+def add_checks(ci_result: Any, drift_check: Any, findings: list, user_scope: bool = False) -> list:
     """``apm audit --ci``: append the drift check, then a warned stale-render check.
 
     Returns the drift findings without stale files, which never fail the run.
     """
     drift, stale = split_stale(findings)
     ci_result.checks.append(drift_check)
-    if (stale_render := stale_check(stale)) is not None:
+    if (stale_render := stale_check(stale, user_scope)) is not None:
         ci_result.checks.append(stale_render)  # warned, never failing (#6382)
     return drift
 
 
-def warn_stale_files(findings: list) -> list:
+def warn_stale_files(findings: list, user_scope: bool = False) -> list:
     """Bare ``apm audit``: name each stale file on stderr; return the drift findings."""
     import click
 
@@ -371,7 +437,7 @@ def warn_stale_files(findings: list) -> list:
 
     drift, stale = split_stale(findings)
     for path in stale:
-        click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path)}", err=True)
+        click.echo(f"{STATUS_SYMBOLS['warning']} {stale_line(path, user_scope)}", err=True)
     return drift
 
 
@@ -389,7 +455,7 @@ def report_stale_files(stale: int, total: int, warn: Callable[[str], Any]) -> No
         warn(f"{total} check(s) passed; {stale} stale file(s) from an older apm.")
 
 
-def stale_check(paths: list[str]) -> Any:
+def stale_check(paths: list[str], user_scope: bool = False) -> Any:
     """The warned ``stale-render`` check for *paths*, or ``None`` when there are none."""
     if not paths:
         return None
@@ -400,8 +466,8 @@ def stale_check(paths: list[str]) -> Any:
         passed=True,
         warned=True,
         message=f"{len(paths)} file(s) rendered by an older apm",
-        details=[stale_line(path) for path in paths],
-        remediations=(_refresh(),),
+        details=[stale_line(path, user_scope) for path in paths],
+        remediations=(_refresh(user_scope),),
         # A stale render is valid output: never a SARIF result, even opted in (#6532).
         sarif_reportable=False,
     )

@@ -39,6 +39,15 @@ from apm_cli.policy.inheritance import PolicyInheritanceError
 RETRY_OUTCOMES = frozenset({"cached_stale", "cache_miss_fetch_fail", "incomplete_chain"})
 
 
+def refuses_stale_fallback(result: PolicyFetchResult) -> bool:
+    """A fetched policy that must block now, never be replaced by a cached one.
+
+    A pin mismatch is a trust assertion; an unreadable ``$schema`` contract
+    (#6626) means the cached rules may no longer be the author's.
+    """
+    return result.outcome in (POLICY_HASH_MISMATCH_OUTCOME, "unsupported_schema")
+
+
 def keep_policy_answer(result: PolicyFetchResult) -> bool:
     """Reuse a policy answer within one command unless a retry there may change it."""
     return result.outcome not in RETRY_OUTCOMES
@@ -67,6 +76,7 @@ POLICY_DISCOVERY_OUTCOMES = frozenset(
         "incomplete_chain",
         "ambiguous_git_remote",
         "remote_unreadable",
+        "unsupported_schema",
     }
 )
 
@@ -78,6 +88,9 @@ AMBIGUOUS_GIT_REMOTE_OUTCOME = "ambiguous_git_remote"
 # Git could not read the project's remote (timeout, refused repository, no git):
 # org policy may exist, so this is a resolution failure, not "no remote".
 REMOTE_UNREADABLE_OUTCOME = "remote_unreadable"
+# The policy's ``$schema`` names a contract this APM cannot read (#6626): the
+# document is refused and every reader fails closed, whatever the knob says.
+UNSUPPORTED_SCHEMA_OUTCOME = "unsupported_schema"
 POLICY_RESOLUTION_FAILURE_OUTCOMES = frozenset(
     {
         "cache_miss_fetch_fail",
@@ -86,6 +99,7 @@ POLICY_RESOLUTION_FAILURE_OUTCOMES = frozenset(
         POLICY_HASH_MISMATCH_OUTCOME,
         "incomplete_chain",
         "malformed",
+        UNSUPPORTED_SCHEMA_OUTCOME,
     }
 )
 
@@ -120,6 +134,7 @@ _OUTCOME_ROUTES: dict[str, str] = {
     "hash_mismatch": _ALWAYS_BLOCK,
     "incomplete_chain": _ALWAYS_BLOCK,
     "ambiguous_git_remote": _ALWAYS_BLOCK,
+    "unsupported_schema": _ALWAYS_BLOCK,
 }
 
 if set(_OUTCOME_ROUTES) != POLICY_DISCOVERY_OUTCOMES:  # pragma: no cover - import-time guard
@@ -261,6 +276,9 @@ def _classify_one(fetch_result: PolicyFetchResult, *, fetch_failure_default: str
         )
     elif outcome == AMBIGUOUS_GIT_REMOTE_OUTCOME:
         reason = getattr(fetch_result, "error", None) or "several git remotes and no 'origin'"
+    elif outcome == UNSUPPORTED_SCHEMA_OUTCOME:
+        # The load owner's message already names the source and says what to do.
+        reason = getattr(fetch_result, "error", None) or f"unsupported policy $schema ({source})"
     else:
         reason = f"unrecognized policy discovery outcome {outcome!r} (source={source})"
     return DiscoveryRoute(outcome, _ALWAYS_BLOCK, None, block_reason=reason, unresolved=True)
@@ -286,6 +304,24 @@ def outcome_cause(outcome: str, source: str | None, err_text: str | None) -> str
     # `error` set on the result): preserve the legacy wording so existing
     # consumers parsing the line keep working.
     return f"Policy fetch failed: {err_text or outcome}"
+
+
+def _announce_schema_notice(fetch_result: PolicyFetchResult, logger) -> None:
+    """Say once that the enforced policy pins a newer schema minor, or names a key
+    this APM does not read inside a known block (#6626, #6638).
+
+    Non-blocking: the policy is enforced under this APM's rules, and unknown
+    fields are ignored, so a user must see that enforcement may be partial.
+    """
+    from .parser import nested_key_warnings, schema_notice
+
+    warnings = list(getattr(fetch_result, "warnings", None) or ())
+    notice = schema_notice(warnings)
+    announce = getattr(logger, "policy_schema_notice", None)
+    if announce is None:
+        return
+    for line in ([notice] if notice is not None else []) + nested_key_warnings(warnings):
+        announce(line)
 
 
 def route_discovery_outcome(
@@ -353,6 +389,9 @@ def route_discovery_outcome(
                 chain=fetch_result.chain_sources,
                 explicit=getattr(fetch_result, "explicit", False),
             )
+        if getattr(fetch_result, "policy", None) is not None:
+            # Any loaded document, enforceable or not: a typo can empty a policy.
+            _announce_schema_notice(fetch_result, logger)
         # A fetch_failure_default block raises, and the exception (which
         # carries any hint) is its only report: the miss wording ("proceeding
         # without policy enforcement") would contradict it (#4180).
@@ -397,6 +436,12 @@ class _TrustReaderLog:
     def policy_discovery_miss(self, **kwargs) -> None:
         self._pending.append(kwargs)
 
+    def policy_schema_notice(self, notice: str) -> None:
+        """Forward the newer-minor notice to the command's once-per-run owner (#6626)."""
+        render = getattr(self._logger, "policy_schema_notice", None)
+        if render is not None:
+            render(notice)
+
     def policy_source_unavailable(
         self, source: str, error: str, blocking: bool = False, explicit: bool = False
     ) -> None:
@@ -438,6 +483,14 @@ def _report_miss_neutrally(logger, *, outcome: str, source: str = "", error=None
         message = (
             f"Org policy not applied (outcome={outcome}, source={source or 'unknown'}){detail}"
         )
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    # One miss is reported once per command, however many trust readers resolve it (I9).
+    reported = invocation_memo("policy-miss-reported")
+    if reported is not None:
+        if message in reported:
+            return
+        reported[message] = True
     _rich_warning(message, symbol="warning")
 
 
@@ -504,7 +557,7 @@ def classify_project_policy(
 def resolve_trust_policy(
     project_root: Path,
     *,
-    no_policy: bool = False,
+    consult_policy: bool = True,
     logger=None,
     announce: bool = True,
     raise_blocking_errors: bool = True,
@@ -521,9 +574,20 @@ def resolve_trust_policy(
     miss report (for read-only replays whose command reports it);
     ``raise_blocking_errors=False`` serves dry-run previews. *fetch_result*
     is a discovery the caller already holds, from :func:`discover_trust_policy`.
+    ``consult_policy=False`` is an internal skip (a caller whose command already
+    authorized ``--no-policy`` at entry, or that never applies policy): it returns
+    ``None`` and is never a bypass. A refused ``APM_POLICY_DISABLE=1`` raises,
+    naming the admin file (#6724 H1).
     """
-    if no_policy:
+    if not consult_policy:
         return None
+    from .admin_source import refuse_disabled_under_required_admin
+
+    refusal = refuse_disabled_under_required_admin(no_policy=False)
+    if refusal is not None:
+        from apm_cli.install.errors import PolicyViolationError
+
+        raise PolicyViolationError(refusal)
     from .project_config import read_project_fetch_failure_default
 
     root = Path(project_root)
@@ -608,6 +672,16 @@ def _block_on_explicit_source(
     """Fail closed on a named ``--policy`` source that did not load (#1925)."""
     source = unavailable.source or "unknown"
     error = unavailable.error or unavailable.fetch_error or unavailable.outcome
+    from .admin_source import admin_failure_line, is_admin_source, refusal_remedy
+
+    if is_admin_source(source):
+        # One [x] naming the admin file (#3703 slice 2): the raise, or the log line.
+        line = admin_failure_line(source, error, refusal_remedy(str(error)))
+        if raise_blocking_errors:
+            raise PolicyViolationError(f"Install blocked: {line}", policy_source=source)
+        if logger is not None:
+            logger.error(line, symbol="error")
+        return
     if logger is not None:
         logger.policy_source_unavailable(source=source, error=error, blocking=True, explicit=True)
     if raise_blocking_errors:
@@ -659,3 +733,15 @@ def effective_policy_fingerprint(fetch: Any | None, *, disabled: bool = False) -
 
 def _digest(body: str) -> str:
     return hashlib.sha256((_DOMAIN + body).encode("utf-8")).hexdigest()
+
+
+def layer_state(result: PolicyFetchResult) -> str:
+    """One policy layer's ``apm policy status`` state: ``found`` when it loaded, else its outcome."""
+    if result.policy is not None and result.outcome in ("found", "empty"):
+        return "found"
+    if result.explicit and result.policy is None:
+        # A named source that failed: its routed failure, never a bare "absent".
+        failed = [part for part in result.unavailable_sources or () if part.explicit]
+        if failed:
+            return failed[0].outcome
+    return result.outcome

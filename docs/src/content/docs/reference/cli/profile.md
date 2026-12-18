@@ -70,9 +70,28 @@ naming every problem, when:
 Skills only: a skill's top-level `bin/` and a `.git` at the skill root are
 never deployed, and each is named in the output.
 
-A package is applied whole: every skill it installs by default goes to every
-skill target of this checkout. `apm profile apply` ignores `skills:` and
-`targets:` selections in a personal package's `apm.yml` dependencies.
+A package you name is applied whole: every skill it installs by default goes
+to every skill target of this checkout. Its own `apm.yml` dependencies keep
+their `skills:` and `targets:` selections, exactly as `apm install` honours
+them for the team: in this example the personal package deploys only
+`review` from `shared-skills`, and only to Claude.
+
+```yaml
+# apm.yml of a personal package
+dependencies:
+  apm:
+    - git: acme/shared-skills
+      ref: v1.2.0
+      skills: [review]
+      targets: [claude]
+```
+
+A `skills:` entry that matches no skill of its package refuses the apply, and
+so does a selection that picks two skills that deploy under one name.
+
+Profiles carry skills only. A package in the selection that ships an agent,
+prompt, instruction, hook or any other primitive, or declares an MCP server,
+refuses the apply before anything is written.
 Credentials in a source URL are never stored or shown: `save` strips them,
 and `apm list` hides any a record from an earlier build still holds. Use
 `apm auth` for private hosts.
@@ -102,8 +121,8 @@ by `reset`.
 `NAME` (all profiles without `NAME`). It reads only this checkout's record,
 so it works offline and after the saved selection is deleted. It removes a
 file only if its bytes are unchanged and no team install or other profile
-claims it. Edited files, and files you added, are kept and named. Running it
-again changes nothing.
+claims it. It prints each file it removes; edited files, and files you added,
+are kept and named. Running it again changes nothing.
 
 ## apm profile delete
 
@@ -119,12 +138,19 @@ stay until `apm profile reset NAME`.
 
 Each checkout has its own record, so applying or resetting in one worktree
 never touches another. A record copied to another checkout is ignored.
-`apm install`, `apm audit`, `apm pack` and CI never read either file: an
-ordinary `apm install` leaves personal copies in place without fetching or
-refreshing them, and a bundle never contains a personal skill or its
-metadata.
+`apm install`, `apm pack` and CI never read either file: an ordinary
+`apm install` leaves personal copies in place without fetching or refreshing
+them, and a bundle never contains a personal skill or its metadata. The
+verdict and output of `apm audit` (with or without `--ci`) never depend on
+personal state: it reads this checkout's record only to leave out exactly the
+personal copies the team lock does not record, and still scans every other
+file, hand-authored ones included. Personal copies are content-scanned when
+they are applied. The one exception: if the record or the checkout's Git
+folder cannot be read, audit excludes nothing and scans the personal copies
+like any other file (an unreadable Git folder also prints one warning).
 
 ## Related
 
 - [`apm list`](../list/) shows each personal copy with `personal:NAME`.
 - [`apm install`](../install/) is the team install `apply` requires.
+- See also: [Use your own skills alongside the team's](../../../consumer/personal-setup/), the walkthrough.

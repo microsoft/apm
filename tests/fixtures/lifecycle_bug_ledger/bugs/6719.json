@@ -1,0 +1,24 @@
+{
+  "issue": 6719,
+  "pr": [
+    6719,
+    6731
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "apm profile reset deleted this checkout's personal copies but printed only a count ('removed 1 file(s)'), never which files, so a mutating command left its writes unnamed. Reset now prints each removed file before the summary, and the journey owner oracles.mutates() treats profile apply and reset (not --dry-run) as mutating, so O6 holds their steps to naming every write. Reset then echoed each removed path raw, so a package-controlled file name holding a newline or an ANSI escape could forge or recolor an output line; each path now renders through printable_ascii_text, and kept_note (the owner of every 'Kept ...' line) renders its subject the same way, so a kept hostile name in reset or apply is one printable line too (#6731).",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "the profile commands' writes were exempted from O6, so an unnamed write passed; the naming cell used only plain file names, never one holding a newline or an escape, removed or kept",
+  "note": "PR-keyed",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_profile.py::test_reset_names_every_file_it_removes",
+    "tests/quality/test_journey_index.py::test_one_owner_decides_whether_a_journey_command_mutates",
+    "tests/lifecycle/scenarios/test_personal_profile.py::test_reset_prints_each_removed_path_on_one_printable_line",
+    "tests/lifecycle/scenarios/test_personal_profile.py::test_reapply_prints_a_kept_hostile_name_on_one_printable_line"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/profile.py reset_cmd drops the 'for path in sorted(result.removed)' echo loop -> tests/lifecycle/scenarios/test_personal_profile.py::test_reset_names_every_file_it_removes fails on 'assert [] == [.claude/skills/my-a/SKILL.md, .claude/skills/my-a2/SKILL.md]'"
+}

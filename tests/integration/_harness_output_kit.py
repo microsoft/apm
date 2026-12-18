@@ -58,6 +58,7 @@ _USER_CONFIGS: dict[str, tuple[str, str, str, str]] = {
     "gemini": ("home", ".gemini/settings.json", "mcpServers", "json"),
     "antigravity": ("home", ".gemini/config/mcp_config.json", "mcpServers", "json"),
     "codex": ("home", ".codex/config.toml", "mcp_servers", "toml"),
+    "pi": ("home", ".pi/agent/mcp.json", "mcpServers", "json"),
     "kiro": ("home", ".kiro/settings/mcp.json", "mcpServers", "json"),
     "opencode": ("home", ".config/opencode/opencode.json", "mcp", "json"),
     "windsurf": ("home", ".codeium/windsurf/mcp_config.json", "mcpServers", "json"),

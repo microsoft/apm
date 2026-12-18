@@ -12,6 +12,7 @@ from apm_cli.core.remediation import (
     INIT_TARGETS_UNDETECTED,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils import interactive
 
 from ..bundle.formats import PREFERRED_PLUGIN_FORMAT, BundleFormat
 from ..bundle.plugin_layout import find_plugin_root_sources
@@ -21,7 +22,7 @@ from ..core.project_name import (
     resolve_bootstrap_project_name as _resolve_bootstrap_project_name,
 )
 from ..core.project_name import validate_project_name as _validate_project_name
-from ..core.target_catalog import AUTO_DETECT_ORDER
+from ..core.target_catalog import AUTO_DETECT_ORDER, is_vendor_target_id
 from ..core.target_detection import (
     EXPLICIT_ONLY_TARGETS,
     TargetParamType,
@@ -421,14 +422,19 @@ def _perform_init(
                 logger.warning(f"Generated files already exist: {rendered_paths}")
 
             if not yes:
+                refusal = (
+                    f"{rendered_paths} not overwritten; rerun with --yes to overwrite, "
+                    "or pass a new project name to scaffold into its own directory."
+                )
+                if not _stdin_is_tty():
+                    # No terminal to ask on: never block on a pipe, refuse with the way forward.
+                    logger.error(refusal)
+                    sys.exit(1)
                 try:
-                    confirm = click.confirm("Continue and overwrite?")
+                    confirm = interactive.confirm("Continue and overwrite?")
                 except click.exceptions.Abort:
                     # No answer (closed stdin): refuse with the way forward.
-                    logger.error(
-                        f"{rendered_paths} not overwritten; rerun with --yes to overwrite, "
-                        "or pass a new project name to scaffold into its own directory."
-                    )
+                    logger.error(refusal)
                     sys.exit(1)
 
                 if not confirm:
@@ -437,8 +443,10 @@ def _perform_init(
             else:
                 logger.progress(f"--yes specified, overwriting: {rendered_paths}")
 
-        # Get project configuration (interactive mode or defaults)
-        if not yes:
+        # Get project configuration (interactive mode or defaults). With no
+        # terminal to ask on, init runs unattended instead of failing at a prompt.
+        unattended = yes or not _stdin_is_tty()
+        if not unattended:
             config = _interactive_project_setup(
                 final_project_name,
                 logger,
@@ -470,12 +478,12 @@ def _perform_init(
             config["targets"] = sorted(resolved_targets)
 
         # Final confirmation panel (interactive only) -- now includes targets.
-        if not yes:
+        if not unattended:
             _confirm_setup_summary(config, logger)
 
         # Plugin mode uses 0.1.0 as default version, unless --version set one.
         # Check the raw flag, not config["version"], so an explicit value wins.
-        if plugin and yes and version is None:
+        if plugin and unattended and version is None:
             config["version"] = "0.1.0"
 
         logger.start(f"Initializing APM project: {config['name']}", symbol="running")
@@ -700,7 +708,7 @@ def _interactive_project_setup(
     auto_version = version if version is not None else "1.0.0"
 
     try:
-        from rich.prompt import Prompt  # type: ignore
+        from rich.prompt import Prompt  # noqa: F401  # availability probe for the click fallback
 
         from apm_cli.utils.console import new_console
 
@@ -709,28 +717,28 @@ def _interactive_project_setup(
         console.print("[muted]Press ^C at any time to quit.[/muted]\n")
 
         while True:
-            name = Prompt.ask("Project name", default=default_name).strip()
+            name = interactive.rich_prompt("Project name", default=default_name).strip()
             if _validate_project_name(name):
                 break
             console.print(f"[error]{_invalid_project_name_message(name)}[/error]")
 
-        version = Prompt.ask("Version", default=auto_version).strip()
-        description = Prompt.ask("Description", default=auto_description).strip()
-        author = Prompt.ask("Author", default=auto_author).strip()
+        version = interactive.rich_prompt("Version", default=auto_version).strip()
+        description = interactive.rich_prompt("Description", default=auto_description).strip()
+        author = interactive.rich_prompt("Author", default=auto_author).strip()
 
     except (ImportError, NameError):
         logger.progress("Setting up your APM project...")
         logger.progress("Press ^C at any time to quit.")
 
         while True:
-            name = click.prompt("Project name", default=default_name).strip()
+            name = interactive.prompt("Project name", default=default_name).strip()
             if _validate_project_name(name):
                 break
             click.echo(f"{ERROR}{_invalid_project_name_message(name)}{RESET}")
 
-        version = click.prompt("Version", default=auto_version).strip()
-        description = click.prompt("Description", default=auto_description).strip()
-        author = click.prompt("Author", default=auto_author).strip()
+        version = interactive.prompt("Version", default=auto_version).strip()
+        description = interactive.prompt("Description", default=auto_description).strip()
+        author = interactive.prompt("Author", default=auto_author).strip()
 
     return {
         "name": name,
@@ -750,7 +758,7 @@ def _confirm_setup_summary(config: dict, logger) -> None:
 
     try:
         from rich.panel import Panel  # type: ignore
-        from rich.prompt import Confirm  # type: ignore
+        from rich.prompt import Confirm  # noqa: F401  # availability probe for the click fallback
 
         from apm_cli.utils.console import new_console
 
@@ -764,7 +772,7 @@ def _confirm_setup_summary(config: dict, logger) -> None:
         )
         console.print(Panel(summary_content, title="About to create", border_style="cyan"))
 
-        if not Confirm.ask("\nIs this OK?", default=True):
+        if not interactive.rich_confirm("\nIs this OK?", default=True):
             console.print("[info]Aborted.[/info]")
             sys.exit(0)
     except (ImportError, NameError):
@@ -775,7 +783,7 @@ def _confirm_setup_summary(config: dict, logger) -> None:
         click.echo(f"  author: {config['author']}")
         click.echo(f"  targets: {targets_line}")
 
-        if not click.confirm("\nIs this OK?", default=True):
+        if not interactive.confirm("\nIs this OK?", default=True):
             logger.progress("Aborted.")
             sys.exit(0)
 
@@ -806,6 +814,12 @@ def _has_install_target(project_root: Path) -> bool:
     return any(sig.target not in EXPLICIT_ONLY_TARGETS for sig in detect_signals(project_root))
 
 
+# The one remedy init prints for an undeclared team set. It names only what
+# runs today; the owner of ``apm targets add`` (#6609) flips it here. It moves
+# into core/remediation.py's catalog after that file's split (#6619).
+TEAM_TARGETS_UNDECLARED_ADVICE = "declare them under 'targets:' in apm.yml"
+
+
 def _resolve_init_targets(
     project_root: Path,
     *,
@@ -814,9 +828,13 @@ def _resolve_init_targets(
     apm_yml_exists: bool,
     logger: CommandLogger,
 ) -> list[str] | None:
-    """Resolve targets for init. Returns list of targets or None (auto-detect).
+    """Resolve the team's targets for init; ``None`` writes no ``targets:`` key.
 
-    Priority: --target flag > interactive prompt > auto-detect (--yes/non-TTY).
+    Onboarding asks, never guesses (T11, #5755): ``--target`` or an existing
+    apm.yml declaration is the team's choice; otherwise init shows the harness
+    folders it found and asks which are the team's, with none pre-selected.
+    Unattended (``--yes`` or no terminal), it records none and names the
+    folders and the command to choose.
     """
     # Case 1: --target flag provided -- wins unconditionally
     if target_flag is not None:
@@ -826,13 +844,12 @@ def _resolve_init_targets(
         logger.progress(f"Targets set: {', '.join(targets)} (via --target flag)", symbol="info")
         return targets
 
-    # Determine pre-check state
     prechecked: set[str] = set()
     signal_hints: dict[str, str] = {}
     is_tty = _stdin_is_tty()
 
     if apm_yml_exists:
-        # Re-init: seed from existing apm.yml target field
+        # Re-init: the existing declaration is the team's earlier choice.
         try:
             existing_targets = _read_existing_targets(project_root)
         except (ValueError, click.UsageError) as exc:
@@ -855,16 +872,14 @@ def _resolve_init_targets(
             for t in existing_targets:
                 signal_hints[t] = "(from existing apm.yml)"
 
-    if not prechecked:
-        # Fresh init: seed from filesystem signals
-        signals = detect_signals(project_root)
-        for sig in signals:
-            if sig.target not in EXPLICIT_ONLY_TARGETS:
-                prechecked.add(sig.target)
-                signal_hints[sig.target] = f"(detected {sig.source})"
+    found = [] if prechecked else _found_harness_folders(project_root)
+    sightings: dict[str, list[str]] = {}
+    for target, folder, tracked in found:
+        sightings.setdefault(target, []).append(_found_label(folder, tracked, ", "))
+    for target, seen in sightings.items():
+        signal_hints[target] = f"(found {'; '.join(seen)})"
 
-    # Case 2: non-interactive (--yes OR non-TTY stdin -- never block CI on
-    # this prompt; emit explicit provenance so users see what was chosen).
+    # Case 2: unattended (--yes OR non-TTY stdin): never guess the team set.
     if yes or not is_tty:
         if not yes and not is_tty:
             logger.progress(
@@ -874,17 +889,85 @@ def _resolve_init_targets(
             )
         if prechecked:
             targets = sorted(prechecked)
-            sources = ", ".join(dict.fromkeys(signal_hints.get(t, "") for t in targets))
             logger.progress(
-                f"Auto-detected targets: {', '.join(targets)} {sources}".rstrip(),
+                f"Targets kept from the existing {APM_YML_FILENAME}: {', '.join(targets)}",
                 symbol="info",
             )
             return targets
-        # No signals, no flag -> omit targets (Tier 3 auto-detect at compile/install)
+        if found:
+            folders = ", ".join(
+                _found_label(folder, tracked, " (", ")") for _, folder, tracked in found
+            )
+            logger.progress(
+                f"Found harness folders: {folders}. No team targets recorded; "
+                f"{TEAM_TARGETS_UNDECLARED_ADVICE}",
+                symbol="info",
+            )
         return None
 
-    # Case 3: interactive prompt (TTY confirmed)
-    return _prompt_target_selection(prechecked, signal_hints)
+    # Case 3: interactive prompt (TTY confirmed): nothing found is pre-selected.
+    # The menu lists handled targets only, so declared x- vendor entries are
+    # carried through it (#6588).
+    selected = _prompt_target_selection(prechecked, signal_hints)
+    carried = sorted(t for t in prechecked if is_vendor_target_id(t))
+    return [*(selected or []), *carried] if carried else selected
+
+
+def _found_label(folder: str, tracked: bool | None, sep: str, close: str = "") -> str:
+    """*folder* with git's tracking state; ``None`` (unknown) names the folder alone."""
+    if tracked is None:
+        return folder
+    return f"{folder}{sep}{'tracked' if tracked else 'not tracked'}{close}"
+
+
+def _found_harness_folders(project_root: Path) -> list[tuple[str, str, bool | None]]:
+    """``(target, folder, tracked)`` for each harness folder in *project_root*.
+
+    Project signals only: a home harness is the developer's, never offered
+    as the team's. ``tracked`` is whether git tracks anything under it, or
+    ``None`` when git cannot say (no repository, a failed listing, or output
+    that is not UTF-8).
+    """
+    found = [
+        (sig.target, sig.source)
+        for sig in detect_signals(project_root)
+        if sig.target not in EXPLICIT_ONLY_TARGETS
+    ]
+    if not found:
+        return []
+    from ..utils.git_env import (
+        GitOutputDecodeError,
+        get_git_executable,
+        git_subprocess_env,
+        run_git_text,
+    )
+
+    try:
+        listed = run_git_text(
+            (
+                get_git_executable(),
+                "-C",
+                str(project_root),
+                "ls-files",
+                "-z",
+                "--",
+                *(folder for _, folder in found),
+            ),
+            capture_output=True,
+            check=False,
+            env=git_subprocess_env(),  # ambient GIT_DIR/GIT_INDEX_FILE never pick the index
+        )
+    except (OSError, GitOutputDecodeError):
+        listed = None
+    if listed is None or listed.returncode != 0:
+        # Git could not say (not a repository, an unreadable index, a
+        # safe.directory refusal): name the folder, claim nothing.
+        return [(target, folder, None) for target, folder in found]
+    tracked = [path for path in listed.stdout.split("\0") if path]
+    return [
+        (target, folder, any(path.startswith(folder) for path in tracked))
+        for target, folder in found
+    ]
 
 
 def _read_existing_targets(project_root: Path) -> list[str]:
@@ -994,7 +1077,7 @@ def _prompt_target_selection(
     )
 
     while True:
-        response = click.prompt(
+        response = interactive.prompt(
             f"Toggle (1-{len(targets)}, ranges, 'all'/'none', or Enter to confirm)",
             default="",
             show_default=False,
@@ -1020,7 +1103,7 @@ def _prompt_target_selection(
             "\n    filesystem on every compile (e.g. .github/ -> copilot)."
             f"\n    To pin targets later, list them under 'targets:' in apm.yml.{RESET}"
         )
-        if click.confirm("\nContinue without pinning targets?", default=True):
+        if interactive.confirm("\nContinue without pinning targets?", default=True):
             return None
         return _prompt_target_selection(prechecked, signal_hints)
 

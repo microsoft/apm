@@ -249,7 +249,8 @@ def test_user_scope_install_refuses_a_link_to_a_special_file(
     if special == "loop":
         # R126 rebind: #5648's path-component owner meets the loop first and names it once.
         loop = (
-            f"[x] Refusing deployment through a symlinked path component: {rel}. It is a "
+            f"[x] Refusing deployment through a symlinked path component: {rel} -> {pointer}. "
+            "It is a "
             "symlink loop: point it at a real directory or file, or remove it, then retry."
         )
         assert text.count(loop) == 1, text

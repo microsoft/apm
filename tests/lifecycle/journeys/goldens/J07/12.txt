@@ -1,0 +1,8 @@
+# apm journey golden v1: J07 step 12
+$ apm update -g
+[exit 0]
+--- stdout
+[>] Checking upstream for revision-pin freshness...
+[!] Plugin 'p-skill' also found in marketplace 'lifecycle-market'. Verify you are installing from the intended source.
+[+] All dependencies already at their latest matching refs.
+--- stderr

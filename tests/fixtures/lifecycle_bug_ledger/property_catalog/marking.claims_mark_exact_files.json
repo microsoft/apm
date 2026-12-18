@@ -1,0 +1,6 @@
+{
+  "id": "marking.claims_mark_exact_files",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "The generated marking covers exactly the files the lockfile claims APM wrote, a directory claim by its real files inside the project, and never a merge target, the project root, git internals or a path outside the project."
+}

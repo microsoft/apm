@@ -53,6 +53,17 @@ runs:
         uv run --frozen --extra dev python scripts/check_taxonomy_allowances.py \
           --base-ref "$BASE_SHA"
 
+    - name: Ledger modelling baseline ratchet (shrink-only vs base)
+      shell: bash
+      env:
+        BASE_SHA: ${{ inputs.base-sha }}
+      run: |
+        # Bug-ledger rows that name no modelling cell are grandfathered in
+        # tests/quality/ledger_modelling_baseline.json; the list only shrinks.
+        git fetch --no-tags --depth=1 origin "$BASE_SHA"
+        uv run --frozen --extra dev python scripts/check_ledger_modelling_baseline.py \
+          --base-ref "$BASE_SHA"
+
     - name: Obligation status ratchet (required never silently demoted vs base)
       shell: bash
       env:
@@ -63,6 +74,18 @@ runs:
         # rule for it (#4586).
         git fetch --no-tags --depth=1 origin "$BASE_SHA"
         uv run --frozen --extra dev python scripts/check_obligation_status_ratchet.py \
+          --base-ref "$BASE_SHA"
+
+    - name: Remedy inventory ratchet (unmapped remedies shrink-only vs base)
+      shell: bash
+      env:
+        BASE_SHA: ${{ inputs.base-sha }}
+      run: |
+        # Every 'apm ...' command the CLI prints is a row of
+        # tests/quality/remedy_inventory.json; a new row fails until it is
+        # recorded, and the unmapped count may only fall (#6277 lane 3).
+        git fetch --no-tags --depth=1 origin "$BASE_SHA"
+        uv run --frozen --extra dev python scripts/remedy_inventory.py --check \
           --base-ref "$BASE_SHA"
 
     - name: Check YAML encoding safety

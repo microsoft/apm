@@ -621,7 +621,7 @@ def test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link(
     assert _tree_state(destination) == before, output  # nothing written behind the link
     assert result.returncode == 1, output
     refusals = output.count("Refusing to write through the link") + output.count(
-        f"symlinked path component: {parent}."
+        f"symlinked path component: {parent} -> {destination}."
     )
     assert refusals == 1, output
     assert link.is_symlink() and os.readlink(link) == str(destination)
@@ -657,7 +657,7 @@ def test_uninstall_g_names_a_foreign_parent_link_once(
     assert result.returncode == 1, output
     assert "records paths APM does not manage" not in output, output
     refusals = output.count("Refusing to write through the link") + output.count(
-        "symlinked path component: .config."
+        f"symlinked path component: .config -> {destination}."
     )
     assert refusals == 1, output
     assert link.is_symlink() and os.readlink(link) == str(destination)

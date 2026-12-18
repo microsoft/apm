@@ -2,7 +2,7 @@
 
 Every test drives the real AuthResolver and call-site code. HTTP is answered
 by a fake ``HTTPAdapter.send`` and ``git credential fill`` by a fake
-``subprocess.run`` in the token manager, so no network or real helper is used.
+``subprocess.Popen`` for the credential child, so no network or real helper is used.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import apm_cli.core.token_manager as token_manager_module
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.azure_cli import AzureCliBearerError
 from apm_cli.models.dependency.reference import DependencyReference
+from tests.utils.credential_popen import credential_popen
 
 pytestmark = pytest.mark.component
 
@@ -125,7 +126,7 @@ def ado_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     provider = _FakeProvider(available=False)
     monkeypatch.setattr(azure_cli_module, "get_bearer_provider", lambda: provider)
     fill = _FillRecorder()
-    monkeypatch.setattr(token_manager_module.subprocess, "run", fill)
+    monkeypatch.setattr(subprocess, "Popen", credential_popen(fill, actions=("fill",)))
     return provider, fill
 
 
@@ -315,7 +316,7 @@ def test_credential_fill_disables_gcm_interaction_in_ci(
 ) -> None:
     """A non-interactive run must never let GCM open a browser or dialog."""
     fill = _FillRecorder()
-    monkeypatch.setattr(token_manager_module.subprocess, "run", fill)
+    monkeypatch.setattr(subprocess, "Popen", credential_popen(fill, actions=("fill",)))
     monkeypatch.setenv("CI", "true")
     monkeypatch.delenv("GCM_INTERACTIVE", raising=False)
 

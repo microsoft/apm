@@ -1,0 +1,71 @@
+# apm journey golden v1: E01 step 7
+$ apm audit --help
+[exit 0]
+--- stdout
+Usage: apm audit [OPTIONS] [PACKAGE]
+
+  Scan installed primitives for hidden Unicode, drift, and lockfile/policy
+  violations
+
+Options:
+  --file PATH                     Scan an arbitrary file (not just APM-managed
+                                  files)
+  --strip                         Remove hidden characters from scanned files
+                                  (preserves emoji and whitespace)
+  -v, --verbose                   Show all findings including harmless ones
+  --dry-run                       Preview what --strip would remove without
+                                  modifying files
+  -f, --format [text|json|sarif|markdown]
+                                  Output format: text (default), json, sarif
+                                  (GitHub Code Scanning), markdown (step
+                                  summaries).
+  -o, --output PATH               Write output to file (auto-detects format
+                                  from extension: .sarif, .json, .md).
+  --ci                            Run lockfile consistency checks for CI/CD
+                                  gates. Exit 0 if clean, 1 if violations
+                                  found.
+  --policy TEXT                   Policy source. Accepts: 'org' (auto-discover
+                                  from your project's git remote -- tries
+                                  .github-private, .github, .apm, and _apm
+                                  repos in order; on Azure DevOps apm/apm-
+                                  policy is tried, then legacy _apm/_apm after
+                                  404), 'owner/repo' (defaults to github.com),
+                                  an https:// URL, or a local file path. Used
+                                  with --ci for policy checks.
+  --policy-add REF                With --ci, tighten the discovered or
+                                  --policy base with a local file, https://
+                                  URL, or owner/repo. Repeat in order. A
+                                  source that cannot load fails the audit.
+  --no-cache                      Force fresh policy fetch (skip cache).
+  --no-policy                     Skip org policy discovery and enforcement.
+                                  Not valid with --policy.
+  --no-fail-fast                  Run all checks even after a failure
+                                  (default: stop at first failure).
+  --no-drift                      Skip the install-replay drift check. Reduces
+                                  coverage; use only for performance-
+                                  constrained CI loops.
+  --external NAME                 Ingest findings from an external SARIF-
+                                  native scanner (repeatable). Names:
+                                  skillspector, sarif. Not supported with
+                                  --ci. Requires 'apm experimental enable
+                                  external-scanners'. [experimental]
+  --external-sarif PATH           SARIF file to ingest for '--external sarif'.
+                                  [experimental]
+  --external-llm / --no-external-llm
+                                  Force LLM-powered analysis on/off for
+                                  external scanners this run (overrides
+                                  config). LLM mode makes outbound API calls
+                                  and needs an API key. Requires --external.
+                                  [experimental]
+  --external-args TEXT            Extra argv tokens for external scanners this
+                                  run (shlex-split, allowlist-validated per
+                                  scanner). Overrides config args. Requires
+                                  --external. [experimental]
+  --help                          Show this message and exit.
+--- stderr
+$ apm policy explain microsoft/apm-sample-package
+[exit 0]
+--- stdout
+microsoft/apm-sample-package: not found among installed packages with executables.
+[i] The executable-trust gate is disabled for this project.
+--- stderr

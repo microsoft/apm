@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 from typing import Any
 
+from apm_cli.utils import interactive
+
 from ..core.token_manager import GitHubTokenManager
+from ..mcp_required_marker import registry_field_is_required
 from ..utils.console import _rich_info
 from ..utils.env_prompt import ci_or_e2e_run, env_prompts_allowed
 from .client import SimpleRegistryClient, is_default_mcp_registry_url
@@ -432,10 +435,7 @@ class MCPServerOperations:
                                                 continue
                                             collected_runtime_vars[var_name] = {
                                                 "description": var_info.get("description", ""),
-                                                "required": var_info.get(
-                                                    "is_required",
-                                                    var_info.get("isRequired", True),
-                                                ),
+                                                "required": registry_field_is_required(var_info),
                                                 "value": configured_value,
                                                 "secret": var_info.get(
                                                     "is_secret",
@@ -526,16 +526,14 @@ class MCPServerOperations:
                         for env_var in env_vars:
                             if isinstance(env_var, dict) and "name" in env_var:
                                 var_name = env_var["name"]
+                                required = registry_field_is_required(env_var)
                                 var_info = {
                                     "description": env_var.get("description", ""),
-                                    "required": env_var.get(
-                                        "required", env_var.get("is_required", True)
-                                    ),
+                                    "required": required,
                                 }
                                 default_value = env_var.get("value", "")
                                 if default_value:
                                     var_info["value"] = default_value
-                                required = var_info["required"] is not False
                                 existing_value = os.getenv(var_name)
                                 if required or existing_value or default_value:
                                     declared_by.setdefault(var_name, set()).add(declarer)
@@ -571,7 +569,7 @@ class MCPServerOperations:
         for var_name in sorted(required_vars.keys()):
             var_info = required_vars[var_name]
             existing_value = os.getenv(var_name)
-            required = var_info.get("required", True) is not False
+            required = registry_field_is_required(var_info)
             default_value = var_info.get("value", "")
 
             if existing_value:
@@ -619,7 +617,9 @@ class MCPServerOperations:
 
         try:
             # Try to use Rich for better prompts
-            from rich.prompt import Prompt
+            from rich.prompt import (
+                Prompt,  # noqa: F401  # availability probe for the click fallback
+            )
 
             from apm_cli.utils.console import new_console
 
@@ -634,7 +634,7 @@ class MCPServerOperations:
             for var_name in sorted(required_vars.keys()):
                 var_info = required_vars[var_name]
                 description = var_info.get("description", "")
-                required = var_info.get("required", True) is not False
+                required = registry_field_is_required(var_info)
                 default_value = var_info.get("value", "")
 
                 # Check if already set in environment
@@ -661,7 +661,7 @@ class MCPServerOperations:
                         prompt_text += f" ({description})"
 
                     prompt_default = "" if is_sensitive else default_value
-                    value = Prompt.ask(
+                    value = interactive.rich_prompt(
                         prompt_text,
                         default=prompt_default,
                         show_default=bool(prompt_default),
@@ -688,7 +688,7 @@ class MCPServerOperations:
             for var_name in sorted(required_vars.keys()):
                 var_info = required_vars[var_name]
                 description = var_info.get("description", "")
-                required = var_info.get("required", True) is not False
+                required = registry_field_is_required(var_info)
                 default_value = var_info.get("value", "")
 
                 existing_value = os.getenv(var_name)
@@ -714,7 +714,7 @@ class MCPServerOperations:
                     )
                     prompt_default = "" if is_sensitive else default_value
 
-                    value = click.prompt(
+                    value = interactive.prompt(
                         prompt_text,
                         hide_input=is_sensitive or not prompt_default,
                         default=prompt_default,

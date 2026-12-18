@@ -882,3 +882,34 @@ def test_a_replay_backed_audit_binds_the_live_package_root(tmp_path) -> None:
     (check,) = audit("/usr/bin/personal")
     assert check.name == "native-mcp-drift" and not check.passed
     assert "'root-srv'" in check.details[0]
+
+
+def test_a_masked_fingerprint_never_proves_a_pending_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windsurf masks URL values before hashing (#4864): restoring a pending entry's
+    shape while keeping an edited value matches the fingerprint, yet proves nothing,
+    so the removal is refused and the entry stays."""
+    from apm_cli.adapters.client.windsurf import WindsurfClientAdapter
+    from apm_cli.install.mcp.pending_retirement import judging_pending_rows
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    config = home / ".codeium" / "windsurf" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    client = WindsurfClientAdapter()
+    written = {"serverUrl": "http://127.0.0.1:8000/company"}
+    recorded = client.managed_fingerprint(written)
+    edited = {"serverUrl": "http://127.0.0.1:9/personal"}
+    assert client.managed_fingerprint(edited) == recorded
+    config.write_text(json.dumps({"mcpServers": {"notes": edited}}), encoding="utf-8")
+    before = config.read_bytes()
+    stored = {"name": "notes", "registry": False, "transport": "http", "url": "http://x.invalid"}
+
+    with (
+        judging_pending_rows({"windsurf": {"notes"}}),
+        pytest.raises(RequiredIntegrationError, match="notes"),
+    ):
+        require_removable_mcp_connections(client, {"notes"}, {"notes": stored}, {"notes": recorded})
+
+    assert config.read_bytes() == before

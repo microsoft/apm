@@ -1,0 +1,16 @@
+# apm journey golden v1: J05 step 5
+$ apm install broken-paths@claude-code-plugins
+[exit 1]
+--- stdout
+[*] Validating 1 package...
+[+] anthropics/claude-plugins-official/plugins/broken-paths#main
+[*] Updated apm.yml with 1 new package(s)
+[>] Installing 1 new package...
+[>] Resolving claude-plugins-official-broken-paths...
+[i] Targets: claude  (source: apm.yml)
+[i] apm.yml restored to its previous state.
+--- stderr
+  [x] 1 package failed:
+    +- claude-plugins-official-broken-paths -- Failed to download dependency anthropics/claude-plugins-official: Invalid APM package anthropics/claude-plugins-official:
+  - Failed to process Claude plugin: Plugin 'broken-paths' declares 'commands' component path './missing-commands/', which does not exist in its plugin root. Component paths resolve from the plugin root, not from the folder that holds plugin.json, so a marketplace entry whose source path is a manifest folder (for example '.github/plugin') fails this way. Report it to the plugin publisher; if you author the plugin, add the component or remove the declaration from plugin.json.
+[x] Installation failed with 1 error(s) in <DUR>. No install transaction changes were committed.

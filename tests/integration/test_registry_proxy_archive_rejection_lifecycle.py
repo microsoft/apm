@@ -1,7 +1,10 @@
-"""A rejected proxy archive stays the reported cause through the installed CLI (#3110).
+"""Proxy archive links install like git, and refusals stay the reported cause (#3110).
 
-A link member refuses the archive and is named relative to the package. An
-update the proxy refuses keeps the previously installed copy byte-identical.
+An in-repository link member installs as a copy of its target, as a git
+install of the same commit does; no link is created. A link that escapes,
+is broken or loops refuses the archive and is named relative to the
+package. An update the proxy refuses keeps the previously installed copy
+byte-identical.
 
 Behind ``PROXY_REGISTRY_URL`` APM tries several archive URLs in order. When
 the proxy answers one URL with an archive that extraction refuses (a symlink
@@ -18,6 +21,7 @@ from __future__ import annotations
 import io
 import os
 import stat
+import subprocess
 import sys
 import zipfile
 from collections.abc import Callable
@@ -27,7 +31,8 @@ import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
-from tests.utils.local_github_https_fixture import openssl_executable
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+from tests.utils.local_github_https_fixture import local_github_https_fixture, openssl_executable
 from tests.utils.local_scripted_https_proxy import (
     ScriptedHttpsProxy,
     ScriptedRequest,
@@ -54,14 +59,13 @@ PREFIX = "/artifactory/github"
 TOKEN = "proxy-archive-sentinel-3110"
 REF = "1.0.0"
 # The refusal cause, whitespace removed (terminal wrapping).
-LINK_CAUSE = (
-    "archivemember'{member}'isasymboliclink;APMdoesnotinstallsymboliclinksfromproxyarchives"
-)
+LINK_CAUSE = "archivemember'{member}'isasymboliclinkAPMcannotinstall:Symlink'{member}'targets"
+ESCAPE = "whichresolvesoutsidetherepository'schecked-outcommit"
 _GUIDE = "---\napplyTo: '**'\ndescription: proxy fixture\n---\n# {name}\n"
 
 
 def _archive(name: str, *, link: bool, ref: str = REF) -> bytes:
-    """A GitHub-style archive of ``acme/<name>``, optionally with a symlink member."""
+    """A GitHub-style archive of ``acme/<name>``, optionally with an escaping link."""
     root = f"{name}-{ref}/"
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -74,7 +78,7 @@ def _archive(name: str, *, link: bool, ref: str = REF) -> bytes:
             member = zipfile.ZipInfo(f"{root}.apm/instructions/alias.instructions.md")
             member.create_system = 3
             member.external_attr = (stat.S_IFLNK | 0o777) << 16
-            archive.writestr(member, f"{name}.instructions.md")
+            archive.writestr(member, "../../../outside.instructions.md")
     return buffer.getvalue()
 
 
@@ -190,12 +194,12 @@ def test_rejected_proxy_archive_is_reported_instead_of_later_404(
     assert LINK_CAUSE.format(member=".apm/instructions/alias.instructions.md") in flat, _text(
         refused
     )
-    # The one action: fix the link in the package; proxy-only mode offers no git route.
+    # The one action: the author repairs the link; git refuses the same link,
+    # so no other route is offered.
     assert (
-        "Askthepackageauthortoreplace'.apm/instructions/alias.instructions.md'"
-        "witharegularfileinacme/linked."
-        "AdirectgitinstallisnotavailablebecausePROXY_REGISTRY_ONLYisset."
+        "Askthepackageauthortorepairthelink'.apm/instructions/alias.instructions.md'inacme/linked."
     ) in flat, _text(refused)
+    assert "PROXY_REGISTRY_URL" not in flat and "directgit" not in flat, _text(refused)
     assert "Lasterror:HTTP404" not in flat, _text(refused)
     # Every later fallback URL was tried and answered 404.
     statuses = {r.path: r.status for r in proxy.requests_to(PROXY_HOST)}
@@ -267,3 +271,209 @@ def test_refused_link_update_keeps_the_installed_copy(
     # A link-free update installs over the kept copy.
     assert updated.returncode == 0, _text(updated)
     assert (installed / "apm.yml").read_text(encoding="utf-8") == "name: skills\nversion: 3.0.0\n"
+
+
+# @gocarlos's report (#3110): mattpocock/skills at this commit, whose root
+# ``AGENTS.md`` is a link to ``CLAUDE.md``.
+SHA = "6acc160e4e0cd062dbbbd7a1b26ae92855edf07e"
+SKILL_DIR = "skills/productivity/grilling"
+SKILL = "---\nname: grilling\ndescription: Grill the plan\n---\n# grilling\n"
+BY_PATH = "path:"
+SUBSET = "    - git: mattpocock/skills\n      ref: {ref}\n      skills: [grilling]\n"
+BY_FOLDER = f"    - git: mattpocock/skills\n      ref: {{ref}}\n      path: {SKILL_DIR}\n"
+
+
+def _skills_archive(ref: str = SHA, *, inner_link: bool = False) -> bytes:
+    root = f"skills-{ref}/"
+    links = {"AGENTS.md": "CLAUDE.md"}
+    if inner_link:
+        links[f"{SKILL_DIR}/alias.md"] = "../../../../outside.md"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(root, "")
+        archive.writestr(f"{root}CLAUDE.md", "# agents\n")
+        for name, target in links.items():
+            member = zipfile.ZipInfo(f"{root}{name}")
+            member.create_system = 3
+            member.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(member, target)
+        archive.writestr(f"{root}{SKILL_DIR}/SKILL.md", SKILL)
+    return buffer.getvalue()
+
+
+def _reporter_scenario(tmp_path: Path, binary: Path) -> _Scenario:
+    scenario = _Scenario(tmp_path, binary)
+    scenario.proxy.archives[f"{PREFIX}/mattpocock/skills/archive/{SHA}.zip"] = _skills_archive()
+    return scenario
+
+
+def _write_reporter_manifest(scenario: _Scenario, dependency: str) -> None:
+    # The reporter's manifest: claude target, one git dependency.
+    (scenario.project / "apm.yml").write_text(
+        f"name: proxytest\nversion: 0.0.1\ntargets: [claude]\ndependencies:\n  apm:\n{dependency}",
+        encoding="utf-8",
+    )
+
+
+def _reporter_install(scenario: _Scenario, env: dict[str, str], step: str) -> CommandResult:
+    return scenario.runner.run(("install", "-v"), scenario_id=step, cwd=scenario.project, env=env)
+
+
+def test_reporter_skill_by_folder_installs_past_a_root_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    scenario = _reporter_scenario(tmp_path, apm_binary_path)
+    _write_reporter_manifest(scenario, BY_FOLDER.format(ref=SHA))
+    with local_scripted_https_proxy(
+        scenario.isolated.root / "tls", {PROXY_HOST: scenario.proxy.handle}
+    ) as proxy:
+        result = _reporter_install(scenario, scenario.env(proxy), "1-install-by-folder")
+
+    # Like a git install, a link outside the selected folder is not part of
+    # the package and no longer refuses it (#3110).
+    assert result.returncode == 0, _text(result)
+    assert "Archiveerror" not in _flat(result), _text(result)
+    deployed = scenario.project / ".claude" / "skills" / "grilling" / "SKILL.md"
+    assert deployed.read_text(encoding="utf-8") == SKILL
+    installed = scenario.project / "apm_modules" / "mattpocock" / "skills" / SKILL_DIR
+    assert (installed / "SKILL.md").read_text(encoding="utf-8") == SKILL
+    assert not os.path.lexists(installed / "AGENTS.md")
+    assert not any(p.is_symlink() for p in scenario.project.rglob("*"))
+    assert SHA in (scenario.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert proxy.hosts_receiving(TOKEN) == {PROXY_HOST}
+
+
+def test_reporter_skills_subset_installs_the_link_as_a_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    scenario = _reporter_scenario(tmp_path, apm_binary_path)
+    _write_reporter_manifest(scenario, SUBSET.format(ref=SHA))
+    with local_scripted_https_proxy(
+        scenario.isolated.root / "tls", {PROXY_HOST: scenario.proxy.handle}
+    ) as proxy:
+        result = _reporter_install(scenario, scenario.env(proxy), "1-install-subset")
+
+    # @gocarlos's exact manifest: the root link installs as a regular copy of
+    # its target, as a git install of the same commit writes it (#3110).
+    assert result.returncode == 0, _text(result)
+    package = scenario.project / "apm_modules" / "mattpocock" / "skills"
+    agents = package / "AGENTS.md"
+    assert not agents.is_symlink() and agents.is_file()
+    assert agents.read_bytes() == (package / "CLAUDE.md").read_bytes() == b"# agents\n"
+    deployed = scenario.project / ".claude" / "skills" / "grilling" / "SKILL.md"
+    assert deployed.read_text(encoding="utf-8") == SKILL
+    assert not any(p.is_symlink() for p in scenario.project.rglob("*"))
+    assert proxy.hosts_receiving(TOKEN) == {PROXY_HOST}
+
+
+def test_escaping_link_in_the_selected_folder_refuses_and_keeps_the_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    linked = "a" * 40
+    scenario = _reporter_scenario(tmp_path, apm_binary_path)
+    scenario.proxy.archives[f"{PREFIX}/mattpocock/skills/archive/{linked}.zip"] = _skills_archive(
+        linked, inner_link=True
+    )
+    with local_scripted_https_proxy(
+        scenario.isolated.root / "tls", {PROXY_HOST: scenario.proxy.handle}
+    ) as proxy:
+        env = scenario.env(proxy)
+        _write_reporter_manifest(scenario, BY_FOLDER.format(ref=SHA))
+        first = _reporter_install(scenario, env, "1-install-by-folder")
+        assert first.returncode == 0, _text(first)
+        lock_bytes = (scenario.project / "apm.lock.yaml").read_bytes()
+        before = scenario.snapshot()
+        _write_reporter_manifest(scenario, BY_FOLDER.format(ref=linked))
+        refused = _reporter_install(scenario, env, "2-update-to-escaping-link")
+
+    flat = _flat(refused)
+    assert refused.returncode != 0, _text(refused)
+    assert LINK_CAUSE.format(member=f"{SKILL_DIR}/alias.md") in flat, _text(refused)
+    assert ESCAPE in flat, _text(refused)
+    assert (scenario.project / "apm.lock.yaml").read_bytes() == lock_bytes, _text(refused)
+    assert scenario.snapshot() == before, _text(refused)
+    assert not any(p.is_symlink() for p in scenario.project.rglob("*"))
+
+
+def _package_tree(project: Path) -> dict[str, bytes]:
+    """Installed and deployed package bytes; the commit-specific pin is left out."""
+    return {
+        path.relative_to(project).as_posix(): path.read_bytes()
+        for top in ("apm_modules", ".claude")
+        for path in sorted((project / top).rglob("*"))
+        if path.is_file() and path.name != ".apm-pin"
+    }
+
+
+def _lock_hash(project: Path) -> str:
+    import yaml
+
+    lock = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    (entry,) = [d for d in lock["dependencies"] if "mattpocock/skills" in str(d.get("repo_url"))]
+    return entry["content_hash"]
+
+
+@pytest.mark.parametrize("dependency", [SUBSET, BY_FOLDER], ids=["skills-subset", "by-folder"])
+def test_reporter_package_matches_the_git_install(
+    tmp_path: Path, apm_binary_path: Path, dependency: str
+) -> None:
+    # The reporter's layout as one real commit, served over git and, as the
+    # proxy serves it, as that commit's own `git archive` zip.
+    isolated = IsolatedApmEnvironment.create(tmp_path / "git", base_env=dict(os.environ))
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=isolated.subprocess_env())
+    repository = factory.create("skills")
+    (repository.worktree / "CLAUDE.md").write_text("# agents\n", encoding="utf-8")
+    os.symlink("CLAUDE.md", repository.worktree / "AGENTS.md")
+    (repository.worktree / SKILL_DIR).mkdir(parents=True)
+    (repository.worktree / SKILL_DIR / "SKILL.md").write_text(SKILL, encoding="utf-8")
+    sha = factory.commit(repository, message="skills").sha
+    archive = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repository.origin),
+            "archive",
+            "--format=zip",
+            f"--prefix=skills-{sha}/",
+            sha,
+        ],
+        capture_output=True,
+        check=True,
+        env=isolated.subprocess_env(),
+    ).stdout
+
+    scenario = _Scenario(tmp_path / "proxy", apm_binary_path)
+    scenario.proxy.archives[f"{PREFIX}/mattpocock/skills/archive/{sha}.zip"] = archive
+    _write_reporter_manifest(scenario, dependency.format(ref=sha))
+    with local_scripted_https_proxy(
+        scenario.isolated.root / "tls", {PROXY_HOST: scenario.proxy.handle}
+    ) as proxy:
+        by_proxy = _reporter_install(scenario, scenario.env(proxy), "1-install-by-proxy")
+    assert by_proxy.returncode == 0, _text(by_proxy)
+
+    git_project = isolated.work_root / "consumer"
+    git_project.mkdir(parents=True)
+    (git_project / "apm.yml").write_text(
+        "name: proxytest\nversion: 0.0.1\ntargets: [claude]\ndependencies:\n  apm:\n"
+        + dependency.format(ref=sha),
+        encoding="utf-8",
+    )
+    env = factory.url_rewrite_subprocess_env_many(
+        [(repository, "https://github.com/mattpocock/skills")]
+    )
+    with local_github_https_fixture(
+        isolated.root / "certs", {"mattpocock/skills": repository}
+    ) as fixture:
+        git_env = fixture.child_environment(env)
+        git_env["APM_NON_INTERACTIVE"] = "1"
+        by_git = scenario.runner.run(
+            ("install", "-v"), scenario_id="2-install-by-git", cwd=git_project, env=git_env
+        )
+    assert by_git.returncode == 0, _text(by_git)
+
+    # The oracle: one commit, two transports, one package.
+    assert _lock_hash(scenario.project) == _lock_hash(git_project)
+    tree = _package_tree(scenario.project)
+    assert tree == _package_tree(git_project)
+    assert tree[".claude/skills/grilling/SKILL.md"] == SKILL.encode()
+    assert not any(p.is_symlink() for p in scenario.project.rglob("*"))

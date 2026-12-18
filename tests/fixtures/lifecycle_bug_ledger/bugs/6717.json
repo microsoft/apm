@@ -1,0 +1,26 @@
+{
+  "issue": 6717,
+  "pr": 6717,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g, update -g and uninstall -g kept no earlier user-scope apm.yml and apm.lock.yaml, so a bad global change had no way back; a committed change to the user lockfile now keeps the pair it started from under ~/.apm/previous/ (one generation) for a restore and reinstall.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.previous_user_state_kept"
+  ],
+  "why_missed": "rollback was proven only for projects (#5749), where git holds the earlier manifest and lockfile; no cell updated a user-scope package and tried to go back; the first cut captured the pair when the lockfile scope opened, after install -g <pkg> had already edited apm.yml, and no cell installed a second package and restored (#6717 review); the change-set oracle was not told about the new previous-generation write; the keep was bound to a lockfile flush, not to the command's commit (a native-plugin refusal after claude_plugins' intermediate flush left previous/ rewritten); the e2e cell's local run was a skip (APM_E2E_TESTS unset); capture tidied a crash's staging on every -g command, and the verdict record reads any APM_HOME rmtree as a mutation, so no record was made; the rollback cells installed a positional URL that the shipped binary probes over the network, and the local run used a token; the kept pair holds earlier lock hashes, which a stale-hash scan over every file read as a leftover",
+  "regression_tests": [
+    "tests/integration/test_global_update_rollback_lifecycle.py::test_update_g_keeps_the_previous_user_manifest_and_lock_for_a_rollback",
+    "tests/integration/test_global_update_rollback_lifecycle.py::test_failed_and_unchanged_runs_leave_the_kept_pair_and_a_second_change_replaces_it",
+    "tests/integration/test_global_update_rollback_lifecycle.py::test_uninstall_g_keeps_the_pair_and_a_project_install_never_does",
+    "tests/integration/test_global_update_rollback_lifecycle.py::test_a_crash_while_keeping_the_pair_leaves_the_previous_generation_whole",
+    "tests/unit/deps/test_previous_user_state_reads.py::test_a_project_writer_scope_reads_nothing_of_the_user_pair",
+    "tests/integration/test_global_update_rollback_lifecycle.py::test_install_g_of_a_second_package_keeps_the_pair_from_before_the_manifest_edit",
+    "tests/unit/deps/test_previous_user_state_reads.py::test_a_lockfile_change_then_a_failure_keeps_no_pair",
+    "tests/unit/deps/test_previous_user_state_reads.py::test_only_the_outermost_lifecycle_operation_keeps_the_pair",
+    "tests/unit/deps/test_previous_user_state_reads.py::test_the_oracle_declares_nothing_otherwise"
+  ],
+  "note": "PR-keyed: #6330",
+  "negative_control": "drop the _keep_previous_user_state call in src/apm_cli/deps/lockfile_write_authority.py::_commit -> all three cells fail on the kept-pair assertion; drop the invocation_user_scope() gate in capture() -> test_a_project_writer_scope_reads_nothing_of_the_user_pair counts two reads; write the pair in place instead of the staging swap -> test_a_crash_while_keeping_the_pair_leaves_the_previous_generation_whole sees a mixed generation"
+}

@@ -105,12 +105,7 @@ function Test-GeminiInstallation {
 
     $gemini = Get-Command gemini -ErrorAction SilentlyContinue
     if ($gemini) {
-        try {
-            $version = gemini --version
-            Write-Success "Gemini CLI installed successfully! Version: $version"
-        } catch {
-            Write-WarningText "Gemini CLI binary found but version check failed"
-        }
+        Assert-Runnable -Binary $gemini.Source -Name "Gemini CLI" -Remedy "Reinstall it with 'npm install -g @google/gemini-cli', or install a known-good release with 'npm install -g @google/gemini-cli@<version>'."
     } else {
         Write-ErrorText "Gemini CLI not found in PATH after installation"
         Write-Info "You may need to restart your terminal or check your npm global installation path"

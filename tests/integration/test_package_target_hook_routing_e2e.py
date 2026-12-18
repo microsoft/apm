@@ -206,12 +206,8 @@ _MANUAL_WINDSURF_COMMAND = "echo manual-windsurf"
 def _write_manual_windsurf_hook(project: LocalPackage) -> None:
     """Author one user-authored Windsurf ``PreToolUse`` entry outside APM provenance.
 
-    Windsurf's merged native shape nests handlers under a matcher group
-    (confirmed against production: ``HookIntegrator.integrate_hooks_for_target``
-    writes the same ``{"matcher": ..., "hooks": [...]}`` grouping Claude uses,
-    not Cursor's flattened entries). Written directly rather than appended to
-    an existing file because the cursor-only install phase never creates
-    ``.windsurf/hooks.json``.
+    APM writes no Windsurf hooks (#6694), so the file is written directly; it is
+    the user's, and every later install must leave its bytes alone.
     """
     path = project.root / ".windsurf" / "hooks.json"
     manual_group = {
@@ -232,29 +228,6 @@ def _cursor_windsurf_snapshot(project: LocalPackage) -> LifecycleStateSnapshot:
         project.root,
         targets=("cursor", "windsurf"),
     )
-
-
-def _windsurf_commands(snapshot: LifecycleStateSnapshot) -> list[str]:
-    """Return exact commands from Windsurf's native nested matcher groups."""
-    state = snapshot.file(".windsurf/hooks.json")
-    if state.kind == "missing":
-        return []
-    document = json.loads(state.content or b"{}")
-    commands: list[str] = []
-    hooks = document.get("hooks", {})
-    assert isinstance(hooks, dict)
-    for entries in hooks.values():
-        assert isinstance(entries, list)
-        for entry in entries:
-            assert isinstance(entry, dict)
-            handlers = entry.get("hooks", [entry])
-            assert isinstance(handlers, list)
-            for handler in handlers:
-                assert isinstance(handler, dict)
-                command = handler.get("command")
-                if isinstance(command, str):
-                    commands.append(command)
-    return commands
 
 
 def _run_success(
@@ -668,19 +641,16 @@ def test_consumer_widen_then_drop_cursor_preserves_user_hooks(
     ) == state.file(".cursor/hooks.json")
 
 
-def test_cursor_windsurf_package_target_widen_then_narrow_retires_owned_windsurf_only(
+def test_cursor_windsurf_package_target_widen_then_narrow_writes_no_windsurf_hook(
     tmp_path: Path,
     apm_binary_path: Path,
 ) -> None:
     """Installed-CLI widen/narrow: Cursor-only -> Cursor+Windsurf -> Cursor-only.
 
-    Exercises the SAME published-package-target-restriction mechanism as
-    ``test_claude_package_restricts_hooks_across_install_update_and_audit``
-    (``HookIntegrator.reconcile_package_target_restriction``) through a real
-    installed binary, but bidirectionally: a widen that must add the owned
-    Windsurf hook without touching Cursor, followed by a narrow that must
-    retire only the owned Windsurf hook, preserving both the surviving
-    Cursor hook and a pre-existing unowned Windsurf user hook throughout.
+    Windsurf never read the hooks file APM wrote, so APM writes none (#6694).
+    Widening a published package to Windsurf and narrowing it back must leave
+    the user's own ``.windsurf/hooks.json`` and the Cursor hook config
+    byte-unchanged, with no Windsurf ownership sidecar at any phase.
     """
     scenario = new_lifecycle_scenario(tmp_path / "cursor-windsurf-transition", apm_binary_path)
     cursor_only = _publish(scenario, "cursor-windsurf-hooks", targets=("cursor",))
@@ -689,6 +659,9 @@ def test_cursor_windsurf_package_target_widen_then_narrow_retires_owned_windsurf
         "cursor-windsurf-consumer",
         cursor_only.dependency,
     )
+    windsurf = consumer.root / ".windsurf" / "hooks.json"
+    sidecar = consumer.root / ".windsurf" / "apm-hooks.json"
+    cursor = consumer.root / ".cursor" / "hooks.json"
 
     # Phase 1: cursor-only install. Windsurf must stay untouched.
     _run_success(
@@ -700,62 +673,28 @@ def test_cursor_windsurf_package_target_widen_then_narrow_retires_owned_windsurf
     )
     phase1 = _cursor_windsurf_snapshot(consumer)
     assert set(_cursor_commands(phase1)) == set(_EVENT_COMMANDS.values())
-    assert phase1.file(".windsurf/hooks.json").kind == "missing"
+    assert not windsurf.exists() and not sidecar.exists()
 
-    # A pre-existing unowned Windsurf hook must survive both transitions.
+    # A pre-existing user Windsurf hook file; APM must never touch its bytes.
     _write_manual_windsurf_hook(consumer)
-    baseline = _cursor_windsurf_snapshot(consumer)
-    assert _windsurf_commands(baseline) == [_MANUAL_WINDSURF_COMMAND]
+    user_bytes, cursor_bytes = windsurf.read_bytes(), cursor.read_bytes()
 
-    # Phase 2: widen the published package to cursor+windsurf.
+    # Phases 2 and 3: widen the published package to cursor+windsurf, then narrow back.
     widened = _repoint_published_package_targets(
         scenario,
         cursor_only,
         targets=("cursor", "windsurf"),
     )
-    scenario.consumers.replace_apm_dependencies(consumer, (widened.dependency,))
-    _run_success(
-        scenario,
-        consumer,
-        (*_INSTALL_ARGS, "--update"),
-        environment=widened.environment,
-        scenario_id="cursor-windsurf-widen-update",
-    )
-    phase2 = _cursor_windsurf_snapshot(consumer)
-    assert set(_cursor_commands(phase2)) == set(_EVENT_COMMANDS.values()), (
-        "widening to add windsurf must not touch the existing cursor hooks"
-    )
-    windsurf_after_widen = set(_windsurf_commands(phase2))
-    assert set(_EVENT_COMMANDS.values()) <= windsurf_after_widen, (
-        "the package's owned windsurf hook must be installed on widen"
-    )
-    assert _MANUAL_WINDSURF_COMMAND in windsurf_after_widen, (
-        "the pre-existing unowned windsurf hook must survive the widen"
-    )
-
-    # Phase 3: narrow back to cursor-only. Only the owned windsurf entry
-    # must be retired; cursor and the unowned windsurf entry must survive.
-    narrowed = _repoint_published_package_targets(
-        scenario,
-        widened,
-        targets=("cursor",),
-    )
-    scenario.consumers.replace_apm_dependencies(consumer, (narrowed.dependency,))
-    _run_success(
-        scenario,
-        consumer,
-        (*_INSTALL_ARGS, "--update"),
-        environment=narrowed.environment,
-        scenario_id="cursor-windsurf-narrow-update",
-    )
-    phase3 = _cursor_windsurf_snapshot(consumer)
-    assert set(_cursor_commands(phase3)) == set(_EVENT_COMMANDS.values()), (
-        "narrowing away windsurf must not touch the surviving cursor hooks"
-    )
-    windsurf_after_narrow = set(_windsurf_commands(phase3))
-    assert not (set(_EVENT_COMMANDS.values()) & windsurf_after_narrow), (
-        "the owned windsurf entries must be retired once windsurf leaves the target set"
-    )
-    assert _MANUAL_WINDSURF_COMMAND in windsurf_after_narrow, (
-        "the pre-existing unowned windsurf hook must survive the narrow"
-    )
+    narrowed = _repoint_published_package_targets(scenario, widened, targets=("cursor",))
+    for phase, published in (("widen", widened), ("narrow", narrowed)):
+        scenario.consumers.replace_apm_dependencies(consumer, (published.dependency,))
+        _run_success(
+            scenario,
+            consumer,
+            (*_INSTALL_ARGS, "--update"),
+            environment=published.environment,
+            scenario_id=f"cursor-windsurf-{phase}-update",
+        )
+        assert windsurf.read_bytes() == user_bytes, f"{phase}: APM touched the user's windsurf file"
+        assert not sidecar.exists(), f"{phase}: APM claimed a windsurf hook"
+        assert cursor.read_bytes() == cursor_bytes, f"{phase}: the cursor hooks changed"

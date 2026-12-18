@@ -195,7 +195,8 @@ def test_project_uninstall_refuses_any_linked_harness_root(
 
     text = _text(result)
     assert result.returncode == 1, text
-    assert text.count("symlinked path component: .claude.") == 1, text  # named once
+    named = f"symlinked path component: .claude -> {os.readlink(project / '.claude')}."
+    assert text.count(named) == 1, text  # named once
     assert (project / ".claude").is_symlink()
     assert _files(copy) == kept, text
     assert _files(project) == before, text

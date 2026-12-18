@@ -20,15 +20,18 @@ Runtime Requirements:
 - Codex CLI: Uses GITHUB_TOKEN (must be user-scoped for GitHub Models)
 """
 
+import contextlib
 import logging
 import os
+import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-from apm_cli.utils.git_env import get_gh_executable, get_git_executable
+from apm_cli.utils.git_env import get_gh_executable, get_git_executable, trusted_executable
 from apm_cli.utils.github_host import (
     default_host,
     is_azure_devops_hostname,
@@ -175,6 +178,109 @@ def credential_fill_env(base_env: Mapping[str, str]) -> dict[str, str]:
     if env.get("APM_NON_INTERACTIVE") or _truthy_env(env.get("CI")) or not _stdin_is_interactive():
         env["GCM_INTERACTIVE"] = "0"
     return env
+
+
+# Every live ``git credential`` child, so an interrupt on the main thread can stop
+# the trees worker threads started (their own sessions never see a terminal
+# Ctrl+C). Re-entrant: the interrupt handler runs on the main thread, which may
+# hold the lock in run_credential_command when the signal lands.
+_LIVE_CREDENTIAL_CHILDREN: set[subprocess.Popen] = set()
+_LIVE_CREDENTIAL_LOCK = threading.RLock()
+
+
+def _kill_credential_process_tree(process: subprocess.Popen) -> None:
+    """Kill a ``git credential`` child and every helper it started; never waits.
+
+    POSIX: the child leads its own session, so one ``killpg`` reaches git, the
+    helper and the helper's own children while git is still unreaped (its pid
+    cannot be reused yet). Windows: ``taskkill /T`` walks the tree from the
+    still-running child. Best effort; never raises.
+    """
+    try:
+        if os.name != "nt":
+            os.killpg(process.pid, signal.SIGKILL)
+        elif taskkill := trusted_executable("taskkill"):
+            subprocess.run(
+                [taskkill, "/T", "/F", "/PID", str(process.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=GitHubTokenManager.CREDENTIAL_REPORT_TIMEOUT,
+                check=False,
+            )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    with contextlib.suppress(OSError):
+        process.kill()
+
+
+def _stop_credential_process_tree(process: subprocess.Popen) -> None:
+    """Kill a ``git credential`` child's whole tree and reap the child."""
+    _kill_credential_process_tree(process)
+    process.wait()
+
+
+def stop_live_credential_children() -> None:
+    """Kill every live ``git credential`` tree; the one stop for an interrupt (#5490).
+
+    APM's SIGINT/SIGTERM handlers call this on the main thread before the
+    interrupt unwinds, so executor shutdown never waits out a worker's helper.
+    A child that already exited (``poll()`` set) is skipped, so a reused pid is
+    never signalled. Idempotent; the runner that started each child reaps it.
+    """
+    with _LIVE_CREDENTIAL_LOCK:
+        live = list(_LIVE_CREDENTIAL_CHILDREN)
+    for process in live:
+        if process.poll() is None:
+            _kill_credential_process_tree(process)
+
+
+def run_credential_command(
+    args: list[str], *, input: str, timeout: float, env: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run one ``git credential`` command; on timeout or interrupt stop its whole tree.
+
+    The one runner for fill, approve and reject, shaped like ``subprocess.run``
+    with ``capture_output=True, text=True``. A helper (osxkeychain, GCM)
+    blocked past *timeout* would otherwise be orphaned when only git is killed
+    (#5490). The child gets its own session on POSIX; terminal prompts are
+    already off (``credential_fill_env``), so no helper needs the terminal.
+    Raises ``subprocess.TimeoutExpired`` and ``OSError`` like ``subprocess.run``.
+    An interrupt that lands while ``Popen`` builds the handle is deferred and
+    replayed once the handle exists, so it too stops the tree. The live child is
+    registered so :func:`stop_live_credential_children` reaches a worker thread's
+    tree, which a terminal Ctrl+C never signals.
+    """
+    from apm_cli.cli import interrupts_deferred
+
+    process: subprocess.Popen[str] | None = None
+    try:
+        with interrupts_deferred():
+            process = subprocess.Popen(
+                args,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                env=dict(env),
+                start_new_session=os.name != "nt",
+            )
+            with _LIVE_CREDENTIAL_LOCK:
+                _LIVE_CREDENTIAL_CHILDREN.add(process)
+        stdout, stderr = process.communicate(input, timeout=timeout)
+    except BaseException:
+        if process is not None:
+            _stop_credential_process_tree(process)
+        raise
+    finally:
+        if process is not None:
+            with _LIVE_CREDENTIAL_LOCK:
+                _LIVE_CREDENTIAL_CHILDREN.discard(process)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
 
 # Upper bound for a ``git credential fill`` password accepted by
@@ -344,12 +450,9 @@ class GitHubTokenManager:
             stdin_lines.append(f"path={sanitized_path}")
         stdin = "\n".join(stdin_lines) + "\n\n"
         try:
-            result = subprocess.run(
+            result = run_credential_command(
                 [get_git_executable(), "credential", "fill"],
                 input=stdin,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
                 timeout=GitHubTokenManager._get_credential_timeout(),
                 env=credential_fill_env(os.environ if env is None else env),
             )
@@ -368,6 +471,14 @@ class GitHubTokenManager:
                 return None
             if username is not None and not _is_valid_credential_username(username):
                 username = None
+            from apm_cli.utils.secret_registry import register_secret, register_userinfo
+
+            # Either half may be the token: a helper can return it as the username
+            # beside a dummy password; the userinfo owner registers both by value.
+            if username:
+                register_userinfo(username, password)
+            else:
+                register_secret(password)
             return GitHelperCredential(
                 host=host,
                 port=port,
@@ -411,12 +522,9 @@ class GitHubTokenManager:
         action = "approve" if accepted else "reject"
         stdin = "".join(f"{key}={value}\n" for key, value in description) + "\n"
         try:
-            result = subprocess.run(
+            result = run_credential_command(
                 [get_git_executable(), "credential", action],
                 input=stdin,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
                 timeout=min(
                     GitHubTokenManager._get_credential_timeout(),
                     GitHubTokenManager.CREDENTIAL_REPORT_TIMEOUT,
@@ -486,6 +594,9 @@ class GitHubTokenManager:
 
             token = result.stdout.strip()
             if token and GitHubTokenManager._is_valid_credential_token(token):
+                from apm_cli.utils.secret_registry import register_secret
+
+                register_secret(token)
                 return token
             return None
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
@@ -528,7 +639,12 @@ class GitHubTokenManager:
             env = os.environ
 
         source = self.get_token_env_var_for_purpose(purpose, env)
-        return env[source] if source is not None else None
+        if source is None:
+            return None
+        from apm_cli.utils.secret_registry import register_secret
+
+        register_secret(env[source])
+        return env[source]
 
     def get_token_env_var_for_purpose(
         self, purpose: str, env: dict[str, str] | None = None
@@ -641,6 +757,9 @@ class GitHubTokenManager:
             for token_var in token_vars:
                 if env.get(token_var):
                     tokens[token_var] = env[token_var]
+                    from apm_cli.utils.secret_registry import register_secret
+
+                    register_secret(env[token_var])
         return tokens
 
     def _setup_copilot_tokens(self, env: dict[str, str], available_tokens: dict[str, str]):

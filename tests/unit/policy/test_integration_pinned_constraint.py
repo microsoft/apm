@@ -146,6 +146,7 @@ def _run_via_preflight_seam(deps, policy):
         lockfile=None,
         policy=policy,
         mcp_deps=[],
+        root_mcp_deps=[],
         effective_target=None,
         fetch_outcome="cached",
         fail_fast=(policy.enforcement == "block"),

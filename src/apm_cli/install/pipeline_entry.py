@@ -169,27 +169,28 @@ def declared_policy_subjects(
         evidence = LockEvidence(Path(project_root) / APM_MODULES_DIR)
         return required_presence_graph(apm_deps, lock=lock, evidence=evidence)
 
+    from apm_cli.deps.lockfile_support import policy_source
+
     verified = verified_sources or {}
-    sources = tuple(
-        verified.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
-        if dep.is_marketplace
-        else dep
-        for dep in apm_deps
-    )
+    sources = tuple(policy_source(dep, verified) for dep in apm_deps)
     # Only allow/deny judge the verified source; the pin and require checks
     # keep judging the authored declarations.
     changed = any(source is not dep for source, dep in zip(sources, apm_deps, strict=True))
     return RequiredGraphSubjects(tuple(apm_deps), graph, sources if changed else None)
 
 
-def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
-    """Preview org policy on the declared dependencies when no pipeline ran."""
+def preview_declared_policy(ctx: Any, plan: Any, logger: Any, apm_package: Any) -> None:
+    """Preview org policy on the declared dependencies of *apm_package* when no pipeline ran."""
+    from apm_cli.core.scope import is_user_scope, manifest_root
     from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.mcp_version_pinning import mcp_policy_subjects
 
+    selected = list(plan.selected_mcp_dependencies)
     run_policy_preflight(
-        project_root=ctx.project_root,
+        # The real run's policy root: -g reads the user source at $APM_HOME (#3703).
+        project_root=manifest_root(ctx.project_root, user_scope=is_user_scope(ctx.scope)),
         apm_deps=declared_policy_subjects(ctx.project_root, list(plan.selected_apm_dependencies)),
-        mcp_deps=list(plan.selected_mcp_dependencies) or None,
+        mcp_deps=mcp_policy_subjects(selected, apm_package) if selected else None,
         no_policy=ctx.no_policy,
         logger=logger,
         dry_run=True,
@@ -203,13 +204,17 @@ def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
 def enforce_declared_policy(
     project_root: Any,
     apm_deps: list,
-    mcp_deps: list | None,
+    mcp_deps: Any,
     logger: Any,
     *,
     dry_run: bool,
     verified_sources: Any = None,
+    no_policy: bool = False,
 ) -> None:
-    """Apply org policy to declared dependencies when no install pipeline runs (#4458)."""
+    """Apply org policy to declared dependencies when no install pipeline runs (#4458).
+
+    *mcp_deps* is an ``McpPolicySubjects`` (servers with their root declarations) or ``None``.
+    """
     from apm_cli.policy.install_preflight import run_policy_preflight
 
     run_policy_preflight(
@@ -218,23 +223,31 @@ def enforce_declared_policy(
         mcp_deps=mcp_deps,
         logger=logger,
         dry_run=dry_run,
+        no_policy=no_policy,
     )
 
 
 def enforce_explicit_policy_without_deps(
-    project_root: Any, apm_package: Any, logger: Any, *, dry_run: bool = False
+    project_root: Any,
+    apm_package: Any,
+    logger: Any,
+    *,
+    dry_run: bool = False,
+    no_policy: bool = False,
 ) -> None:
     """Route a named ``--policy`` source when no APM dependency gate runs (#1925).
 
     Without APM dependencies the install pipeline and its policy gate never
     run, so an unloadable explicit source would pass silently. This loads and
-    routes it (failing closed) before any write.
+    routes it (failing closed) before any write. An authorized ``--no-policy``
+    is forwarded so the preflight honours it (a required admin file refuses it
+    at command entry).
     """
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
     if not explicit_source_needs_standalone_check(apm_package, project_root):
         return
-    enforce_declared_policy(project_root, [], None, logger, dry_run=dry_run)
+    enforce_declared_policy(project_root, [], None, logger, dry_run=dry_run, no_policy=no_policy)
 
 
 def install_pipeline_options(
@@ -292,6 +305,9 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
     from .pipeline import _run_phase
 
     ctx.preview_errors.extend(message for _, message in ctx.transitive_failures)
+    from .team_split import announce_preview_uninferred
+
+    announce_preview_uninferred(ctx)  # a preview cannot run git to infer the team
     if run_gates:
         # The preview judges the same MCP set as the install (#5555).
         ctx.direct_mcp_deps = _policy_gate_phase.direct_mcp_policy_inputs(ctx)

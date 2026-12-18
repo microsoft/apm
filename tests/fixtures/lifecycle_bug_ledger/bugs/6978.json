@@ -1,0 +1,21 @@
+{
+  "issue": 6978,
+  "pr": 6984,
+  "fixed_in": "Unreleased",
+  "summary": "After a pull that moved a dependency, an install with an empty APM_HOME (new machine, wiped ~/.apm, or a bot run in the same HOME) skipped the APM-written, unedited personal file as 'not managed by APM' without naming it, printed '(files unchanged)', and then retired the file as no longer produced, so it was deleted and a rerun never restored it. Fixed by #6985 (ca4e7d82): an unedited personal copy without a ledger record is adopted while its bytes still match the receipt, so the deploy refreshes it instead of skipping and retiring it. #6984 carries the crossed regression cells (empty and declared team x bot and shared APM_HOME).",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "team.harness_receives"
+  ],
+  "why_missed": "no cell crossed TEAM_SHAPE x a fresh APM_HOME after a pull; the receipt location (.git/apm vs APM_HOME) was never an axis. Root fix: #6985 ca4e7d82 (red at 8ffbcdad and wip 81cbd22c, green from ca4e7d82); owner cell tests/unit/core/test_deployment_personal.py::test_an_unrecorded_personal_file_is_adopted_only_while_unedited[unedited].",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_pull_with_an_empty_apm_home_keeps_and_refreshes_the_personal_file[bot-home-empty]",
+    "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_pull_with_an_empty_apm_home_keeps_and_refreshes_the_personal_file[bot-home-declared]",
+    "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_pull_with_an_empty_apm_home_keeps_and_refreshes_the_personal_file[shared-home-empty]",
+    "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_pull_with_an_empty_apm_home_keeps_and_refreshes_the_personal_file[shared-home-declared]"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_pull_with_a_kept_apm_home_refreshes_the_personal_file (4 params, APM_HOME kept: green before and after)"
+}
