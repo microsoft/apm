@@ -41,6 +41,7 @@ sequence of OpenAPM v0.1 until the next cut.
 | 0.1.103 | #6616 (#5955) | Substantive, not behavior-neutral (Section 9.2) | [req-tg-001](/apm/specs/openapm-v01/#req-tg-001) (revised in place: the team target set of a project without `targets:`) | Adopted for OpenAPM 1.0.0 final by maintainer decision (D2), 2026-12-17; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
 | 0.1.104 | #3110 | Substantive, not behavior-neutral (Section 9.2) | [req-sc-004](/apm/specs/openapm-v01/#req-sc-004) (clause (d) revised in place), [req-sc-002](/apm/specs/openapm-v01/#req-sc-002) (revised in place); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-17, on the CEO ruling relayed by the Regent (scope record https://github.com/microsoft/apm/issues/3110#issuecomment-7805992056); no Section 9.3 panel (review panels are not run before 1.0) |
 | 0.1.105 | #6981 (epic #6609) | Substantive clarification of a proposed requirement (Section 9.2); no requirement ID, keyword or statement count changes | [req-mf-030](#req-mf-030) as proposed by 0.1.89 (one sentence appended; clarifies req-mf-030 as proposed by 0.1.89) | Adopted for OpenAPM 1.0.0 final by maintainer decision, 2026-12-17, together with 0.1.89; no Section 9.3 panel or comment period (review panels are not run before 1.0) |
+| 0.1.107 | PR #7005 | Substantive, not behavior-neutral (Section 9.2) | [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) (clause (a) revised in place; the Section 6.3.1 `deny` row); no count change | Adopted for OpenAPM 1.0.0 final by editor decision, 2026-12-18; no Section 9.3 panel (review panels are not run before 1.0) |
 
 ## Amendment text
 
@@ -1588,6 +1589,52 @@ personal output under clause (e).
 | Version | Date | Change |
 |---------|------|--------|
 | 0.1.105 | 2026-12-17 | Amendment for accepted issue #6981 (part of epic #6609). Adopted for OpenAPM 1.0.0 final by maintainer decision, together with 0.1.89; no Section 9.3 panel (review panels are not run before 1.0). Appended one sentence to [req-mf-030](#req-mf-030): under `targets: []`, the consumer-owned content of the project-root `AGENTS.md` is harness-neutral team content that a compile without `--target` MUST write; harness-native files stay personal output under clause (e). No requirement ID, keyword or statement count changes. |
+
+### 0.1.107: a policy `deny` also matches the repository coordinate of a virtual-path package
+
+Amendment from PR #7005. Status: adopted for OpenAPM 1.0.0 final by editor
+decision of 2026-12-18. Review panels are not run before 1.0, so no Section
+9.3 panel or public comment period was held for it. OpenAPM v0.1 keeps its
+bytes; the OpenAPM 1.0.0 cut carries this text. No requirement ID, keyword or
+statement count changes.
+
+**Section 6.3.1, [req-pl-018](/apm/specs/openapm-v01/#req-pl-018)**, clause (a) reads, at the cut:
+
+(a) The match subject is the canonical dependency package path, which
+omits the host: its repository coordinate plus any virtual
+in-repository path, with any `#` reference suffix excluded. For a
+`dependencies.deny` pattern, a package at a virtual in-repository path
+has a second match subject, its repository coordinate alone, and the
+pattern matches when it matches either subject, so a deny naming a
+repository denies every package in it. A `dependencies.allow` pattern
+has the full package path as its only match subject. A
+host-qualified pattern additionally constrains the host under clause
+(g); a hostless `allow` or `deny` pattern matches the path on every
+host, and a `require` entry is host-bound under clause (g). A registry
+name is never part of this match subject and is compared literally
+wherever it appears in policy operands. This
+statement governs glob matching for `dependencies.allow` and
+`dependencies.deny`, plus exact identity matching for
+`dependencies.require`. A `require` entry is exact: `*` characters
+are literal, and its package portion is the text before the first
+`#`. Apart from the second `deny` match subject above, this statement
+changes case treatment only; it does not change which subject string
+is matched. Normalization under this statement
+applies at match time only. Policy-chain intersection, union, and
+deduplication under [Section 6.4](/apm/specs/openapm-v01/#64-inheritance-and-merge-rules)
+compare authored entries byte-exactly.
+
+**Section 6.3.1**, the `dependencies` field table's `deny` row reads, at the cut:
+
+| Field                  | Semantic |
+|------------------------|----------|
+| `deny`                 | Always wins over `allow`; a package at a virtual path is also matched by its repository coordinate per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) clause (a); host-qualified pattern matching per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018) clause (g); case treatment per [req-pl-018](/apm/specs/openapm-v01/#req-pl-018). |
+
+**Appendix D** gains this row:
+
+| Version | Date | Change |
+|---------|------|--------|
+| 0.1.107 | 2026-12-18 | Policy `deny` also matches the repository coordinate of a virtual-path package. Revised [req-pl-018](#req-pl-018) (Section 6.3.1, governance MUST) clause (a) in place: a `dependencies.deny` pattern also matches a package at a virtual in-repository path by its repository coordinate alone, so a deny naming a repository denies every package in it; a `dependencies.allow` pattern still matches the full package path only. The Section 6.3.1 `deny` row cites the new subject. Adopted into OpenAPM 1.0.0 on 2026-12-18 by editor decision (no Section 9.3 panel before 1.0). No statement is added; the count is unchanged. |
 
 ## OpenAPM 1.0.0-rc.2 cut: migration ledger (seed)
 

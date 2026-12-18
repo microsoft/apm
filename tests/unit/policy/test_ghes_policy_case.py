@@ -119,6 +119,8 @@ class _ExactSubject:
             ref.case_insensitive_identity_prefix_segments
         )
         self.policy_host = ref.policy_host
+        self.is_virtual = ref.is_virtual
+        self.virtual_path = ref.virtual_path
 
     def get_canonical_dependency_string(self) -> str:
         return self._ref.get_canonical_dependency_string()

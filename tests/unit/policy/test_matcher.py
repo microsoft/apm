@@ -213,3 +213,206 @@ class TestCheckMcpAllowed(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_SUBPATH = "contoso/skills/skills/lint"
+
+
+@pytest.mark.parametrize(
+    ("rule", "allowed"),
+    [
+        ({"deny": ("contoso/skills",)}, False),
+        ({"deny": ("contoso/*",)}, False),
+        ({"deny": ("github.com/contoso/skills",)}, False),
+        ({"deny": ("contoso/skills/skills/lint",)}, False),
+        ({"deny": ("contoso/skills/skills/other",)}, True),
+        ({"deny": ("contoso/other",)}, True),
+        ({"allow": ("contoso/skills",)}, False),
+        ({"allow": ("contoso/*",)}, False),
+        ({"allow": ("contoso/skills/**",)}, True),
+        ({"allow": ("contoso/skills/skills/other",)}, False),
+    ],
+    ids=[
+        "deny-repo",
+        "deny-owner-glob",
+        "deny-host-repo",
+        "deny-exact-subpath",
+        "deny-other-subpath",
+        "deny-other-repo",
+        "allow-repo-is-exact",
+        "allow-owner-glob-is-exact",
+        "allow-repo-subtree",
+        "allow-other-subpath",
+    ],
+)
+def test_a_deny_matches_the_repository_of_a_subpath_package(rule, allowed, monkeypatch) -> None:
+    """req-pl-018 (a): a deny matches a package at a virtual path by its full path or by
+    its repository coordinate; an allow matches the full path only."""
+    monkeypatch.delenv("GITHUB_HOST", raising=False)
+    policy = DependencyPolicy(**rule)
+
+    verdict, reason = check_dependency_allowed(DependencyReference.parse(_SUBPATH), policy)
+
+    assert verdict is allowed, reason
+
+
+_LEGACY = "contoso.visualstudio.com"
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        f"{_LEGACY}/contoso/P/R",
+        f"{_LEGACY}/contoso/P/R/skills/lint",
+        f"{_LEGACY}/P/_git/R",
+        f"{_LEGACY}/P/_git/R/skills/lint",
+    ],
+    ids=["org-path", "org-path-subpath", "git-form", "git-form-subpath"],
+)
+@pytest.mark.parametrize(
+    "deny", ["contoso/P/R", f"{_LEGACY}/contoso/P/R"], ids=["hostless", "host"]
+)
+@pytest.mark.parametrize("judged", ["declared", "locked"])
+def test_a_deny_on_a_legacy_azure_devops_repository_matches_every_spelling(
+    declared: str, deny: str, judged: str
+) -> None:
+    """The organization a legacy host serves is part of the identity in every spelling,
+    so a deny naming the repository matches the package, declared or read from the lock
+    (as a transitive dependency, install --frozen and audit --ci read it)."""
+    from apm_cli.deps.lockfile import LockedDependency
+
+    reference = DependencyReference.parse(declared)
+    if judged == "locked":
+        reference = LockedDependency.from_dependency_ref(
+            reference, resolved_commit="a" * 40, depth=2, resolved_by=None
+        ).to_dependency_ref()
+
+    allowed, reason = check_dependency_allowed(reference, DependencyPolicy(deny=(deny,)))
+
+    assert not allowed, (reference.get_canonical_dependency_string(), reason)
+
+
+@pytest.mark.parametrize(
+    "declared", [f"{_LEGACY}/zz/P/R", f"{_LEGACY}/P/R/skills/lint"], ids=["other-org", "no-org"]
+)
+def test_a_legacy_azure_devops_path_naming_another_organization_is_refused(declared: str) -> None:
+    with pytest.raises(
+        ValueError, match=r"serves the Azure DevOps organization 'contoso'"
+    ) as raised:
+        DependencyReference.parse(declared)
+
+    assert f"'{_LEGACY}/contoso/<project>/<repo>[/<path>]'" in str(raised.value)
+    assert f"'{_LEGACY}/<project>/_git/<repo>[/<path>]'" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        f"https://{_LEGACY}/zz/P/R",
+        f"https://{_LEGACY}/zz/P/R.git",
+        {"git": f"https://{_LEGACY}/zz/P/R", "path": "skills/lint"},
+        f"https://{_LEGACY}/zz/P/_git/R/skills/lint",
+    ],
+    ids=["https", "https-dot-git", "object-git-path", "https-git-subpath"],
+)
+def test_a_legacy_azure_devops_url_naming_another_organization_is_refused(declared) -> None:
+    parse = (
+        DependencyReference.parse_from_dict
+        if isinstance(declared, dict)
+        else DependencyReference.parse
+    )
+
+    with pytest.raises(ValueError, match=r"serves the Azure DevOps organization 'contoso'"):
+        parse(declared)
+
+
+@pytest.mark.parametrize(
+    ("declared", "identity"),
+    [
+        (f"{_LEGACY}/DefaultCollection/P/R", "contoso/P/R"),
+        (f"{_LEGACY}/defaultcollection/P/R/skills/lint", "contoso/P/R/skills/lint"),
+        (f"https://{_LEGACY}/DefaultCollection/P/_git/R", "contoso/P/R"),
+        (f"https://{_LEGACY}/DefaultCollection/P/R", "contoso/P/R"),
+    ],
+    ids=["shorthand", "shorthand-subpath", "url-git", "url"],
+)
+def test_the_legacy_default_collection_segment_names_the_hosts_organization(
+    declared: str, identity: str
+) -> None:
+    reference = DependencyReference.parse(declared)
+
+    assert reference.get_canonical_dependency_string() == identity
+    allowed, _ = check_dependency_allowed(reference, DependencyPolicy(deny=("contoso/P/R",)))
+    assert not allowed
+
+
+@pytest.mark.parametrize(
+    ("declared", "virtual_path"),
+    [
+        (f"{_LEGACY}/DefaultCollection/P/_git/R", None),
+        (f"{_LEGACY}/DefaultCollection/P/_git/R/skills/lint", "skills/lint"),
+        (f"https://{_LEGACY}/DefaultCollection/P/_git/R", None),
+        (f"https://{_LEGACY}/DefaultCollection/P/_git/R/skills/lint", "skills/lint"),
+        (f"https://{_LEGACY}/contoso/P/_git/R/skills/lint", "skills/lint"),
+    ],
+    ids=["shorthand", "shorthand-subpath", "url", "url-subpath", "url-organization-subpath"],
+)
+def test_a_default_collection_path_names_the_repository_after_git(
+    declared: str, virtual_path: str | None
+) -> None:
+    reference = DependencyReference.parse(declared)
+
+    assert reference.repo_url == "contoso/P/R"
+    assert reference.virtual_path == virtual_path
+    assert reference.to_clone_url() == f"https://{_LEGACY}/P/_git/R"
+    allowed, _ = check_dependency_allowed(reference, DependencyPolicy(deny=("contoso/P/R",)))
+    assert not allowed
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        f"{_LEGACY}/DefaultCollection/_git/R",
+        f"{_LEGACY}/DefaultCollection/_git/R/skills/lint",
+        f"https://{_LEGACY}/DefaultCollection/_git/R",
+        f"https://{_LEGACY}/DefaultCollection/_git/R/skills/lint",
+        f"{_LEGACY}/DefaultCollection/P/X/_git/R/skills/lint",
+    ],
+    ids=["shorthand", "shorthand-subpath", "url", "url-subpath", "two-project-segments"],
+)
+def test_a_legacy_path_without_one_project_before_git_is_refused(declared: str) -> None:
+    """The repository is the segment after ``_git``: a path naming no project (or two)
+    before it is refused, never re-read as project R and repository ``skills``."""
+    with pytest.raises(ValueError, match=r"one Azure DevOps project before '_git'") as raised:
+        DependencyReference.parse(declared)
+
+    assert f"'{_LEGACY}/<project>/_git/<repo>[/<path>]'" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("repo_url", "virtual_path"),
+    [("zz/P/R", None), ("zz/P/R", "skills/lint"), ("DefaultCollection/P/R", None)],
+    ids=["other-org", "other-org-subpath", "default-collection"],
+)
+def test_an_old_legacy_lock_row_is_judged_by_the_repository_it_clones(
+    repo_url: str, virtual_path: str | None
+) -> None:
+    """A lock row written before the organization check names the repository the
+    clone reads by the host's organization; install --frozen and audit --ci judge it
+    as that repository, with no reinstall."""
+    from apm_cli.deps.lockfile import LockedDependency
+
+    row = LockedDependency(
+        repo_url=repo_url,
+        host=_LEGACY,
+        resolved_commit="a" * 40,
+        depth=2,
+        virtual_path=virtual_path,
+        is_virtual=virtual_path is not None,
+    )
+
+    allowed, reason = check_dependency_allowed(
+        row.to_dependency_ref(), DependencyPolicy(deny=("contoso/P/R",))
+    )
+
+    assert not allowed, reason
