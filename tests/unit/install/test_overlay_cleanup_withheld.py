@@ -44,7 +44,7 @@ _ALLOW_CLAUDE = (
     [
         (None, ("claude", "cursor"), _ENFORCE_CLAUDE, ()),
         ([], ("claude", "cursor"), _ENFORCE_CLAUDE, ()),
-        ([], ("cursor",), _ENFORCE_CLAUDE, ("cursor",)),
+        ([], ("cursor",), _ENFORCE_CLAUDE, ()),
         ([], ("claude", "cursor"), _ALLOW_CLAUDE, ("cursor",)),
     ],
     ids=["no-team-enforce", "empty-team-enforce", "enforced-absent", "allow-list-control"],
@@ -53,8 +53,10 @@ def test_a_candidate_is_judged_alone_only_when_the_combined_selection_fails(
     team, names, rule, refused
 ) -> None:
     """#6915 review (overlay_policy:111): with no team targets and a rule that enforces
-    claude, [claude, cursor] passes, so cursor is never withheld for failing alone; a
-    selection without claude, and an allow-list that excludes cursor, still refuse it."""
+    claude, [claude, cursor] passes, so cursor is never withheld for failing alone. A
+    personal harness is judged by allow only (#6968, option B): under enforce a declared
+    empty team fails the team check itself, which blocks, so no personal harness is
+    withheld; an allow-list that excludes cursor still refuses it."""
     from apm_cli.install.overlay_policy import _refused_beside_team
     from apm_cli.policy.parser import load_policy_text
 
