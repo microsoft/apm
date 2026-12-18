@@ -401,3 +401,95 @@ def test_a_nested_link_fill_on_the_same_key_completes_and_other_keys_progress(
         assert not held.is_alive(), "a nested fill on the same key deadlocked"
     assert results == {"held": True, "other": True}
     assert outer == [True]
+
+
+def test_a_failed_recheck_inside_a_link_verdict_keeps_the_outer_verdict_out_of_the_memo(
+    user_links, tmp_path: Path
+) -> None:
+    """A link verdict judged from inside another one is re-checked and fails: the outer
+    judgement used it, so the outer verdict is refused too and neither is kept."""
+    link, first, second = user_links
+    inner = tmp_path / "inner"
+    inner.symlink_to(first)
+    outer_key = path_security._link_identity(str(link))
+    inner_key = path_security._link_identity(str(inner))
+
+    def judge_inner() -> bool:
+        inner.unlink()
+        inner.symlink_to(second)  # the inner link changes before its re-check
+        return True
+
+    def judge_outer() -> bool:
+        return path_security._link_verdict(
+            "test-inner-verdict", str(inner), inner_key, judge_inner, refused=False
+        )
+
+    with invocation_scope():
+        verdict = path_security._link_verdict(
+            "test-outer-verdict", str(link), outer_key, judge_outer, refused=False
+        )
+        assert _link_memo("test-outer-verdict") == {}
+        assert _link_memo("test-inner-verdict") == {}
+    assert verdict is False
+
+
+def test_a_link_seen_changed_and_back_within_one_judgement_is_refused_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, user_links
+) -> None:
+    """A-B-A on one link, driven at its readlink: the judgement re-checks the link from
+    inside (B), then the outer re-check reads A again. The outer verdict used a failed
+    re-check, so it is refused and nothing is kept."""
+    link, _, second = user_links
+    real = os.readlink
+    flip = threading.Event()
+
+    def readlink(path, *args, **kwargs):
+        if flip.is_set() and os.fspath(path) == str(link):
+            flip.clear()  # one read sees B; every later read sees A again
+            return str(second)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    key = path_security._link_identity(str(link))
+
+    def judge_inner() -> bool:
+        flip.set()  # the next identity read of the link (the inner re-check) sees B
+        return True
+
+    def judge_outer() -> bool:
+        return path_security._link_verdict(
+            "test-aba-inner", str(link), key, judge_inner, refused=False
+        )
+
+    with invocation_scope():
+        verdict = path_security._link_verdict(
+            "test-aba-outer", str(link), key, judge_outer, refused=False
+        )
+        assert path_security._link_identity(str(link)) == key  # A again
+        assert _link_memo("test-aba-outer") == {}
+        assert _link_memo("test-aba-inner") == {}
+    assert verdict is False
+    assert not flip.is_set()
+
+
+def test_an_unchanged_link_verdict_is_judged_once_and_then_read_from_the_memo(
+    monkeypatch: pytest.MonkeyPatch, user_links
+) -> None:
+    """Negative control: with nothing changing, the re-checks pass, the verdict is kept,
+    and later asks are memo hits (one judgement, counted at its realpath read)."""
+    link, _, _ = user_links
+    real = os.path.realpath
+    judged = []
+
+    def realpath(path, *args, **kwargs):
+        if sys._getframe(1).f_code.co_name == "_user_owned_link":
+            judged.append(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    with invocation_scope(), path_security.following_user_links([link.parent]):
+        answers = [path_security.followed_user_link(link) for _ in range(3)]
+        assert len(_link_memo("path-security-followed-user-link")) == 1
+        assert len(_link_memo("path-security-user-owned-link")) == 1
+    assert answers == [True, True, True]
+    assert len(judged) == 1

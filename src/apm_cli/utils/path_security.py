@@ -28,6 +28,7 @@ import contextlib
 import errno
 import os
 import stat
+import threading
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -118,16 +119,43 @@ def _link_verdict(name: str, text: str, key: tuple, compute, *, refused: bool) -
 
     Concurrent workers asking about one link share one judgement. The verdict
     is kept, and handed to the workers that waited on it, only when a second
-    identity read after judging still equals *key*; otherwise the caller and
-    every waiter get *refused* (the refusing answer of this check) and nothing
-    is kept. Cost: one extra lstat, readlink and stat per judged link.
+    identity read after judging still equals *key* and no link verdict
+    re-checked inside this judgement failed; otherwise the caller and every
+    waiter get *refused* (the refusing answer of this check) and nothing is
+    kept. Cost: one extra lstat, readlink and stat per judged link, and one
+    list append and pop.
     """
     from apm_cli.core.invocation_memo import fill_per_invocation
 
-    def confirm(_verdict: bool) -> tuple[bool, bool]:
-        return _link_identity(text) == key, refused
+    fill = {"clean": True}
 
-    return fill_per_invocation(name, key, compute, confirm=confirm)
+    def judge() -> bool:
+        open_fills = _open_link_fills()
+        open_fills.append(fill)
+        try:
+            return compute()
+        finally:
+            open_fills.pop()
+
+    def confirm(_verdict: bool) -> tuple[bool, bool]:
+        confirmed = fill["clean"] and _link_identity(text) == key
+        if not confirmed:
+            for enclosing in _open_link_fills():  # their judgement used this one
+                enclosing["clean"] = False
+        return confirmed, refused
+
+    return fill_per_invocation(name, key, judge, confirm=confirm)
+
+
+_LINK_FILLS = threading.local()
+
+
+def _open_link_fills() -> list[dict]:
+    """The link verdict fills this thread is judging, outermost first."""
+    fills = getattr(_LINK_FILLS, "open", None)
+    if fills is None:
+        fills = _LINK_FILLS.open = []
+    return fills
 
 
 def user_owned_link(link: Path) -> bool:
