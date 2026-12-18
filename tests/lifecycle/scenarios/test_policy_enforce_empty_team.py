@@ -368,3 +368,41 @@ def test_control_an_empty_inferred_team_without_enforce_deploys_personally(
     args = _args(bob, result)
     assert result.returncode == 0, args
     assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+
+
+_ENFORCE_AND_ALLOW_CLAUDE = (
+    'name: enforce-allow-claude\nversion: "1.0"\nenforcement: block\n'
+    "compilation:\n  target:\n    enforce: claude\n    allow:\n      - claude\n"
+)
+
+
+def test_an_empty_inferred_team_meets_enforce_by_what_deploys(tmp_path: Path) -> None:
+    """One judged set (QL): an empty inferred team plus a personal claude judges {claude},
+    so enforce: claude passes by inclusion and claude deploys, as v0.42.0 auto-detect did;
+    audit --ci agrees."""
+    bob = _inferred_empty_team(tmp_path, _ENFORCE_CLAUDE)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert "Enforced target" not in result.stdout + result.stderr, args
+
+
+def test_an_empty_inferred_team_judges_allow_per_personal_member(tmp_path: Path) -> None:
+    """One judged set (QL): beside an empty inferred team, allow judges each personal
+    harness, so a refused cursor is withheld while claude, meeting enforce, deploys."""
+    bob = _inferred_empty_team(tmp_path, _ENFORCE_AND_ALLOW_CLAUDE)
+    (bob.project / ".cursor").mkdir()
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert not list((bob.project / ".cursor").rglob("SKILL.md")), args
+    assert (
+        "[!] Not deploying personal harness cursor: org policy compilation.target "
+        "allows only claude (source: " in result.stdout + result.stderr
+    ), args

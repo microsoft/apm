@@ -131,26 +131,48 @@ def team_selection(ctx) -> list[str] | None:
 
 def _inferred_team(ctx) -> list[str] | None:
     """This run's inferred team (team mode, undeclared), else ``None``. An empty inferred
-    team is judged as ``[]`` once this run deploys a personal harness, like a declared
-    ``targets: []`` (#6968): ``enforce`` is never skipped for what deploys."""
+    team with a personal harness deploying is judged as the one set that deploys, empty
+    plus personal (QL): ``enforce`` by inclusion, never skipped for what deploys."""
+    if _empty_inferred(ctx):
+        return list(ctx.personal_targets)
     from apm_cli.install.team_split import team_split
 
     split = team_split(ctx)
-    if split is None or split.mode != "inferred":
+    if split is None or split.mode != "inferred" or not split.declared:
         return None
-    if not split.declared:
-        return [] if getattr(ctx, "personal_targets", ()) else None
     return list(split.declared)
+
+
+def _empty_inferred(ctx) -> bool:
+    """Whether this run's team is an empty inferred one beside a deploying personal
+    harness (a declared ``targets: []`` is the team's own selection, never this)."""
+    if not getattr(ctx, "personal_targets", ()):
+        return False
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.team_split import team_split
+    from apm_cli.models.apm_package import package_target_selection
+
+    package = getattr(ctx, "apm_package", None)
+    if getattr(ctx, "scope", None) is InstallScope.USER or (
+        package is not None and package_target_selection(package) is not None
+    ):
+        return False
+    split = team_split(ctx)
+    return split is not None and split.mode == "inferred" and not split.declared
 
 
 def _team_names(ctx) -> list[str]:
     """The team's targets this run judges (none for an empty or absent team)."""
-    return team_selection(ctx) or []
+    return [] if _empty_inferred(ctx) else team_selection(ctx) or []
 
 
 def _refused_beside_team(ctx, names, policy) -> tuple[str, ...]:
     """Of *names*, those *policy* refuses next to the team's targets; none when the team
-    set itself is refused (the team check blocks that run)."""
+    set itself is refused (the team check blocks that run). Beside an empty inferred
+    team, ``allow`` judges each member and the run's check judges ``enforce`` on the
+    one set that deploys."""
+    if _empty_inferred(ctx):
+        return tuple(name for name in names if _refused(None, [name], policy))
     named = team_selection(ctx)
     team = None if named is None else [name for name in named if name not in names]
     if not names or _refused(team, (), policy) or not _refused(team, names, policy):
