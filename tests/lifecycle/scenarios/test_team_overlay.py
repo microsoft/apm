@@ -6259,3 +6259,329 @@ def test_a_refused_frozen_run_keeps_a_tracked_file_only_a_personal_record_claims
     assert _tracked(bob, rel), args
     assert bob.git("status", "--porcelain").stdout == "", args
     assert [ln for ln in _said(refused, _CLEANED) if rel in ln] == [], args
+
+
+def _policy(world: TeamWorld, dev: Dev, name: str, allow: tuple[str, ...]) -> None:
+    """A real org policy file (block enforcement) naming the admitted targets."""
+    source = world.root / f"{name}-policy.yml"
+    source.write_text(
+        f'name: {name}\nversion: "1.0"\nenforcement: block\n'
+        f"compilation:\n  target:\n    allow: [{', '.join(allow)}]\n",
+        encoding="utf-8",
+    )
+    dev.env["APM_POLICY_SOURCE"] = str(source)
+
+
+@pytest.mark.promise("P-LAW-ownership.guarded_cross_read")
+def test_a_personal_skill_the_teams_copilot_also_reads_is_written_and_named(
+    tmp_path: Path,
+) -> None:
+    """#5955 D1 (record 7800080604, guarded sharing): the team is copilot, which also reads
+    .claude/skills (reader catalog); Bob's personal claude writes the review skill there.
+    With org policy admitting it (block enforcement), it is written, git-excluded and
+    never in the lock, with exactly one [i] naming the skill and copilot. The team's own
+    output and lock never move."""
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    oracles.guarded_cross_read(bob, [".claude/skills/review/SKILL.md"], args=args)
+    assert (bob.project / ".agents" / "skills" / "review" / "SKILL.md").is_file(), args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+    told = [line for line in output.splitlines() if "copilot" in line and "'review'" in line]
+    assert len(told) == 1 and told[0].lstrip().startswith("[i]"), (told, args)
+
+
+def test_a_policy_not_admitting_the_personal_harness_writes_nothing_personal(
+    tmp_path: Path,
+) -> None:
+    """D1 regression trap (not red-first): org policy admitting only the team's copilot
+    withholds Bob's personal claude before the shared-root veto (a detected personal
+    harness the blocking compilation.target rule refuses is not deployed, and the team
+    install proceeds), so nothing personal lands in .claude/skills and the lock does not
+    move. The veto's own per-crossing deny cannot trigger with today's policy schema; it
+    is pinned at unit level."""
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot",))
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert not (bob.project / ".claude" / "skills").exists(), args
+    assert world.lock_bytes(bob) == lock_before, args
+
+
+def test_a_teammate_clone_gets_nothing_a_personal_skill_crossed(tmp_path: Path) -> None:
+    """D1: Bob's crossed personal skill stays in his clone. After Bob pushes and Cara pulls
+    and installs (team copilot, no personal harness), Cara has no .claude/skills and no
+    lock row for it."""
+    world = TeamWorld(tmp_path)
+    _team_project(world, declared=("copilot",))
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+    assert bob.apm("install").returncode == 0
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+    assert bob.status() == [], "a personal install leaves nothing to commit"
+    cara = world.dev("cara", harness=None)
+
+    result = cara.apm("install")
+
+    args = _args(cara, result)
+    assert result.returncode == 0, args
+    assert not (cara.project / ".claude" / "skills").exists(), args
+    assert ".claude/skills" not in (world.lock_bytes(cara) or b"").decode(), args
+
+
+_AGENT = "---\nname: helper\ndescription: Helper\n---\nHelp.\n"
+
+
+_PROMPT = "---\ndescription: Run it\n---\nRun.\n"
+
+
+_HOOKS_JSON = (
+    '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": '
+    '[{"type": "command", "command": "echo personal-hook"}]}]}}\n'
+)
+
+
+def _team_with_extra(world: TeamWorld, team: str, files: dict[str, str]) -> Dev:
+    """Ana's project for a *team* harness, whose package ships *files* besides a skill."""
+    ana = world.dev("ana", harness=team)
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/kit/SKILL.md", _SKILL.replace("name: review", "name: kit"))
+    for rel, text in files.items():
+        ana.write(f"packages/kit/{rel}", text)
+    ana.write(
+        "apm.yml",
+        f"name: team\nversion: 1.0.0\ntargets: [{team}]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n",
+    )
+    setup = ana.apm("install")
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    ana.commit_push("team setup")
+    return ana
+
+
+@pytest.mark.parametrize(
+    ("team", "files", "withheld", "said"),
+    [
+        (
+            "cursor",
+            {".apm/agents/helper.agent.md": _AGENT},
+            ".claude/agents/helper.md",
+            ("Not deploying", "cursor reads .claude/agents"),
+        ),
+        # Regression trap (green before D1): claude hooks merge into the shared
+        # .claude/settings.json, which APM never edits for one developer.
+        (
+            "copilot",
+            {".apm/hooks/hooks.json": _HOOKS_JSON},
+            ".claude/settings.json",
+            ("Not writing your claude hooks", ".claude/settings.json"),
+        ),
+    ],
+    ids=["agents-read-by-cursor", "hooks-read-by-copilot"],
+)
+def test_other_personal_content_a_team_harness_cross_reads_is_withheld(
+    tmp_path: Path, team: str, files: dict[str, str], withheld: str, said: tuple[str, str]
+) -> None:
+    """#5955 D1 (QL option 2): only personal SKILLS are guarded-shared; other personal
+    content whose folder a team harness reads through the reader catalog (claude agents
+    in .claude/agents for cursor, claude hooks merged into .claude/settings.json for
+    copilot) keeps the withhold rule: that personal claude is not deployed, one [!]
+    names the reading harness, and nothing lands there."""
+    world = TeamWorld(tmp_path)
+    _team_with_extra(world, team, files)
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    target = bob.project / withheld
+    assert not target.exists() or "personal-hook" not in target.read_text("utf-8"), args
+    named = [line for line in output.splitlines() if all(part in line for part in said)]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+def test_personal_commands_in_a_folder_no_team_harness_reads_are_written(tmp_path: Path) -> None:
+    """D1 option 2 negative control: claude commands land in .claude/commands, which the
+    team's cursor does not read, so the personal claude still deploys them."""
+    world = TeamWorld(tmp_path)
+    _team_with_extra(world, "cursor", {".apm/prompts/run.prompt.md": _PROMPT})
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "commands" / "run.md").is_file(), args
+    assert "Not deploying" not in f"{result.stdout}\n{result.stderr}", args
+
+
+def test_a_package_with_cross_read_agents_and_unread_commands_is_withheld_whole(
+    tmp_path: Path,
+) -> None:
+    """D1 option 2, per package (QL precision check, rule b): a package's source plan is
+    one for every harness, team and personal (DeployableSourcePlan), and the veto can
+    only drop a harness from that package's target selection. A package shipping agents
+    (in .claude/agents, read by the team's cursor) AND commands (read by no one) is
+    therefore withheld whole for the personal claude: neither lands, and one [!] names
+    the package, the reader and the folder."""
+    world = TeamWorld(tmp_path)
+    _team_with_extra(
+        world,
+        "cursor",
+        {".apm/agents/helper.agent.md": _AGENT, ".apm/prompts/run.prompt.md": _PROMPT},
+    )
+    bob = world.dev("bob", harness="claude")
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    assert not (bob.project / ".claude" / "agents" / "helper.md").exists(), args
+    assert not (bob.project / ".claude" / "commands" / "run.md").exists(), args
+    named = [
+        line
+        for line in output.splitlines()
+        if "Not deploying" in line and "kit" in line and "cursor reads .claude/agents" in line
+    ]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
+
+
+def test_a_personal_mcp_server_is_never_cross_read_even_when_policy_allows(
+    tmp_path: Path,
+) -> None:
+    """D1 regression trap (QL (2), green at base): MCP is never guarded-shared. The team is
+    copilot, which also reads claude's .mcp.json (reader catalog); org policy admits
+    Bob's personal claude (block enforcement). The package's MCP server is still not
+    configured for claude: .mcp.json keeps its bytes, the overlay records no MCP file,
+    and the lock does not move."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n"
+        "  apm:\n    - path: ./packages/review\n"
+        "  mcp:\n    - name: lit\n      registry: false\n      transport: stdio\n"
+        "      command: /bin/true\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup with an mcp server")
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+    mcp_file = bob.project / ".mcp.json"
+    mcp_before = mcp_file.read_bytes() if mcp_file.exists() else None
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert (mcp_file.read_bytes() if mcp_file.exists() else None) == mcp_before, args
+    receipt = json.loads((bob.project / ".git" / "apm" / "harness-overlay.json").read_text("utf-8"))
+    assert not [p for p in receipt["receipt"]["files"] if "mcp" in p.lower()], args
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+def test_a_nested_personal_agent_a_team_harness_cross_reads_is_withheld(tmp_path: Path) -> None:
+    """#6909 Copilot deployable_source_plan:399: an agent nested below .apm/agents
+    (.apm/agents/nested/helper.agent.md) is still an agent. The team's cursor reads
+    .claude/agents, so Bob's personal claude is withheld for that package, named once,
+    and nothing lands in .claude/agents."""
+    world = TeamWorld(tmp_path)
+    _team_with_extra(world, "cursor", {".apm/agents/nested/helper.agent.md": _AGENT})
+    bob = world.dev("bob", harness="claude")
+    lock_before = world.lock_bytes(bob)
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    agents = bob.project / ".claude" / "agents"
+    assert not agents.exists() or not any(agents.rglob("*.md")), args
+    named = [
+        line
+        for line in output.splitlines()
+        if "Not deploying" in line and "cursor reads .claude/agents" in line
+    ]
+    assert len(named) == 1 and named[0].lstrip().startswith("[!]"), (named, args)
+    oracles.team_lock_stable(lock_before, world.lock_bytes(bob), who="bob", args=args)
+
+
+def test_a_nested_skill_folder_is_still_guarded_shared(tmp_path: Path) -> None:
+    """Negative control for the nested-primitive rule: a skill below .apm/skills is a
+    skill, judged by guarded sharing, not withheld as other content. With policy
+    allowing it, Bob's personal claude writes it where the team's copilot reads it."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/kit/apm.yml", "name: kit\nversion: 1.0.0\n")
+    ana.write("packages/kit/.apm/skills/review/SKILL.md", _SKILL)
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert "Not deploying" not in f"{result.stdout}\n{result.stderr}", args
+
+
+def test_only_the_selected_skills_of_a_package_are_named_as_cross_read(tmp_path: Path) -> None:
+    """#6909 Copilot overlay_shared_root:150: a package ships review and build and the
+    team selects only review (skills: [review]). The [i] names only review: build is
+    never deployed, so announcing it would be false."""
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="copilot")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/kit/apm.yml", "name: kit\nversion: 1.0.0\n")
+    ana.write("packages/kit/skills/review/SKILL.md", _SKILL)
+    ana.write("packages/kit/skills/build/SKILL.md", _SKILL.replace("review", "build"))
+    ana.write(
+        "apm.yml",
+        "name: team\nversion: 1.0.0\ntargets: [copilot]\n"
+        "dependencies:\n  apm:\n    - path: ./packages/kit\n      skills: [review]\n",
+    )
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="claude")
+    _policy(world, bob, "d1", ("copilot", "claude"))
+
+    result = bob.apm("install")
+
+    args = _args(bob, result)
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, args
+    assert (bob.project / ".claude" / "skills" / "review" / "SKILL.md").is_file(), args
+    assert not (bob.project / ".claude" / "skills" / "build").exists(), args
+    told = [line for line in output.splitlines() if "is also read by your team's" in line]
+    assert len(told) == 1 and "'review'" in told[0], (told, args)
