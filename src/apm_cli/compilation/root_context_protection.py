@@ -133,9 +133,7 @@ def compiled_root_context_status(path: Path) -> str | None:
     content = read_compiled_root(path)
     if not has_generated_marker_header(content, markers):
         return "skipped-hand-authored"
-    if not has_valid_build_id(content):
-        return "skipped-modified"
-    return None
+    return None if has_valid_build_id(content) else "skipped-modified"
 
 
 def read_compiled_root(path: Path) -> str:
