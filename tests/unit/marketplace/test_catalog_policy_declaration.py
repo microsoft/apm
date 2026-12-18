@@ -22,11 +22,11 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-policy-violation-subj
 def discovered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, bool]]:
     seen: list[tuple[Path, bool]] = []
 
-    def discover(root: Path, *, no_policy: bool):
-        seen.append((root, no_policy))
-        return None, None
+    def entry_policy(root: Path, *, no_policy: bool, raise_blocking_errors: bool = False):
+        seen.append((root, no_policy))  # no org policy: the gate reads None
 
-    monkeypatch.setattr(catalog_policy, "_discover", discover)
+    # The gate's collaborator: org policy discovery for the root it judges.
+    monkeypatch.setattr("apm_cli.policy.install_preflight.enforced_entry_policy", entry_policy)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
