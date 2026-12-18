@@ -251,8 +251,11 @@ class CommandLogger:
 
         from apm_cli.utils.paths import portable_relpath
 
-        prefix = "~/" if user_scope else ""
-        shown = list(dict.fromkeys(prefix + portable_relpath(Path(p), root) for p in changed))
+        def shown_path(p) -> str:  # a -g root outside HOME stays absolute, never "~//..."
+            rel = portable_relpath(Path(p), root)
+            return f"~/{rel}" if user_scope and not Path(rel).is_absolute() else rel
+
+        shown = list(dict.fromkeys(shown_path(p) for p in changed))
         for path in shown:
             _rich_info(f"Disabled APM's hooks in {path}: its harness is no longer in targets")
         return len(shown)

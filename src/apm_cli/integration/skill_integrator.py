@@ -1081,7 +1081,7 @@ class SkillIntegrator(BaseIntegrator):
 
     def _primary_adopted_count(self) -> int:
         """Count promoted skills adopted, not written, in the primary skills root."""
-        return len(self._skill_adopted.get(self._skill_primary_root, ()))
+        return len(self._skill_adopted.get(self._skill_primary_root, set()) - self._team_written)
 
     _build_ownership_maps = staticmethod(build_skill_ownership_maps)
 
@@ -1586,20 +1586,23 @@ class SkillIntegrator(BaseIntegrator):
         """Skills whose bytes changed in ANY team skill root (J37: an added harness's copy
         is announced); a personal-only root's copy is on the personal line (#6608 R5)."""
         changed = [p for p in paths if p in self._skill_changed_dirs]
+        self._team_written: set[str] = set()
         if not changed:
             return 0
         if targets is None:
             from apm_cli.integration.targets import active_targets
 
             targets = active_targets(project_root)
-        if not any(personal_writer(t.name) for t in targets):  # no root to resolve
-            return len({p.name for p in changed})
-        sharers = skill_root_target_names(
-            targets, lambda t: self._target_skills_root(t, project_root)
-        )
-        return len(
-            {p.name for p in changed if not personal_writer(*sharers.get(p.parent.resolve(), ()))}
-        )
+        sharers = (
+            skill_root_target_names(targets, lambda t: self._target_skills_root(t, project_root))
+            if any(personal_writer(t.name) for t in targets)
+            else {}
+        )  # else no root to resolve
+        names = {
+            p.name for p in changed if not personal_writer(*sharers.get(p.parent.resolve(), ()))
+        }
+        self._team_written = names  # never also counted as adopted (#6973 review)
+        return len(names)
 
     def serve_natively(self, harnesses: frozenset[str]) -> None:
         """Name the harnesses a native plugin route serves for the next package (#5036).
