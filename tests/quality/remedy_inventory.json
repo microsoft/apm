@@ -2938,7 +2938,7 @@
       "catalog": [
         "team-targets-declare"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains the harness: targets: [claude, cursor]"
     },
     {
@@ -2947,7 +2947,7 @@
       "placeholders": [
         "<harness>"
       ],
-      "step": "J15:14",
+      "step": "J15:15",
       "outcome": "the clone's saved choice gains the harness: .git/apm/harness-overlay.json names codex"
     },
     {
@@ -3296,7 +3296,7 @@
       "catalog": [
         "team-targets-declare"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -3308,7 +3308,7 @@
       "catalog": [
         "team-targets-declare"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -3317,7 +3317,7 @@
       "placeholders": [
         "{names[0]}"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -3401,7 +3401,7 @@
       "catalog": [
         "lockfile-pin-format-upgrade"
       ],
-      "step": "J15:8",
+      "step": "J15:9",
       "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
     },
     {
@@ -3520,7 +3520,7 @@
       "catalog": [
         "dependencies-not-installed-frozen"
       ],
-      "step": "J15:19",
+      "step": "J15:20",
       "outcome": "under CI the printed install --no-frozen installs the discovery pin: apm.lock.yaml records its deployed_files and apm audit --ci passes"
     },
     {
@@ -4270,7 +4270,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:14",
+      "step": "J15:15",
       "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) gains codex"
     },
     {
@@ -4279,7 +4279,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains cursor"
     },
     {

@@ -102,11 +102,13 @@ def test_install_and_both_gates_agree_on_a_tracked_team_orphan(tmp_path: Path) -
     assert frozen_before.returncode != 0 and f"orphaned: {_TRIAGE}" in before[1], args
     assert result.returncode == 0 and not triage.exists(), args
     after = [run.stdout + run.stderr for run in (audit_after, frozen_after)]
-    assert frozen_after.returncode == 0, args
+    assert audit_after.returncode == 0 and frozen_after.returncode == 0, args
     assert all(_TRIAGE not in text for text in after), args
 
 
-@pytest.mark.parametrize("then", ["once", "reinstall", "harness-removed"])
+@pytest.mark.parametrize(
+    "then", ["once", "reinstall", "harness-removed", "harness-removed-replays"]
+)
 def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then: str) -> None:
     # Negative control (8eXZ): Bob's cursor-only skill in .agents/skills is his personal
     # output; force-added to git it is the team's, never retired, however many installs
@@ -140,7 +142,9 @@ def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then
         "once": [()],
         "reinstall": [(), ()],
         "harness-removed": [("targets", "remove", "cursor", "--local"), ()],
+        "harness-removed-replays": [("targets", "remove", "cursor", "--local"), (), ()],
     }
+    bob.env["APM_INSTALL_FAST_PATH"] = "trace"
 
     runs = [bob.apm(*(step or ("install",))) for step in steps[then]]
 
@@ -148,6 +152,10 @@ def test_a_personal_output_force_added_to_git_is_still_kept(tmp_path: Path, then
     assert all(run.returncode == 0 for run in runs), args
     assert solo.read_text(encoding="utf-8") == _skill("solo"), args
     assert bob.git("ls-files", "--error-unmatch", ".agents/skills/solo/SKILL.md").returncode == 0
+    if then == "harness-removed-replays":
+        # The adopted file's claim is not pending personal work: once cursor is
+        # retired, the next install replays fast (Copilot on #6923).
+        assert "full run (personal harness set changed)" not in runs[-1].stderr, args
 
 
 @pytest.mark.parametrize("history", ["replaced-then-restored", "untracked-control"])
@@ -195,4 +203,43 @@ def test_a_personal_copy_git_replaced_then_restored_is_never_deleted_as_apms(
         assert not solo.exists(), args
         return
     assert solo.is_file() and solo.read_text(encoding="utf-8") == original, args
+    assert bob.git("ls-files", "--error-unmatch", rel).returncode == 0, args
+
+
+def test_a_force_added_personal_output_is_no_cleanup_work_once_the_team_drops_it(
+    tmp_path: Path,
+) -> None:
+    # Copilot on #6923 (receipt_orphans:390): Bob's force-added personal output still
+    # holds the bytes APM wrote (held), but cleanup vetoes it (J29). Once the team drops
+    # its only dependency, an install for Bob's own target has no cleanup work: the
+    # preview never advertises one (it did: red at 142253da), and the install keeps the
+    # file, tracked.
+    world = TeamWorld(tmp_path)
+    ana = world.dev("ana", harness="claude")
+    ana.write(".gitignore", "apm_modules/\n")
+    ana.write("packages/solo/apm.yml", "name: solo\nversion: 1.0.0\ntargets: [cursor]\n")
+    ana.write("packages/solo/.apm/skills/solo/SKILL.md", _skill("solo"))
+    team = "name: team\nversion: 1.0.0\ntargets: [claude]\n"
+    ana.write("apm.yml", team + "dependencies:\n  apm:\n    - path: ./packages/solo\n")
+    assert ana.apm("install").returncode == 0
+    ana.commit_push("team setup")
+    bob = world.dev("bob", harness="cursor")
+    first = bob.apm("install")
+    rel = ".agents/skills/solo/SKILL.md"
+    solo = bob.project / rel
+    assert first.returncode == 0 and solo.is_file(), _args(first)
+    bob.git("add", "-f", rel)
+    ana.write("apm.yml", team + "dependencies:\n  apm: []\n")
+    ana.commit_push("the team drops its only dependency")
+    bob.pull()
+    converged = bob.apm("install")
+
+    preview = bob.apm("install", "--dry-run", "--target", "cursor")
+    installed = bob.apm("install", "--target", "cursor")
+
+    args = (_args(first), _args(converged), _args(preview), _args(installed))
+    assert converged.returncode == preview.returncode == installed.returncode == 0, args
+    assert "Run without --dry-run to apply" not in preview.stdout + preview.stderr, args
+    assert "No changes" in installed.stdout + installed.stderr, args
+    assert solo.read_text(encoding="utf-8") == _skill("solo"), args
     assert bob.git("ls-files", "--error-unmatch", rel).returncode == 0, args

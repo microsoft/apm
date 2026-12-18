@@ -246,21 +246,23 @@ def test_a_plugin_shipping_executables_takes_the_full_install(
     assert "install fast path: no-op" not in repeat.stderr, repeat.stderr
 
 
-def test_a_verified_state_record_never_serves_a_native_plugin_project(
+def test_a_verified_state_record_serves_a_native_plugin_project_until_its_registration_changes(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """The record keys neither Claude's registry nor file modes: native rows never record."""
+    """#6824: the record keys Claude's registry entries and the native roots' modes, so a
+    converged Claude + Copilot native project is served by it; a wiped registry misses
+    and the full run registers the marketplace again."""
     world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
     from apm_cli.install.verdict_record import _NO_HIT_ENV
 
     world.env = {k: v for k, v in world.env.items() if k not in _NO_HIT_ENV}
-    for _ in range(3):
-        hit = _install(world)
-        assert "verified-state record" not in hit.stderr, hit.stderr
+    runs = [_install(world) for _ in range(3)]  # converge, prove (it records), then hit
+    assert "verified-state record" in runs[-1].stderr, runs[-1].stderr
     (world.isolated.home / ".claude/plugins/known_marketplaces.json").write_text("{}\n")
 
     repaired = _install(world)
 
+    assert "verified-state record" not in repaired.stderr, repaired.stderr
     assert "full run (claude marketplace registration)" in repaired.stderr, repaired.stderr
 
 
