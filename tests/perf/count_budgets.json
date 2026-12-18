@@ -1213,10 +1213,10 @@
         "pr": "#6828"
       },
       "fs.realpath_calls": {
-        "budget": 712,
-        "measured": 678,
-        "reason": "#5838 one copy (#6828): a re-pass walks no .apm/skills mirror in the 23 images. Measured on the composed tree (main ae70dd5a + #6828), Linux, two runs, the max; was 733",
-        "pr": "#6828"
+        "budget": 754,
+        "measured": 718,
+        "reason": "#6823 trio (#6826 + #6847 + #6872): a -g re-pass of 23 plugins now drops each rewritten manifest's cached parse through apm_package._manifest_key (one os.path.realpath per manifest-named write while a parse is cached; main resolved only APM's explicit invalidations). Counter trace on Linux: _manifest_key 75 calls vs main's invalidate_apm_yml_cache_entry 37, plus 2 in local_bundle_native.load. Measured 718 on the trio head 3db3f33b (CI, Linux); budgets bind on the composed batch tree, so one re-tune may follow. cost: +38 realpath per 23-plugin -g re-pass, no new open, hash or spawn. 1.0.1 card PERF-MANIFEST-KEY-REALPATH: match a write by cached file identity and name before resolving",
+        "pr": "#6847"
       },
       "fs.scandir_calls": {
         "budget": 1520,

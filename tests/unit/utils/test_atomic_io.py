@@ -595,3 +595,181 @@ def test_windows_follows_no_user_link_and_writes_as_before(tmp_path: Path) -> No
         assert not publish_sites_supported()
         atomic_write_text(target, '{"a": 1}\n')
     assert target.read_text(encoding="utf-8") == '{"a": 1}\n'
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink")
+def test_a_rewrite_through_a_symlinked_apm_yml_drops_its_cached_parse(tmp_path: Path) -> None:
+    """#6826 FZzzz: dump_yaml_roundtrip writes a linked apm.yml through its referent,
+    whose name is not apm.yml; the next read reparses, never the stale cached parse."""
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.utils.yaml_io import dump_yaml_roundtrip
+
+    referent = tmp_path / "team-manifest.yml"
+    referent.write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    manifest = tmp_path / "apm.yml"
+    manifest.symlink_to(referent)
+    assert APMPackage.from_apm_yml(manifest).version == "1.0.0"
+
+    dump_yaml_roundtrip({"name": "demo", "version": "2.0.0"}, manifest)
+
+    assert manifest.is_symlink()
+    assert APMPackage.from_apm_yml(manifest).version == "2.0.0"
+
+
+def _cached_v1(manifest: Path):
+    from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+
+    clear_apm_yml_cache()
+    manifest.write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    assert APMPackage.from_apm_yml(manifest).version == "1.0.0"
+    return APMPackage
+
+
+# The rewrite APM makes; the next read in the same process must see it.
+_V2 = "name: demo\nversion: 2.0.10\n"
+
+
+def test_an_apm_yml_write_through_a_symlinked_folder_drops_the_cached_parse(
+    tmp_path: Path,
+) -> None:
+    """#6826 FcJIG, FdpRT: APM writes a manifest under the name apm.yml; written through
+    a linked folder, the write is matched by the file's identity, never left stale."""
+    real = tmp_path / "real"
+    real.mkdir()
+    manifest = real / "apm.yml"
+    package = _cached_v1(manifest)
+    linked = tmp_path / "linked"
+    try:
+        linked.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+
+    write_text_lf(linked / "apm.yml", _V2)
+
+    assert manifest.read_text(encoding="utf-8") == _V2
+    assert package.from_apm_yml(manifest).version == "2.0.10"
+
+
+def test_only_a_manifest_named_write_pays_the_identity_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 Smoke 4: with a parse cached, a write that is not a manifest name takes no
+    identity stat; a write of apm.yml takes one on every Python (QL ruling C), and its
+    lstats are only the realpath walk its invalidation key already paid."""
+    import os
+
+    manifest = tmp_path / "apm.yml"
+    _cached_v1(manifest)
+    real_stat, real_lstat = os.stat, os.lstat
+    stats: list[str] = []
+    lstats: list[str] = []
+
+    def counting(path, *args, **kwargs):
+        stats.append(os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    def counting_lstat(path, *args, **kwargs):
+        lstats.append(os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", counting_lstat)
+    os.path.realpath(manifest)
+    walk, lstats[:] = list(lstats), []
+    monkeypatch.setattr(os, "stat", counting)
+    write_text_lf(tmp_path / "SKILL.md", "skill\n")
+    assert (tmp_path / "SKILL.md").read_text(encoding="utf-8") == "skill\n"
+    assert stats == []
+    write_text_lf(manifest, _V2)
+    assert [Path(p).name for p in stats] == ["apm.yml"]
+    assert lstats == walk
+    assert manifest.read_text(encoding="utf-8") == _V2
+
+
+@pytest.mark.parametrize(
+    "shape", ["plain", "symlinked-file", "symlinked-parent", "missing-leaf", "dot-dot"]
+)
+def test_the_invalidation_key_is_the_cache_key(tmp_path: Path, shape: str) -> None:
+    """#6826: invalidation canonicalizes with os.path.realpath (no loop-check stat), the
+    cache stores and looks up through resolve_path; one manifest path, one key."""
+    import os
+
+    from apm_cli.models.apm_package import _manifest_key
+    from apm_cli.utils.realpath import resolve_path
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "apm.yml").write_text(_V2, encoding="utf-8")
+    path = {
+        "plain": real / "apm.yml",
+        "symlinked-file": tmp_path / "link.yml",
+        "symlinked-parent": tmp_path / "linked" / "apm.yml",
+        "missing-leaf": real / "gone" / "apm.yml",
+        "dot-dot": real / "gone" / ".." / "apm.yml",
+    }[shape]
+    try:
+        if shape == "symlinked-file":
+            os.symlink(real / "apm.yml", path)
+        elif shape == "symlinked-parent":
+            os.symlink(real, tmp_path / "linked", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+
+    assert _manifest_key(path) == resolve_path(path)
+    assert (real / "apm.yml").read_text(encoding="utf-8") == _V2
+
+
+def test_a_manifest_read_under_another_name_is_still_matched_by_identity(
+    tmp_path: Path,
+) -> None:
+    """#6826 guard for ruling C: a manifest read through a name other than apm.yml makes
+    that name a manifest name, so a write of the same file under it is still matched."""
+    import os
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    manifest = shared / "team.yml"
+    package = _cached_v1(manifest)
+    other = tmp_path / "other"
+    other.mkdir()
+    os.link(manifest, other / "team.yml")
+
+    write_text_lf(other / "team.yml", _V2)
+
+    assert manifest.read_text(encoding="utf-8") == _V2
+    assert package.from_apm_yml(manifest).version == "2.0.10"
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "hard-link-same-basename",
+        pytest.param(
+            "casing",
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="a case-insensitive name is a Windows case"
+            ),
+        ),
+    ],
+)
+def test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse(
+    tmp_path: Path, spelling: str
+) -> None:
+    """#6826 FcJIG, FdpRT: another name for the same file (a hard link, even one named
+    apm.yml in another folder; on Windows, another casing) is matched by the written
+    file's identity, not by the name the write used."""
+    import os
+
+    manifest = tmp_path / "apm.yml"
+    package = _cached_v1(manifest)
+    if spelling == "casing":
+        other = tmp_path / "APM.YML"
+    else:
+        folder = tmp_path / "elsewhere"
+        folder.mkdir()
+        other = folder / "apm.yml"
+        os.link(manifest, other)
+
+    write_text_lf(other, _V2)
+
+    assert manifest.read_text(encoding="utf-8") == _V2
+    assert package.from_apm_yml(manifest).version == "2.0.10"

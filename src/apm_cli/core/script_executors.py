@@ -75,7 +75,7 @@ from ..utils.credential_rendering import (  # noqa: E402
     _CREDENTIAL_DENYLIST,  # noqa: F401
     _CREDENTIAL_NAME_PREFIX,  # noqa: F401
     _DENYLIST_EXEMPT,  # noqa: F401
-    _MIN_REDACT_LEN,  # noqa: F401
+    _MIN_REDACT_LEN,
     _matches_credential,
     credential_env_values,
 )
@@ -126,7 +126,7 @@ def _redact_secrets(text: str) -> str:
     """
     if not text:
         return text
-    return mask_known_values(text, credential_env_values(os.environ))
+    return mask_known_values(text, credential_env_values(os.environ, min_len=_MIN_REDACT_LEN))
 
 
 # Logged http event targets drop ``user:password@`` userinfo through the

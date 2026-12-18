@@ -106,6 +106,27 @@ def target_bundle_deploy_prefixes(target: TargetProfile) -> frozenset[str]:
     )
 
 
+def target_bundle_deploy_roots(
+    target: TargetProfile, project_root: Path
+) -> tuple[Path, dict[str, Path]]:
+    """The deploy root of *target* and the per-primitive roots that override it.
+
+    A target with a dynamically resolved root (cowork) deploys every primitive
+    there; otherwise its ``root_dir`` under *project_root*, except a primitive
+    with an explicit ``deploy_root`` (skills -> .agents), which routes to that
+    converged directory.
+    """
+    resolved_root = getattr(target, "resolved_deploy_root", None)
+    if resolved_root is not None:
+        return Path(resolved_root), {}
+    primitive_roots = {
+        name: project_root / mapping.deploy_root
+        for name, mapping in (target.primitives or {}).items()
+        if getattr(mapping, "deploy_root", None)
+    }
+    return project_root / target.root_dir, primitive_roots
+
+
 def bundle_slug_validation_error(slug: object) -> str | None:
     """Return an error when a bundle slug is unsafe for path construction."""
     slug_text = str(slug)
@@ -217,6 +238,32 @@ def bundle_deploy_skip_warning(
         f"{mapping.format_id} ({mapping.extension}) yet. Repack for that "
         "target or install from source."
     )
+
+
+def warn_bundle_skips(
+    skips: list[tuple[str, str]],
+    hook_sources: set[str],
+    slug: str,
+    diagnostics: Any,
+    logger: Any,
+) -> int:
+    """Report each skipped bundle path the hook stage did not deploy; return the count.
+
+    A script a bundle hook runs is skipped as a primitive but deployed beside the
+    hook; reporting it skipped would contradict the file on disk (#6823). The hook
+    stage names the exact bundle-relative sources it deployed (#6826), so a
+    nested path with the same tail never hides a real skip.
+    """
+    reported = 0
+    for rel, warning in skips:
+        if rel in hook_sources:
+            continue
+        if diagnostics is not None:
+            diagnostics.warn(message=warning, package=slug)
+        elif logger is not None:
+            logger.warning(warning)
+        reported += 1
+    return reported
 
 
 def bundle_render_format_id(

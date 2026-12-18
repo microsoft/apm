@@ -887,6 +887,26 @@ def _suppression(
     return suppressed, managed
 
 
+def copilot_suppression(
+    claude_only: Collection[str],
+    prior_names: Collection[str],
+    settings_paths: Mapping[str, Path],
+    marketplace: str,
+    *,
+    user_scope: bool,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """:func:`_suppression` for plugins declared to Claude alone (a local bundle's, #6823).
+
+    The one owner of Copilot's ``false`` for a Claude-only plugin at project scope.
+    """
+    return _suppression(
+        {name: frozenset({CLAUDE}) for name in claude_only},
+        prior_names,
+        _observations(settings_paths, marketplace),
+        user_scope,
+    )
+
+
 def plan_native_declarations(
     *,
     modules_dir: Path,
