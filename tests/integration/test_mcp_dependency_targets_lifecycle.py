@@ -503,8 +503,6 @@ def test_a_named_dry_run_previews_exactly_what_the_named_install_configures(
     assert chain.codex_servers() == ["pkg-srv"]
 
 
-# The clone's notice claims (#6616): per-clone state under .git, never a project file.
-_CLONE_NOTICES = ".git/apm/notices.json"
 _INFERRED_TEAM_LINE = "Team harnesses inferred from apm.lock.yaml (team): codex."
 
 
@@ -524,12 +522,17 @@ def _session(chain: Chain, session: str) -> Chain:
 
 
 def _team_notice(session: str, refused) -> set[str]:
-    """Assert the leg's team notice; return the clone state it claims."""
+    """Assert a refused run's team notice; return the clone state it claims: none.
+
+    A developer's clone still names the inferred team, CI names nothing, and a refused
+    install claims no notice and creates no .git/apm (Law C, #6980 94db0d5c), so the
+    next run names it again.
+    """
     if session == "ci":
         assert _INFERRED_TEAM_LINE not in refused.stdout + refused.stderr, refused.stdout
-        return set()
-    assert _INFERRED_TEAM_LINE in refused.stdout, refused.stdout
-    return {_CLONE_NOTICES}
+    else:
+        assert _INFERRED_TEAM_LINE in refused.stdout, refused.stdout
+    return set()
 
 
 _SESSIONS = pytest.mark.parametrize("session", ["dev", "ci"])
@@ -598,7 +601,7 @@ def test_a_named_install_judges_only_the_named_servers_against_org_policy(
 
     # I4: a named package that brings a denied server is refused; no project byte
     # changes. The lock now records codex and apm.yml declares no targets, so the
-    # run infers the team and names it once per clone (#6616).
+    # run infers the team and names it, claiming nothing (Law C).
     refused = chain.run("install", str(denied), "--target", "codex", "--trust-transitive-mcp")
     assert refused.returncode == 1, (refused.stdout, refused.stderr)
     assert "root-pkg" in refused.stdout + refused.stderr, refused.stdout
@@ -639,8 +642,8 @@ def test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_s
     assert "Policyviolation:bad-srv" in flat, text
     assert f"Remove`{other}`(itbringsin`bad-srv`)fromapm.yml" in flat, text
     assert "contactyourpolicyadmin" in flat, text
-    # No project byte changes; the inferred team (codex, from the lock) is named
-    # once per clone in the clone's own state (#6616).
+    # No project byte changes; the inferred team (codex, from the lock) is named but
+    # not claimed: a refused install writes no clone state either (Law C).
     claimed = _team_notice(session, refused)
     assert _changed(before, _tree(chain.project)) == claimed
 
