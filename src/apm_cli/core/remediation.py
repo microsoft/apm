@@ -246,6 +246,10 @@ RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files 
 TEAM_TARGETS_DECLARE = _entry(  # apm.yml targets: undeclared, or a --target outside (#5955)
     "team-targets-declare", "apm targets add <harness>", "record the team's harnesses in apm.yml"
 )
+# User scope has no team to declare: the run's own selection must hold the enforced one.
+USER_TARGETS_SELECT = _entry(
+    "user-targets-select", "apm install -g --target <harness>", "select the enforced harness"
+)
 LOCK_MIRROR_REWRITE = _entry("lock-mirror", "apm install", "rewrite the lockfile mirror")
 # With CI set, plain `apm install` is frozen and never rewrites the mirror (#5549).
 LOCK_MIRROR_REWRITE_FROZEN = _entry(

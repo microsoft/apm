@@ -1668,6 +1668,19 @@ journeys:
     oracles:
     - O3
     - O5
+  - n: 26
+    cmd: user policy enforces claude; apm install -g --target codex; follow 'apm install -g --target codex,claude'
+    kind: edit
+    exit: 1
+    key_lines:
+    - Run 'apm install -g --target codex,claude' to select the enforced harness.
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O5
+    - O6
+    - O8a
+    - O9
 - id: J11
   persona: consumer
   title: Deploy a bundle
