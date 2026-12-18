@@ -2,10 +2,11 @@
   "issue": 7010,
   "pr": 7010,
   "fixed_in": "Unreleased",
-  "summary": "Under an org policy whose marketplace.allow does not name a marketplace, apm fetched and cached that marketplace's catalog (install resolution, marketplace update and browse, search, view, outdated) before the install gate refused it, and served a catalog cached before the rule. One owner, marketplace/catalog_policy.refuse_denied_catalog, now judges the registered origin before any catalog request, cache read or cache write.",
+  "summary": "Under an org policy whose marketplace.allow does not name a marketplace, apm fetched and cached that marketplace's catalog (install resolution, marketplace update and browse, search, view, outdated) before the install gate refused it, and served a catalog cached before the rule. One owner, marketplace/catalog_policy.refuse_denied_catalog, now judges the registered origin before any catalog request, cache read or cache write. Review folds: (a) a discovery outcome that blocks an install (unreachable policy under fetch_failure_default: block, policy.hash mismatch, incomplete chain) read as no policy, so catalog reads failed open; the gate now asks enforced_entry_policy(raise_blocking_errors=True) and refuses every catalog read. (b) A cold lock replay cloned a locked plugin from a now-denied marketplace before the gate; the prefetch refusal also judges the lock row's catalog origin (locked_catalog_denied). (c) A lifecycle script mid-command cleared the memo that held the declared scope root, so the gate judged the current directory's policy; the declaration now outlives memo clears and ends with the command.",
   "failure_modes": [
+    "cache",
     "outcome",
-    "cache"
+    "ownership"
   ],
   "properties": [
     "outcome.local_refusal_before_network"
@@ -15,8 +16,11 @@
     "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_a_denied_marketplace_is_never_refreshed_or_browsed",
     "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_a_locked_plugin_from_a_now_denied_marketplace_reads_no_catalog",
     "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_a_locked_plugin_from_a_denied_marketplace_is_refused_on_replay",
-    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_listing_a_denied_marketplace_reads_no_catalog"
+    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_listing_a_denied_marketplace_reads_no_catalog",
+    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_an_unusable_blocking_policy_reads_no_catalog",
+    "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_a_cold_replay_of_a_plugin_from_a_now_denied_marketplace_fetches_nothing",
+    "tests/unit/marketplace/test_catalog_policy_declaration.py::test_a_script_mid_command_keeps_the_declared_root"
   ],
-  "why_missed": "the marketplace.allow oracle judged only the install gate's verdict and the deployed state, never egress or the catalog cache: the gate runs after resolution, which had already called fetch_or_cache, and the marketplace commands (update, browse, search, view, outdated) read catalogs with no policy check (red-first at 4d9f370a on RC2 478f611d: 7 cells)",
-  "negative_control": "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_an_allowed_marketplace_still_resolves_and_caches (an allowed marketplace still resolves and caches); the architecture MutationCase registry-delegation-marketplace-catalog-policy drops the owner call from _cached_catalog and the guard turns red"
+  "why_missed": "the marketplace.allow oracle judged only the install gate's verdict and the deployed state, never egress or the catalog cache: the gate runs after resolution, which had already called fetch_or_cache, and the marketplace commands (update, browse, search, view, outdated) read catalogs with no policy check (red-first at 4d9f370a on RC2 478f611d: 7 cells); review folds: the cells ran with a reachable policy and a warm apm_modules, and every catalog read happened before any lifecycle script, so an unusable policy, a cold replay and a mid-command memo clear were never exercised",
+  "negative_control": "tests/lifecycle/security/test_policy_deny_before_fetch.py::test_an_allowed_marketplace_still_resolves_and_caches (an allowed marketplace still resolves and caches); the architecture MutationCase registry-delegation-marketplace-catalog-policy drops the owner call from _cached_catalog and the guard turns red; tests/lifecycle/security/test_policy_deny_before_fetch.py::test_an_unreachable_policy_under_warn_still_reads_the_catalog (fetch_failure_default: warn proceeds); tests/unit/marketplace/test_catalog_policy_declaration.py::test_the_declaration_ends_with_the_command (the next command judges its cwd)"
 }
