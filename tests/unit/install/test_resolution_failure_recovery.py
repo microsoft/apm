@@ -475,10 +475,12 @@ def test_partial_directory_removal_finishes_independent_children(
     assert list(root.iterdir()) == [denied]
 
 
-def _dead_run_backing_up(modules: Path) -> tuple[ResolutionStagingSession, Path]:
-    """A run killed after it moved ``owner/package`` aside: its backup and its activity
-    lock file stay, and no process holds the lock any more."""
-    live = modules / "owner" / "package"
+def _dead_run_backing_up(
+    modules: Path, relative: str = "owner/package"
+) -> tuple[ResolutionStagingSession, Path]:
+    """A run killed after it moved *relative* (``owner/package``) aside: its backup and its
+    activity lock file stay, and no process holds the lock any more."""
+    live = modules / relative
     live.mkdir(parents=True)
     (live / "marker").write_bytes(b"rev 1")
     dead = ResolutionStagingSession(modules)
@@ -513,6 +515,7 @@ def test_a_committed_rerun_reclaims_a_dead_runs_redeployed_backups(tmp_path: Pat
     dead, live = _dead_run_backing_up(modules)
     live.mkdir()
     (live / "marker").write_bytes(b"rev 2")
+    _commit_lock(tmp_path, ("owner/package", None, live))
 
     before_commit = ResolutionStagingSession(modules).remove_abandoned_roots()
     assert [reason for _, reason in before_commit] == [
@@ -539,6 +542,7 @@ def test_a_reclaim_whose_delete_fails_keeps_the_root_and_its_lock(
     dead, live = _dead_run_backing_up(modules)
     live.mkdir()
     (live / "marker").write_bytes(b"rev 2")
+    _commit_lock(tmp_path, ("owner/package", None, live))
     real_rmtree = shutil.rmtree
 
     def blocked(path, *args, **kwargs):
@@ -625,3 +629,64 @@ def test_a_committed_rerun_reclaims_a_dead_runs_empty_backups_folder(tmp_path: P
     assert ResolutionStagingSession(modules).remove_abandoned_roots(reclaim_redeployed=True) == []
     assert not dead._staging_root.exists()
     assert not dead._staging_lock_path.exists()
+
+
+def _commit_lock(project: Path, *rows: tuple[str, str | None, Path]) -> None:
+    """Commit a lockfile recording each ``(repo, virtual path, folder)`` row with the
+    content hash of the bytes in *folder*."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile, get_lockfile_path
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    lock = LockFile()
+    for repo, virtual, folder in rows:
+        lock.add_dependency(
+            LockedDependency(
+                repo_url=repo,
+                virtual_path=virtual,
+                is_virtual=virtual is not None,
+                content_hash=compute_package_hash(folder),
+            )
+        )
+    lock.save(get_lockfile_path(project))
+
+
+def test_a_folder_holding_only_a_nested_package_does_not_vouch_for_its_parents_backup(
+    tmp_path: Path,
+) -> None:
+    """#7004 review: a dead run backed up ``owner/repo``, which the lock still records, and
+    the rerun deployed only ``owner/repo/plugins/tool``. The recreated ancestor folder is not
+    a redeployment of ``owner/repo``: its backup, the only remaining copy, stays."""
+    modules = tmp_path / "apm_modules"
+    dead, parent = _dead_run_backing_up(modules, "owner/repo")
+    backup = dead._backups[parent]
+    nested = parent / "plugins" / "tool"
+    nested.mkdir(parents=True)
+    (nested / "marker").write_bytes(b"tool")
+    _commit_lock(tmp_path, ("owner/repo", None, backup), ("owner/repo", "plugins/tool", nested))
+
+    issues = ResolutionStagingSession(modules).remove_abandoned_roots(reclaim_redeployed=True)
+
+    assert [reason for _, reason in issues] == [
+        "prior package backups remain; inspect and recover before deleting"
+    ]
+    assert (backup / "marker").read_bytes() == b"rev 1"
+    assert dead._staging_lock_path.is_file()
+
+
+def test_a_committed_rerun_reclaims_a_deep_virtual_packages_redeployed_backup(
+    tmp_path: Path,
+) -> None:
+    """#7004 review: a virtual subdirectory package can sit seven components below
+    ``apm_modules``. Redeployed with the bytes its lock row records (here the very bytes the
+    dead run backed up), its backup is obsolete: reclaimed, and a later sweep is silent."""
+    modules = tmp_path / "apm_modules"
+    dead, live = _dead_run_backing_up(modules, "owner/repo/one/two/three/four/package")
+    live.mkdir()
+    (live / "marker").write_bytes(b"rev 1")
+    _commit_lock(tmp_path, ("owner/repo", "one/two/three/four/package", live))
+
+    assert ResolutionStagingSession(modules).remove_abandoned_roots(reclaim_redeployed=True) == []
+    assert not dead._staging_root.exists()
+    assert not dead._staging_lock_path.exists()
+    assert ResolutionStagingSession(modules).remove_abandoned_roots() == []
+    assert (live / "marker").read_bytes() == b"rev 1"
