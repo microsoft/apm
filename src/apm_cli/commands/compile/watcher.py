@@ -75,8 +75,13 @@ def _report_retained_watch_outputs(
     dry_run: bool,
 ) -> bool:
     """Render protected root outcomes and returned warnings in watch mode."""
+    from ...compilation.root_context_protection import is_agents_md_protection_note
+
     for warning in getattr(result, "warnings", ()):
-        logger.warning(warning)
+        if is_agents_md_protection_note(warning):
+            logger.progress(warning, symbol="info")
+        else:
+            logger.warning(warning)
     if not result.success:
         return False
     stats = getattr(result, "stats", {}) or {}

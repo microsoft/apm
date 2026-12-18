@@ -379,6 +379,10 @@ def without_claude_rule_instructions(primitives, base_dir: Path, warn_fn):
     instruction without a deployed rule of its own scope (always-on,
     directory-scoped, a compile-only project, or a same-named rule another
     source deployed) stays, so nothing is dropped.
+
+    When apm.yml declares targets, nothing is omitted: AGENTS.md stays complete for
+    every reader (#5393, #6981) and never depends on which rule files sit on disk.
+    A legacy project without ``targets:`` keeps the on-disk check.
     """
     import copy
 
@@ -386,8 +390,11 @@ def without_claude_rule_instructions(primitives, base_dir: Path, warn_fn):
         _build_expected_rule_filenames,
         _get_deployed_instruction_filenames,
         _instruction_rule_filename,
+        declares_targets,
     )
 
+    if declares_targets(base_dir):
+        return primitives
     deployed = _get_deployed_instruction_filenames(
         base_dir / ".claude" / "rules",
         base_dir,

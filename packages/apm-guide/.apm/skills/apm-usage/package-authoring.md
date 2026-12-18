@@ -450,7 +450,7 @@ canonical names plus the deprecated `vscode` alias of `copilot`. The legacy
 | `targets: [all]` | Legacy; treated as omitted (auto-detect) |
 | `targets: [all, claude]` | Legacy compatibility treats the field as omitted and warns; remove `all` and list intended canonical targets |
 | `targets:` and `target:` both set | **Parse error** -- pick one |
-| `targets: []` | The team commits no harness files: install locks dependencies and deploys nothing for the team; in a dependency, no restriction. Needs the first APM release that implements req-mf-030 |
+| `targets: []` | The team commits no harness files: install locks dependencies and deploys nothing for the team; a plain `apm compile` still writes the team's `AGENTS.md` (harness-neutral team content); in a dependency, no restriction. Needs the first APM release that implements req-mf-030 |
 | `targets: ""` or `targets: null` | **Parse error** -- remove the line if you meant auto-detect |
 | `target: null` | Legacy omission spelling; adds no package restriction |
 | `target: []` or `target: ""` | **Parse error** -- remove the line if you meant auto-detect |

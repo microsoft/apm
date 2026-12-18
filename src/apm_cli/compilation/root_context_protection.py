@@ -9,6 +9,7 @@ from collections.abc import Callable, MutableSequence, MutableSet
 from pathlib import Path
 
 from apm_cli.core.remediation import ROOT_CONTEXT_HAND_AUTHORED
+from apm_cli.core.target_detection import get_dedup_rules_dir
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.primitives.models import Instruction, PrimitiveCollection
 from apm_cli.utils.path_security import PathTraversalError, ensure_path_within, open_regular_file
@@ -98,6 +99,117 @@ def _build_expected_rule_filenames(
         for instruction in source_instructions
         if (filename := _instruction_rule_filename(target_key, instruction)) is not None
     }
+
+
+def declares_targets(base_dir: Path) -> bool:
+    """Whether apm.yml declares ``targets:`` explicitly (the empty team included).
+
+    A declared team's AGENTS.md stays complete for every reader (#5393, #6981):
+    compile never leaves an instruction out because a harness also gets it as a
+    native rule, so the file depends only on the sources and the declaration. A
+    legacy project (nothing declared) keeps the on-disk rules-directory check.
+    """
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
+    except Exception:
+        return False
+    return declaration is not None and declaration.explicit
+
+
+def compile_outside_declared_team(base_dir: Path, target: object) -> bool:
+    """Whether *target* compiles for a harness apm.yml ``targets:`` does not declare (#6975).
+
+    Such a compile serves your personal harness, so it never deletes team files.
+    A legacy project (nothing declared) is the team's compile, as before.
+    """
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.core.target_catalog import get_target_capability
+    from apm_cli.models.manifest_targets import read_manifest_target_declaration
+
+    def family(name: str) -> str:
+        try:
+            return get_target_capability(name).compile_family or name
+        except KeyError:
+            return name
+
+    try:
+        declaration = read_manifest_target_declaration(manifest_file(base_dir), lenient=True)
+        if declaration is None or not declaration.explicit:
+            return False
+        team = {family(name) for name in declaration.restriction() or ()}
+        if declaration.empty_team:
+            team = {"agents"}  # the empty team's AGENTS.md is team content (0.1.105)
+    except Exception:
+        return True
+    names = target if isinstance(target, (frozenset, set, list, tuple)) else (target,)
+    return not {family(str(name)) for name in names} <= team
+
+
+def _detect_deployed_instructions(
+    rules_dir: Path,
+    base_dir: Path,
+    warn_fn: Callable[[str], None],
+    expected_filenames: set[str] | None = None,
+) -> bool:
+    """Return True when rules_dir contains at least one rule file safely inside base_dir.
+
+    Shared by the Claude, Copilot, and Antigravity compile paths: each passes
+    its own target-specific rules directory (.claude/rules/, .github/instructions/,
+    or .agents/rules/) so the detection logic stays in one place (R0801 guard).
+    """
+    if not rules_dir.is_dir():
+        return False
+    try:
+        ensure_path_within(rules_dir, base_dir)
+    except PathTraversalError:
+        warn_fn(f"{rules_dir} is a symlink outside the project root -- ignoring")
+        return False
+
+    if expected_filenames is not None:
+        return any((rules_dir / name).is_file() for name in expected_filenames)
+    return any(rules_dir.glob("*.md"))
+
+
+def dedup_rule_instructions(
+    base_dir: Path,
+    config,
+    primitives: PrimitiveCollection,
+    *,
+    info: Callable[[str], None],
+    warn: Callable[[str], None],
+) -> tuple[PrimitiveCollection, bool, str]:
+    """``(primitives, skip_instructions, coverage note)`` for the distributed AGENTS.md.
+
+    A declared team never omits instructions (:func:`declares_targets`, #6981); a
+    legacy project keeps the check of the rules directory on disk.
+    """
+    dedup_coverage = "deployed rules already cover this target"
+    if config.no_dedup:
+        info("Including instructions in AGENTS.md (--force-instructions overrides deduplication)")
+        return primitives, False, dedup_coverage
+    dedup_rules = get_dedup_rules_dir(config.target)
+    if dedup_rules is None:
+        return primitives, False, dedup_coverage
+    rules_dir_rel, target_key = dedup_rules
+    log_dep_dir = f"{rules_dir_rel}/"
+    dedup_coverage = f"{log_dep_dir} already covers {target_key.title()}"
+    if not declares_targets(base_dir):
+        skip_instructions = _detect_deployed_instructions(
+            base_dir / rules_dir_rel,
+            base_dir,
+            warn,
+            expected_filenames=_build_expected_rule_filenames(target_key, primitives),
+        )
+        if skip_instructions:
+            info(
+                f"Instructions already in {log_dep_dir} -- omitting from"
+                " AGENTS.md to avoid duplicate context"
+            )
+        return primitives, skip_instructions, dedup_coverage
+    return primitives, False, dedup_coverage
 
 
 def root_context_filename(compile_family: str | None) -> str | None:
@@ -262,8 +374,50 @@ def hand_authored_root_context_blocks_write(
     if has_generated_marker_header(prefix, accepted_markers):
         return False
     protected_paths.add(path)
+    if canonical_name == "AGENTS.md":
+        # Law A: never advise deleting the team's own AGENTS.md; name the opt-in instead.
+        note = InfoNotice(
+            f"Protected {rel_path}: hand-authored file will not be overwritten."
+            f"{_managed_section_hint(canonical_name, base_dir)}"
+        )
+        if note not in warnings:
+            warnings.append(note)
+        return True
     warnings.append(
         f"Protected {rel_path}: hand-authored file will not be overwritten. "
         f"{ROOT_CONTEXT_HAND_AUTHORED.sentence()}"
     )
     return True
+
+
+_MANAGED_SECTION_HINT_LEAD = " To keep your text and let APM write the team's section, add "
+
+
+class InfoNotice(str):
+    """A compile notice that is information, not a warning: rendered as one ``[i]``.
+
+    It travels in the result's ``warnings`` list (callers that read that list keep
+    working) but its type, not its wording, decides how it renders (#6981).
+    """
+
+
+def is_agents_md_protection_note(text: str) -> bool:
+    """Whether *text* is the hand-written AGENTS.md notice: information, not a warning.
+
+    The user's file is safe and nothing is wrong, so compile renders it as one
+    ``[i]`` line instead of a ``[!]`` that would repeat on every compile (#6981).
+    """
+    return isinstance(text, InfoNotice)
+
+
+def _managed_section_hint(name: str, base_dir: Path) -> str:
+    """For a hand-written AGENTS.md: how to let APM write its team section into it (#6981)."""
+    if name != "AGENTS.md":
+        return ""
+    from .claude_agents_md import _managed_section_markers
+
+    start, end = _managed_section_markers(base_dir)
+    return (
+        f"{_MANAGED_SECTION_HINT_LEAD}'{start}' and '{end}' where APM should write and "
+        "set 'compilation.agents_md.mode: managed_section' in apm.yml."
+    )
