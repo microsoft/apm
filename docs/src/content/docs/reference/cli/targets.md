@@ -176,13 +176,23 @@ Code's `CLAUDE.local.md`:
   repository has an `AGENTS.md` but tracks no `CLAUDE.md` (Claude Code
   stops reading `AGENTS.md` once `CLAUDE.local.md` exists). One `[i]` line
   says why.
-- Any other personal harness has no such file. Compile prints one `[i]`
-  line and writes nothing. CI, `--dry-run` and a folder outside git write
-  nothing; there, every `--target` compiles as a team target.
+- Any other personal harness has no such file. Compile writes nothing for
+  it and prints one `[i]` line saying where it gets the team's instructions
+  (table below). CI, `--dry-run` and a folder outside git write nothing;
+  there, every `--target` compiles as a team target.
 - `--watch` with a `--target` outside the team's `targets:` is refused.
 - `apm targets remove claude --local` removes only APM's section. A section
   you edited, or a file that is no longer UTF-8, is kept and named. A file
   that still holds your own lines stays excluded from git.
+
+Where your personal tool gets the team's instructions:
+
+| Personal tool | Where the team's instructions arrive |
+|---|---|
+| Claude Code | APM's section in `CLAUDE.local.md` (compile), plus `.claude/rules/` (install) |
+| Cursor, Copilot, Kiro, Windsurf, Antigravity, Grok Build | Their native rules folder, from `apm install` |
+| Codex, OpenCode | The team's committed `AGENTS.md` |
+| Gemini | None as a personal tool; add `gemini` to `targets:` to share `GEMINI.md` |
 
 ## Options
 
