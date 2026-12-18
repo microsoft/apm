@@ -143,7 +143,7 @@ def write_receipt(ctx: Any, record: dict[str, Any], *, fail_code: Any = None) ->
     line = json.dumps(record, sort_keys=True) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with _lock, open(path, "a", encoding="utf-8") as fh:
+        with _lock, open(path, "a", encoding="utf-8") as fh:  # sealed-source-exempt: receipt append
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())
@@ -158,7 +158,7 @@ def write_receipt(ctx: Any, record: dict[str, Any], *, fail_code: Any = None) ->
 
 
 def outcome_record(
-    dep_ref: Any, digest: str | None, outcome: str, detail: str, status=None
+    dep_ref: Any, digest: str | None, outcome: str, detail: str, status=None, override=None
 ) -> dict:
     """The per-dependency machine-readable outcome (pilot vocabulary + APM codes)."""
     from ..deps.oci.outcomes import OciOutcome, pilot_code
@@ -168,12 +168,16 @@ def outcome_record(
         "ref": str(dep_ref),
         "digest": digest,
         "outcome": code.value,
-        "pilot_code": pilot_code(code),
+        # an allow under on_unknown: warn still reports the pilot's "unknown" (D5 A1)
+        "pilot_code": getattr(status, "pilot_code", None)
+        if code is OciOutcome.OK and status is not None
+        else pilot_code(code),
         "decision": "allow" if code in (OciOutcome.OK, OciOutcome.OVERRIDE_RECORDED) else "block",
         "status": {
             "result": getattr(getattr(status, "result", None), "value", None),
             "problem": getattr(getattr(status, "problem", None), "value", None),
         },
+        "override": override,
         "detail": detail,
     }
 
@@ -187,17 +191,21 @@ def record_outcome(ctx: Any, record: dict) -> None:
             with contextlib.suppress(AttributeError):
                 ctx.oci_outcomes = outcomes
         outcomes[record["ref"]] = record
-        path = _local_state(ctx) / OUTCOMES_FILE
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps(sorted(outcomes.values(), key=lambda r: r["ref"]), indent=2) + "\n"
-            )
-        except OSError:
-            pass
+        _write_outcomes(ctx, outcomes)
     logger = getattr(ctx, "logger", None)
     if logger is not None and getattr(logger, "verbose", False):
         logger.verbose_detail("oci-outcome " + json.dumps(record, sort_keys=True))
+
+
+def _write_outcomes(ctx: Any, outcomes: dict) -> None:
+    """Replace ``.apm-local/oci-outcomes.json`` atomically: one document per install run."""
+    from ..utils.atomic_io import atomic_write_text
+
+    path = _local_state(ctx) / OUTCOMES_FILE
+    document = {"dependencies": sorted(outcomes.values(), key=lambda r: r["ref"])}
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, json.dumps(document, indent=2, sort_keys=True) + "\n")
 
 
 # --------------------------------------------------------------------------- the callback branch
@@ -251,20 +259,31 @@ def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> P
     try:
         fetched = fetch_verified(ref, _settings(ctx))
     except OciError as exc:
-        record_outcome(ctx, outcome_record(dep_ref, ref.digest, exc.outcome.value, exc.detail))
+        status = getattr(exc, "status", None)
+        record_outcome(
+            ctx, outcome_record(dep_ref, ref.digest, exc.outcome.value, exc.detail, status)
+        )
         raise
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    override = None
     if fetched.override is not None:
+        override = {
+            "code": fetched.override.code.value,
+            "digest": ref.digest,
+            "reason": fetched.override.reason,
+            "who": os.environ.get("USER") or os.environ.get("USERNAME") or "unknown",
+            "when": now,
+        }
         write_receipt(
             ctx,
             {
                 "kind": "override",
-                "code": fetched.override.code.value,
+                "code": override["code"],
                 "digest": ref.digest,
                 "ref": ref.origin,
-                "who": os.environ.get("USER") or os.environ.get("USERNAME") or "unknown",
+                "who": override["who"],
                 "when": now,
-                "why": fetched.override.reason,
+                "why": override["reason"],
             },
             fail_code=fetched.override.code,
         )
@@ -283,6 +302,8 @@ def download_oci_dependency(ctx: Any, dep_ref: Any, replacement_path: Path) -> P
     outcome = OciOutcome.OVERRIDE_RECORDED if fetched.override else OciOutcome.OK
     record_outcome(
         ctx,
-        outcome_record(dep_ref, ref.digest, outcome.value, fetched.evidence.detail, fetched.status),
+        outcome_record(
+            dep_ref, ref.digest, outcome.value, fetched.evidence.detail, fetched.status, override
+        ),
     )
     return Path(replacement_path)

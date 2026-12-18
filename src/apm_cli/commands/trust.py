@@ -11,6 +11,7 @@ from pathlib import Path
 
 import click
 
+from ..install.locking import serialized_lifecycle
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
 
 _OMS_WARNING = (
@@ -70,6 +71,7 @@ def trust() -> None:
     show_default=True,
     help="Where the anchor is stored (org policy anchors: planned).",
 )
+@serialized_lifecycle
 def add(path_glob, evidence, keys, roots, fingerprints, signer_subjects, scope) -> None:
     from ..deps.oci.config import add_trust
     from ..deps.oci.outcomes import OciError, OciOutcome

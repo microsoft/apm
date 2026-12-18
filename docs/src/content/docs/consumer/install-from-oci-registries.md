@@ -79,11 +79,25 @@ signature (for example, `oras cp` without `-r`) is refused.
 
 When a status source is configured, a digest reported as withdrawn is
 refused, even when pinned and under `--frozen`. Status is checked on every
-install. The source is configured under `status:` in `oci.yml`; this release
-reads signed status records from a local `records_dir` mirror. A record that
-is stale, rolled back, or signed by an authority not entitled to its state
-also blocks. When status cannot be fetched, APM reports `unknown`, never
-clear, and `on_unknown: warn | block` decides what happens next.
+install. The source is configured under `status:` in `oci.yml`:
+
+```yaml
+status:
+  on_unknown: warn                  # or: block
+  operator_keys: [sha256:...]       # SPKI fingerprints of keys in oci-trust/keys/
+  publisher_keys: [sha256:...]      # a publisher may withdraw, never clear
+  sources:
+    - match: "nvcr.io/nvidia/*"     # glob over registry/repository
+      url: "https://status.example.com/v1/{digest}"
+  records_dir: status-records       # optional local mirror, used when no source matches
+```
+
+APM fetches the URL without credentials, over HTTPS (plain HTTP only on
+loopback). A source URL that breaks this rule blocks the install; no override
+lifts it. A record that is stale, rolled back, or signed by an authority not
+entitled to its state also blocks. When status cannot be fetched, APM reports
+`unknown`, never clear, and `on_unknown: warn | block` decides what happens
+next.
 
 To reproduce an incident with a withdrawn version, override that one digest:
 
@@ -97,8 +111,17 @@ into `apm.yml` or the lockfile.
 
 ## Outcome codes
 
-Each OCI dependency writes its outcome to `.apm-local/oci-outcomes.json`.
-`apm install --verbose` also prints it as one `oci-outcome` line. Its
+Each install rewrites `.apm-local/oci-outcomes.json` with one entry per OCI
+dependency, blocked ones included:
+
+```json
+{"dependencies": [{"ref": "oci://...", "digest": "sha256:...", "outcome": "ok",
+  "pilot_code": "unknown", "decision": "allow",
+  "status": {"result": "unknown", "problem": "unavailable"},
+  "override": null, "detail": "..."}]}
+```
+
+`apm install --verbose` also prints each entry as one `oci-outcome` line. The
 `pilot_code` uses the vocabulary of the CNCF pilot proposed in
 [cncf/toc#2377](https://github.com/cncf/toc/issues/2377): `withdrawn`,
 `unknown`, `missing-evidence` or `override-recorded`. `apm install` exits `0`

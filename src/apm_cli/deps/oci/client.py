@@ -575,6 +575,15 @@ class OciClient:
             found = [desc for desc in found if desc.artifact_type == artifact_type]
         return found
 
+    def get_document(self, url: str, cap: int = 256 * 1024) -> bytes | None:
+        """GET *url* with no credentials under the same per-hop rules; None on 404."""
+        response = self._follow("GET", url, {"Accept": "application/json"}, {}, None, True)
+        if response.status_code == 404:
+            _close(response)
+            return None
+        self._raise_for_status(response, f"status document at {origin_label(url)}")
+        return self._read(response, cap, "status document")
+
     def get_legacy_cosign_signature_manifest(self, digest: str) -> bytes | None:
         """Return the manifest at cosign's ``sha256-<hex>.sig`` tag, or ``None``."""
         require_digest(digest)

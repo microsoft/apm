@@ -102,6 +102,8 @@ def test_plain_http_mirror_outside_loopback_is_refused(tmp_path):
         ),
         ("status:\n  on_unknown: maybe\n", "on_unknown"),
         ("- just a list\n", "must be a mapping"),
+        ("status:\n  sources: {match: '*'}\n", "status.sources must be a list"),
+        ("status:\n  sources:\n    - match: '*'\n      url: https://s.test/x\n", "{digest}"),
     ],
 )
 def test_malformed_config_is_a_configuration_error(tmp_path, text, needle):
@@ -112,3 +114,17 @@ def test_malformed_config_is_a_configuration_error(tmp_path, text, needle):
 
     assert err.value.outcome is OciOutcome.INVALID_REFERENCE
     assert needle in err.value.detail
+
+
+@pytest.mark.promise("P-SPEC-oci-status-bad-record-blocks")
+def test_a_status_source_outside_https_or_loopback_is_rejected_not_unavailable(tmp_path):
+    from apm_cli.deps.oci.status import StatusEndpointRejected
+
+    (tmp_path / "oci.yml").write_text(
+        "status:\n  sources:\n    - match: 'reg.test/*'\n      url: http://s.example.com/{digest}\n"
+    )
+    source = load_oci_settings(home=tmp_path).status_source
+
+    with pytest.raises(StatusEndpointRejected):
+        source.fetch("reg.test/skills/x", "sha256:" + "a" * 64)
+    assert source.fetch("other.test/skills/x", "sha256:" + "a" * 64) == []
