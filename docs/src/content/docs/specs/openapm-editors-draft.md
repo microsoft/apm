@@ -2651,7 +2651,7 @@ Known profiles (a closed list in this version):
 
 | Profile | `artifactType` | Config `mediaType` | Layer `mediaType` set | Content-only binding |
 |---------|----------------|--------------------|-----------------------|----------------------|
-| skill | `application/vnd.agentpackage.skill.v1` | `application/vnd.agentpackage.config.v1+json` | one layer, `application/vnd.agentpackage.skill.payload.v1.tar+gzip` | a signed `SKILL.md` at the payload root; payload `id` equals the signed subject name |
+| skill | `application/vnd.agentpackage.skill.v1` | `application/vnd.agentpackage.config.v1+json` | one layer, `application/vnd.agentpackage.skill.payload.v1.tar+gzip` | a signed `SKILL.md` at the payload root; payload `id` equals the signature subject name |
 | plugin | `application/vnd.agentpackage.plugin.v1` | `application/vnd.agentpackage.config.v1+json` | one layer, `application/vnd.agentpackage.plugin.payload.v1.tar+gzip` | none in this version; content-only evidence admits only the skill profile |
 
 The payload `kind` is `agent-skill` or `agent-plugin` respectively. A
@@ -2693,7 +2693,8 @@ the OCI source capability MUST verify an applicable signature before
 fetching the config or payload blobs. It MUST query the referrers API
 and MAY fall back to the referrers tag schema (`sha256-<hex>`); it
 declares in its conformance statement whether it does. Discovery results are untrusted until the
-signature verifies and its subject equals the pulled manifest digest.
+signature verifies and its signature subject equals the pulled manifest
+digest.
 If no applicable evidence verifies, the outcome is `missing-evidence`
 and nothing is written.
 
@@ -2714,8 +2715,12 @@ records `evidence.class: content-only`: the manifest was not
 authenticated.
 
 The **signed content digest** of content-only evidence is the digest
-that its signature names as subject over the covered payload files. It
-does not change when the same files are re-packed into a new layer.
+that its signature names as its signature subject over the covered
+payload files. It does not change when the same files are re-packed into
+a new layer. The consumer MUST verify that the signature subject digest
+equals `sha256` over the concatenation of the covered files' raw
+`sha256` digests, ordered by path compared as UTF-8 bytes, and MUST
+refuse with `missing-evidence` otherwise.
 
 The `evidence` object (required on every `source: oci` entry; it records
 the strongest class that verified) has `class: manifest-signature |
@@ -2874,7 +2879,8 @@ withdrawal is remembered.
 **[req-oci-018]** A consumer providing the OCI source capability SHOULD
 remember a verified withdrawal even when the install that saw it is
 refused, keyed on the manifest digest, the payload layer digest and the
-signed content digest, and SHOULD persist nothing else from a refused install. A
+signed content digest (the last two on the digest alone, not the
+origin), and SHOULD persist nothing else from a refused install. A
 record that restores a digest persists only on a committed install.
 
 #### 7.1.1.7 Overrides and outcomes
@@ -2982,3 +2988,4 @@ req-rpl-004.
 |---------|------|--------|
 | 1.1-02 r1 | 2026-12-18 | Re-drafted after spec-guardian round 1 (F1 to F24): renumbered from its pre-1.0 number to 1.1-02; Appendix F placement; new req-oci IDs instead of in-place meaning changes to req-lk-003 and req-lk-013; lockfile version left to amendment 1.1-03; entry identity and fields; evidence record and replay no-downgrade; content-only binding; known-profile table; payload-digest withdrawal keying; status semantics with status-invalid; credential scope; ABNF; pinned external specifications; Section 10.19 threats. |
 | 1.1-02 r2 | 2026-12-18 | Folded spec-guardian round 2 (F35 to F54): Section 6.5 pattern grammar for trust and status scope; signed content digest recorded and keyed for content-only withdrawal; cross-source identity refusal; declared-digest drift and entry self-consistency; oci merge rules kept out of req-pl-006 and completed for status keys, sources and switches; overrides honour allow_overrides; root fingerprint over the DER certificate; sha256 only; evidence required; host/port tie-break; content-only binding rules and profile binding column; rollback per origin and digest; Section 9.6 capability selectors; staged schema resources; Appendix C, Section 7.11, 11.3.2, 11.3.4 and requirements-manifest totals. Statement count unchanged (+20). |
+| 1.1-02 r3 | 2026-12-18 | Folded the F36 security re-read follow-ups: the signed content digest's computation is normative (appended to existing text, no new ID); remembered payload and signed-content withdrawals are keyed on the digest alone; "signature subject" used consistently. Statement count unchanged (+20). |
