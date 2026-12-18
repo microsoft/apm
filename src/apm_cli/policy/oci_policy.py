@@ -221,9 +221,11 @@ def build_oci(data: dict) -> OciPolicy:
 # --------------------------------------------------------------------------- composition
 
 
-def _and(parent: bool | None, child: bool | None) -> bool | None:
+def _and(parent: bool | None, child: bool | None, may_add: bool = True) -> bool | None:
     if parent is False or child is False:
         return False
+    if not may_add:
+        return parent  # a narrowing layer's true is ignored; only its false counts
     if parent is None and child is None:
         return None
     return True
@@ -282,7 +284,7 @@ def _narrow_trust(
 
 
 def _compose(parent: OciPolicy, child: OciPolicy, may_add: bool) -> OciPolicy:
-    oms = _and(parent.allow_oms_payload, child.allow_oms_payload)
+    oms = _and(parent.allow_oms_payload, child.allow_oms_payload, may_add)
     trust = _narrow_trust(parent.trust, child.trust, may_add)
     if trust is not None and oms is not True:
         trust = tuple(rule for rule in trust if rule.evidence != OMS_PAYLOAD)
@@ -306,7 +308,7 @@ def _compose(parent: OciPolicy, child: OciPolicy, may_add: bool) -> OciPolicy:
             key_pem=_pems("key_pem", pems, (*(operator or ()), *(publisher or ()))),
             sources=sources,
         ),
-        allow_overrides=_and(parent.allow_overrides, child.allow_overrides),
+        allow_overrides=_and(parent.allow_overrides, child.allow_overrides, may_add),
         allow_oms_payload=oms,
     )
 

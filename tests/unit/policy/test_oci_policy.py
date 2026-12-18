@@ -164,6 +164,20 @@ def test_project_layer_can_narrow_but_never_adds_an_anchor_key_or_source():
     assert (oci.allow_overrides, oci.status.on_unknown) == (False, "block")
 
 
+def test_a_project_layer_true_switch_is_ignored_when_the_org_is_silent():
+    org = _policy("  trust:\n" + _rule(NV, KEY_A), "org")
+    project = _policy("  allow_overrides: true\n  allow_oms_payload: true\n", "project")
+
+    result = compose_explicit_policy(
+        _fetch(org, "org:contoso/.github"),
+        lambda ref: _fetch(project, "file:project-policy.yml"),
+        additive_sources=("project-policy.yml",),
+    )
+
+    oci = result.policy.oci
+    assert (oci.allow_overrides, oci.allow_oms_payload) == (None, None)
+
+
 def test_project_layer_alone_contributes_no_anchor():
     project = _policy("  trust:\n" + _rule(NV, KEY_A), "project")
 
