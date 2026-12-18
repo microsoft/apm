@@ -383,20 +383,44 @@ def _personal(project: Path) -> dict[str, str]:
     files = (data.get("receipt") or {}).get("files") if isinstance(data, dict) else None
     if not isinstance(files, dict):
         return {}
-    return {p: str(r.get("sha256")) for p, r in files.items() if isinstance(r, dict)}
+    # The receipt keys every project of the checkout by its worktree-relative path; a
+    # monorepo subproject owns the entries under its own offset (#6683 FWN0-).
+    offset = _offset(project)
+    prefix = "" if offset == "." else offset + "/"
+    return {
+        p[len(prefix) :]: str(r.get("sha256"))
+        for p, r in files.items()
+        if isinstance(r, dict) and p.startswith(prefix)
+    }
+
+
+def _worktree(project: Path) -> Path:
+    """The working tree holding *project*: the nearest folder with a ``.git`` entry."""
+    here = project.resolve()
+    for folder in (here, *here.parents):
+        if (folder / ".git").exists():
+            return folder
+    return here
+
+
+def _offset(project: Path) -> str:
+    """*project* relative to its working tree (``.`` at the top)."""
+    return project.resolve().relative_to(_worktree(project)).as_posix()
 
 
 def _git_dirs(project: Path) -> tuple[Path, Path]:
-    """(this checkout's git dir, the common dir): a linked worktree's ``.git`` is a
-    file naming its git dir, whose ``commondir`` names the shared one."""
-    dot = project / ".git"
+    """(this checkout's git dir, the common dir), found from the nearest ``.git`` up
+    (a monorepo subproject shares its clone's): a linked worktree's ``.git`` is a file
+    naming its git dir, whose ``commondir`` names the shared one."""
+    worktree = _worktree(project)
+    dot = worktree / ".git"
     if not dot.is_file():
         return dot, dot
     try:
         pointer = world_bytes(dot).decode("utf-8").split(":", 1)[1].strip()
     except (OSError, IndexError):
         return dot, dot
-    git_dir = (project / pointer).resolve()
+    git_dir = (worktree / pointer).resolve()
     try:
         common = (git_dir / world_bytes(git_dir / "commondir").decode("utf-8").strip()).resolve()
     except OSError:
@@ -579,6 +603,10 @@ def owner(state: Ownership, path: str) -> str:
     data = state.files.get(path, b"")
     if path in state.personal:
         if path in state.tracked:
+            # QL "the lock wins" (t5a): a lock row on these exact bytes makes a path the
+            # personal receipt also claims a TEAM record; an edited copy stays dual.
+            if path in state.team and _same(data, state.team[path]):
+                return "team"
             return "dual"
         return "personal" if _same(data, state.personal[path]) else "user"
     return "team" if _team_owned(state, path, data) else "user"

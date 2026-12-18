@@ -732,3 +732,48 @@ def test_the_consent_and_team_oracles_never_open_a_fifo(tmp_path) -> None:
     assert blocked == [], f"blocked on a FIFO: {blocked}"
     assert results["consent_sha256"][1] != regular
     assert results["team_committed"][1]["hook.sh"].startswith(b"special:")
+
+
+def test_the_lock_wins_a_dual_claim_on_its_own_unedited_bytes() -> None:
+    """QL "the lock wins" (t5a): a tracked path the team lock AND the personal receipt
+    claim is a TEAM record when its bytes are the lock's, so a team retirement may remove
+    it; the same claim on EDITED bytes stays dual, and removing it still fires A1."""
+    claims = {"tracked": [_PERSONAL], "team": {_PERSONAL: _sha(_TEAM)}}
+    unedited = _state({_PERSONAL: _TEAM}, personal={_PERSONAL: _sha(_TEAM)}, **claims)
+    edited = _state(
+        {_PERSONAL: _TEAM + b"my edit\n"},
+        personal={_PERSONAL: _sha(_TEAM + b"my edit\n")},
+        **claims,
+    )
+    retirement = ("targets", "remove", "claude", "copilot")
+
+    assert law_a.judge(unedited, _state({}), retirement) == []
+    assert law_a.judge(edited, _state({}), retirement) == [f"A1 removed dual-owned {_PERSONAL}"]
+
+
+def test_a_monorepo_subproject_owns_its_receipt_entries_under_its_offset(tmp_path) -> None:
+    """#6683 FWN0-: a subproject has no ``.git`` of its own; the clone's personal receipt
+    keys every project by its worktree-relative path. The subproject's own entries are
+    its personal files; a sibling's are not, and a file no receipt records is the user's,
+    so removing it still fires A1."""
+    import json
+
+    git_apm = tmp_path / ".git" / "apm"
+    git_apm.mkdir(parents=True)
+    mine, other = ".agents/skills/api-kit/SKILL.md", ".agents/skills/notes/SKILL.md"
+    receipt = {
+        f"api/{mine}": {"sha256": _sha(_TEAM), "project": "api"},
+        f"web/{mine}": {"sha256": _sha(_TEAM), "project": "web"},
+    }
+    (git_apm / "harness-overlay.json").write_text(
+        json.dumps({"receipt": {"files": receipt}}), encoding="utf-8"
+    )
+    (tmp_path / "api").mkdir()
+
+    personal = law_a._personal(tmp_path / "api")
+    before = _state({mine: _TEAM, other: _TEAM}, personal=personal)
+
+    assert personal == {mine: _sha(_TEAM)}
+    assert law_a.judge(before, _state({}), ("targets", "remove", "cursor", "--local")) == [
+        f"A1 removed user-owned {other}"
+    ]
