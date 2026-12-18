@@ -220,6 +220,30 @@ def _block(*lines: str) -> bytes:
             (),
             "A1 removed user-owned",
         ),
+        # Mutation guard for the scaffold exemption: a user's comment beside a
+        # scaffolded one still counts.
+        (
+            _state(
+                {}, manifest="packages:\n  - name: x\n    # category: Productivity\n    # mine\n"
+            ),
+            _state({}, manifest="packages: []\n"),
+            (),
+            "A4 apm.yml dropped comments ['# mine']",
+        ),
+        # Mutation guard for the pack exemption: only its output folder is its own.
+        (
+            _state({"docs/notes.md": _MINE}),
+            _state({"docs/notes.md": b"x\n"}),
+            ("pack", "-o", "dist"),
+            "A1 rewrote user-owned docs/notes.md",
+        ),
+        # Mutation guard for the --strip exemption: deleting visible text stays red.
+        (
+            _state({"AGENTS.md": "Keep this.\u200b\n".encode()}),
+            _state({"AGENTS.md": b"Keep\n"}),
+            ("audit", "--strip"),
+            "A1 rewrote user-owned",
+        ),
         # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
         (
             _state({".github/apm-hooks.json.bak": b"{}"}),
@@ -248,6 +272,9 @@ def _block(*lines: str) -> bytes:
         "team-receipt-record-retired",
         "team-ledger-record-retired",
         "lock-and-receipt-disagree-with-bytes",
+        "user-comment-beside-scaffold",
+        "pack-outside-its-output",
+        "strip-deletes-visible-text",
         "sidecar-lookalike",
     ],
 )
@@ -317,6 +344,34 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
             _state({}),
             (),
         ),
+        # marketplace package remove drops the scaffolded entry with its own
+        # template comments.
+        (
+            _state(
+                {},
+                manifest="packages:\n  - name: x\n    # Required when outputs includes codex:\n"
+                "    # category: Productivity\n",
+            ),
+            _state({}, manifest="packages: []\n"),
+            ("marketplace", "package", "remove", "x"),
+        ),
+        # pack rewrites the bundle it wrote before, under its output folder.
+        (
+            _state({"build/p-0.1.0/apm.lock.yaml": b"a\n"}),
+            _state({"build/p-0.1.0/apm.lock.yaml": b"b\n"}),
+            ("pack",),
+        ),
+        (
+            _state({"dist/p-0.1.0/SKILL.md": b"a\n"}),
+            _state({"dist/p-0.1.0/SKILL.md": b"b\n"}),
+            ("pack", "--output", "./dist"),
+        ),
+        # audit --strip deletes hidden characters from a user's file (its job).
+        (
+            _state({"AGENTS.md": "Keep\u200b this.\u202e\n".encode()}),
+            _state({"AGENTS.md": b"Keep this.\n"}),
+            ("audit", "--strip"),
+        ),
         # A local-bundle install retires APM's hook sidecar.
         (_state({".github/apm-hooks.json": b"{}"}), _state({}), ()),
         # Uninstall: the lock drops its claim, so the records go with it.
@@ -360,6 +415,10 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "personal-unclaimed-excluded",
         "record-well-formed",
         "lock-edited-receipt-proven",
+        "scaffold-entry-removed",
+        "pack-default-output",
+        "pack-named-output",
+        "audit-strip",
         "hook-sidecar",
         "uninstall-drops-claim-and-record",
         "personal-retired-with-its-line",
@@ -369,3 +428,26 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
 )
 def test_a_write_its_writer_owns_is_silent(before, after, args) -> None:
     assert law_a.judge(before, after, args) == []
+
+
+@pytest.mark.parametrize(("edited", "red"), [(False, False), (True, True)], ids=["copy", "edited"])
+def test_a_profile_reset_owns_only_the_copies_its_record_proves(tmp_path, edited, red) -> None:
+    import json
+    import subprocess
+    from types import SimpleNamespace
+
+    project = tmp_path / "p"
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    rel = ".claude/skills/my-notes/SKILL.md"
+    (project / rel).parent.mkdir(parents=True)
+    (project / rel).write_bytes(_TEAM + (b"my edit\n" if edited else b""))
+    record = {"profiles": {"notes": {"state": "applied", "files": {rel: "sha256:" + _sha(_TEAM)}}}}
+    (project / ".git" / "apm").mkdir()
+    (project / ".git" / "apm" / "personal-skills.json").write_text(json.dumps(record))
+    world = SimpleNamespace(project=project, env={}, home=None, apm_home=None)
+    before = law_a.observe(world)
+    (project / rel).unlink()
+
+    found = law_a.judge(before, law_a.observe(world), ("profile", "reset", "notes"))
+
+    assert bool(found) is red, found
