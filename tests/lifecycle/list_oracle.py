@@ -39,6 +39,7 @@ STATUSES = (
     "personal",
     "missing",
     "locked",
+    "kept",  # an edited copy kept from a package the lock dropped (#6972)
 )
 COLUMNS = ("NAME", "KIND", "SCOPE", "STATUS", "PACKAGE@PIN")
 _SUB = " " * 4
@@ -447,6 +448,7 @@ def summary(result: Any) -> dict[str, Any]:
         index += 1
     table = rows(result)
     out["total"] = len(table)
+    out["kept"] = sum(1 for row in table if row[4] == "kept")  # #6972: never an APM copy
     out["project_scope"] = sum(1 for row in table if row[3] == "project")
     out["user_scope"] = sum(1 for row in table if row[3] == "user")
     return out
