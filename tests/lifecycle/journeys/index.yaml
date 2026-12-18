@@ -5472,12 +5472,22 @@ journeys:
     - O8a
     - I3
   - n: 9
-    cmd: 'apm targets remove claude writes targets: []: enforce fails in install and audit (ruling B)'
+    cmd: 'apm targets remove claude writes targets: [] and retires the team files and the .gitattributes block'
     argv:
     - - apm
       - targets
       - remove
       - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+  - n: 10
+    cmd: 'apm install; apm audit --ci: a declared [] fails enforce in both (ruling B), naming apm targets add copilot'
+    argv:
     - - apm
       - install
     - - apm
@@ -5492,7 +5502,7 @@ journeys:
     - O3
     - O8a
     - I3
-  - n: 10
+  - n: 11
     cmd: 'empty team + personal claude only under enforce copilot: install blocked, naming apm targets add copilot (ruling B)'
     argv:
     - - apm
@@ -5510,7 +5520,7 @@ journeys:
     oracles:
     - O3
     - I4
-  - n: 11
+  - n: 12
     cmd: apm targets add copilot; apm install; apm audit --ci --policy org -f sarif -o apm.sarif
     argv:
     - - apm
@@ -5541,7 +5551,7 @@ journeys:
     oracles:
     - O3
     - O11
-  - n: 12
+  - n: 13
     cmd: 'admin policy required: true; apm install --no-policy is refused naming the file'
     argv:
     - - apm
@@ -5554,7 +5564,7 @@ journeys:
     files: []
     oracles:
     - O3
-  - n: 13
+  - n: 14
     cmd: apm policy status; apm policy explain acme/live-kit
     argv:
     - - apm
