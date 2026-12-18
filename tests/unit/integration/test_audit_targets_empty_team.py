@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-LAW-team.ci_judges_team_set_only")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-team.ci_judges_team_set_only")]
 
 
 def test_a_declared_empty_team_audits_no_detected_harness_root(tmp_path: Path) -> None:
@@ -14,9 +14,11 @@ def test_a_declared_empty_team_audits_no_detected_harness_root(tmp_path: Path) -
     from apm_cli.integration.targets import resolve_audit_targets
 
     (tmp_path / ".claude").mkdir()
-    (tmp_path / "apm.yml").write_text("name: root\nversion: 0.0.0\ntargets: []\n", encoding="utf-8")
+    manifest = "name: root\nversion: 0.0.0\ntargets: []\n"
+    (tmp_path / "apm.yml").write_text(manifest, encoding="utf-8")
 
     assert resolve_audit_targets(tmp_path, lockfile=LockFile()) == []
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == manifest
 
 
 def test_control_an_undeclared_team_outside_git_still_detects(tmp_path: Path) -> None:
@@ -25,8 +27,10 @@ def test_control_an_undeclared_team_outside_git_still_detects(tmp_path: Path) ->
     from apm_cli.integration.targets import resolve_audit_targets
 
     (tmp_path / ".claude").mkdir()
-    (tmp_path / "apm.yml").write_text("name: root\nversion: 0.0.0\n", encoding="utf-8")
+    manifest = "name: root\nversion: 0.0.0\n"
+    (tmp_path / "apm.yml").write_text(manifest, encoding="utf-8")
 
     names = [profile.name for profile in resolve_audit_targets(tmp_path, lockfile=LockFile())]
 
     assert "claude" in names
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8") == manifest
