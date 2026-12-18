@@ -1028,6 +1028,44 @@ def test_antigravity_instructions_skipped_with_populated_rules_dir(tmp_path: Pat
     assert not agents_md.exists()
 
 
+def test_a_declared_antigravity_team_keeps_the_released_rules_dir_skip(tmp_path: Path) -> None:
+    """QL v4 (h): a team that declares antigravity (targets: [antigravity]) keeps the
+    released skip over a populated .agents/rules/; only a Copilot-only team's AGENTS.md
+    follows ruling A's source rule (its rules are not primitives, so nothing is native)."""
+    from apm_cli.utils.yaml_io import dump_yaml
+
+    dump_yaml(
+        {"name": "test-project", "version": "1.0.0", "targets": ["antigravity"]},
+        tmp_path / "apm.yml",
+    )
+    instr_dir = tmp_path / ".apm" / "instructions"
+    instr_dir.mkdir(parents=True)
+    (instr_dir / "style.instructions.md").write_text(
+        "---\ndescription: Style guide\napplyTo: '**/*.py'\n---\nUse type hints.\n",
+        encoding="utf-8",
+    )
+    rules_dir = tmp_path / ".agents" / "rules"
+    rules_dir.mkdir(parents=True)
+    (rules_dir / "style.md").write_text(
+        "---\ntrigger: glob\nglobs: '**/*.py'\n---\nUse type hints.\n",
+        encoding="utf-8",
+    )
+
+    from apm_cli.compilation.agents_compiler import AgentsCompiler, CompilationConfig
+    from apm_cli.compilation.root_context_protection import team_target_names
+    from apm_cli.core.target_detection import get_dedup_rules_dir
+
+    # A [copilot] team's name resolves to the same rules dir as its family shape.
+    assert get_dedup_rules_dir("copilot") == get_dedup_rules_dir(frozenset({"vscode"}))
+    assert team_target_names(tmp_path) == ("antigravity",)
+    result = AgentsCompiler(str(tmp_path)).compile(
+        CompilationConfig(target="antigravity", dry_run=False)
+    )
+
+    assert result.success, result.errors
+    assert not (tmp_path / "AGENTS.md").exists()
+
+
 def test_antigravity_instructions_not_skipped_with_unrelated_md_file_in_rules_dir(
     tmp_path: Path,
 ) -> None:
