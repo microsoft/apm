@@ -59,6 +59,30 @@ def _package_skill_sources(package_info: Any, package_path: Any) -> dict[str, An
     return SkillIntegrator.skill_source_paths(package_path, package_info.package_type, package_info)
 
 
+def kept_skills(identity: str, exclude: Any, package_info: Any) -> list[str]:
+    """The skills left after *exclude*, validated against the package's real skills.
+
+    The one computation behind install, ``--frozen`` replay and ``apm audit --ci``: an
+    exclusion that cannot apply, or names a skill the package does not ship, raises
+    :class:`SkillExclusionError`. Excluding every skill returns an empty list.
+    """
+    folders = exclusion_candidates(package_info)
+    if folders is None:
+        raise SkillExclusionError(
+            f"{identity}: skills: {{exclude: {sorted(exclude)}}} cannot apply to a "
+            "package that is a single skill or an intact native plugin; remove 'exclude' "
+            "to install it whole."
+        )
+    unknown = sorted(name for name in exclude if not any(name in keys for keys in folders.values()))
+    if unknown:
+        available = ", ".join(sorted(folders)) or "(none)"
+        raise SkillExclusionError(
+            f"{identity}: skills: exclude names {unknown} match no skill of the "
+            f"package. Available: {available}. Fix or remove the name in apm.yml."
+        )
+    return sorted(f for f, keys in folders.items() if not set(exclude) & keys)
+
+
 def resolve_skill_exclusion(dep_ref: Any, package_info: Any) -> None:
     """Resolve *dep_ref*'s ``skills: {exclude}`` to its positive ``skill_subset`` (#3203).
 
@@ -70,21 +94,7 @@ def resolve_skill_exclusion(dep_ref: Any, package_info: Any) -> None:
     exclude = getattr(dep_ref, "skill_exclude", None)
     if exclude is None or getattr(dep_ref, "skill_exclusion_resolved", False):
         return
-    folders = exclusion_candidates(package_info)
-    if folders is None:
-        raise SkillExclusionError(
-            f"{dep_ref.get_unique_key()}: skills: {{exclude: {sorted(exclude)}}} cannot apply to a "
-            "package that is a single skill or an intact native plugin; remove 'exclude' "
-            "to install it whole."
-        )
-    unknown = sorted(name for name in exclude if not any(name in keys for keys in folders.values()))
-    if unknown:
-        available = ", ".join(sorted(folders)) or "(none)"
-        raise SkillExclusionError(
-            f"{dep_ref.get_unique_key()}: skills: exclude names {unknown} match no skill of the "
-            f"package. Available: {available}. Fix or remove the name in apm.yml."
-        )
-    kept = sorted(f for f, keys in folders.items() if not set(exclude) & keys)
+    kept = kept_skills(dep_ref.get_unique_key(), exclude, package_info)
     dep_ref.skill_subset = kept or [SKILL_SELECT_NONE]
     dep_ref.skill_exclusion_resolved = True
 
