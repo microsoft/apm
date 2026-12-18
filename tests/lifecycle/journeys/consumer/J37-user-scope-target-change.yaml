@@ -177,26 +177,3 @@ steps:
       has: {$HOME/live-note.md: [My own note.], $HOME/.claude/.claude.json: ['"my-srv"']}
       lacks: {$APM_HOME/apm.yml: [acme/live-kit], $HOME/.codex/config.toml: [live]}
       absent: [$HOME/.agents/skills/live, $HOME/.claude/skills/live/SKILL.md]
-known_cells:
-  # Fix group G-SKILL-COUNT (#6973; #6979).
-  # A harness added to the targets gets its own skill copy, but the package line
-  # says "(files unchanged)": the change count reads the first target's skill dir
-  # only (skill_integrator.py, skills_changed; #6973).
-  - id: added-harness-skill-copy-unannounced
-    law: KEY
-    tracking: "#6973"
-    step: 4
-    match: "key line not printed: '\\|-- 1 skill\\(s\\) integrated -> \\.agents/skills/'"
-  # A target dropped from the manifest is reported as "not part of this install",
-  # with a refresh that re-adds it (skill_adoption.py, #4692 path; #6979).
-  - id: dropped-target-stale-copy-refresh-advice
-    law: FORBID
-    tracking: "#6973"
-    step: 5
-    match: "forbidden 'Kept stale skill copy' printed"
-  # The same check then warns "Kept stale skill copy" in the install that cleans it.
-  - id: dropped-target-cleaned-copy-reported-kept
-    law: FORBID
-    tracking: "#6973"
-    step: 10
-    match: "forbidden 'Kept stale skill copy' printed"

@@ -386,29 +386,9 @@ steps:
     note: --clean under targets [] runs and removes only APM-owned stale outputs
 known_cells:
   # S7, I9 cosmetic, 1.0.x card
-  - id: migration-names-the-kept-skill-twice
-    law: FORBID
-    tracking: "#6976"
-    step: 6
-    match: 'Kept'
   # S2: declared [] replays the recorded targets as drift (None-vs-[] sweep, F3)
-  - id: frozen-and-audit-ci-disagree-after-the-migration
-    law: O5
-    tracking: "#6968"
-    step: 8
-    match: '''apm audit --ci'' exited 1'
   # S5, owner L3207
-  - id: personal-install-deletes-team-gitattributes
-    law: O9
-    tracking: "#6976"
-    step: 10
-    match: '\.gitattributes'
   # S4
-  - id: install-hint-names-a-refused-compile
-    law: FORBID
-    tracking: "#6976"
-    step: 10
-    match: 'Run ''apm compile'''
   # stopgap #6609: owner F2 (J35 PR); re-point to the fix PR when it opens
   - id: bot-targets-line-names-nothing
     law: KEY
@@ -422,11 +402,6 @@ known_cells:
     step: 18
     match: 'Targets'
   # S2
-  - id: audit-ci-replays-the-default-target-under-empty-team
-    law: FORBID
-    tracking: "#6968"
-    step: 21
-    match: 'unintegrated'
   # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: one-edited-personal-file-blocks-the-whole-personal-update
     law: FORBID
@@ -446,17 +421,7 @@ known_cells:
     step: 23
     match: 'style\.md'
   # S2
-  - id: audit-ci-drift-red-after-the-remedy
-    law: O5
-    tracking: "#6968"
-    step: 26
-    match: '''apm audit --ci'' exited 1'
   # S9
-  - id: legacy-null-refusal-prints-no-error-line
-    law: O5
-    tracking: "#6976"
-    step: 28
-    match: 'without an \[x\] or error line'
   # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: uninstall-removes-a-personal-rule-unannounced
     law: O6
@@ -464,11 +429,6 @@ known_cells:
     step: 30
     match: 'style\.md'
   # S4
-  - id: uninstall-hint-names-a-refused-compile
-    law: FORBID
-    tracking: "#6976"
-    step: 30
-    match: 'Run ''apm compile'''
   # stopgap #6609: owner F1b (dead-owner PR); re-point to the fix PR when it opens
   - id: teammate-install-never-retires-personal-copies-after-uninstall
     law: O9
@@ -476,17 +436,7 @@ known_cells:
     step: 32
     match: 'expected change \.claude/\* did not happen'
   # S11: prune deletes the tracked empty team lockfile that uninstall kept
-  - id: teammate-prune-deletes-the-team-lockfile
-    law: O9
-    tracking: "#6976"
-    step: 33
-    match: 'apm\.lock\.yaml'
   # S12: the migration keeps the APM-compiled team CLAUDE.md (QL to classify)
-  - id: migration-keeps-the-compiled-team-claude-md
-    law: O9
-    tracking: "#6976"
-    step: 6
-    match: 'CLAUDE\.md'
   # #6981 (c): agents-md-current lands with #7001 (G-COMPILE-DETERMINISM)
   - id: audit-ci-passes-a-stale-managed-agents-md-block
     law: O5

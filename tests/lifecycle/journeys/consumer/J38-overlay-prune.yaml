@@ -137,8 +137,3 @@ known_cells:
     tracking: "#6972"
     step: 8
     match: '\.agents/skills/live/SKILL\.md changed but no output line announces it'
-  - id: false-compile-remedy-after-prune
-    law: FORBID
-    tracking: "#6976"
-    step: 7
-    match: Instructions removed for claude
