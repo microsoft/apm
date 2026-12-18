@@ -205,7 +205,10 @@ entries added PR by PR drift into duplicates and paragraphs:
    Highlights pointers last. Highlights are the only allowed
    repeat of a change and exist only in released versions.
 7. Check that every user-facing `#NNNN` ref and `@user` credit in
-   the old block survives in the new one.
+   the old block survives in the new one. The only exemptions are
+   internal PRs (rule 5) and fixes dropped as in-cycle bugs (rule 5's
+   published-release rule); list each dropped in-cycle ref for the
+   operator at checkpoint 2.
 
 Rewrite the new version block in place; the result is:
 

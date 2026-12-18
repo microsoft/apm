@@ -90,12 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Install no longer deletes adopted or linked source folders, writes through unchecked links, or reads a reused package's hook files unverified. (#6529, #6571, #6817, #7030)
 - Same-name skills, agents, prompts and instructions resolve identically: shallower, then first declared. (#6523, #6662, #6693)
 - A no-op install keeps local packages, and `APM_INSTALL_FAST_PATH=decide` sees a stale `.gitattributes` block. (#6704, #6748)
-- SHA-256 repositories, same-name local dependencies and usage errors fail early and clearly. (closes #6447, #6525, #6531, #6564, #6736)
+- SHA-256 repositories, same-name local dependencies (set `alias:` on one) and usage errors fail early and clearly. (closes #6447, #6525, #6531, #6564, #6736)
 - Interactive installs no longer exit 1 with a traceback after a prompt (since v0.40.3). (#6811)
 - `--frozen` keeps compiled `.claude/rules/` and committed files, and quotes `--root` correctly. (#6713, #7008, #7023)
 - Install names hook sidecars, MCP configs and edited leftovers it writes or keeps, and the right `compile -g` target. (#6588, #6760, #6923, #6973)
 - Receipt-less installs update committed registry skills, `apm.yml` keeps its BOM, and update reports match the lock. (#6639, #6774, #7037)
-- `apm uninstall` no longer claims success on a failed lock write or calls survivors' files unmanaged. (#6970, #6997)
+- `apm uninstall` no longer claims success on a failed lock write (run `apm install` to restore the removed files) or calls survivors' files unmanaged. (#6970, #6997)
 
 #### Versions and resolution
 

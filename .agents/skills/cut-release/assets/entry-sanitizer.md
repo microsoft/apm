@@ -125,7 +125,9 @@ Treat every line as a draft and re-sanitize the whole block:
   DROP list, even if a contributor added them.
 - PRESERVE every user-facing PR reference and every credit. After
   rewriting, diff the set of `#NNNN` refs and `@user` credits
-  before vs after; only DROP-list PRs may disappear.
+  before vs after; only DROP-list PRs and fixes dropped as in-cycle
+  bugs (Fixed lists only bugs present in a published release; list
+  them for the operator) may disappear.
 - If an existing entry references a PR not in Phase 1's output
   (likely because it was tagged Unreleased before the previous
   release), surface it to the operator at checkpoint 2; ask
