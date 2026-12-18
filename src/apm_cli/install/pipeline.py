@@ -931,10 +931,12 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         # Skipped in lockfile_only mode -- no file deployment occurred.
         # ------------------------------------------------------------------
         if not lockfile_only:
+            from .frozen_withdrawal import held_until_released
             from .phases import post_deps_local as _post_deps_local_phase
 
-            _run_phase("post_deps_local", _post_deps_local_phase, ctx)
-            check_before_release(ctx, LockFile.read(get_lockfile_path(ctx.apm_dir)))
+            with held_until_released():  # personal state waits for the release gate
+                _run_phase("post_deps_local", _post_deps_local_phase, ctx)
+                check_before_release(ctx, LockFile.read(get_lockfile_path(ctx.apm_dir)))
             if materialization_session is not None:
                 after_lockfile_commit(
                     lambda: materialization_session.bind_committed_claims(

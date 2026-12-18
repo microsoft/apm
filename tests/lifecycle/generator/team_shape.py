@@ -120,18 +120,18 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
     ("NAMED", "outsider"): (
         Branch("src/apm_cli/core/team_targets.py", "[n for n in removed if n not in current]"),
     ),
-    # policy_checks._check_compilation_target -- no restriction; an
+    # compilation_target._check_compilation_target (#6994) -- no restriction; an
     # empty selection; the enforced target must be selected; each selected one allowed.
     ("POLICY", "allow-list"): (
-        Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
-        Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
+        Branch("src/apm_cli/policy/compilation_target.py", "if allow is not None:"),
+        Branch("src/apm_cli/policy/compilation_target.py", "No compilation target set in manifest"),
     ),
     ("POLICY", "enforce"): (
         Branch(
-            "src/apm_cli/policy/policy_checks.py",
+            "src/apm_cli/policy/compilation_target.py",
             "missing = [name for name in required if name not in target_list]",
         ),
-        Branch("src/apm_cli/policy/policy_checks.py", "No compilation target set in manifest"),
+        Branch("src/apm_cli/policy/compilation_target.py", "No compilation target set in manifest"),
     ),
     # journal_modes.py private_dir (mkdir .git/apm) -- the state folder is created.
     ("FAULT", "personal-init"): (
@@ -142,9 +142,13 @@ BRANCHES: Mapping[tuple[str, str], tuple[Branch, ...]] = {
     ("FAULT", "personal-save"): (
         Branch("src/apm_cli/install/overlay_state_file.py", "atomic_write_text(path, text)"),
     ),
-    # policy_checks._check_compilation_target -- with enforce set, allow is skipped.
+    # compilation_target._check_compilation_target -- allow is judged whether or not
+    # enforce is set, so both can fail (#6968).
     ("POLICY", "enforce-and-allow"): (
-        Branch("src/apm_cli/policy/policy_checks.py", "elif allow is not None:"),
+        Branch(
+            "src/apm_cli/policy/compilation_target.py",
+            "# allow is judged whether or not enforce is set (#6968): both can fail.",
+        ),
     ),
     # LockFile.write -- the lockfile lands by one atomic rename.
     ("FAULT", "lock-write"): (

@@ -398,15 +398,22 @@ def _retire_personal_outputs(lockfile, lockfile_path, logger: CommandLogger, bef
     """A removed package's personal-harness files go too (#5955 S4); edits are kept."""
     from ...install.overlay_retire import retire_uninstalled
     from ...install.overlay_state_file import OverlayStateUnreadable, name_unreadable
+    from ...install.post_commit_state import unfailing_state_write
 
     try:
-        notes = retire_uninstalled(
-            lockfile_path.parent, lockfile, before=before, named=logger.progress
+        notes = unfailing_state_write(
+            lockfile_path.parent,
+            lambda: retire_uninstalled(
+                lockfile_path.parent, lockfile, before=before, named=logger.progress
+            ),
+            logger,
+            what="this clone's personal file records",
+            after="APM will retry on the next command",
         )
     except OverlayStateUnreadable as error:  # nothing is proven APM's: every file stays
         name_unreadable(error, logger.warning)
         return
-    for note in notes:
+    for note in notes or ():
         logger.warning(note)
 
 
