@@ -22,6 +22,7 @@ from tests.lifecycle.crash.kill_points import (
     COMMAND_KNOWN_RED,
     COMMAND_SMOKE,
     SIDES,
+    KillPoint,
 )
 from tests.lifecycle.crash.seam import KILLED, law_problems, run_kill_cell
 
@@ -165,5 +166,32 @@ def test_a_recovery_killed_before_it_publishes_still_leaves_the_run_to_finish(
     assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
     assert cell.rerun.returncode == 0, cell.rerun.stdout + cell.rerun.stderr
     assert not markers, f"run 3 left a settled marker: {markers}"
+    problems = law_problems(cell)
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_an_update_dropping_the_last_dependency_killed_at_its_commit_converges_on_one_rerun(
+    tmp_path: Path, side: str
+) -> None:
+    """#7007 review: apm.yml drops its last dependency and update, killed at its deploy
+    commit, has committed an empty lockfile. The rerun has no package and no service to
+    update, yet it must still finish the killed run's after-commit steps (retire the
+    personal overlay's files and receipt row) instead of saying there is nothing to do;
+    and it leaves no settled marker."""
+    point = KillPoint(
+        "apm_cli.install.deploy_snapshot",
+        "DeployJournal.mark_commit",
+        "update-dropping-last-with-overlay",
+    )
+    markers: list[str] = []
+    cell = run_kill_cell(tmp_path, point, side, before_next=_settled_markers(markers))
+    assert cell.reached, cell.killed.stdout + cell.killed.stderr
+    assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
+    assert cell.rerun.returncode == 0, cell.rerun.stdout + cell.rerun.stderr
+    assert "Finishing an interrupted update" in cell.rerun.stdout, cell.rerun.stdout
+    assert cell.control.returncode == 0, cell.control.stdout + cell.control.stderr
+    assert "Finishing an interrupted update" not in cell.control.stdout, cell.control.stdout
+    assert not markers, f"the rerun left a settled marker: {markers}"
     problems = law_problems(cell)
     assert not problems, "\n".join(problems)

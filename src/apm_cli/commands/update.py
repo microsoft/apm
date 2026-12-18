@@ -697,6 +697,10 @@ def _handle_service_only_update(
     """Reconcile service-only manifests and return whether update is complete."""
     if apm_package.has_any_apm_dependencies():
         return False
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():
+        return False  # a killed run's commit settled: the install pass finishes it (#7007)
     from apm_cli.core.scope import InstallScope, get_apm_dir, get_deploy_root
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 

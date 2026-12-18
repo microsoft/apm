@@ -513,11 +513,13 @@ def publish_established(ctx) -> None:
 
         _after_commit(ctx, note_revisions)
     publish_personal(ctx)
-    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
-    from apm_cli.install.deploy_replay_state import clear_settled_commit
+    from apm_cli.install.deploy_replay_state import clear_settled_commit, settled_interrupted_commit
 
-    # Last: a settled run (#7007) is finished only once its state above published.
-    after_lockfile_commit(lambda: clear_settled_commit(ctx.apm_dir))
+    if settled_interrupted_commit():  # last: a settled run (#7007) is finished once published
+        from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+
+        apm_dir = ctx.apm_dir
+        after_lockfile_commit(lambda: clear_settled_commit(apm_dir))
 
 
 _SERVED = "served"  # overlay state: the personal harnesses the last committed run deployed

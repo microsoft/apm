@@ -465,6 +465,12 @@ _COMMAND_SCENARIOS: dict[str, tuple[tuple[str, ...], tuple, tuple[str, ...]]] = 
         ("uninstall", "fixture-org/pkg"),
     ),
     "update-with-overlay": (("claude", "copilot"), (("install",), _OVERLAY), ("update", "--yes")),
+    # #7007 review: apm.yml drops its last dependency; update plans and commits the removal.
+    "update-dropping-last-with-overlay": (
+        ("claude", "copilot"),
+        (("install",), _OVERLAY),
+        ("update", "--yes"),
+    ),
     "targets-add-local": (("claude", "copilot"), (("install",),), _OVERLAY),
 }
 
@@ -482,6 +488,16 @@ def _command_world(sel: SkillSelectionWorld, published, scenario: str) -> World:
 
         def upstream() -> None:
             sel.republish(published, skills=["alpha", "beta"], revision="2")
+
+    if scenario == "update-dropping-last-with-overlay":
+
+        def upstream() -> None:
+            import yaml
+
+            manifest = project / "apm.yml"
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            data["dependencies"]["apm"] = []
+            manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
     return World(sel, project, command, setup=setup, after_setup=upstream)
 
