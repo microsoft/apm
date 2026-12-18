@@ -18,6 +18,8 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
+from tests.lifecycle.known import KnownFailure
+from tests.lifecycle.law_c import LawCViolation
 from tests.lifecycle.world import World
 from tests.lifecycle.world.builder import TAG
 from tests.lifecycle.world.scopes import use_policy
@@ -233,3 +235,31 @@ def test_marketplace_entry_resolving_to_a_denied_repo_is_never_fetched(
     result, cache_before, state_before = _run_after_snapshot(world, ["install", spec])
     assert result.returncode == 1, result.stdout + result.stderr
     _assert_refused_unfetched(world, result, cache_before, state_before)
+
+
+# G-MARKETPLACE-DENY-FETCH: a refused install still fetches and caches a denied
+# marketplace's index. Strict, only the index paths; it drops when #7010 lands.
+_DENIED_MARKETPLACE_INDEX = KnownFailure(
+    "#7010",
+    "an install a denied marketplace refuses still caches that marketplace's index",
+    r"Law C: refused install \(exit 1\) wrote \[(?:'home:\.apm/cache/marketplace/[^']+'(?:, )?)+\]$",
+    raises=LawCViolation,
+)
+
+
+@_DENIED_MARKETPLACE_INDEX.mark()
+def test_a_denied_marketplace_is_refused_and_its_index_judged(lifecycle_world: World) -> None:
+    """Law C's control for the marketplace-index exemption (QL A2): the index is exempt
+    only while its own source, the marketplace, is allowed. With every marketplace denied,
+    the refused install's driver-level Law C judges the index like any write."""
+    world = lifecycle_world
+    added = driver.run(world, ["marketplace", "add", "lifecycle/marketplace"])
+    assert added.returncode == 0, added.stdout + added.stderr
+    use_policy(world, "deny-marketplaces")
+    spec = world.packages[f"{DENIED_PACKAGE}:marketplace"].spec
+
+    result = driver.run(world, ["install", spec])
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "marketplace.allow" in output, output
