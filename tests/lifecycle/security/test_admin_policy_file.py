@@ -76,18 +76,50 @@ def _deployed(world: World, scope: str, package: str = DENIED_PACKAGE) -> bool:
     return lock.is_file() and package in lock.read_text(encoding="utf-8")
 
 
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and not p.is_symlink()
+    }
+
+
 @pytest.mark.parametrize("scope", ["user", "project"])
 def test_an_admin_file_that_denies_the_package_refuses_it(
     lifecycle_world: World, scope: str
 ) -> None:
+    # At user scope (`apm install -g`) the machine (admin) layer applies even though no
+    # org policy reaches it: the refusal names the admin file, and ~/.apm (the user
+    # manifest and lock) and HOME's harness roots keep every byte.
     world = lifecycle_world
     admin = _admin_file(world, _deny())
+    roots = (world.apm_home, world.home) if scope == "user" else (world.project,)
+    before = [_tree(root) for root in roots]
 
     result = _install(world, scope)
 
     assert result.returncode == 1, _output(result)
     assert admin.name in _output(result), _output(result)
     assert not _deployed(world, scope)
+    after = [_tree(root) for root in roots]
+    assert after == before, (
+        [sorted(set(a) ^ set(b)) for a, b in zip(after, before, strict=True)],
+        result,
+    )
+
+
+def test_an_admin_file_that_denies_one_package_still_installs_another_globally(
+    lifecycle_world: World,
+) -> None:
+    """Negative control: under the same admin deny, an allowed package installs at
+    user scope, so the refusal above is the admin rule, not a broken -g install."""
+    world = lifecycle_world
+    _admin_file(world, _deny())
+
+    result = driver.run(world, ["install", world.packages[ALLOWED_PACKAGE].spec], scope="user")
+
+    assert result.returncode == 0, _output(result)
+    assert _deployed(world, "user", ALLOWED_PACKAGE), _output(result)
 
 
 def _policy_file(world: World, name: str, document: dict) -> Path:

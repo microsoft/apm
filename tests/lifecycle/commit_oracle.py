@@ -5,8 +5,9 @@ skill file must equal the same path at the row's ``resolved_commit`` in the serv
 repository. A mismatch names the dependency, the file and both hashes. Rows the world
 does not serve, files without a package path, and local packages are skipped (they
 carry no commit). Each file is read from the commit in every known source layout
-(``skills/``, ``.apm/skills/``); a file the commit lacks while its skill exists there
-is a stale deploy and is reported. A path a scenario's user step edited (``Scenario.user_bytes``, the
+(``skills/``, ``.apm/skills/``); a file the commit lacks while the package has a known
+layout there (a skills root at the commit, so a whole removed skill counts too) is a
+stale deploy and is reported; a package in no known layout is unverifiable here. A path a scenario's user step edited (``Scenario.user_bytes``, the
 engine's own record of user input) is skipped only while it holds exactly the user's
 bytes, which APM preserves by design; no other evidence narrows the check, so an APM
 mis-deploy is caught whether or not the lock records its hash. This ties the deployed tree to the commit the lock records, which no
@@ -70,6 +71,8 @@ def commit_mismatches(
             continue
         if not commit:
             continue
+        # A virtual package's files live below its locked path (Copilot commit_oracle:65).
+        virtual = (row.virtual_path or "").strip("/")
         for deployed in row.deployed_files or ():
             if not deployed.startswith(_SKILLS) or not (deploy_root / deployed).is_file():
                 continue
@@ -77,21 +80,21 @@ def commit_mismatches(
             if user_edited.get(path) == hashlib.sha256(path.read_bytes()).hexdigest():
                 continue
             rest = deployed[len(_SKILLS) :]
+            roots = _source_roots(virtual, rest.split("/", 1)[0])
             expected = next(
-                (b for b in (_blob(origin, commit, root + rest) for root in _LAYOUTS) if b),
-                None,
+                (b for b in (_blob(origin, commit, r + rest) for r in roots) if b), None
             )
             if expected is None:
-                skill = rest.split("/", 1)[0]
-                if any(_has(origin, commit, root + skill) for root in _LAYOUTS):
-                    # The skill exists at the commit but this file does not: stale bytes
-                    # a deploy left behind (Copilot commit_oracle:54).
+                # The package keeps a known layout at the commit but not this file (or its
+                # whole skill): stale bytes a deploy left behind (Copilot commit_oracle:54,
+                # :70). The layout is judged per package, never per skill.
+                if any(_has(origin, commit, r.rstrip("/")) for r in roots):
                     CHECKED[0] += 1
                     problems.append(
                         f"{row.repo_url} {deployed}: deployed, but absent from the locked "
                         f"commit {commit[:12]}"
                     )
-                continue  # a skill in no known source layout: unverifiable here
+                continue  # a package in no known source layout: unverifiable here
             CHECKED[0] += 1
             actual = hashlib.sha256(path.read_bytes()).hexdigest()
             if actual != expected:
@@ -139,6 +142,18 @@ def _receipt_recorded_skills(
             ):
                 found.add(value)
     return sorted(found)
+
+
+def _source_roots(virtual: str, skill: str) -> list[str]:
+    """Where a deployed ``<skill>/...`` file is read at the commit: below each known
+    layout, under a virtual package's locked path; a virtual path that is the skill
+    folder itself (``skills/<skill>``) holds the skill's files directly."""
+    if not virtual:
+        return list(_LAYOUTS)
+    roots = [f"{virtual}/{root}" for root in _LAYOUTS]
+    if virtual.rsplit("/", 1)[-1] == skill:
+        roots.append(virtual[: -len(skill)])
+    return roots
 
 
 def _has(origin: Path, commit: str, path: str) -> bool:

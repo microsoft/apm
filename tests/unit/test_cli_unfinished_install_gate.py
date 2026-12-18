@@ -256,6 +256,31 @@ def test_the_gate_reads_scope_and_root_as_each_command_parses_them() -> None:
     assert checked > 50
 
 
+def test_a_group_flag_never_reaches_the_subcommand_the_gate_checks() -> None:
+    """#6342 review (cli.py:802): ``apm lock -g export`` exports the project (the group's
+    callback returns for a subcommand and ``export`` reads its own ``-g``), so the gate
+    checks the project too: a group's -g/--root never stands in for the leaf's."""
+    from apm_cli.cli import _parse_invocation, cli
+    from apm_cli.install.unfinished_install import scope_and_root
+
+    gate = click.Context(cli, info_name="apm", resilient_parsing=True)
+    checked = 0
+    for path, group in _registered_commands(cli, []):
+        if not isinstance(group, click.Group):
+            continue
+        ctx = click.Context(group, resilient_parsing=True)
+        for name in group.list_commands(ctx):
+            for shape in _argv_shapes(group):
+                if shape[0] not in ("-g", "--global", "--root"):
+                    continue
+                invocation = _parse_invocation(gate, [*path, *shape, name])
+                assert invocation is not None and invocation.path == (*path, name), shape
+                assert scope_and_root(invocation.params) == (False, None), (path, shape, name)
+                checked += 1
+
+    assert checked > 0
+
+
 @pytest.mark.parametrize(
     ("unfinished", "dry_run"),
     [(True, False), (False, False), (True, True)],
@@ -600,7 +625,15 @@ def test_the_gate_pre_check_probes_apm_home_only_for_a_command_that_reads_it(
     user.mkdir(parents=True)
     (user / UNFINISHED_MARKER).write_text("", encoding="utf-8")
 
-    for verb, args in (("list", []), ("audit", ["--ci"]), ("deps", ["list"])):
+    for verb, args in (
+        ("list", []),
+        ("audit", ["--ci"]),
+        ("deps", ["list"]),
+        # #6342 review (scope.py:499): a "-g" after "--" is an argument, never the flag,
+        # so it authorizes no user-scope probe in CI.
+        ("list", ["--", "-g"]),
+        ("deps", ["list", "--", "-g"]),
+    ):
         assert not _may_read_marked(verb, args, str(project)), (verb, args)
     for verb, args in (
         ("compile", []),  # its pre-compile scripts read the user apm.yml (#6649 review)

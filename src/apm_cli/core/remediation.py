@@ -939,6 +939,14 @@ LOCKFILE_PIN_FORMAT_UPGRADE = _entry(
 DEPENDENCIES_NOT_INSTALLED = _entry(
     "dependencies-not-installed", "apm install", "install the dependencies apm.yml declares"
 )
+# With CI set and a lock present, plain `apm install` is frozen and refuses the same
+# out-of-sync lock (req-lk-018), so the remedy there names --no-frozen.
+DEPENDENCIES_NOT_INSTALLED_FROZEN = _entry(
+    "dependencies-not-installed-frozen",
+    "apm install --no-frozen",
+    "install the dependencies apm.yml declares",
+    then="commit apm.lock.yaml",
+)
 DEPENDENCY_UNPLACED = _entry(
     "dependency-unplaced", "apm install", "place it in the resolved dependency tree"
 )
@@ -1664,6 +1672,8 @@ from .remediation_install_policy import (  # noqa: E402, F401 -- imported last o
     CONTENT_HASH_LOCK_RESTORE_GLOBAL,
     CONTENT_HASH_UNVERIFIED,
     CONTENT_HASHES_MISSING,
+    COWORK_PERSONAL_PACKAGE,
+    COWORK_PERSONAL_USER_SCOPE,
     COWORK_SKILLS_DIR_REQUIRED,
     COWORK_TARGET_USER_SCOPE,
     DEPENDENCY_NOT_ALLOWED,

@@ -95,6 +95,15 @@ def ranges_hold(
                 retire()
             # So does an over-depth chain: the next pass re-walks what it still reaches.
             getattr(resolver, "depth_limit_chains", []).clear()  # Copilot :88
+            # So does a remote path refusal: only one the surviving pass reaches refuses.
+            getattr(resolver, "_rejected_remote_local_keys", set()).clear()  # Copilot :97
+            getattr(resolver, "_remote_local_refusals", []).clear()  # and its notice (:99)
+            # So does the update scope an abandoned release expanded (Copilot :90). Reset
+            # in place: the install's download callback holds this same set (RC4 B).
+            requested = getattr(resolver, "_requested_update_keys", None)
+            if requested is not None:
+                resolver._update_keys.clear()
+                resolver._update_keys.update(requested)
         restart = _Restart((forced, requirements.seen_ranges()))
         if getattr(resolver, "_restarting", False):
             return restart  # an inner pass: the outer loop runs the next one

@@ -1,0 +1,8 @@
+{
+  "id": "team.detect_weak_signals_named_only",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "A bare .github/, AGENTS.md, a root .mcp.json, a bare .agents/ or a program on PATH never selects a harness; the refusal names what it found.",
+  "forward": "#5955",
+  "negative_control": "mutation: src/apm_cli/install/harness_overlay.py:116 replace 'frozenset({\".agents\", \".github\"})' with 'frozenset()' (_NOT_A_HARNESS_DIR) -> tests/integration/test_detect_engine_rows.py::test_detect_weak_signals_never_select 'assert world.personal().harnesses == ()' fails (a bare .github/ selects copilot)"
+}

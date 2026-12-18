@@ -2,9 +2,13 @@
   "issue": 6383,
   "pr": 6739,
   "summary": "A kill at the journal commit marks or before the rollback of a failed mark left deployed files with no lockfile, and a kill after apm.yml changed let audit read the half-applied project.",
-  "failure_modes": ["transaction"],
-  "properties": ["transaction.failed_command_preserves_state"],
-  "why_missed": "No oracle covered stat-token trust on a platform where ctime isn't change time: the replay racy cells faked POSIX stamps only, so on Windows a same-size in-place rewrite of the lockfile after the journal opened, with its mtime set back, kept the whole [dev, ino, size, mtime, ctime] signature and replay rolled back as if it were the opened lockfile.",
+  "failure_modes": [
+    "transaction"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "why_missed": "No oracle covered stat-token trust on a platform where ctime isn't change time: the replay racy cells faked POSIX stamps only, so on Windows a same-size in-place rewrite of the lockfile after the journal opened, with its mtime set back, kept the whole [dev, ino, size, mtime, ctime] signature and replay rolled back as if it were the opened lockfile. No cell settled a project under a second APM home while the first home's install was unfinished: the marker named no home, so any settle removed it.",
   "negative_control": "mutation: settles() skips the opened-lockfile digest check where ctime is the creation time -> tests/unit/install/test_deploy_replay_racy.py::test_where_ctime_is_the_creation_time_an_in_place_lock_rewrite_never_rolls_back fails (DID NOT RAISE LockUnknown); its control keeps the untouched opened lockfile rolling back",
   "regression_tests": [
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_at_the_deploy_commit_mark_leaves_the_converged_install",
@@ -19,6 +23,10 @@
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_in_the_rollback_of_a_failed_deploy_mark_still_replays_apm_yml",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_kill_after_the_rollback_of_a_failed_commit_converges_on_one_install",
     "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_commit_mark_puts_the_lockfile_back_byte_for_byte",
-    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml"
+    "tests/integration/test_journal_kill_windows_lifecycle.py::test_a_failed_deploy_mark_of_a_migrating_update_restores_apm_yml",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J32]",
+    "tests/unit/install/test_unfinished_marker.py::test_settling_under_another_apm_home_keeps_the_marker_a_killed_install_left",
+    "tests/unit/install/test_unfinished_marker.py::test_a_fifo_planted_as_the_marker_is_refused_without_hanging_the_install",
+    "tests/unit/install/test_unfinished_marker.py::test_an_oversized_marker_is_refusal_evidence_never_read_whole"
   ]
 }

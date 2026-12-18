@@ -49,7 +49,7 @@ Downloads the runtime binary from its official source and writes a default APM c
 
 After installing, setup runs the runtime's `--version` check. If that check fails, setup exits `1` with a remedy and does not report success. For Copilot the remedy is one command, `apm runtime setup copilot --version <version>`; the other runtimes name a reinstall, or a known-good version pinned with `--version` (Codex) or `npm install -g <package>@<version>` (Gemini).
 
-On Intel Macs, upstream Copilot CLI 1.0.128 crashes at load (`dyld: failed to set up thread local variables`). Run `apm runtime setup copilot --version 1.0.127` until a fixed release ships.
+On Intel Macs, upstream Copilot CLI 1.0.128 crashes at load (`dyld: failed to set up thread local variables`). Run `apm runtime setup copilot --version 1.0.122` until a fixed release ships.
 
 For Codex, APM verifies the GitHub Releases SHA-256 asset digest before extracting the archive and fails if the digest is missing or mismatched.
 

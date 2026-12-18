@@ -1196,9 +1196,9 @@
       },
       "fs.lockfile_reads": {
         "budget": 25,
-        "measured": 23,
-        "reason": "24 -> 23: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
-        "pr": "#5870"
+        "measured": 25,
+        "reason": "measured 25, recorded as 23 until now: main a574bc13 and the failing CI merge tree both read apm.lock.yaml 25 times, three runs each; the budget stays 25. An overage now names each apm_cli reader. Earlier: 24 -> 23, a verified unchanged local plugin replays its deploy (#5838 8b, #5870)",
+        "pr": "#6952"
       },
       "fs.lstat_calls": {
         "budget": 14865,
@@ -1913,76 +1913,150 @@
     },
     "install-noop-native-plugin": {
       "fs.files_written": {
-        "budget": 6,
-        "measured": 5,
-        "reason": "#6578: the counted repeat records like a user's; 7 -> 5; CI Lifecycle Smoke Shard 2 job 152779670898 at a41a91833 (composed on main + T-FIX), Linux",
-        "pr": "#6578"
+        "budget": 3,
+        "measured": 3,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "fs.hash_objects": {
-        "budget": 32,
-        "measured": 30,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 37; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 17,
+        "measured": 17,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "fs.hashed_bytes": {
-        "budget": 1916,
-        "measured": 1824,
-        "reason": "1736 -> 1824: harnesses enter apm_cli.entrypoint.main through the shipped console (#6346), so the count includes the entrypoint's verified-state record and replay (apm_cli/entrypoint.py verdict_record.replay/recording); this row landed in parallel with #6346 and was measured without it; non-editable Linux PR CI Lifecycle Smoke Shard 2 job 152683226280 at main 48fbefd16",
-        "pr": "#6346"
+        "budget": 31865,
+        "measured": 30347,
+        "reason": "re-pinned down from 113013 (#7011): apm's own dist-info RECORD, which install/verdict_core.compute_build_identity hashes (hashlib.sha256 over the installed RECORD), is now reported as self_record_bytes and never counted here, so a PR that adds or resizes a src file no longer moves this row by its RECORD line. Cost: unchanged at runtime (the RECORD hash still runs; the perf log prints it on every verdict line). Observed 30347 in CI Lifecycle Smoke Shard 4 (Linux) job 154848766782 on #7011 f73fc608 (RC2 478f611d); budget = observed + counter slack. Earlier: 111791 -> 112949 (+1158; budget 111855 -> 113013 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 112856 (+1065 vs #6761 x S' aaa43e6d: the build-identity hash over the installed wheel RECORD gaining the lines of 9 apm_cli modules the train adds); the freeze tip f842432f adds +93 B on the CI-calibrated host (F1b, zero jitter; deltas matched CI within 18 B): the RECORD line of S' 702c177c's new module install/overlay_cross_read.py. Measured = 112856 + 93. cost: no new input, open, stat or spawn; one sha256 pass over RECORD, O(files); the faster design stays #6856 item 2.",
+        "pr": "#7011"
       },
       "fs.lockfile_reads": {
-        "budget": 15,
-        "measured": 14,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 17; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 1,
+        "measured": 1,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "fs.lstat_calls": {
-        "budget": 405,
-        "measured": 385,
-        "reason": "admin policy existence probe (lstat, #6724): +1 lstat of /etc/apm/policy.yml per install, the minimal cost of knowing a required admin layer is absent (CI run 49719171580 observed 405); was: baseline: a converged claude + copilot project with one git native plugin, insta...",
-        "pr": "#6724"
+        "budget": 242,
+        "measured": 242,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "fs.open_reads": {
-        "budget": 128,
-        "measured": 121,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 152; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 75,
+        "measured": 75,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "fs.realpath_calls": {
-        "budget": 70,
-        "measured": 66,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 74; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 25,
+        "measured": 25,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "fs.scandir_calls": {
-        "budget": 79,
-        "measured": 75,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 115; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 48,
+        "measured": 48,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "fs.stat_calls": {
-        "budget": 626,
-        "measured": 596,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 960; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 62,
+        "measured": 59,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724) Re-measured on the composed pre-tag tree (wip 2bb63dbe + #6824 + #6761, N3 non-root, 2 identical runs): 59 (CI 58 at 4d067508); #6940's native-admission cost lands on the record-write row, not on this hit; budget = measured + 5% (QL 20:17 rule b).",
+        "pr": "#6824"
       },
       "git.remote": {
-        "budget": 5,
-        "measured": 4,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 4; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "http.connects": {
-        "budget": 1,
+        "budget": 0,
         "measured": 0,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 0; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       },
       "http.requests": {
-        "budget": 1,
+        "budget": 0,
         "measured": 0,
-        "reason": "baseline: a converged claude + copilot project with one git native plugin, installed again, takes the no-op replay (#6361); native admission is re-judged once per run (+5 stat, +3 open_reads, +1 lockfile_reads at 1 and at 50 plugins); the same run with APM_INSTALL_FAST_PATH=0 counts 0; composed tree (main 7a50da1ed merged), Linux",
-        "pr": "#6376"
+        "reason": "#6824 two rows (QL): the steady state, the verified-state record hit a user's every later no-op pays; at or below t4a's row on every object and I/O counter (git.remote 2 -> 0, lockfile_reads 14 -> 1); hashed_bytes is one MAC pass over every verdict input's bytes (the deployed files, each native row's source copy and Claude's installPath tree): accepted as named (QL); the faster design is #6856 item 2, re-hash only members whose stat token moved (target about 1.8 KB); installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      }
+    },
+    "install-noop-native-plugin-record-write": {
+      "fs.files_written": {
+        "budget": 10,
+        "measured": 10,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.hash_objects": {
+        "budget": 822,
+        "measured": 821,
+        "reason": "809 -> 821 (+12; budget 809 -> 822 = measured + 1, an exact counter: 1, the fixture's minimum slack): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs #6761 x S' aaa43e6d, attributed by a per-call-site diff over hashlib.new, the sha factories and update (totals equal the counters). cost: +12 objects, all from #6616 R_D2 step fab80d5f (0fd07919, the replay key carries the index stat token and HEAD's commit) adds the verdict input team-git (verdict_record._inputs: digest.put('team-git', team_git_inputs(root))); on a record write the tagged digest also builds each input's keyed diagnostic hmac (inner, outer, copy), so every _inputs pass pays it; a hit still pays one MAC (#6578 design). faster design keeping the invariant (owner L3207, with card PERF-HOME-PROBE): build the per-input diagnostic hmacs lazily, only when a miss is explained, never on every record write; #6342 step R's anchored walk and the verdict_policy move are hash-neutral, and #6940's exec typing hashes nothing. Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
+        "pr": "#6824"
+      },
+      "fs.hashed_bytes": {
+        "budget": 112682,
+        "measured": 107316,
+        "reason": "re-pinned down from 189985 (#7011): apm's own dist-info RECORD, which install/verdict_core.compute_build_identity hashes (hashlib.sha256 over the installed RECORD), is now reported as self_record_bytes and never counted here, so a PR that adds or resizes a src file no longer moves this row by its RECORD line. Cost: unchanged at runtime (the RECORD hash still runs; the perf log prints it on every verdict line). Observed 107316 in CI Lifecycle Smoke Shard 4 (Linux) job 154848766782 on #7011 f73fc608 (RC2 478f611d); budget = observed + counter slack. Earlier: 187705 -> 189921 (+2216; budget 187769 -> 189985 = measured + 64 B, the RECORD line bound): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) measured 189830 (+2125 vs #6761 x S' aaa43e6d: about +1065 B wheel RECORD lines of the 9 apm_cli modules the train adds, and about +1060 B from the #6616 R_D2 step fab80d5f (0fd07919) verdict input team-git under the record write's tagged digest, keyed diagnostic hmac per _inputs pass); the freeze tip f842432f adds +91 B on the CI-calibrated host (F1b, zero jitter; its hashed_bytes deltas matched CI within 18 B): S' 702c177c adds the wheel RECORD line of the new module install/overlay_cross_read.py and longer verdict-input text, no new hashing site (B2 R'''' and R_6934: -29 B, shorter verdict inputs). Measured = 189830 + 91. cost: one sha256 pass over RECORD, O(files), plus the team-git input's MAC; faster design: build the per-input diagnostic hmacs lazily, only when a miss is explained (owner L3207, with card PERF-HOME-PROBE); the RECORD pass stays #6856 item 2.",
+        "pr": "#7011"
+      },
+      "fs.lockfile_reads": {
+        "budget": 18,
+        "measured": 18,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.lstat_calls": {
+        "budget": 746,
+        "measured": 742,
+        "reason": "636 -> 742 (+106; budget 636 -> 746 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (650). cost: #6940 2e40f545 exec typing re-walked per locked-decision consumer (scan_package_executables > _skill_dirs_any_route +38, _publisher_skill_bins > plugin_parser +30: +68; card PERF-EXEC-TYPE-MEMO, C2: one walk per plugin root and seal per invocation); #6342 step R 799f7259 _members_signature, one lstat per listed member, run for both the native hash and the pin (+24; card PERF-MEMBERS-SIGNATURE, L3207: take member stats from the anchored walk or share one signature for hash and pin). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
+        "pr": "#6824"
+      },
+      "fs.open_reads": {
+        "budget": 195,
+        "measured": 191,
+        "reason": "181 -> 191 (+10; budget 181 -> 195 = measured + 4, AA_JITTER 3 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 183 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing reading plugin and skill manifests per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation removes the repeats). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
+        "pr": "#6824"
+      },
+      "fs.realpath_calls": {
+        "budget": 100,
+        "measured": 99,
+        "reason": "89 -> 99 (+10; budget 89 -> 100 = measured + 1, an exact counter: 1, the fixture's minimum slack): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214) vs 91 on #6761 x S' aaa43e6d. cost: +8, the #6940 2e40f545 exec typing resolving each plugin root per locked-decision consumer (card PERF-EXEC-TYPE-MEMO, C2: one typing walk per plugin root and seal per invocation). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
+        "pr": "#6824"
+      },
+      "fs.scandir_calls": {
+        "budget": 108,
+        "measured": 108,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "fs.stat_calls": {
+        "budget": 697,
+        "measured": 691,
+        "reason": "661 -> 691 (+30; budget 661 -> 697 = measured + 6, AA_JITTER 5 + 1: the measured CI jitter of A/A run 49122724995 in tests/fixtures/perf/count_budgets.py): CI Lifecycle Smoke Shard 4 on the composed pre-tag tree 81cbd22c (probe #6983, run 50163593712, job 154692772214; the freeze tip adds no src), attributed by a per-call-site stack diff vs #6761 on S' aaa43e6d (613; stack lines equal the counters). cost: #6940 2e40f545 exec typing on the seal, re-run per locked-decision consumer (trust.native_plugin_exec_types: about +70; faster design card PERF-EXEC-TYPE-MEMO, C2, tag-hold if capacity else 1.0.x: memo per plugin root and seal per invocation); #6616 R_D2 home probe (native_personal_declines > personal_choice > targets.user_root_exists, one stat per home harness root: +12; card PERF-HOME-PROBE, L3207: skip the probe when a choice is saved, or memo personal_choice per command); #6342 step R _members_signature (-4). Confirmed unchanged on the freeze tip f842432f (B2 R'''', R_6934 and S' in) by the CI-calibrated host (F1b, zero jitter).",
+        "pr": "#6824"
+      },
+      "git.remote": {
+        "budget": 2,
+        "measured": 2,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "http.connects": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
+      },
+      "http.requests": {
+        "budget": 0,
+        "measured": 0,
+        "reason": "#6824 two rows (QL): the record-writing no-op, paid once per change; keys every verdict input and hashes the native and Claude install trees; installed wheel, measured on the composed t4b tree (f35b49a1 + #6824) in run 49980313162, Lifecycle Smoke Shard 4 Linux job 154059560197; t4a's row (engine no-op slice) from jobs 152779670898 (#6578) and 49719171580 (#6724)",
+        "pr": "#6824"
       }
     },
     "install-noop-loose-plugin-entrypoint-record": {
@@ -2125,6 +2199,74 @@
         "measured": 0,
         "reason": "baseline: the next no-op is a record hit; built wheel console script, loose-plugin world (opencode), composed on main 04a22463e, Linux",
         "pr": "#6578"
+      }
+    },
+    "install-noop-personal-overlay": {
+      "fs.files_written": {
+        "budget": 17,
+        "measured": 16,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.hash_objects": {
+        "budget": 1531,
+        "measured": 1458,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.hashed_bytes": {
+        "budget": 1814731,
+        "measured": 1728315,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.lockfile_reads": {
+        "budget": 25,
+        "measured": 23,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.lstat_calls": {
+        "budget": 3578,
+        "measured": 3407,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.open_reads": {
+        "budget": 1065,
+        "measured": 1014,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.realpath_calls": {
+        "budget": 411,
+        "measured": 391,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.scandir_calls": {
+        "budget": 450,
+        "measured": 428,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "fs.stat_calls": {
+        "budget": 5192,
+        "measured": 4944,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "new journey (#6616 (B)): tree-10, team copilot plus this clone's saved personal cursor, repeat install replays the overlay; Linux PR CI Lifecycle Smoke Shard 4 job 154144878864 (run 50006317683) at f340e0c2",
+        "pr": "#6616"
+      },
+      "git.rev-parse": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "source: main's #6836 FWc55 exclude check, measured on the composed tree: a personal replay checks its exclude block is current (exclude_target: one --git-common-dir and --show-toplevel pair); Linux PR CI Lifecycle Smoke Shard 4 job 154283466173 (run 50046814501) at fe02f068",
+        "pr": "#6616"
       }
     }
   },

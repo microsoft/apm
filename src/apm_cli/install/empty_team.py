@@ -200,6 +200,7 @@ def _retire_journaled(
     from apm_cli.deps.lockfile_regular import read_lockfile_bytes
     from apm_cli.deps.lockfile_write_authority import persist_retired_lockfile
     from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
+    from apm_cli.install.overlay_pull_risk import cleanup_keeps, release_tracked_personal
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
     from apm_cli.integration.targets import KNOWN_TARGETS
@@ -235,8 +236,9 @@ def _retire_journaled(
     for key, dependency in lock.dependencies.items():
         if not dependency.deployed_files:
             continue
+        keep = cleanup_keeps(project_root, list(dependency.deployed_files))  # t5a owner
         result = remove_stale_deployed_files(
-            list(dependency.deployed_files),
+            [rel for rel in dependency.deployed_files if rel not in keep],
             project_root,
             dep_key=key,
             targets=targets,
@@ -257,6 +259,7 @@ def _retire_journaled(
         }
     )
     persist_retired_lockfile(lock, path)  # raises: the journal puts every file back
+    release_tracked_personal(project_root)  # a personal claim on a tracked path drops (t5a)
     if ownership:
         reconcile_after_uninstall(
             deploy_root=project_root,

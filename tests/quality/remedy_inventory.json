@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 876,
+  "unmapped_ceiling": 874,
   "ceiling_history": [
     {
       "from": 848,
@@ -2938,7 +2938,7 @@
       "catalog": [
         "team-targets-declare"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains the harness: targets: [claude, cursor]"
     },
     {
@@ -2947,7 +2947,7 @@
       "placeholders": [
         "<harness>"
       ],
-      "step": "J15:14",
+      "step": "J15:15",
       "outcome": "the clone's saved choice gains the harness: .git/apm/harness-overlay.json names codex"
     },
     {
@@ -2976,25 +2976,6 @@
     {
       "id": "src/apm_cli/core/deprecations.py::<module> | apm update --yes",
       "command": "apm update --yes",
-      "placeholders": []
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm install --target {...}",
-      "command": "apm install --target {...}",
-      "placeholders": [
-        "{...}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm install --target {...} --dry-run",
-      "command": "apm install --target {...} --dry-run",
-      "placeholders": [
-        "{...}"
-      ]
-    },
-    {
-      "id": "src/apm_cli/core/errors.py::render_ambiguous_error | apm targets",
-      "command": "apm targets",
       "placeholders": []
     },
     {
@@ -3280,9 +3261,64 @@
       "placeholders": []
     },
     {
-      "id": "src/apm_cli/core/target_detection.py::resolve_effective_target_decision | apm config target",
+      "id": "src/apm_cli/core/target_detection.py::<module> | apm config target",
       "command": "apm config target",
       "placeholders": []
+    },
+    {
+      "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install --target copilot-cowork --global --only=apm",
+      "command": "apm install --target copilot-cowork --global --only=apm",
+      "placeholders": [],
+      "catalog": [
+        "cowork-personal-user-scope"
+      ],
+      "step": "J10:18",
+      "outcome": "the printed user-scope install of APM packages deploys p-skill into the Cowork skills folder: $HOME/cowork-skills/p-skill/SKILL.md holds p-skill"
+    },
+    {
+      "id": "src/apm_cli/core/target_detection.py::refuse_personal_problems | apm install <package> --target copilot-cowork --global --only=apm",
+      "command": "apm install <package> --target copilot-cowork --global --only=apm",
+      "placeholders": [
+        "<package>"
+      ],
+      "catalog": [
+        "cowork-personal-package"
+      ],
+      "step": "J10:19",
+      "outcome": "the printed package form installs a local skill package the user manifest did not hold into the Cowork folder: $HOME/cowork-skills/cw-skill/SKILL.md holds its body"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::inferred_team_notice | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add <harness>",
+      "command": "apm targets add <harness>",
+      "placeholders": [
+        "<harness>"
+      ],
+      "catalog": [
+        "team-targets-declare"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
+    },
+    {
+      "id": "src/apm_cli/core/team_inputs.py::uncommitted_harness_hint | apm targets add {names[0]}",
+      "command": "apm targets add {names[0]}",
+      "placeholders": [
+        "{names[0]}"
+      ],
+      "step": "J15:16",
+      "outcome": "apm.yml targets: gains cursor"
     },
     {
       "id": "src/apm_cli/deps/egress_route.py::EgressSurface | apm self-update",
@@ -3365,7 +3401,7 @@
       "catalog": [
         "lockfile-pin-format-upgrade"
       ],
-      "step": "J15:8",
+      "step": "J15:9",
       "outcome": "apm install promotes apm.lock.yaml to lockfile_version '4', then apply pins the skill"
     },
     {
@@ -3476,6 +3512,16 @@
         "lockfile-missing",
         "replacement-sources-unrecorded"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/audit_replay.py::prepare_ci_audit_replay | apm install --no-frozen",
+      "command": "apm install --no-frozen",
+      "placeholders": [],
+      "catalog": [
+        "dependencies-not-installed-frozen"
+      ],
+      "step": "J15:20",
+      "outcome": "under CI the printed install --no-frozen installs the discovery pin: apm.lock.yaml records its deployed_files and apm audit --ci passes"
     },
     {
       "id": "src/apm_cli/install/audit_replay.py::resolve_ci_audit_materialization | apm install --global",
@@ -4219,7 +4265,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:14",
+      "step": "J15:15",
       "outcome": "the clone's saved choice (.git/apm/harness-overlay.json) gains codex"
     },
     {
@@ -4228,7 +4274,7 @@
       "placeholders": [
         "{name}"
       ],
-      "step": "J15:15",
+      "step": "J15:16",
       "outcome": "apm.yml targets: gains cursor"
     },
     {
@@ -4487,6 +4533,13 @@
       "catalog": [
         "stale-render-refresh"
       ]
+    },
+    {
+      "id": "src/apm_cli/install/retired_renders.py::_refresh | apm install -g",
+      "command": "apm install -g",
+      "placeholders": [],
+      "step": "J10:24",
+      "outcome": "the user-scope Copilot hook an older apm rendered is re-rendered in the current shape (~/.copilot/hooks/hook-pkg-events.json byte for byte), and the next audit is clean"
     },
     {
       "id": "src/apm_cli/install/retired_renders.py::frozen_scope | apm install --no-frozen",
@@ -6254,9 +6307,7 @@
       "placeholders": [],
       "catalog": [
         "mcp-row-unclaimed"
-      ],
-      "step": "J06:6",
-      "outcome": "apm.lock.yaml no longer holds the stray claude row, and the rerun apm audit --ci passes"
+      ]
     },
     {
       "id": "src/apm_cli/policy/lock_mirror_check.py::check_lock_mirror | apm install",

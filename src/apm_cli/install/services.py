@@ -273,10 +273,11 @@ def integrate_package_primitives(  # noqa: PLR0913
     allowed_dep_targets = set(target_selection.consumer_allowed_targets)
     dep_targets_active = target_selection.consumer_restriction_active
 
+    held = getattr(deployment_plan.claude_native, "held", False)  # keeps every file (#6825)
     reconcile_package_targets = announced_reconcile(integrators.hook, logger, package_name, scope)
 
     def _reconcile_excluded_targets() -> None:
-        if target_selection.excluded_targets and callable(reconcile_package_targets):
+        if target_selection.excluded_targets and callable(reconcile_package_targets) and not held:
             reconcile_stats = reconcile_package_targets(
                 package_info,
                 project_root,
@@ -424,10 +425,10 @@ def integrate_package_primitives(  # noqa: PLR0913
             package_name,
             " --global" if scope is InstallScope.USER else "",
         )
-        if not projection_targets:
-            from apm_cli.claude_plugins.admission import queue_native_claude
+        from apm_cli.claude_plugins.admission import loads_whole, queue_native_claude
 
-            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics)
+        if held or loads_whole([t.name for t in target_selection.targets], native_target_names):
+            queue_native_claude(ctx, package_name, native_claude_plugin, diagnostics, package_info)
             return result
 
     if codex_native is not None:

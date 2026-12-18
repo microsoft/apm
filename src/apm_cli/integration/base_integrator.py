@@ -389,7 +389,8 @@ class BaseIntegrator:
                 or not). Integrators never write through a linked
                 destination, regardless of ``force`` or ownership.
         """
-        if target_path.is_symlink():
+        verdict = BaseIntegrator.collision_verdict(target_path, rel_path, managed_files, force)
+        if verdict == "refuse":
             raise PathTraversalError(
                 f"Refusing deployment through a symlinked destination: {rel_path}. "
                 "Replace the symlink with a regular file or remove it, then retry."
@@ -411,24 +412,46 @@ class BaseIntegrator:
                 unexcludable
             )
             return True
-        if managed_files is None:
-            managed_files = set()
-        # managed_files is pre-normalized at the call site  -- O(1) lookup
         rel_key = rel_path.replace("\\", "/")
-        managed = rel_key in managed_files
+        managed = rel_key in (managed_files or set())
         exclude_before_write([(rel_key, target_path)])  # excluded before written (FPpIu)
         if BaseIntegrator.keeps_tracked(target_path, rel_key, managed, force, diagnostics):
             return True
-        if not target_path.exists():
-            return False
-        if managed:
-            return False
-        if force:
-            from apm_cli.core.deployment_personal import personal_force_replaced
+        if verdict == "write":
+            if force and not managed and target_path.exists():
+                from apm_cli.core.deployment_personal import personal_force_replaced
 
-            if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
-                diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(replaced)
+                if (replaced := personal_force_replaced(rel_key, target_path)) is not None:
+                    diagnostics.warn(replaced) if diagnostics is not None else _rich_warning(
+                        replaced
+                    )
             return False
+        if diagnostics is not None:
+            diagnostics.skip(rel_path)
+        else:
+            _rich_warning(
+                f"Skipping {rel_path} -- local file exists (not managed by APM). "
+                f"{LOCAL_FILE_UNMANAGED.sentence()}"
+            )
+        return True
+
+    @staticmethod
+    def collision_verdict(
+        target_path: Path, rel_path: str, managed_files: set[str] | None, force: bool
+    ) -> str:
+        """The one collision decision: ``"refuse"``, ``"skip"`` or ``"write"``.
+
+        Pure (path metadata only), so a preview asks the very predicate the writers
+        act on (#6927 Fkvwl). A linked destination is refused; an existing file no
+        managed key (or managed case/normalization alias) names is the user's and is
+        skipped unless *force*.
+        """
+        if target_path.is_symlink():
+            return "refuse"
+        managed_files = set() if managed_files is None else managed_files
+        rel_key = rel_path.replace("\\", "/")
+        if not target_path.exists() or rel_key in managed_files or force:
+            return "write"
         rel_parts = PurePosixPath(rel_key).parts
         # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
         anchor = rel_key[: len(PurePath(rel_key).anchor)]
@@ -444,20 +467,9 @@ class BaseIntegrator:
             alias = stored_alias(target_path.parents[len(rel_parts) - 1], rel_key, managed_files)
         else:
             alias = None
-        if alias is not None:
-            # A managed file renamed upstream only by case/normalization is
-            # still APM-owned on case-insensitive filesystems: its stored
-            # spelling is the managed key (set lookups, no inventory scan).
-            return False
-
-        if diagnostics is not None:
-            diagnostics.skip(rel_path)
-        else:
-            _rich_warning(
-                f"Skipping {rel_path} -- local file exists (not managed by APM). "
-                f"{LOCAL_FILE_UNMANAGED.sentence()}"
-            )
-        return True
+        # A managed file renamed upstream only by case/normalization is still
+        # APM-owned on case-insensitive filesystems (set lookups, no inventory scan).
+        return "write" if alias is not None else "skip"
 
     @staticmethod
     def keeps_tracked(

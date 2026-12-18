@@ -116,10 +116,10 @@ _CATALOG: tuple[Deprecation, ...] = (
         replacement="`targets:` (exact value shown when possible); delete an empty key",
         template=(
             "{label} uses the deprecated 'target:' key; 'target:' will be removed in "
-            "v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. {hint}"
+            "v2.0.0 or later (not before 2027-02-17) in favor of 'targets:'. {hint}"
         ),
         since="0.37.0",
-        removal="0.43.0",
+        removal="2.0.0",
         removal_floor="2027-02-17",
     ),
     Deprecation(

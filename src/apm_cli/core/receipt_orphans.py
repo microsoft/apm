@@ -183,8 +183,16 @@ def _select(
     *,
     held_only: bool = False,
     missing: list[Path] | None = None,
+    retires_personal: bool = True,
 ) -> tuple[ReceiptOrphan, ...]:
-    """Unclaimed receipted candidates; *missing* collects unclaimed ones already gone."""
+    """Unclaimed receipted candidates; *missing* collects unclaimed ones already gone.
+
+    Only a deploying command retires personal outputs: *retires_personal* is True
+    for an install alone, which re-derives the personal set (its *deployed* claims
+    every live one) and retires the rest. A command that deploys nothing (prune,
+    audit --ci, install --frozen) passes False and keeps this clone's proven
+    personal files, as it cannot tell a live personal output from a retired one.
+    """
     receipts = session.receipt_hashes()
     if not receipts:
         return ()
@@ -236,9 +244,24 @@ def _select(
     if not survivors:
         return ()
     claimed = _claimed_spellings(root, values, resolved=True)
+    personal = frozenset() if retires_personal else _live_personal(session)
     return tuple(
-        ReceiptOrphan(rel, held) for path, rel, held in survivors if not _is_claimed(path, claimed)
+        ReceiptOrphan(rel, held)
+        for path, rel, held in survivors
+        if rel not in personal and not _is_claimed(path, claimed)
     )
+
+
+def _live_personal(session: DeploymentMaterializationSession) -> frozenset[str]:
+    """This clone's proven personal files, which no deploy-free command retires (FdAbT).
+
+    The one live-personal exclusion audit --ci, install --frozen and prune share
+    (#5955 (c)). A personal output whose receipt, exclude line or bytes no longer
+    prove it is not excluded, so prune still cleans it.
+    """
+    from apm_cli.install.overlay_pull_risk import live_personal  # the one ownership owner
+
+    return live_personal(session.root, user_scope=session.scope.value == "user")
 
 
 def receipt_orphans(
@@ -250,6 +273,7 @@ def receipt_orphans(
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
     missing: list[Path] | None = None,
+    retires_personal: bool = True,
 ) -> tuple[ReceiptOrphan, ...]:
     """Read-only: receipted files under *deploy_root* nothing current claims.
 
@@ -265,7 +289,14 @@ def receipt_orphans(
     session = _bound_session(deploy_root, scope)
     if session is None:
         return ()
-    return _select(session, (lockfile, prior), deployed, targets, missing=missing)
+    return _select(
+        session,
+        (lockfile, prior),
+        deployed,
+        targets,
+        missing=missing,
+        retires_personal=retires_personal,
+    )
 
 
 def held_orphan_paths(
@@ -278,13 +309,11 @@ def held_orphan_paths(
     proven personal files are its own, never leftovers (#5955 (c)).
     """
     from apm_cli.core.scope import InstallScope
-    from apm_cli.install.overlay_state import excluded_personal_files
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     project = [target for target in targets if target.managed_deploy_root is None]
-    orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project)
-    personal = frozenset() if user_scope else excluded_personal_files(deploy_root)
-    held = [orphan for orphan in orphans if orphan.held and orphan.path not in personal]
+    orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project, retires_personal=False)
+    held = [orphan for orphan in orphans if orphan.held]
     return [orphan.path for orphan in _untracked(deploy_root, user_scope, held)]
 
 
@@ -354,6 +383,7 @@ def receipt_cleanup_pending(
     lockfile: LockFile | None,
     *,
     target: str | list[str] | None = None,
+    changes_only: bool = False,
 ) -> bool:
     """Whether a full install of *project_root* would remove a receipted leftover (#3188).
 
@@ -362,7 +392,8 @@ def receipt_cleanup_pending(
     the install's ``--target`` selection, which wins over apm.yml's. A receipt
     whose unclaimed file is already gone is work too: cleanup retires it (I1).
     Doubt (no lock, no receipt, unresolvable targets) answers ``False``: the
-    no-op keeps every file.
+    no-op keeps every file. *changes_only*: only what cleanup would change counts, not
+    an edited leftover it merely keeps and names (a dry run never advertises that).
     """
     from apm_cli.core.scope import InstallScope, manifest_file
     from apm_cli.integration.targets import resolve_targets
@@ -380,9 +411,20 @@ def receipt_cleanup_pending(
     except Exception:
         return False
     missing: list[Path] = []
-    return bool(
-        _select(session, (lockfile,), (), targets, held_only=True, missing=missing) or missing
-    )
+    orphans = _select(session, (lockfile,), (), targets, missing=missing)
+    held = [orphan for orphan in orphans if orphan.held]
+    # A force-added personal output is the team's: cleanup vetoes it, so it is no work.
+    if missing or (held and _untracked(project_root, False, held)):
+        return True
+    # An edited leftover is work too: cleanup keeps it and names it (req-lk-024),
+    # unless the personal layer claims it, which names its own edits.
+    if changes_only or not orphans:
+        return False
+    from apm_cli.install.overlay_pull_risk import personal_claims  # the owner reads it
+
+    personal = personal_claims(project_root)
+    edited = [orphan for orphan in orphans if orphan.path not in personal]
+    return bool(edited and _untracked(project_root, False, edited))
 
 
 def remove_receipt_orphans(
@@ -394,6 +436,8 @@ def remove_receipt_orphans(
     targets: Iterable[TargetProfile],
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
+    retires_personal: bool = True,
+    withheld: Iterable[str] = (),
 ) -> CleanupResult:
     """Delete receipted files nothing current claims and that hold their receipted bytes.
 
@@ -403,6 +447,7 @@ def remove_receipt_orphans(
     deleted files retire their receipt rows, and only directories left
     empty are removed.
     """
+    from apm_cli.install.overlay_pull_risk import withheld_personal  # the ownership owner
     from apm_cli.integration.base_integrator import BaseIntegrator
     from apm_cli.integration.cleanup import (
         CleanupResult,
@@ -415,12 +460,24 @@ def remove_receipt_orphans(
     if session is None:
         return CleanupResult(user_scope=user_scope)
     missing: list[Path] = []
-    orphans = _select(session, (lockfile, prior), deployed, targets, missing=missing)
+    orphans = _select(
+        session,
+        (lockfile, prior),
+        deployed,
+        targets,
+        missing=missing,
+        retires_personal=retires_personal,
+    )
     if missing:
         # A receipt for a file the user moved aside is stale: identical bytes the
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)
     orphans = _untracked(deploy_root, user_scope, orphans)
+    if orphans and not user_scope:
+        # A *withheld* (policy-refused) harness's receipted personal file is the overlay
+        # owner's to keep, never a team orphan (#5955 clause 8); any other is cleaned.
+        kept = withheld_personal(deploy_root, [o.path for o in orphans], withheld)
+        orphans = [orphan for orphan in orphans if orphan.path not in kept]
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root
@@ -444,6 +501,17 @@ def remove_receipt_orphans(
     )
     BaseIntegrator.cleanup_empty_parents(result.deleted_targets, stop_at=root)
     return result
+
+
+def _shared_root_paths(paths: list[str]) -> frozenset[str]:
+    """The *paths* under a root more than one harness deploys into: only there can a
+    personal file sit among the team's. A root one harness owns is the team's (QL)."""
+    from apm_cli.integration.targets import KNOWN_TARGETS, get_integration_prefixes
+
+    owners = [get_integration_prefixes([profile]) for profile in KNOWN_TARGETS.values()]
+    return frozenset(
+        path for path in paths if sum(path.startswith(prefixes) for prefixes in owners) > 1
+    )
 
 
 def release_team_replaced(project_root: Path, paths: list[str]) -> frozenset[str]:
