@@ -150,6 +150,7 @@ import yaml
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
+from tests.lifecycle.consent_law import ConsentRoots
 from tests.lifecycle.journeys import gate
 from tests.lifecycle.journeys import normalize as norm
 from tests.lifecycle.journeys import twins as twin_layouts
@@ -163,6 +164,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     _crosses_link,
+    apm_home_snapshot,
     audit_warning_exit,
     check_cross_cutting,
     check_obligation,
@@ -225,6 +227,15 @@ _KILL_AFTER_SEAL = (
 # seam logs each file it writes (rel -> sha256) to $APM_TEST_SEAM_WRITES; those
 # the step lists in ``user_writes`` are the user's, not the command's (I1-X2, I7-X3).
 _SEAMS: Mapping[str, str] = {
+    # G8 (R9): a team-target change killed (exit 137) right before the deploy journal
+    # records its first write, as a SIGKILL there would leave it.
+    "killed-before-deploy-record": (
+        "import os\n"
+        "import apm_cli.install.deploy_snapshot as m\n"
+        "def record(self, *args, **kwargs):\n"
+        "    os._exit(137)\n"
+        "m.DeployJournal.record = record\n"
+    ),
     # The first planned destination gets the profile's bytes after planning
     # judged it absent, so apply_plan's own identity check refuses (#6617).
     "profile-destination-changed": (
@@ -1109,12 +1120,19 @@ class JourneyRun:
         managed -= _personal_copies(project)
         user_bytes = _seam_user_bytes(step, self.world.root / "seam-writes.json")
         cache = Path(self.world.env["APM_CACHE_DIR"])
-        deployed, self._allowed = gate.observe(
+        consent = ConsentRoots(
             project,
             self.world.apm_home,
             cache,
             policy_source=self.world.env.get("APM_POLICY_SOURCE"),
             registry=self.world.services.registry_documents(),
+        )
+        deployed, self._allowed = gate.observe(
+            project,
+            self.world.apm_home,
+            cache,
+            policy_source=consent.policy_source,
+            registry=consent.registry,
         )
         return Observation(
             state=LifecycleStateSnapshot.capture(
@@ -1127,6 +1145,8 @@ class JourneyRun:
             lock=lock,
             managed_paths=frozenset(managed),
             user_bytes=user_bytes,
+            apm_home=apm_home_snapshot(self.world.apm_home),
+            consent=consent,
         )
 
     def _cells(self, n: int) -> dict[str, tuple[ExpectedCell, ...]]:
@@ -1807,6 +1827,8 @@ class JourneyRun:
                 after=facts.after,
                 result=result,
                 evidence=evidence,
+                # A step of several commands: each had its own Law C window (_checked).
+                single_command=len(facts.commands) == 1,
             )
 
     def check_seen(self) -> None:
