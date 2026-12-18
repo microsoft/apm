@@ -14,9 +14,8 @@
     "team.first_run_names_each_target"
   ],
   "why_missed": "no lifecycle world had two developers",
-  "note": "PR-keyed; converted from known_gaps/team-j-ben (QL ruling). Refs #5955 #6609. The J-BEN first-run transcript (a line naming the locked packages and each harness's share) stays a strict deferred-design KnownFailure on #5955 (#6637); the cells below pin the law without it.",
+  "note": "PR-keyed; converted from known_gaps/team-j-ben (QL ruling). Refs #5955 #6609. The gap's bound cell, tests/lifecycle/scenarios/test_team_ben_journey.py::test_j_ben_first_run_on_a_claude_team_reads_as_printed, is not a regression test: it stays a strict deferred-design KnownFailure on #5955 (#6637) for the first-run transcript line that names the locked packages and each harness's share. The cells below pin the law.",
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_team_ben_journey.py::test_j_ben_first_run_on_a_claude_team_reads_as_printed",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_harness_gets_the_team_skill_and_names_its_source",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_personal_outputs_are_kept_out_of_git_by_one_managed_block",
     "tests/lifecycle/scenarios/test_team_overlay.py::test_a_personal_target_never_adds_servers_to_a_tracked_mcp_file",
