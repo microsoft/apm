@@ -973,36 +973,65 @@ def _announcing(tmp_path: Path, notice: str):
     return project, ctx
 
 
+_TEAM_LINE = "Team harnesses inferred from "
+
+
+def _where(monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    """A developer machine (every CI variable cleared) or a CI run (CI=true)."""
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    for name in CI_ENV_VARS:  # from the CI predicate's owner, never a copy
+        monkeypatch.delenv(name, raising=False)
+    if where == "ci":
+        monkeypatch.setenv("CI", "true")
+
+
+def _team_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith(_TEAM_LINE)]
+
+
+@pytest.mark.parametrize("where", ["dev", "ci"])
 @pytest.mark.parametrize("notice", ["team-set", "uncommitted-harness"])
-def test_a_refused_install_names_its_notice_but_claims_nothing(tmp_path: Path, notice: str) -> None:
+def test_a_refused_install_names_its_notice_but_claims_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notice: str, where: str
+) -> None:
     """Law C (#6980): the install names its [i] line before the policy gate, but the
     clone's claim, and the .git/apm folder holding it, persist only once it commits; a
-    refused install leaves no .git/apm at all, so the next run names the line again."""
+    refused install leaves no .git/apm at all, so the next run names the line again.
+    CI pair (#7008): CI prints no inferred-team line and claims nothing either."""
     from apm_cli.install.frozen_withdrawal import held_until_released
     from apm_cli.install.harness_overlay import publish_personal
     from apm_cli.install.team_split import announce_inferred_team
 
     project, ctx = _announcing(tmp_path, notice)
+    _where(monkeypatch, where)
 
     with pytest.raises(RuntimeError, match="refused"), held_until_released():
         announce_inferred_team(ctx)
         publish_personal(ctx)  # post_deps_local publishes the run's personal state
         raise RuntimeError("refused by policy")  # check_before_release
 
-    assert ctx.logger.lines
+    if where == "dev":
+        assert _team_lines(ctx.logger.lines), ctx.logger.lines
+    else:
+        assert _team_lines(ctx.logger.lines) == [], ctx.logger.lines
     assert not (project / ".git" / "apm").exists()
 
 
+@pytest.mark.parametrize("where", ["dev", "ci"])
 @pytest.mark.parametrize("notice", ["team-set", "uncommitted-harness"])
 def test_an_install_that_commits_claims_its_notice_exactly_once(
-    tmp_path: Path, notice: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notice: str, where: str
 ) -> None:
+    """Law C (#6980): the line is claimed once the install commits, and only once.
+    CI pair (#7008): CI shows no inferred-team line, so it claims nothing."""
     from types import SimpleNamespace
 
     from apm_cli.install.harness_overlay import publish_personal
     from apm_cli.install.team_split import announce_inferred_team
 
     project, ctx = _announcing(tmp_path, notice)
+    _where(monkeypatch, where)
 
     announce_inferred_team(ctx)
     assert not (project / ".git" / "apm").exists()  # nothing before the commit
@@ -1010,6 +1039,11 @@ def test_an_install_that_commits_claims_its_notice_exactly_once(
     again = SimpleNamespace(**{**vars(ctx), "logger": _Lines(), "personal_publish": []})
     announce_inferred_team(again)
 
-    assert ctx.logger.lines
-    assert (project / ".git" / "apm" / "notices.json").is_file()
-    assert again.logger.lines == []
+    claimed = (project / ".git" / "apm" / "notices.json").is_file()
+    if where == "dev":
+        assert _team_lines(ctx.logger.lines), ctx.logger.lines
+        assert claimed
+        assert again.logger.lines == []
+    else:
+        assert _team_lines(ctx.logger.lines + again.logger.lines) == [], ctx.logger.lines
+        assert not claimed, "CI showed no inferred-team line, so it claims nothing"
