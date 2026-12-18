@@ -319,6 +319,7 @@ def test_json_envelope_summary_and_nondisclosure():
             "orphaned": 0,
             "edits_not_tracked": 0,
             "untracked": 4,
+            "kept": 0,
             "not_checked": 0,
             "project_scope": 9,
             "user_scope": 3,

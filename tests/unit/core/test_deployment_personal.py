@@ -264,3 +264,77 @@ def test_outside_an_invocation_the_session_mark_still_names_deny() -> None:
 
     refusal = personal_edit_refusal(session, _RULE)
     assert refusal is not None and "unmanaged_files: deny" in refusal
+
+
+def _unrecorded_session(root: Path) -> SimpleNamespace:
+    """A session holding no ledger record (the empty-team migration's handoff), whose
+    ``record`` registers evidence as the real one does."""
+    from apm_cli.utils.realpath import resolve_path
+
+    session = _session(root, root / _RULE, None)
+    session._records, session._destinations, session._physical_keys = {}, {}, {}
+
+    def record(written, targets, owner, *, evidence_only=False):
+        for path, content_hash in written.items():
+            key = f"claude:{path.name}"
+            session._records[key] = SimpleNamespace(
+                active_owner=owner,
+                content_hash=content_hash,
+                locator=SimpleNamespace(target="claude"),
+            )
+            session._destinations[key] = str(path)
+            session._physical_keys[resolve_path(path).as_posix()] = key
+
+    session.record = record
+    return session
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unedited", "edited"])
+def test_an_unrecorded_personal_file_is_adopted_only_while_unedited(
+    tmp_path: Path, edited: bool
+) -> None:
+    # #6972 (J34 step 23): after the empty-team migration a personal copy has a receipt
+    # row but no ledger record. Bytes equal to the receipt prove it APM's own write, so
+    # it is adopted and bound (a later bump updates it); an edited one never is.
+    root, path, _record, digest = _world(tmp_path)
+    claims = _claim(path, digest, _LATER)
+    if edited:
+        path.write_bytes(b"rule\nmine\n")
+    session = _unrecorded_session(root)
+
+    adopted = adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]])
+
+    assert (_RULE in adopted) is not edited
+    assert (_RULE in session._claims) is not edited
+
+
+def test_an_unrecorded_receipt_row_outside_the_project_is_never_adopted(tmp_path: Path) -> None:
+    # Defense in depth: the receipt row comes from .git/apm; one naming a path outside
+    # the project is never read, recorded or adopted, even when its bytes match.
+    root, path, _record, digest = _world(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(path.read_bytes())
+    claims = {"../outside.md": (_OWNER, digest, stamp_of(os.lstat(outside)), _LATER)}
+    session = _unrecorded_session(root)
+
+    assert adopt_personal_receipts(session, claims, [KNOWN_TARGETS["claude"]]) == frozenset()
+    assert session._claims == {} and session._records == {}
+
+
+def test_a_promoted_claim_without_a_ledger_record_is_left_to_the_team_install(
+    tmp_path: Path,
+) -> None:
+    # J15 step 6: `apm targets add` promotes a harness whose personal copy has no ledger
+    # record; the team install adopts it itself (#6608 F4) and names the adoption, so
+    # the unrecorded-receipt path never claims it first.
+    root, path, _record, digest = _world(tmp_path)
+    session = _unrecorded_session(root)
+
+    adopted = adopt_personal_receipts(
+        session,
+        _claim(path, digest, _LATER),
+        [KNOWN_TARGETS["claude"]],
+        promoted=frozenset({_RULE}),
+    )
+
+    assert adopted == frozenset() and session._claims == {}

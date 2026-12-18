@@ -318,7 +318,9 @@ def _personal_claimed(ctx, skill) -> frozenset[str]:
     denied = unmanaged_deny_refuses(policy)
     kept: set[str] | None = None if denied else set()  # deny: an edit refuses, any route
     refused: set[str] = set()
-    ctx.personal_claimed |= adopt_personal_receipts(session, claims, ctx.targets, kept, refused)
+    ctx.personal_claimed |= adopt_personal_receipts(
+        session, claims, ctx.targets, kept, refused, promoted=frozenset(promoted)
+    )
     refuse_personal_edits(session, refused)
     if kept and ctx.logger is not None and hasattr(ctx.logger, "record_kept_edited"):
         ctx.logger.record_kept_edited(kept)  # the deploy keeps and names each one (#6608)
@@ -394,7 +396,9 @@ def preflight_skill_materializations(
         check(local, local_plan)
         local_plan = veto.narrow(".", local_plan, local)
     from apm_cli.install.harness_overlay import keep_edited_promoted, withhold_conflicting_personal
+    from apm_cli.install.overlay_pull_risk import keep_edited_personal
 
+    conflicts = keep_edited_personal(ctx, conflicts)  # an edited own file is never foreign
     if withhold_conflicting_personal(ctx, conflicts):
         return preflight_skill_materializations(ctx, prepared)
     veto.name(ctx)
