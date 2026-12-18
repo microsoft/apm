@@ -197,7 +197,7 @@ def install_local_bundle(  # noqa: PLR0913
             integrity_check(False)
         _refuse_corrupt_bundle_hashes(global_, logger)
 
-        from ..bundle.local_bundle import bundle_declares_mcp
+        from ..bundle.local_bundle import bundle_declares_mcp, warn_target_mismatch
 
         bundle_mcp_deps, policy_mcp_deps = guarded_servers(
             _parse_legacy_bundle_mcp_servers(
@@ -274,7 +274,7 @@ def install_local_bundle(  # noqa: PLR0913
             bundle_policy, get_manifest_path(scope), dry_run=dry_run, logger=logger
         )
 
-        _warn_target_mismatch(bundle_info, targets, logger)
+        warn_target_mismatch(bundle_info, targets, logger)
 
         if bundle_lsp_deps:
             from apm_cli.install.lsp.integration import require_lsp_capable_target
@@ -494,17 +494,6 @@ def install_local_bundle(  # noqa: PLR0913
         # Tarball cleanup (caller-owned per LocalBundleInfo contract).
         if bundle_info.temp_dir is not None and bundle_info.temp_dir.exists():
             shutil.rmtree(bundle_info.temp_dir, ignore_errors=True)
-
-
-def _warn_target_mismatch(bundle_info, targets, logger) -> None:
-    """Warn on a bundle/install target mismatch."""
-    from ..bundle.local_bundle import check_target_mismatch
-
-    warning = check_target_mismatch(
-        bundle_targets=bundle_info.pack_targets, install_targets=[t.name for t in targets]
-    )
-    if warning:
-        logger.warning(warning)
 
 
 def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:

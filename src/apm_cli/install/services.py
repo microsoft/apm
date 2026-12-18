@@ -38,6 +38,7 @@ from .local_bundle_paths import deployable_bundle_pack_files as _deployable_pack
 from .local_bundle_paths import known_bundle_deploy_prefixes as _known_bundle_prefixes
 from .local_bundle_paths import superseded_bundle_renderings as _superseded_renderings
 from .local_bundle_paths import target_bundle_deploy_prefixes as _target_bundle_prefixes
+from .local_bundle_paths import target_bundle_deploy_roots as _target_deploy_roots
 from .local_bundle_paths import warn_bundle_skips as _warn_bundle_skips
 from .local_bundle_renderings import normalized_bundle_text as _normalized_bundle_text
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
@@ -902,10 +903,14 @@ def integrate_local_bundle(
     staged_hashes: dict[str, str] = {}
     staged_fallback_hashes: dict[str, str] = {}
     skipped, _skips = 0, []  # skip warnings wait for the hook stage (#6823)
+    user_scope = scope is InstallScope.USER
     from .bundle_route import folder_route_fix
     from .local_bundle_hook_roots import markdown_plugin_root_skip
 
-    _root_fix = folder_route_fix(archive=bool(getattr(bundle_info, "is_archive", False)))
+    # The remedy renders for the scope that prints it (#6823 FfeBf).
+    _root_fix = folder_route_fix(
+        archive=bool(getattr(bundle_info, "is_archive", False)), user_scope=user_scope
+    )
 
     slug = alias or bundle_info.package_id
     _renderings = _bundle_renderings(bundle_info)  # #3686: rendering provenance
@@ -952,23 +957,7 @@ def integrate_local_bundle(
     # the bundle format grows primitive-typed transforms.
     for target in targets:
         _allowed_deploy_prefixes = _target_bundle_prefixes(target)
-        # Resolve deploy root for this target.  Cowork targets can return
-        # a dynamically-resolved path; fall back to root_dir under
-        # project_root otherwise.
-        resolved_root = getattr(target, "resolved_deploy_root", None)
-        if resolved_root is not None:
-            default_deploy_root = Path(resolved_root)
-        else:
-            default_deploy_root = project_root / target.root_dir
-
-        # Build a primitive→deploy_root lookup so bundle entries that fall
-        # under a primitive with an explicit ``deploy_root`` (e.g.
-        # skills→.agents) are routed to the converged directory rather
-        # than the per-client ``target.root_dir``.
-        _primitive_roots: dict[str, Path] = {}
-        for prim_name, prim_mapping in (target.primitives or {}).items():
-            if getattr(prim_mapping, "deploy_root", None) and resolved_root is None:
-                _primitive_roots[prim_name] = project_root / prim_mapping.deploy_root
+        default_deploy_root, _primitive_roots = _target_deploy_roots(target, project_root)
 
         # #3686: an older bundle may hold several renderings of one primitive.
         _superseded = _superseded_renderings(
@@ -1170,7 +1159,6 @@ def integrate_local_bundle(
     if _canvas_ok and not dry_run:
         from .local_bundle_canvas import record_bundle_canvas
 
-        user_scope = scope is InstallScope.USER
         record_bundle_canvas(
             project_root, targets, str(slug), approval_key, deployed_files, user_scope=user_scope
         )
