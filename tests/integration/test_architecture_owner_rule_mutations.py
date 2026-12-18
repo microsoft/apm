@@ -147,6 +147,48 @@ def test_archive_member_reads_cannot_bypass_the_limits_owner(
     ("path", "original", "replacement"),
     [
         pytest.param(
+            "src/apm_cli/deps/oci/client.py",
+            "                max_hops=MAX_REDIRECTS,\n",
+            "                max_hops=0,\n",
+            id="oci-client-walks-redirects-itself",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/oci/client.py",
+            "                cross_origin=AnonymousCrossOriginFollow(\n",
+            "                cross_origin=None and AnonymousCrossOriginFollow(\n",
+            id="oci-client-drops-the-anonymous-follow-policy",
+        ),
+        pytest.param(
+            "src/apm_cli/utils/http_credentials.py",
+            "            verdict = _cross_origin_refusal(target, policy)\n",
+            "            verdict = None\n",
+            id="owner-follows-any-off-origin-hop",
+        ),
+        pytest.param(
+            "src/apm_cli/deps/registry/client.py",
+            "from ...utils.http_credentials import (",
+            "_ANY = AnonymousCrossOriginFollow()\nfrom ...utils.http_credentials import (",
+            id="second-anonymous-follow-consumer",
+        ),
+    ],
+)
+def test_off_origin_redirects_cannot_bypass_the_origin_bounded_owner(
+    path: str, original: str, replacement: str
+) -> None:
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "transport-platform-origin-bounded-redirect"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
             "src/apm_cli/deps/download_strategies.py",
             "        configured = configured_github_host()\n",
             '        configured = os.getenv("GITHUB_HOST", "").lower()\n',

@@ -13,6 +13,12 @@ redirect is followed, keeps credentials on in-bound hops, and keeps ambient
   ``urllib`` ``urlopen``, which copies every header to any redirect target.
 * The registry client, marketplace client and marketplace builder route their
   requests through the owner.
+* Following a redirect OFF the origin is the owner's decision too: the OCI
+  client (#6989, blobs on a CDN) passes an ``AnonymousCrossOriginFollow``
+  policy (HTTPS or loopback HTTP, ``allow_host`` hook, no credentials) and no
+  longer walks redirects hop by hop itself. Only the OCI client may build that
+  policy; the legacy boolean anonymous follow stays reserved for the
+  marketplace client.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ _OWNER = "src/apm_cli/utils/http_credentials.py"
 _REGISTRY_CLIENT = "src/apm_cli/deps/registry/client.py"
 _MARKETPLACE_CLIENT = "src/apm_cli/marketplace/client.py"
 _MARKETPLACE_BUILDER = "src/apm_cli/marketplace/builder.py"
+_OCI_CLIENT = "src/apm_cli/deps/oci/client.py"
 
 _CODE_LINE = r"^(?!\s*#)"
 _ALLOW_REDIRECTS = re.compile(_CODE_LINE + r".*\ballow_redirects\s*=")
@@ -44,6 +51,7 @@ _CREDENTIAL_LITERAL = re.compile(
     _CODE_LINE + r".*[\"'](?:Authorization|PRIVATE-TOKEN|Proxy-Authorization)[\"']"
 )
 _CROSS_ORIGIN_FOLLOW = re.compile(_CODE_LINE + r".*follow_cross_origin_without_credentials=True")
+_ANONYMOUS_FOLLOW_POLICY = re.compile(_CODE_LINE + r".*\bAnonymousCrossOriginFollow\(")
 
 # Frozen inventory: each site either refuses every redirect or carries no APM
 # credential. Counts are exact so a new site (or a migrated one) must update
@@ -66,6 +74,7 @@ _MAX_REDIRECTS_EXEMPT: Mapping[str, tuple[int, str]] = {
     "src/apm_cli/utils/archive.py": (1, "anonymous archive download; no APM credential"),
 }
 _CROSS_ORIGIN_FOLLOW_ALLOWED = frozenset({_MARKETPLACE_CLIENT})
+_ANONYMOUS_FOLLOW_POLICY_ALLOWED = frozenset({_OCI_CLIENT})
 
 _OWNER_CONTRACT: tuple[str, ...] = (
     '"Proxy-Authorization",',
@@ -76,6 +85,10 @@ _OWNER_CONTRACT: tuple[str, ...] = (
     "reason = origin_bound_refusal(target, base_url=base_url, bind_query=bind_query)",
     "def _remove_dot_segments(",
     "_comparable_host(parts.hostname)",
+    "class AnonymousCrossOriginFollow:",
+    "def insecure_transport_refusal(",
+    "verdict = _cross_origin_refusal(target, policy)",
+    "transport = insecure_transport_refusal(url, loopback_http=cross_origin.loopback_http)",
 )
 
 _CONSUMERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], str], ...] = (
@@ -96,6 +109,17 @@ _CONSUMERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], str], ...] = (
         ("resp = origin_bounded_request(",),
         ("urllib.request", "add_header("),
         "Marketplace metadata fetches must use the shared credential-scoped HTTP owner",
+    ),
+    (
+        _OCI_CLIENT,
+        (
+            "return origin_bounded_request(",
+            "max_hops=MAX_REDIRECTS,",
+            "cross_origin=AnonymousCrossOriginFollow(",
+        ),
+        ("max_hops=0", "REDIRECT_STATUS_CODES", '.headers.get("Location")', "urljoin(current"),
+        "OCI registry requests must follow redirects only through origin_bounded_request "
+        "with an AnonymousCrossOriginFollow policy, never hop by hop",
     ),
 )
 
@@ -194,6 +218,16 @@ def _check_origin_bounded_redirect(provider: FactsProvider) -> tuple[Violation, 
                     "use origin_bounded_request",
                     line=urlopen_lines[0],
                 )
+            )
+        if path not in _ANONYMOUS_FOLLOW_POLICY_ALLOWED:
+            findings.extend(
+                violation(
+                    _RULE_ID,
+                    path,
+                    "an anonymous cross-origin follow policy is reserved for the OCI client",
+                    line=line,
+                )
+                for line in _matching_lines(lines, _ANONYMOUS_FOLLOW_POLICY)
             )
         if path not in _CROSS_ORIGIN_FOLLOW_ALLOWED:
             findings.extend(
