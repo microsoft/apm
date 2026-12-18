@@ -1,10 +1,10 @@
 ---
 title: Agent Package Manager
-description: Lock what your agents load. APM declares, locks and governs the skills, plugins, MCP servers and hooks your coding agents use, on the harnesses you already run.
+description: APM declares, locks and governs the skills, plugins, MCP servers and hooks your coding agents load. The team shares one locked setup, each developer keeps their own tool and skills, and the org governs both.
 template: splash
 hero:
   title: Lock what your agents load.
-  tagline: Portable by manifest. Verified by lockfile. Governed by policy.
+  tagline: The team shares one locked setup. You keep your own tool and your own skills. The org governs both, everywhere.
   actions:
     - text: Get started in 5 minutes
       link: /apm/quickstart/
@@ -17,9 +17,8 @@ hero:
 
 import { Card, CardGrid, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
 
-APM is the dependency manager for the agent supply chain: one manifest, one lockfile and one
-org policy for the skills, plugins and MCP servers your agents load, with the harnesses and
-marketplaces you already use.
+APM is the dependency manager for the agent supply chain: the skills, plugins, MCP servers and
+hooks your coding agents load, in the tools and marketplaces you already use.
 
 <Tabs syncKey="os">
   <TabItem label="macOS">
@@ -42,51 +41,21 @@ marketplaces you already use.
 No account and no registry. Packages come from git: GitHub, GitHub Enterprise, Azure DevOps,
 GitLab. [Other install options](./getting-started/installation/).
 
-**Works with your harness**, the agent tool that reads the files: GitHub Copilot, Claude Code,
+**Works with your harness**, the coding agent that loads these packages: GitHub Copilot, Claude Code,
 Grok Build, Cursor, OpenCode, Codex, Gemini CLI, Windsurf and Kiro.
 
-## Skills, plugins and MCP servers, one tool
+## The team shares one locked setup
+
+Declare skills, plugins and MCP servers once. APM writes each harness's own files, MCP config
+included, so nobody hand-edits `.mcp.json` or `.cursor/mcp.json`:
 
 ```bash frame="terminal"
-# A skill, the way npx skills add does it
 apm install vercel-labs/agent-skills --skill deploy-to-vercel
-
-# A plugin from a marketplace
-apm marketplace add anthropics/claude-code
-apm install commit-commands@claude-code-plugins
-
-# An MCP server, configured for every harness in the project
 apm install --mcp io.github.github/github-mcp-server --transport http
 ```
 
-Commit `apm.yml` and `apm.lock.yaml`. A teammate clones the repository and gets the same setup:
-
-```text frame="none"
-$ apm install --frozen
-[*] Installed 2 APM dependencies and 1 MCP server in 1.5s.
-[i] Deployed files verified against apm.lock.yaml.
-```
-
-[Try it in five minutes](./quickstart/).
-
-## MCP servers without hand-edited JSON
-
-Every harness keeps MCP servers in its own file and format: a shared `.mcp.json` for Claude
-Code and GitHub Copilot, `.cursor/mcp.json` for Cursor, `.codex/config.toml` for Codex, and more.
-Declare a server once in `apm.yml` and APM writes each of those files for you, on every machine.
-
-- **One declaration, every harness.** Add a harness later and the same servers follow.
-- **Secrets stay out of the repository.** Write tokens as `${VAR}` references; APM translates
-  them into each harness's own syntax, so the harness reads the value when it starts the server.
-- **No surprise servers.** A self-defined server that arrives through someone else's package is
-  held back until you declare or approve it.
-
-[Add MCP and LSP servers](./consumer/install-mcp-servers/).
-
-## Copies drift silently. Locked dependencies show you the drift.
-
-A skill pasted into ten repositories becomes ten skills. Declare it once instead, and APM records
-exactly what you got.
+Copies drift silently: a skill pasted into ten repositories becomes ten skills. APM records
+exactly what you got instead:
 
 <CardGrid>
   <Card title="apm.yml -- what you asked for">
@@ -110,34 +79,52 @@ exactly what you got.
   </Card>
 </CardGrid>
 
-APM writes each harness's own format, so nobody changes tools. Keep your harness and your
-marketplaces; APM adds the manifest, the lockfile and the policy underneath.
-[See what lands where](./reference/targets-matrix/).
+Commit both files. A teammate clones the repository and gets the same setup:
 
-## Three ways in
+```text frame="none"
+$ apm install --frozen
+[*] Installed 2 APM dependencies and 1 MCP server in 1.5s.
+[i] Deployed files verified against apm.lock.yaml.
+```
+
+[Try it in five minutes](./quickstart/).
+
+## You keep your own tool and your own skills
+
+The team names its harnesses in `apm.yml`. If you work in Cursor and the team uses Copilot,
+`apm targets add cursor --local` gives you the team's setup in Cursor, in your clone only. It
+never enters git or `apm.lock.yaml`. Add your own skills to one checkout or every project; they
+stay out of the team's files too.
+
+## The org governs both, everywhere
+
+One `apm-policy.yml` decides which sources, MCP servers and executables your agents may load.
+APM applies it on every install, in pull requests that run `apm audit --ci`, and on laptops
+set to use it, `-g` installs included. An administrator's machine policy can refuse bypasses.
+APM governs what gets installed; your harness governs what runs.
+[Read the security model](./enterprise/security/).
+
+## What do you want to do?
 
 <CardGrid>
-  <LinkCard title="Use skills, plugins and MCP servers" description="Install them once; keep every clone and CI run identical. apm install" href="/apm/consumer/" />
-  <LinkCard title="Publish packages" description="Ship versioned skills and plugins that teams pin and update on their schedule. apm init" href="/apm/producer/" />
-  <LinkCard title="Govern your organization" description="Decide which sources agents may load from, and check every pull request. apm audit --ci" href="/apm/enterprise/" />
-  <LinkCard title="Why this matters" description="What the agent supply chain is, and why teams build marketplaces of agent capabilities." href="/apm/concepts/agent-supply-chain/" />
+  <LinkCard title="Adopt APM in a mixed-tool team" description="Share one setup while everyone stays on Copilot, Claude Code or Cursor, without committing every tool's folders." href="./consumer/mixed-tool-teams/" />
+  <LinkCard title="Use your own skills alongside the team's" description="Keep personal skills out of the team's repository and git status, and undo any step." href="./consumer/personal-setup/" />
+  <LinkCard title="Upgrade from 0.x to 1.0" description="See what 1.0 removed and changed, and fix each item before CI goes red." href="./getting-started/upgrade-to-1-0/" />
+  <LinkCard title="Bring your existing setup" description="Keep the skills, plugins and MCP servers you already have. Declare them instead of starting over." href="./getting-started/coming-from/" />
+  <LinkCard title="Enforce policy on every developer machine" description="Stop user-wide installs on laptops from slipping past the policy your repositories enforce." href="./enterprise/govern-every-machine/" />
+  <LinkCard title="Gate CI on stable contracts" description="Fail pull requests that break policy. Parse a JSON report that will not break your scripts during APM 1.x." href="./enterprise/enforce-in-ci/" />
 </CardGrid>
 
-## From one repository to your whole organization
+Publishing skills or plugins for others? Start at [Publish packages](./producer/). New to the
+idea? Read [The agent supply chain](./concepts/agent-supply-chain/).
 
-Teams that run coding agents at scale end up building the same thing: a marketplace of approved
-agent capabilities, published by a central team and installed by many repositories. APM is the
-dependency layer under that marketplace.
+## Stable from 1.0
 
-| Step | What you turn on | What you get |
-|---|---|---|
-| 1 | `apm.yml` and `apm.lock.yaml` in each repository | The same files on every machine |
-| 2 | `apm install --frozen` and `apm audit --ci` in CI | CI fails when the files and the lockfile disagree |
-| 3 | An organization `apm-policy.yml` | One place to allow or deny sources, MCP servers and executables |
-| 4 | An `executables:` policy, approvals and an exported inventory | Hooks and MCP servers need an approval before they deploy; a CycloneDX or SPDX list on demand |
-
-APM governs what gets installed. Your harness governs what runs.
-[Read the security model](./enterprise/security/).
+APM 1.x follows Semantic Versioning: commands, `apm.yml`, `apm.lock.yaml`, `apm-policy.yml` and
+JSON output change only by addition; breaking changes wait for a major release
+([Compatibility guarantees](./reference/compatibility-guarantees/)).
+Build your tooling on the [published JSON schemas](./specs/schemas/), which keep their URLs and
+bytes forever.
 
 ## Recognized by practitioners
 
@@ -148,7 +135,8 @@ APM governs what gets installed. Your harness governs what runs.
   and [Renovate](./consumer/update-and-refresh/#renovate); Agent Packages repositories in
   [JFrog Artifactory](./enterprise/org-marketplace/); runs in
   [GitHub Agentic Workflows](./consumer/run-in-ci/).
-- An open specification, [OpenAPM v0.1](./specs/openapm-v01/), with conformance tests.
+- An open specification for the file formats, [OpenAPM v0.1](./specs/openapm-v01/), versioned
+  separately from the CLI, with conformance tests.
 - [Organizations using APM](./about/adopters/), listed with their consent.
 
 ---

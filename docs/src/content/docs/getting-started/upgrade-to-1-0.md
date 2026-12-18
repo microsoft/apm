@@ -60,18 +60,21 @@ few behaviors changed: work through this page, run `apm install`, review `git st
 
 ## New in 1.0
 
-- `apm targets add` and `apm targets remove` edit the team's harnesses in `apm.yml`; `--local`
-  keeps a harness for you only. See [`apm targets`](../../reference/cli/targets/).
-- `targets: []` declares a team that commits no harness files; each developer's harness stays
-  personal. See [Manifest schema](../../reference/manifest-schema/).
+- `apm targets add` and `apm targets remove` edit the team's harnesses in `apm.yml`. `--local`
+  keeps a harness for you only; `targets: []` means the team commits no harness files.
+  See [Adopt APM in a mixed-tool team](../../consumer/mixed-tool-teams/).
 - `apm config set policy-source <file-or-url>` makes `apm install -g`, `apm update -g` and
-  `apm uninstall -g` enforce your org policy. See
-  [Govern user-scope installs](../../enterprise/apm-policy/#govern-user-scope-installs).
-- `apm update` and `apm update --dry-run` list the primitives each updated dependency adds,
-  removes or changes. See [`apm update`](../../reference/cli/update/).
+  `apm uninstall -g` enforce your org policy, and an administrator's machine policy sets a floor
+  other policies only tighten. See
+  [Enforce policy on every developer machine](../../enterprise/govern-every-machine/).
 - `-g` commands that change your user lockfile keep the previous `apm.yml` and lockfile in
   `~/.apm/previous/`. See
-  [Roll back a user-scope update](../../reference/cli/update/#roll-back-a-user-scope-update).
+  [Undo a user-scope change](../../consumer/personal-setup/#undo-a-user-scope-change).
+- The `apm audit --ci -f json` report has a published schema, `audit-ci-output-v1`, stable for
+  all of 1.x. See
+  [Parse the report in your own tooling](../../enterprise/enforce-in-ci/#parse-the-report-in-your-own-tooling).
+- `apm update` and `apm update --dry-run` list the primitives each updated dependency adds,
+  removes or changes. See [`apm update`](../../reference/cli/update/).
 
 ## Singular `target:` still works
 
