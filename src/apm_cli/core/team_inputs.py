@@ -52,6 +52,31 @@ class TeamInputsUnknown(Exception):
     """The team's inputs exist but cannot be read: the team set is unknown (#5955)."""
 
 
+def audit_team_decision(project_root: Path, decision, recorded, *, user_scope: bool):
+    """The team set audit judges, read as install reads it (#6968).
+
+    A declared ``targets: []`` audits only what the lock still records (the
+    rows a hand edit preserved), never a detected harness root. An undeclared,
+    unrecorded project audits the team install infers from what git shares;
+    outside git, or when that team is unknown, audit's discovery is unchanged.
+    """
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+
+    if decision.value == []:
+        return EffectiveTargetDecision(list(recorded), "deployment ledger")
+    if user_scope or decision.value is not None:
+        return decision
+    from apm_cli.core.team_inference import infer_team_set
+
+    try:
+        inferred = infer_team_set(*gather_team_inputs(project_root))
+    except TeamInputsUnknown:
+        return decision
+    if inferred is None:
+        return decision
+    return EffectiveTargetDecision(sorted(inferred.team), inferred.source)
+
+
 def _lock_records(project_root: Path) -> dict[str, DeploymentRecord]:
     """The records of the lock ``HEAD`` holds, else of the working-tree lock, else ``{}``.
 

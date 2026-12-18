@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.lifecycle.generator import team_shape as ts
-from tests.lifecycle.generator.team_shape_exec import execute, policy_refuses
+from tests.lifecycle.generator.team_shape_exec import execute
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import TeamWorld
 
@@ -46,15 +46,6 @@ def _smoke() -> frozenset[str]:
 
 
 SMOKE = _smoke()
-# A declared targets: [] passes enforce, and allow is never judged once enforce is set
-# (policy_checks._check_compilation_target).
-_TARGET_POLICY = KnownFailure(
-    "#6968",
-    "compilation.target passes a declared [] under enforce and skips allow under enforce",
-    r"POLICY=enforce(-and-allow)? with TEAM=\S+ exited 0, not refused",
-)
-
-
 # An uninstall or prune whose personal receipt save is refused after the lockfile commit
 # exits 0 (#6982), but leaves the personal retirement to the next command: one run does
 # not converge (#7029, 1.0.1). The install rows pass since #6980.
@@ -73,8 +64,6 @@ def _known(row: ts.TsRow) -> KnownFailure | None:
     cell = row.cell
     if (cell["OP"], cell["FAULT"]) in _PERSONAL_AFTER_COMMIT_CELLS:
         return _PERSONAL_SAVE_AFTER_COMMIT
-    if policy_refuses(row):
-        return _TARGET_POLICY
     return None
 
 
