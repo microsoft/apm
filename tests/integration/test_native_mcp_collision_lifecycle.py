@@ -1990,3 +1990,50 @@ def test_removing_the_last_server_names_the_kept_remedy_when_refused(
     assert "confirm no kept MCP entry remains" in output, output
     assert "retry the same command" not in output, output
     assert scenario.servers("claude")["notes"]["url"] == _PERSONAL
+
+
+@pytest.mark.parametrize("original", ["copy", "edited-original"])
+def test_a_pending_mcp_row_never_removes_the_users_entry_at_the_servers_other_key(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    original: str,
+) -> None:
+    """Seeds 01/02 (#6655, the #4899 world): a refused deselection leaves a pending
+    retirement row for claude; the user restores APM's entry and adds the same entry
+    (or keeps an edited original) at the server's other key, and the write records
+    are gone. Neither key is provably APM's, so install removes neither (Law A, A6).
+    Every command runs under Law A (``law_a.JudgedRunner``), so a removal is its red."""
+    from tests.lifecycle import law_a
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    scenario = scenario_factory(runner)
+    scenario.runner = law_a.JudgedRunner(runner, scenario.project, scenario.isolated.home)
+    with _registry(scenario) as registry:
+        scenario.declare([{"name": "io.example/registered", "registry": registry.url}])
+        first = scenario.install()
+        assert first.returncode == 0, first.stdout + first.stderr
+    entry = scenario.servers("claude")["registered"]
+    edited = {**entry, "url": "http://127.0.0.1:9/personal"}
+    scenario.edit("claude", "registered", edited)
+    document = tomlkit.parse(scenario.path("codex").read_text(encoding="utf-8"))
+    document["mcp_servers"].pop("registered")
+    scenario.path("codex").write_text(tomlkit.dumps(document), encoding="utf-8")
+    scenario.declare(
+        [
+            {
+                **_http("http://127.0.0.1:8000/registered"),
+                "name": "io.example/registered",
+                "targets": ["codex"],
+            }
+        ]
+    )
+    refused = scenario.install()
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    scenario.edit("claude", "registered", entry if original == "copy" else edited)
+    scenario.edit("claude", "io.example/registered", entry)
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+
+    result = scenario.install()
+
+    assert result.returncode == 0, result.stdout + result.stderr
