@@ -80,3 +80,24 @@ steps:
     exit: 0
     files: [apm_modules/]
     key_lines: ["Its change is not recovered: this install applies only what apm.yml declares now"]
+  # Step 9: an uninstall whose lockfile commit fails (#6966) exits 1, never claims
+  # "Uninstall complete", leaves apm.yml and apm.lock.yaml as they were (its apm.yml
+  # edit rides the manifest journal), and names the one install that converges.
+  - n: 9
+    run: [apm uninstall ./pkg]
+    env: {APM_TEST_FAIL_LOCK_REPLACE: "1"}
+    exit: 1
+    files: [apm_modules/, .claude/skills/s1/SKILL.md]
+    key_lines: ["Run 'apm install' to bring apm.lock.yaml in line with apm.yml."]
+    forbidden_lines: ["Uninstall complete"]
+  # Step 10 runs step 9's advice as printed: one install redeploys what step 9 deleted.
+  - n: 10
+    hint:
+      from: 9
+      advice: apm install
+      values: {}
+      outcome:
+        has: {apm.lock.yaml: [_local/pkg]}
+    run: [apm install]
+    exit: 0
+    files: [apm_modules/, .claude/skills/s1/SKILL.md]

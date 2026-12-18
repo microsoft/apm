@@ -34,6 +34,7 @@ from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
 from tests.lifecycle import list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
+from tests.lifecycle.partial_progress import RemedyRun, designed_partial_progress
 from tests.lifecycle.snapshot import FileStamp, capture_stamps, touched
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -207,6 +208,11 @@ class Operation:
     # compile only: ``--validate`` (renders nothing) and the ``--root DIR`` output root.
     validate_only: bool = False
     output_root: str = ""
+    # Designed partial progress (tests/lifecycle/partial_progress.py): the paths
+    # ("<root id>:<path>", files or folders) a failed step may leave moved, and its
+    # named remedy run twice. Only with a remedy may I7 accept moved state.
+    own_writes: tuple[str, ...] = ()
+    remedy: RemedyRun | None = None
 
     @property
     def family(self) -> str:
@@ -388,6 +394,39 @@ _NEWER_WRITER_LINE = re.compile(
 def newer_writer_says(version: str) -> str:
     """The output pattern of the newer-writer warning for a lock stamped *version*."""
     return rf"\[!\][^\[\n]*?was written by APM {re.escape(version)}, newer than this APM"
+
+
+_TOP_KEY = re.compile(r"^([A-Za-z_][\w.-]*)\s*:")
+
+
+def unowned_manifest_bytes_kept(before: str, after: str, owned: Collection[str]) -> list[str]:
+    """An APM rewrite of apm.yml keeps every byte APM does not own (S1, QL 22:11).
+
+    *owned* names the top-level keys the command edits. Every comment of *before*
+    (a full line or an end-of-line note, by its text) must still be in *after*, and
+    every other top-level key keeps its block (the key line and its indented lines,
+    comment lines aside) verbatim. Returns the problems; empty when the bytes are kept.
+    """
+    problems: list[str] = []
+    for line in before.splitlines():
+        at = line.find("#")
+        comment = line[at:].strip() if at >= 0 else ""
+        if comment and comment not in after:
+            problems.append(f"comment dropped: {comment!r}")
+    blocks: dict[str, list[str]] = {}
+    key = None
+    for line in before.splitlines():
+        match = _TOP_KEY.match(line)
+        if match:
+            key = match.group(1)
+            blocks[key] = [line]
+        elif key is not None and line.startswith((" ", "\t")) and not line.lstrip().startswith("#"):
+            blocks[key].append(line)
+    for name, lines in blocks.items():
+        block = "\n".join(lines)
+        if name not in owned and block not in after:
+            problems.append(f"unowned key {name!r} changed: {block!r}")
+    return problems
 
 
 def newer_writer_problems(
@@ -649,16 +688,33 @@ def _lock_recorded(lock: LockFile | None) -> dict[str, str | None]:
 def _i1_lock_deployed(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
-    del before, result, model, op
     lock = after.lock
     found, user = _user_write_violations(after)
     if lock is None and not after.managed_paths and not after.services:
         return found or None
     recorded = _lock_recorded(lock)
+    # A record without a hash may be a directory (a deployed skill); it must exist.
+    missing = {
+        relative
+        for relative, digest in recorded.items()
+        if not (
+            (after.deploy_root / relative).is_file()
+            if digest
+            else (after.deploy_root / relative).exists()
+        )
+    }
+    # I1-X4: a failed step's designed partial progress (I7) leaves these until its remedy.
+    designed = (
+        missing
+        if missing and _designed_progress(before, after, result, model, op, missing)
+        else set()
+    )
+    user |= designed  # exempt, so the step earns no I1 receipt
     for relative, digest in sorted(recorded.items()):
         path = after.deploy_root / relative
-        # A record without a hash may be a directory (a deployed skill); it must exist.
-        if not (path.is_file() if digest else path.exists()):
+        if relative in designed:
+            continue
+        if relative in missing:
             found.append(Violation("I1", f"recorded file is missing: {relative}"))
         # The lock records line-ending-normalized hashes (apm#1952), so CRLF on Windows matches.
         elif digest and digest != compute_file_hash(path) and relative not in user:
@@ -1142,18 +1198,22 @@ def _i7_failure_preserves_state(
         return None
     found = []
     kept_writes = _i7_x2_kept_writes(op, result)
+    moved: list[Violation] = []  # state moves designed partial progress may excuse
+    moved_paths: set[str] = set()
     if after.state.manifest_bytes != before.state.manifest_bytes:
-        found.append(Violation("I7", f"failed {op.name} changed the manifest"))
+        moved.append(Violation("I7", f"failed {op.name} changed the manifest"))
+        moved_paths.add("project:apm.yml")
     if after.state.lockfile_bytes != before.state.lockfile_bytes:
         message = f"failed {op.name} changed the lockfile"
         # I7-X2: an install that kept a user edit records what it wrote.
         if kept_writes is None:
-            found.append(Violation("I7", message))
+            moved.append(Violation("I7", message))
+            moved_paths.add("project:apm.lock.yaml")
     retirement = _i7_x1_retirement(before, after, model)
     if retirement is None and kept_writes:
         retirement = _i7_x2_retirement(before, after, model, kept_writes)
     if retirement is None:
-        found.append(Violation("I7", f"failed {op.name} changed deployed surfaces"))
+        moved.append(Violation("I7", f"failed {op.name} changed deployed surfaces"))
         retirement = frozenset()
     report = _requested_report(result.command)
     changed = [
@@ -1168,7 +1228,9 @@ def _i7_failure_preserves_state(
         and not _i7_x3_user_write(path, before, after)
     ]
     if changed:
-        found.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
+        moved.append(Violation("I7", f"failed {op.name} changed durable files: {changed}"))
+        moved_paths.update(changed)
+    found += _i7_designed_partial_progress(before, after, result, op, moved, moved_paths)
     if not _announced(op, result):
         found.append(
             Violation("I7", f"failed {op.name} exited {result.returncode} without announcing why")
@@ -1276,6 +1338,61 @@ def _bookkeeping(path: str, prefix: str) -> bool:
 
 # Retiring a file rewrites its receipt (under APM_HOME at user scope).
 _RETIREMENT_BOOKKEEPING = "deployment-receipts/"
+
+
+def _designed_progress(before, after, result, model, op, missing: set[str]) -> bool:
+    """I1-X4: the failed step passes I7 as designed partial progress, and owns *missing*."""
+    if before is None or result is None or op is None or op.remedy is None:
+        return False
+    if result.returncode == 0 or _i7_failure_preserves_state(before, after, result, model, op):
+        return False
+    owned = op.own_writes
+    return all(
+        any(f"project:{path}" == own or f"project:{path}".startswith(own + "/") for own in owned)
+        for path in missing
+    )
+
+
+def _flat_artifacts(artifacts: ArtifactSnapshotSet, paths: set[str]) -> dict[str, str]:
+    return {
+        f"{root_id}:{entry.relative_path}": f"{entry.kind}:{entry.fingerprint}"
+        for root_id, snapshot in artifacts.snapshots
+        for entry in snapshot.entries
+        if f"{root_id}:{entry.relative_path}" in paths
+    }
+
+
+def _i7_designed_partial_progress(
+    before: Observation,
+    after: Observation,
+    result: CommandResult,
+    op: Operation,
+    moved: list[Violation],
+    moved_paths: set[str],
+) -> list[Violation]:
+    """I7's state moves, unless they are designed partial progress (QL ruling, #6966).
+
+    The predicate sees only the paths I7 found moved (its bookkeeping exemptions
+    stand) and holds only with the remedy the step ran: then the moves are excused.
+    """
+    if not moved or op.remedy is None:
+        return moved
+    # A folder above an owned path is judged by the files under it, each one (QL 23:45).
+    judged = {p for p in moved_paths if not any(own.startswith(p + "/") for own in op.own_writes)}
+    problems = designed_partial_progress(
+        _flat_artifacts(before.artifacts, judged),
+        _flat_artifacts(after.artifacts, judged),
+        own_writes=op.own_writes,
+        edited=[f"project:{rel}" for rel in before.user_bytes],
+        failure_output=result.stdout + result.stderr,
+        remedy=op.remedy,
+    )
+    if not problems:
+        return []
+    return moved + [
+        Violation("I7", f"failed {op.name} is not designed partial progress: {problem}")
+        for problem in problems
+    ]
 
 
 def _within_retirement(path: str, retirement: frozenset[str]) -> bool:

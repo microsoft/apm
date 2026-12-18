@@ -2084,6 +2084,16 @@
       ]
     },
     {
+      "id": "src/apm_cli/commands/uninstall/cli.py::_persist_uninstall_lockfile | apm install",
+      "command": "apm install",
+      "placeholders": [],
+      "catalog": [
+        "uninstall-lock-unsaved"
+      ],
+      "step": "J32:10",
+      "outcome": "the printed install after an uninstall whose lockfile commit failed reconciles the lock with apm.yml: apm.lock.yaml no longer records _local/pkg"
+    },
+    {
       "id": "src/apm_cli/commands/uninstall/cli.py::_refuse_unvalidated_paths | apm install",
       "command": "apm install",
       "placeholders": [],
