@@ -162,7 +162,8 @@ steps:
   - n: 19
     run: [apm compile]
     exit: 0
-    files: [AGENTS.md, CLAUDE.md]
+    note: the empty team kept its harness-neutral AGENTS.md (step 8, #6981); compile adds CLAUDE.md
+    files: [CLAUDE.md]
   - n: 20
     run: [apm install --frozen]
     exit: 0
