@@ -2591,7 +2591,9 @@ the merged policy is matched against a dependency subject.
 treat list-valued allow/deny/require fields as a three-state value:
 (a) field omitted (or explicit `null`) means "no opinion" and is
 transparent during merge; (b) explicit empty list `[]` means
-"explicitly empty" and overrides the parent for that field; (c)
+"explicitly empty": an allow list intersects to no entries, while a deny
+or require list adds no entries and removes none it inherits, so a child
+`deny: []` never clears a parent's deny (Section 6.4); (c)
 non-empty list `[...]` carries the listed entries and merges per the
 table in [Section 6.4](#64-inheritance-and-merge-rules).
 
@@ -3008,9 +3010,10 @@ the consumer MUST apply the following tri-modal policy:
    (its own declared range), even when a deeper range forces the
    selected release. A row selected under a literal requirement keeps
    the git-literal lock shape of Section 5.6 (its ref, with no
-   `constraint` and no `resolved_by`), whatever ranges also admit the
-   release; the recording rules above apply only to a range-selected
-   row. In both cases `depth` (Section 5.2) is the identity's shallowest
+   `constraint`), whatever ranges also admit the release; when it is
+   transitive it records `resolved_by` (Section 5.2) like any other
+   transitive row, and [req-pl-018](#req-pl-018) walks it. The range
+   recording rules above apply only to a range-selected row. In both cases `depth` (Section 5.2) is the identity's shallowest
    reach in the final resolution, not the forcing chain's depth. Note
    (informative): a discarded range can hold a release below what the
    attributable chains alone would select, and so can a range on a
@@ -3055,7 +3058,7 @@ the consumer MUST apply the following tri-modal policy:
    first root manifest edge in queue order; `depth` becomes the
    shallowest reach. These repair rules apply only to a range-selected
    row; a literal-selected row keeps the git-literal lock shape of
-   Section 5.6. A frozen replay checks every considered range against
+   Section 5.6 and its `resolved_by`. A frozen replay checks every considered range against
    the locked release, a literal-selected row included, and a mismatch
    fails closed under clause 2. N-based attribution applies when the
    identity is resolved, not when it is replayed. A row that is not
