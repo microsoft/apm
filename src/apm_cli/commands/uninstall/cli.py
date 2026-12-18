@@ -89,6 +89,7 @@ from .engine import (
     project_shrunk_selections,
     retire_dropped_approvals,
 )
+from .engine_support import warn_released_only
 from .hook_absence import absence_proven, held_hook_scripts, root_identity
 from .local_bundle import uninstall_selected_local_bundles
 from .local_reanchor import (
@@ -332,6 +333,28 @@ class _LockPersistence:
     saved: bool
     # The owners the lock installed before this command: only theirs retire (G4).
     before: frozenset[str] | None = None
+
+
+def _report_mcp_cleanup_failure(cleanup_error: Exception, logger: CommandLogger) -> None:
+    """Name an MCP cleanup failure after the package was removed, with its recovery."""
+    recovery = ""
+    if isinstance(cleanup_error, PathTraversalError):
+        recovery = (
+            f" {MCP_ENTRY_STALE.bind(fix='fix the MCP config path').sentence()}"
+            " The package was already removed from apm.yml."
+        )
+    elif isinstance(cleanup_error, MCPUninstallCleanupError):
+        # A kept entry's refusal already names its one remedy (#4864 R-U).
+        recovery = (
+            ""
+            if cleanup_error.remedied
+            else f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
+        ) + " Lock ownership was retained."
+    logger.error(
+        "Uninstall incomplete: package removal completed, but MCP cleanup failed: "
+        f"{cleanup_error}{recovery}"
+    )
+    logger.verbose_detail(traceback.format_exc().rstrip())
 
 
 def _persist_uninstall_lockfile(
@@ -1779,27 +1802,11 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             MCPUninstallCleanupError,
             PathTraversalError,
         ) as cleanup_error:
-            mcp_cleanup_error = cleanup_error
-            mcp_cleanup_fatal = True
-            recovery = ""
-            if isinstance(cleanup_error, PathTraversalError):
-                recovery = (
-                    f" {MCP_ENTRY_STALE.bind(fix='fix the MCP config path').sentence()}"
-                    " The package was already removed from apm.yml."
-                )
-            elif isinstance(cleanup_error, MCPUninstallCleanupError):
-                # A kept entry's refusal already names its one remedy (#4864 R-U); a
-                # kept edit is released, so its lock claim is not retained either.
-                recovery = (
-                    ""
-                    if cleanup_error.remedied
-                    else f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
-                ) + ("" if cleanup_error.released_only else " Lock ownership was retained.")
-            logger.error(
-                "Uninstall incomplete: package removal completed, but MCP cleanup failed: "
-                f"{cleanup_error}{recovery}"
-            )
-            logger.verbose_detail(traceback.format_exc().rstrip())
+            # Only kept and released proven edits: the removal converged (QL ruling (1)).
+            if not warn_released_only(cleanup_error, logger):
+                mcp_cleanup_error = cleanup_error
+                mcp_cleanup_fatal = True
+                _report_mcp_cleanup_failure(cleanup_error, logger)
         except Exception as cleanup_error:
             mcp_cleanup_error = cleanup_error
             logger.error(
@@ -1834,13 +1841,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         # from that locked state: only APM's own rows disappear, user bytes never do.
         _persist_lock_then_resync_native(
             lock_changed=bool(lockfile and (lockfile_updated or profile_lock_updated)),
-            persist_allowed=bool(
-                lockfile_ready
-                and (
-                    mcp_cleanup_error is None
-                    or getattr(mcp_cleanup_error, "released_only", False)  # owned progress
-                )
-            ),
+            persist_allowed=bool(lockfile_ready and mcp_cleanup_error is None),
             lockfile=lockfile,
             lockfile_path=lockfile_path,
             logger=logger,
