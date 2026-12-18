@@ -347,6 +347,16 @@ Fix: run `apm targets` for the canonical list. Check for typos.
 
 See also: [`apm targets` reference](../../reference/cli/targets/), [Targets matrix](../../reference/targets-matrix/)
 
+### `'--target agents' was removed in v1.0.0`
+
+```
+Error: '--target agents' was removed in v1.0.0: it meant 'copilot' (.github/), not '.agents/'. Use '--target copilot' for .github/ or '--target agent-skills' for .agents/skills/.
+```
+
+Cause: the `agents` alias was removed from `--target`, `--runtime` and `apm config set target`. A default saved with `apm config set target agents` is refused the same way.
+
+Fix: use `--target copilot` for `.github/`, or `--target agent-skills` for `.agents/skills/`. For a saved default, run `apm config set target copilot`.
+
 ## Audit
 
 ### `Policy violation: <dep> -- <reason>`

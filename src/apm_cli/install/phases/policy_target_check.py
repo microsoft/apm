@@ -66,11 +66,12 @@ def run(ctx: InstallContext) -> None:
     # harnesses are judged by allow only (#6968).
     from apm_cli.core.scope import InstallScope
     from apm_cli.core.target_detection import EffectiveTargetDecision
-    from apm_cli.install.overlay_policy import team_selection
+    from apm_cli.install.overlay_policy import judges_run_decision, team_selection
     from apm_cli.models.apm_package import package_target_selection
 
+    own_run = judges_run_decision(ctx)
     declared = (
-        getattr(ctx, "scope", None) is not InstallScope.USER
+        not own_run
         and ctx.apm_package is not None
         and package_target_selection(ctx.apm_package) is not None
     )
@@ -124,10 +125,14 @@ def run(ctx: InstallContext) -> None:
             continue  # already handled by policy_gate
         if check.passed:
             continue
-        if getattr(ctx, "scope", None) is InstallScope.USER:
-            from apm_cli.policy.compilation_target import user_scope_enforce_failure
+        user_scope = getattr(ctx, "scope", None) is InstallScope.USER
+        if own_run and (user_scope or target_decision.from_flag):
+            # The run's own selection is judged and no team edit changes it (T2, T3).
+            from apm_cli.policy.compilation_target import run_selection_enforce_failure
 
-            check = user_scope_enforce_failure(check, target_decision.canonical_targets)
+            check = run_selection_enforce_failure(
+                check, target_decision.canonical_targets, user_scope=user_scope
+            )
 
         severity = "block" if enforcement == "block" else "warn"
 

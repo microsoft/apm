@@ -12,7 +12,6 @@ separate decisions owned elsewhere.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -33,7 +32,6 @@ from ..core.target_catalog import (
     normalize_target_name,
 )
 from ..core.target_detection import (
-    AgentsTargetDeprecationWarning,
     EffectiveTargetDecision,
     parse_target_field,
 )
@@ -504,10 +502,7 @@ def rewrite_target_names(declaration: ManifestTargetDeclaration) -> tuple[str, .
         rewritten = {**dict(declaration.fields), "targets": names}
         _ = ManifestTargetDeclaration.from_mapping(rewritten, declaration.source_path).selection
         return tuple(names)
-    with warnings.catch_warnings():
-        # Rewriting away from the alias is the fix this warning asks for.
-        warnings.simplefilter("ignore", AgentsTargetDeprecationWarning)
-        selection = declaration.selection
+    selection = declaration.selection
     vendor = declaration.vendor_targets  # normalized: X-Acme-Agent reads x-acme-agent
     if selection is None:
         # Vendor-only (x-acme-agent): nothing deploys, but the declaration stays.

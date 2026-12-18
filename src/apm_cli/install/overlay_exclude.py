@@ -210,8 +210,8 @@ def remove_block_lines(
 def arm_cover_undo(project_root: Path, state: dict) -> bool:
     """Before a command's first pre-write cover (Law C), note what this worktree's block
     holds and arm its undo: when the command fails, once the deploy journal restored the
-    personal files, drop only the lines this command added, and only for a file that is
-    gone (S-H2-3). Lines another worktree, the user or an earlier run wrote stay byte for
+    personal files, drop only the lines this command added, for a file that is gone or
+    that was already on disk when the command covered it (S-H2-3). Lines another worktree, the user or an earlier run wrote stay byte for
     byte. Returns whether an undo is armed. cost: one exclude read per command."""
     from apm_cli.install.deploy_undo import after_undo
     from apm_cli.install.overlay_withhold import exclude_bytes
@@ -230,10 +230,11 @@ def arm_cover_undo(project_root: Path, state: dict) -> bool:
     def undo() -> None:
         import os
 
+        present = state.get("present", set())
         gone = {
             exclude_pattern(key if offset == "." else f"{offset}/{key}")
             for key in state["paths"]
-            if not os.path.lexists(project_root / key)
+            if key in present or not os.path.lexists(project_root / key)
         } - prior
         try:
             now = exclude_bytes(exclude).decode("utf-8", errors="surrogateescape")

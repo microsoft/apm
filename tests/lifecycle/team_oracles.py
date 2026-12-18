@@ -24,6 +24,7 @@ from apm_cli.integration.targets import KNOWN_TARGETS, target_compile_family
 from apm_cli.lens.readers.records import READERS
 from tests.lifecycle.team_world import LOCKFILE, Dev
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.artifact_snapshot import world_bytes
 
 Snapshot = Mapping[str, str]
 # Project-root files one harness owns beside its folders, mirroring where the client
@@ -288,7 +289,7 @@ def shared_files_untouched(before: Snapshot, after: Snapshot, *, who: str, args)
 def committed(dev: Dev) -> dict[str, bytes]:
     """``{path: bytes}`` of every file git tracks in *dev*'s checkout."""
     listed = dev.git("ls-files", "-z").stdout.split("\0")
-    return {path: (dev.project / path).read_bytes() for path in listed if path}
+    return {path: world_bytes(dev.project / path) for path in listed if path}
 
 
 def _path_markers(dev: Dev) -> dict[str, str]:

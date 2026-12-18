@@ -1,7 +1,7 @@
 {
   "files": {
     "src/apm_cli/install/cache_pin.py": 2,
-    "src/apm_cli/install/deploy_snapshot.py": 7,
+    "src/apm_cli/install/deploy_snapshot.py": 6,
     "src/apm_cli/install/deployment_plan.py": 1,
     "src/apm_cli/install/diff_apply.py": 3,
     "src/apm_cli/install/drift.py": 3,

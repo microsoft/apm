@@ -52,3 +52,33 @@ def test_a_file_the_failed_command_could_not_remove_keeps_its_exclude_line(tmp_p
     assert exclude.read_text(encoding="utf-8") == (
         f"*.log\n{BLOCK_START}{key}\n/kept.md\n{BLOCK_END}{key}\n"
     )
+
+
+def test_a_file_already_on_disk_loses_only_the_line_this_command_added(tmp_path: Path) -> None:
+    """#7058: a refused command covered a file that was already there (a team file). The
+    undo drops the line this command added for it; the user's own line for the same path,
+    outside APM's block, stays byte for byte."""
+    worktree = tmp_path / "repo"
+    exclude = worktree / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True)
+    exclude.write_bytes(b"/team.md\n")
+    (worktree / "team.md").write_bytes(b"the team's file\n")
+    state = {"located": (exclude, worktree), "paths": {"team.md"}, "present": {"team.md"}}
+
+    def recorder(*_args, **_kwargs) -> None:
+        return None
+
+    write_seam.listen(recorder, journal="present-token")
+    try:
+        assert arm_cover_undo(worktree, state)
+    finally:
+        write_seam.stop_listening(recorder)
+    key = block_key(worktree)
+    exclude.write_bytes(  # what the cover wrote before the refusal
+        f"/team.md\n{BLOCK_START}{key}\n/team.md\n{BLOCK_END}{key}\n".encode()
+    )
+
+    run_undo("present-token")
+
+    assert exclude.read_bytes() == b"/team.md\n"
+    assert (worktree / "team.md").read_bytes() == b"the team's file\n"

@@ -107,17 +107,17 @@ def team_selection(ctx) -> list[str] | None:
 
     Team mode judges the whole team: the manifest's declared ``targets:`` (``[]``
     included), else the team inferred for this run, so a ``--target`` outside the team
-    names a personal harness, which ``allow`` alone judges. User scope and legacy runs
-    have no team: the effective run decision is judged, never an unused manifest
-    selection. An undeclared project with an empty inferred team keeps the run decision.
+    names a personal harness, which ``allow`` alone judges. User scope and a project
+    outside a git checkout have no personal harness: the effective run decision is
+    judged, never an unused manifest selection (v0.42.0 outside git). An undeclared
+    project with an empty inferred team keeps the run decision.
     """
-    from apm_cli.core.scope import InstallScope
     from apm_cli.models.apm_package import package_target_selection
 
     decision = getattr(ctx, "target_decision", None)
     run = decision.value if decision is not None else None
     package = getattr(ctx, "apm_package", None)
-    if getattr(ctx, "scope", None) is InstallScope.USER:
+    if judges_run_decision(ctx):
         selected = run
     else:
         selected = package_target_selection(package) if package is not None else None
@@ -127,6 +127,18 @@ def team_selection(ctx) -> list[str] | None:
     if selected is None:
         return None
     return [selected] if isinstance(selected, str) else list(selected)
+
+
+def judges_run_decision(ctx) -> bool:
+    """Whether ``enforce`` judges this run's own selection: user scope, or a project
+    outside a git checkout, where no harness is personal (v0.42.0 outside git)."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_state import in_git_checkout
+
+    if getattr(ctx, "scope", None) is InstallScope.USER:
+        return True
+    root = getattr(ctx, "project_root", None)
+    return root is not None and not in_git_checkout(root)
 
 
 def _inferred_team(ctx) -> list[str] | None:

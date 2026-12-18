@@ -243,7 +243,7 @@ def apply_through_link(unit: Any, data: bytes) -> None:
 def read_no_follow(path: Path) -> bytes:
     """The bytes of regular file *path*, refusing a symbolic link."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
+    fd = os.open(path, flags)  # sealed-source-exempt: a copy in APM's own snapshot store
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise OSError(f"{path} is not a regular file")

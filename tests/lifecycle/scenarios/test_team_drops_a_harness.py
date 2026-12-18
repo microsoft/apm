@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.team_world import Dev, TeamWorld
 
 pytestmark = [
@@ -128,3 +129,70 @@ def test_a_stale_lock_recording_a_dropped_harness_converges_with_the_printed_rem
     assert ".claude/" not in _lock(ci), (_lock(ci), _args(ci, remedy))
     assert _TEAM_NOTE in (ci.project / _SKILL).read_text(encoding="utf-8"), _args(ci, remedy)
     assert frozen.returncode == 0, ("the printed remedy did not converge", _args(ci, frozen))
+
+
+# printed_remedy_converges x TEAM_SHAPE (S79): a team drops claude while an edited claude
+# skill copy stays; a personal --target run follows every remedy it prints, once, and the
+# line never comes back. "empty" is the declared empty team (targets: []).
+_TEAM_SHAPES = {
+    "explicit": ("targets: [claude, cursor]\n", "targets: [cursor]\n"),
+    "empty": ("targets: [claude]\n", "targets: []\n"),
+    "omitted": ("targets: [claude]\n", ""),
+}
+_REMEDY = "Run 'apm "
+
+
+def _remedies(result) -> list[str]:
+    """The apm command lines *result* prints as a remedy ("Run 'apm ...'")."""
+    out = result.stdout + result.stderr
+    return [part.split("'", 1)[0] for part in out.split(_REMEDY)[1:]]
+
+
+# Released (v0.42.0 identical): without targets: the narrowed run's refresh remedy points
+# at an edited copy no refresh rewrites, so it recurs. Edit kept; the 1.0.1 fix.
+_OMITTED_RECURS = KnownFailure(
+    "#6979",
+    "without targets:, a --target run's refresh remedy for an edited copy recurs",
+    r"a followed remedy is printed again",
+)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "empty",
+        "explicit",
+        pytest.param("omitted", marks=_OMITTED_RECURS.mark()),
+    ],
+)
+def test_a_personal_run_beside_a_dropped_harness_edit_prints_a_remedy_that_converges(
+    tmp_path: Path, lifecycle_world, shape: str
+) -> None:
+    before, after = _TEAM_SHAPES[shape]
+    world = TeamWorld(tmp_path, base=lifecycle_world)
+    _publish(world)
+    ana = world.dev("ana")
+    ana.write(".gitignore", "apm_modules/\n")
+    deps = f"dependencies:\n  apm:\n    - {LIVE}#main\n"
+    ana.write("apm.yml", f"name: team\nversion: 1.0.0\n{before}{deps}")
+    assert ana.apm("install").returncode == 0
+    skill = ana.project / _SKILL
+    skill.write_text(skill.read_text(encoding="utf-8") + _TEAM_NOTE, encoding="utf-8")
+    edited = skill.read_bytes()
+    ana.commit_push("team: claude, edited skill")
+    ana.write("apm.yml", f"name: team\nversion: 1.0.0\n{after}{deps}")
+    ana.commit_push("team: claude leaves")
+
+    first = ana.apm("install", "--target", "copilot")
+    assert first.returncode == 0, _args(ana, first)
+    printed = _remedies(first)
+    for remedy in printed:
+        followed = ana.apm(*remedy.split())
+        assert followed.returncode == 0, _args(ana, followed)
+    again = ana.apm("install", "--target", "copilot")
+
+    args = _args(ana, again)
+    assert again.returncode == 0, args
+    recurring = sorted(set(printed) & set(_remedies(again)))
+    assert not recurring, ("a followed remedy is printed again", recurring, args)
+    assert skill.read_bytes() == edited, args

@@ -253,11 +253,13 @@ jobs:
     name: Architecture Cache Full Matrix (Linux, shard ${{ matrix.shard }})
     needs: resolve-ref
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The 1.0 final train pushed shard 2 of 4 past a 30-minute cap (run
+    # 50266356470); six shards and a 45-minute cap keep each shard bounded.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -305,7 +307,7 @@ jobs:
             2>&1 | tee replay.log || status=$?
           elapsed=$((SECONDS - start))
           cases=$(grep -o 'cases=[0-9]*/[0-9]*' replay.log || echo 'cases=unknown')
-          printf -- '- Architecture cache shard `%s`: %s in %dm%02ds (cap 30m, exit %d)\n' \
+          printf -- '- Architecture cache shard `%s`: %s in %dm%02ds (cap 45m, exit %d)\n' \
             "$APM_ARCH_CACHE_SHARD" "$cases" $((elapsed / 60)) $((elapsed % 60)) "$status" \
             >> "$GITHUB_STEP_SUMMARY"
           exit "$status"

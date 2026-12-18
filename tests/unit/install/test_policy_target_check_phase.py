@@ -291,7 +291,36 @@ class TestWarnMode:
 
 
 class TestTargetOverride:
-    """--target CLI override determines effective target for policy checks."""
+    """--target CLI override determines effective target for policy checks.
+
+    These cells model a team checkout (Option B, #6968): the project is a git
+    checkout, so a --target outside the declared team is a personal harness.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _in_a_git_checkout(self):
+        with patch("apm_cli.install.overlay_state.in_git_checkout", return_value=True):
+            yield
+
+    @patch(_PATCH_CHECKS)
+    def test_outside_git_enforce_judges_the_cli_override(self, mock_checks):
+        """Outside a git checkout no harness is personal: the --target set is judged,
+        never the unused manifest declaration (v0.42.0, T3)."""
+        mock_checks.return_value = _target_passing_audit()
+        ctx = _make_ctx(
+            enforcement_active=True,
+            policy_fetch=_make_policy_fetch(enforcement="block"),
+            target_override="claude",
+            manifest_target="vscode",
+        )
+
+        with patch("apm_cli.install.overlay_state.in_git_checkout", return_value=False):
+            run(ctx)
+
+        call_kwargs = mock_checks.call_args
+        assert call_kwargs[1]["effective_target"] == ("claude",)
+        assert call_kwargs[1]["effective_target_source"] == "--target flag"
+        assert call_kwargs[1]["effective_personal_targets"] == ()
 
     @patch(_PATCH_CHECKS)
     def test_cli_override_disallowed_raises_in_block_mode(self, mock_checks):

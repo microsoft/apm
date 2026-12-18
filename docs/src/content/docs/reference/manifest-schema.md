@@ -242,7 +242,8 @@ as a one-item compatibility input. Declaring both fields is a parse error.
 The deprecated `target:` key still works. `vscode` is a deprecated alias of `copilot` in either
 form: it selects exactly what `copilot` selects, including the project MCP file (root `.mcp.json`),
 is recorded as `copilot` in `apm.lock.yaml`, and prints one warning per run
-(`` apm.yml: replace `vscode` with `copilot` ``). `agents` remains a CLI-only alias.
+(`` apm.yml: replace `vscode` with `copilot` ``). `agents` is accepted only under singular `target:`;
+the `--target agents` flag was removed in v1.0.0.
 MCP-only `--target` values such as `intellij` are not manifest targets:
 `apm install` rejects them in `apm.yml` before writing any file. An
 experimental target (such as `openclaw`, `grok-cloud` or `copilot-cowork`) is

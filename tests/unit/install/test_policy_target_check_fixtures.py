@@ -235,7 +235,9 @@ class TestWithFixtures:
             manifest_target="claude",  # from fixture
         )
 
-        run(ctx)  # should NOT raise
+        # A team checkout (Option B): the --target outside the team is personal.
+        with patch("apm_cli.install.overlay_state.in_git_checkout", return_value=True):
+            run(ctx)  # should NOT raise
 
         # Verify the override was passed through
         call_kwargs = mock_checks.call_args

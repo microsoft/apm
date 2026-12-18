@@ -208,6 +208,12 @@ def test_claimed_since_is_not_a_shipped_warning(
         ('Deprecation(key="trial", since="0.43.0")', ("v0.43.0", "v0.44.0"), "1.0.0"),
         # #6297 removes this entry in 1.0.0, with its v0.41.0 catalog fields (no 'since').
         ('Deprecation(key="mcp-angle-var", removal="1.0")', ("v0.40.3", "v0.41.0"), "1.0.0"),
+        # #6296 removes this entry in 1.0.0, with its v0.41.0 catalog fields.
+        (
+            'Deprecation(key="target-agents", since="0.12.0", removal="1.0")',
+            ("v0.40.3", "v0.41.0"),
+            "1.0.0",
+        ),
     ],
     ids=[
         "two-minors",
@@ -216,6 +222,7 @@ def test_claimed_since_is_not_a_shipped_warning(
         "major",
         "two-before-1",
         "mcp-angle-var-6297",
+        "target-agents-6296",
     ],
 )
 def test_release_accepts_a_removal_the_policy_allows(

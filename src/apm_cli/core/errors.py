@@ -72,17 +72,16 @@ def _weak_signals_found(project_root: Path | None) -> str:
     """The refusal's line naming each weak signal in *project_root*, or nothing."""
     if project_root is None:
         return ""
-    import shutil
-
     from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.utils.git_env import trusted_executable
 
     found = [
         f"{name}/" if is_dir else name
         for name, is_dir in _WEAK_SIGNALS
         if ((project_root / name).is_dir() if is_dir else (project_root / name).is_file())
     ]
-    # A harness's CLI on PATH is a weak signal too: one which() per harness (#5955).
-    found += [f"{name} on PATH" for name in sorted(KNOWN_TARGETS) if shutil.which(name)]
+    # A harness's CLI on PATH is a weak signal too: one lookup per harness (#5955).
+    found += [f"{name} on PATH" for name in sorted(KNOWN_TARGETS) if trusted_executable(name)]
     if not found:
         return ""
     return f"It found {', '.join(found)}, which never select a harness on their own.\n"

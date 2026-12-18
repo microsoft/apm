@@ -14,8 +14,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.core.deprecations import deprecation_message
-
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
     from apm_cli.integration.targets import TargetProfile
@@ -573,18 +571,6 @@ def run(ctx: InstallContext) -> None:
         # harness and no overlay state file, nothing is read (one stat).
         ctx.overlay_state_seen = True  # the dead-owner retirement reads only then (G9)
         warn_personal_at_risk(ctx)
-
-    # ------------------------------------------------------------------
-    # Deprecation warning for legacy '--target agents' alias (cli-review §1)
-    # Driven by the raw-token flag set in parse_target_field() so that
-    # multi-token inputs like "--target copilot,agents" still surface the
-    # warning even after alias resolution collapses "agents" away.
-    # ------------------------------------------------------------------
-    from apm_cli.core.target_detection import agents_alias_was_detected
-
-    if agents_alias_was_detected():
-        if ctx.logger:
-            ctx.logger.warning(deprecation_message("target-agents"))
 
     _is_user = ctx.scope is InstallScope.USER
 
