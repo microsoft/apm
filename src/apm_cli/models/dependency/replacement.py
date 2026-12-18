@@ -144,6 +144,13 @@ class ReplacementRule:
     source: ReplacementSource
 
 
+def _request_skills(request: ReplacementRequest) -> object:
+    """A request's ``skills`` evidence: a list, an ``{exclude}`` object, or ``None``."""
+    if request.exclude is not None:
+        return {"exclude": list(request.exclude)}
+    return list(request.skills) if request.skills is not None else None
+
+
 @dataclass(frozen=True)
 class ReplacementRequest:
     """One original incoming edge, before its complete source/ref substitution."""
@@ -154,13 +161,14 @@ class ReplacementRequest:
     targets: tuple[str, ...] | None
     dev: bool
     alias: str | None = None
+    exclude: tuple[str, ...] | None = None
 
     def to_dict(self) -> dict:
         """Preserve unset and explicitly empty selections separately."""
         return {
             "parent": self.parent,
             "ref": self.ref,
-            "skills": list(self.skills) if self.skills is not None else None,
+            "skills": _request_skills(self),
             "targets": list(self.targets) if self.targets is not None else None,
             "dev": self.dev,
             "alias": self.alias,
@@ -185,6 +193,7 @@ class ReplacementBinding:
             tuple(dep.target_subset) if dep.target_subset is not None else None,
             is_dev,
             alias=dep.alias,
+            exclude=tuple(dep.skill_exclude) if dep.skill_exclude is not None else None,
         )
         self.requests[request] = None
 
@@ -230,15 +239,20 @@ class ReplacementBinding:
         """Give the node the merged selection of its recorded requests (#3735)."""
         if len(self.requests) == 1:
             (request,) = self.requests
-            skills, targets = request.skills, request.targets
+            skills, targets, exclude = request.skills, request.targets, request.exclude
         else:
             merged = merge_edge_selections(
-                EdgeSelection((), request.skills, request.targets) for request in self.requests
+                EdgeSelection.from_request(request) for request in self.requests
             )
-            skills, targets = merged.skill_subset, merged.target_subset
+            skills, targets, exclude = (
+                merged.skill_subset,
+                merged.target_subset,
+                merged.skill_exclude,
+            )
         self.original = replace(
             self.original,
             skill_subset=None if skills is None else list(skills),
+            skill_exclude=None if exclude is None else list(exclude),
             target_subset=None if targets is None else list(targets),
         )
 
@@ -286,6 +300,7 @@ class ReplacementBinding:
                 reference=request["ref"],
                 alias=None,
                 skill_subset=None,
+                skill_exclude=None,
                 target_subset=None,
             )
             try:
@@ -676,6 +691,7 @@ def project_effective_reference(
         effective,
         alias=dep.alias,
         skill_subset=list(dep.skill_subset) if dep.skill_subset is not None else None,
+        skill_exclude=list(dep.skill_exclude) if dep.skill_exclude is not None else None,
         target_subset=list(dep.target_subset) if dep.target_subset is not None else None,
     )
 

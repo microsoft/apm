@@ -73,6 +73,13 @@ class EdgeSelection:
             allow_insecure=bool(getattr(dep_ref, "allow_insecure", False)),
         )
 
+    @classmethod
+    def from_request(cls, request: Any) -> EdgeSelection:
+        """Capture a recorded replacement request as an edge with no declaring chain."""
+        if request.exclude is not None:
+            return cls((), None, None, mode="exclude", skill_exclude=tuple(request.exclude))
+        return cls((), request.skills, request.targets)
+
     def declared_by(self) -> str:
         """Return a printable name for the manifest that declared this edge."""
         return " > ".join(self.parent_chain) if self.parent_chain else ROOT_MANIFEST_LABEL
