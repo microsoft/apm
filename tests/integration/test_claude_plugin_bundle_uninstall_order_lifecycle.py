@@ -10,8 +10,6 @@ retired is finished by the same uninstall run again (GSPt_).
 from __future__ import annotations
 
 import json
-import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,7 +25,6 @@ from tests.integration.test_claude_plugin_bundle_native_lifecycle import (
     _World,
 )
 from tests.lifecycle import driver, law_c
-from tests.utils.apm_launcher import preloaded_env
 
 pytestmark = [
     pytest.mark.integration,
@@ -82,26 +79,10 @@ def _enabled(scope: _Scope) -> set[str]:
     return {k.split("@", 1)[0] for k, v in (settings.get("enabledPlugins") or {}).items() if v}
 
 
-def _faulted_uninstall(scope: _Scope, bundle: Path) -> subprocess.CompletedProcess[str]:
-    """The engine with the injected fault, outside the driver's laws: an injected product
-    failure is no refusal, and Law A reads no local bundle's native receipt, so it takes
-    the plugin copy the uninstall retires for the user's."""
-    directory = Path(tempfile.mkdtemp(prefix="apm-preload-"))
-    engine_env = driver.driver_env(scope.world.env, "engine")
-    env = {
-        **preloaded_env(engine_env, _RECORD_DROP_FAULT, directory),
-        "APM_TEST_PRELOAD_FAULT": "1",
-    }
-    return subprocess.run(
-        [*driver.driver_command("engine"), "uninstall", str(bundle)],
-        cwd=scope.root,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=180,
-        check=False,
-    )
+def _faulted_uninstall(scope: _Scope, bundle: Path):
+    """``apm uninstall <bundle>`` in the engine with the record-drop fault, laws on (#7131)."""
+    world = _DriverWorld.of(scope)
+    return driver.run(world, ["uninstall", str(bundle)], preload=_RECORD_DROP_FAULT, fault=True)
 
 
 def test_a_refused_loose_hook_check_keeps_the_native_registration(
