@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import subprocess
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -546,8 +547,9 @@ def stash_promoted(project_root: Path, claims: Mapping[str, tuple], harness_of: 
         _write_state(project_root, "promoted", {"files": kept})
 
 
-def promoted_claims(project_root: Path, team: Iterable[str]) -> dict[str, tuple]:
-    """The stashed claims of the team harnesses *team*; prune those it no longer holds."""
+def promoted_claims(project_root: Path, team: Iterable[str], *, defer=None) -> dict[str, tuple]:
+    """The stashed claims of the team harnesses *team*; prune those it no longer holds
+    (through *defer*, e.g. once an install commits: a refused one writes nothing)."""
     current = set(team)
     section = _read_state(project_root).get("promoted") or {}
     stashed = section.get("files") if isinstance(section, dict) else None
@@ -559,7 +561,9 @@ def promoted_claims(project_root: Path, team: Iterable[str]) -> dict[str, tuple]
         if isinstance(entry, dict) and entry.get("harness") in current
     }
     if held != stashed:
-        _write_state(project_root, "promoted", {"files": held})
+        (defer or (lambda action: action()))(
+            lambda: _write_state(project_root, "promoted", {"files": held})
+        )
     return {path: (e.get("owner"), e.get("digest"), (), 0) for path, e in held.items()}
 
 
@@ -795,6 +799,29 @@ def save_receipt(project_root: Path, files: Mapping[str, ReceiptEntry]) -> Path 
     return _write_state(project_root, "receipt", payload)
 
 
+@contextmanager
+def exclude_kept_on_failure(project_root: Path):
+    """Restore .git/info/exclude byte for byte when the state write in the block fails.
+
+    Law C (#6982): a retirement whose receipt cannot be saved leaves the exclude block
+    as it was. Only a shrinking receipt uses this: its old lines name files already
+    retired, so restoring them never exposes a personal file to git.
+    """
+    located = exclude_target(project_root)
+    before = exclude_bytes(located[0]) if located is not None and located[0].is_file() else None
+    try:
+        yield
+    except (OSError, OverlayStateUnreadable):
+        if located is not None and before is not None and exclude_bytes(located[0]) != before:
+            from apm_cli.utils.atomic_io import atomic_write_text
+
+            text = before.decode("utf-8", "surrogateescape")
+            atomic_write_text(
+                located[0], text, normalize_line_endings=False, errors="surrogateescape"
+            )
+        raise
+
+
 def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
     """Remove personal files no longer wanted: only bytes APM recorded writing.
 
@@ -851,7 +878,8 @@ def retire_personal(project_root: Path, keep: Iterable[str]) -> RetireResult:
             continue
         deleted.append(name)
         prune_empty_parents(project_root, path.parent)
-    save_receipt(project_root, remaining)
+    with exclude_kept_on_failure(project_root):  # Law C: a failed save keeps the block
+        save_receipt(project_root, remaining)
     return RetireResult(
         tuple(deleted), tuple(edited), kept_moved=tuple(moved), kept_denied=tuple(denied)
     )
@@ -880,31 +908,6 @@ def committed_live_owners(project_root: Path) -> set[str]:
         return live_owners(LockFile.read(get_lockfile_path(project_root)))
     except Exception:
         return {"."}
-
-
-def retire_uninstalled(project_root: Path, lockfile) -> list[str]:
-    """Retire the personal files of packages *lockfile* no longer installs (uninstall
-    removes what install deployed, personal outputs included); returns one kept
-    note per edited file left in place."""
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.core.scope import is_user_scope_root
-
-    if is_user_scope_root(project_root):
-        return []  # user scope selects no personal harness, so it holds no receipt
-    alive = live_owners(lockfile)
-    receipt = load_receipt(project_root)
-    keep = {path for path, entry in receipt.items() if not entry.owner or entry.owner in alive}
-    if keep == set(receipt):
-        return []
-    result = retire_personal(project_root, keep)
-    return [
-        kept_note(
-            f"your edited personal file {path}",
-            "APM did not write its bytes",
-            "Delete it yourself if you no longer need it.",
-        )
-        for path in result.kept_edited
-    ] + result.unknown_lines()
 
 
 def _lock_roots(project_root: Path) -> frozenset[str]:

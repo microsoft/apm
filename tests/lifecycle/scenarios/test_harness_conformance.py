@@ -45,6 +45,7 @@ from tests.lifecycle.harness_contract import PROJECT, USER
 from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
+from tests.lifecycle.scenarios._kit import approved_window
 from tests.lifecycle.world import World, use_policy
 from tests.lifecycle.world.builder import HOME_HARNESSES
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -1193,9 +1194,13 @@ def test_hc_mcp_02(lifecycle_world: World, target, scope, beside) -> None:
     mcp_json = f"{root}/mcp.json"
     if beside:
         scene.set_targets(anchor, target)
-    before = scene.snapshot()
 
-    result = _install_approved(scene)
+    before, result = approved_window(
+        lambda argv: scene.apm(*argv, expect=None),
+        lambda spec: scene.apm("approve", spec),
+        scene.snapshot,
+        scene.spec,
+    )
 
     output = _flat(result)
     assert "Unknown target" not in output and "Parked" not in output, output

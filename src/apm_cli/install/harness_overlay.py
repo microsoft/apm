@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from apm_cli.install.overlay_choice import write_choice
 from apm_cli.install.overlay_hints import new_harness_hints
 from apm_cli.install.overlay_policy import policy_admitted, policy_withheld, save_unwithheld
+from apm_cli.install.overlay_retire import name_kept_personal, retired_line
 from apm_cli.install.overlay_services import (  # noqa: F401  (the overlay's public surface)
     _under,
     is_personal_target,
@@ -81,7 +82,6 @@ from apm_cli.install.overlay_withhold import (  # noqa: F401  (the overlay's pub
     local_remedy,
     merged_config_files,
     name_conflict_withholds,
-    name_kept_personal,
     name_personal_mcp,
     name_stated_override,
     note_personal_changes,
@@ -292,11 +292,15 @@ def detected_choice(
     return PersonalChoice(untracked, SOURCE_UNTRACKED)
 
 
-def _remember_left_team(project_root: Path, team: Iterable[str]) -> None:
-    """Remember each dropped harness its lock records name (T13): never a personal signal."""
+def _left_team(project_root: Path, team: Iterable[str]) -> set[str]:
+    """Each dropped harness its lock records name (T13): never a personal signal."""
     owners, legacy = lock_owners(project_root)
     gone = {*_known_harnesses(), *owners} - set(team)
-    gone = {name for name in gone if name in owners or _project_dir(name) in legacy}
+    return {name for name in gone if name in owners or _project_dir(name) in legacy}
+
+
+def _remember_left_team(project_root: Path, gone: set[str]) -> None:
+    """Record *gone* (:func:`_left_team`); queued until the install commits (E08)."""
     known = set(_read_state(project_root).get("left_team") or ())
     if gone - known:
         _write_state(project_root, "left_team", sorted(known | gone))
@@ -566,8 +570,8 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     """
     ctx.personal_targets = ()
     ctx.personal_source = ""
+    from apm_cli.install.overlay_choice import detects_personal
     from apm_cli.integration.write_seam import is_previewing
-    from apm_cli.lens.ci_scope import is_ci
 
     split = _run_split(ctx)
     if user_scope or split is None or split.mode == "legacy":
@@ -582,7 +586,7 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
         return stated
     from apm_cli.install.service import InstallService
 
-    if is_ci() or InstallService.frozen_disposition(ctx).replay:
+    if not detects_personal() or InstallService.frozen_disposition(ctx).replay:
         return _stated_override(ctx, split)
     if is_previewing():
         return _preview_personal(ctx, split)
@@ -590,17 +594,22 @@ def select_personal_targets(ctx, *, user_scope: bool) -> tuple[str, ...]:
     from apm_cli.install.overlay_state import promoted_claims
 
     ctx.promoted_claims = {
-        **promoted_claims(ctx.project_root, split.team),
+        **promoted_claims(ctx.project_root, split.team, defer=lambda a: _after_commit(ctx, a)),
         **personal_claims(ctx.project_root, split.team),
     }
     # Retired only once the install commits: a refused run keeps the receipt and the
     # personal instruction section (#6761 review).
     _after_commit(ctx, lambda: promote_personal(ctx.project_root, split.team))
-    _remember_left_team(ctx.project_root, split.team)
+    # Recorded once the install commits, so a refused run changes no overlay state (E08);
+    # a --target run narrows itself, never the team, so left is judged on the declared set.
+    left = _left_team(ctx.project_root, split.team if split.declared is None else split.declared)
+    _after_commit(ctx, lambda: _remember_left_team(ctx.project_root, left))
     saved = read_saved_choice(ctx.project_root)
     from apm_cli.core.target_detection import eligible_personal_targets, excluded_personal_defaults
 
     choice = personal_choice(ctx.project_root)
+    if choice.source == SOURCE_UNTRACKED and left:  # this run already treats them as left
+        choice = PersonalChoice(tuple(n for n in choice.harnesses if n not in left), choice.source)
     personal = personal_targets(split, choice)
     outside = [n for n in choice.harnesses if n not in {*split.team, *(split.declared or ())}]
     for name, why in excluded_personal_defaults(outside, flag_gate=True) if ctx.logger else ():
@@ -733,8 +742,7 @@ def withhold_conflicting_personal(ctx, conflicts) -> bool:
     dropped: dict[str, list[str]] = {}
     collided: dict[str, list[str]] = {}
     for conflict in conflicts:
-        # A conflict lists every skill target of the plan; only those whose
-        # folders hold the path write it.
+        # A conflict lists every plan skill target; only folders holding the path write it.
         writers = {
             name
             for name in conflict.targets
@@ -846,6 +854,7 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
         if gone:  # a --target override no longer stated: its files go (#6608 :634)
             _after_commit(ctx, lambda: retire_unstated(ctx, gone))
         return records
+    ctx.personal_routed = True  # this run's publish retires dead owners itself (G9)
     from apm_cli.core.target_detection import canonical_target_token
 
     team: dict = {}
@@ -878,19 +887,22 @@ def route_personal_records(ctx, records: dict, prior_ledger) -> dict:
     def publish() -> None:
         previous = load_receipt(root)
         alive = committed_live_owners(root)
-        # Only outputs of packages this run reconciled, or of removed packages, can be
-        # stale: a named install never retires another package's personal files.
+        # Only reconciled or removed packages' outputs are stale, never another package's.
         keep = {
             path
             for path, entry in previous.items()
             if not entry.consumers <= personal | gone
-            # The project's own .apm/ outputs are reconciled every run (kept via
-            # `local` while produced), so a removed local source is retired.
+            # Own .apm/ outputs reconcile every run (`local`): a removed source is retired.
             or (entry.owner not in reconciled | {"."} and (not entry.owner or entry.owner in alive))
         }
         # Local .apm/ outputs of this run are routed next (route_personal_local).
-        retired = retire_personal(root, keep | local | set(produced))
+        retired = retire_personal(root, keep | local | {*produced, *getattr(ctx, "kept_edits", ())})
         name_kept_personal(ctx, retired)
+        from apm_cli.core.receipt_orphans import release_team_replaced
+
+        release_team_replaced(root, sorted(retired.deleted))  # their ledger records go too
+        if retired.deleted and ctx.logger:  # each retired file is named (G4)
+            ctx.logger.info(retired_line(retired.deleted))
         current = load_receipt(root)
         current.update(personal_entries(root, produced))
         save_receipt(root, current)
@@ -920,8 +932,9 @@ def publish_personal(ctx) -> None:
     Called once the run's lockfile is staged."""
     from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
     from apm_cli.install.frozen_withdrawal import after_frozen_verdict
+    from apm_cli.install.post_commit_state import guarded
 
-    for action in getattr(ctx, "personal_publish", None) or ():
+    for action in map(lambda a: guarded(ctx, a), getattr(ctx, "personal_publish", None) or ()):
         if not after_frozen_verdict(action):  # --frozen stages nothing: its verdict (I7)
             after_lockfile_commit(action)
     ctx.personal_publish = []

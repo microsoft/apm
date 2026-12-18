@@ -189,7 +189,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-sc-011](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-011) | MUST | 10.14 | consumer | active | 2 / 3 | - |
 | [req-sc-012](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-012) | MUST | 10.14 | consumer | active | 1 / 2 | - |
 | [req-sc-013](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-013) | MUST | 10.3 | consumer | active | 4 / 4 | - |
-| [req-sc-014](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-014) | MUST | 10.15 | consumer | active | 4 / 5 | - |
+| [req-sc-014](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-014) | MUST | 10.15 | consumer | active | 9 / 10 | - |
 | [req-sc-015](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-015) | MUST | 10.16 | consumer | active | 7 / 8 | tests/fixtures/spec-conformance/source-plan/req-sc-015.json |
 | [req-sc-016](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-016) | MUST | 10.13 | consumer | active | 7 / 7 | - |
 | [req-tg-001](docs/src/content/docs/specs/openapm-v0.1.md#req-tg-001) | MUST | 8.4 | consumer | partial | 12 / 13 | - |
@@ -232,7 +232,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 - deviation, held for the 1.0.0 final text (amendment 0.1.79): an entry whose dependency reference itself names a registry proxy route (an explicit Artifactory reference) is exempt from the reachability verification even without a consumer proxy configuration, where v0.1 exempts only consumer-configured proxy routes; decided on #5021 and documented by #6057, and pinned by tests/unit/deps/test_github_downloader_single_file_sha.py::TestProxyRouteResidual
 
 ### req-tg-001
-- amendment-ahead 0.1.94 and 0.1.103: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile (0.1.94); with no `targets:` the team target set comes from the committed lockfile and git-tracked root markers, not detection (0.1.103); its clauses that a marker git does not track never adds a team target and that an empty derived set is authoritative are pending #6607 (an untracked harness folder still refuses as ambiguous)
+- amendment-ahead 0.1.94 and 0.1.103: beside a declared or inferred team target set in a git working copy, a personal harness chosen by a saved choice, config default, home session or home folder deploys outside the lockfile (0.1.94); with no `targets:` the team target set comes from the committed lockfile and git-tracked root markers, not detection (0.1.103); its clauses that a marker git does not track never adds a team target and that an empty derived set is authoritative are pending #6607 (an untracked harness folder still counts as a root marker, and several root harnesses select their union)
 
 ### req-tg-008
 - amendment-ahead 0.1.87: `kiro`, `grok-build` and `pi` are accepted as canonical `targets:` tokens, which v0.1 does not register; every other unregistered token is rejected. Amendment-ahead 0.1.89 (INT R-6613): an empty `targets:` list is accepted in a project manifest (a declared empty team) and in a dependency package's manifest (no package-side restriction), where v0.1 requires rejection. A null or empty-string `targets:`, an empty singular `target:` and an empty `targets:` list in a user-scope manifest are still rejected

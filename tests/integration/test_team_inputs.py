@@ -600,7 +600,11 @@ def test_the_verdict_git_key_follows_a_symbolic_branch_ref(tmp_path: Path) -> No
     _commit(project, "apm.lock.yaml")
 
     def out(*args: str) -> str:
-        done = subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True)
+        done = subprocess.run(
+            ["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            capture_output=True,
+            text=True,
+        )
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
@@ -636,7 +640,11 @@ def test_a_symlinked_loose_branch_ref_never_keys_a_replay_from_packed_refs(
     _commit(project, "apm.lock.yaml")
 
     def out(*args: str) -> str:
-        done = subprocess.run(["git", "-C", str(project), *args], capture_output=True, text=True)
+        done = subprocess.run(
+            ["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            capture_output=True,
+            text=True,
+        )
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
@@ -929,3 +937,79 @@ def test_a_fifo_notices_file_never_blocks_the_notice_or_its_check(tmp_path: Path
     assert not blocked, "a read blocked on the FIFO notices file"
     assert results == [False, None]
     assert fifo.exists() and not fifo.is_file()
+
+
+class _Lines:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def info(self, line: str) -> None:
+        self.lines.append(line)
+
+
+def _announcing(tmp_path: Path, notice: str):
+    """A clone whose install names *notice* (the inferred team set, or an uncommitted
+    harness folder of a new project), and that install's context."""
+    from types import SimpleNamespace
+
+    project = _repo(tmp_path / "repo")
+    if notice == "team-set":
+        _write(project, "apm.lock.yaml", _lock_text("claude"))
+        _commit(project, "apm.lock.yaml")
+    else:  # no lock anywhere: a committed team marker beside an uncommitted harness
+        _write(project, ".claude/rules/team.md")
+        _commit(project, ".claude/rules/team.md")
+        _write(project, ".cursor/rules/mine.mdc")
+    inferred = infer_team_set(*gather_team_inputs(project))
+    assert inferred is not None
+    ctx = SimpleNamespace(
+        project_root=project,
+        inferred_team=inferred,
+        logger=_Lines(),
+        dry_run=False,
+        lockfile_only=False,
+        personal_publish=[],
+    )
+    return project, ctx
+
+
+@pytest.mark.parametrize("notice", ["team-set", "uncommitted-harness"])
+def test_a_refused_install_names_its_notice_but_claims_nothing(tmp_path: Path, notice: str) -> None:
+    """Law C (#6980): the install names its [i] line before the policy gate, but the
+    clone's claim, and the .git/apm folder holding it, persist only once it commits; a
+    refused install leaves no .git/apm at all, so the next run names the line again."""
+    from apm_cli.install.frozen_withdrawal import held_until_released
+    from apm_cli.install.harness_overlay import publish_personal
+    from apm_cli.install.team_split import announce_inferred_team
+
+    project, ctx = _announcing(tmp_path, notice)
+
+    with pytest.raises(RuntimeError, match="refused"), held_until_released():
+        announce_inferred_team(ctx)
+        publish_personal(ctx)  # post_deps_local publishes the run's personal state
+        raise RuntimeError("refused by policy")  # check_before_release
+
+    assert ctx.logger.lines
+    assert not (project / ".git" / "apm").exists()
+
+
+@pytest.mark.parametrize("notice", ["team-set", "uncommitted-harness"])
+def test_an_install_that_commits_claims_its_notice_exactly_once(
+    tmp_path: Path, notice: str
+) -> None:
+    from types import SimpleNamespace
+
+    from apm_cli.install.harness_overlay import publish_personal
+    from apm_cli.install.team_split import announce_inferred_team
+
+    project, ctx = _announcing(tmp_path, notice)
+
+    announce_inferred_team(ctx)
+    assert not (project / ".git" / "apm").exists()  # nothing before the commit
+    publish_personal(ctx)  # the install commits
+    again = SimpleNamespace(**{**vars(ctx), "logger": _Lines(), "personal_publish": []})
+    announce_inferred_team(again)
+
+    assert ctx.logger.lines
+    assert (project / ".git" / "apm" / "notices.json").is_file()
+    assert again.logger.lines == []

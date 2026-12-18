@@ -773,12 +773,26 @@ _LOCAL_SETTINGS_NOTE = (
 @pytest.mark.parametrize(
     ("rel", "directories", "governed"),
     [
-        (_LOCAL_SETTINGS, None, False),
-        (".claude/commands/mine.md", None, True),
-        (".claude/settings.json", None, True),
-        (_LOCAL_SETTINGS, [".claude", _LOCAL_SETTINGS], True),
+        pytest.param(_LOCAL_SETTINGS, None, False, id="harness-local"),
+        pytest.param(
+            ".claude/commands/mine.md",
+            None,
+            True,
+            id="user-authored",
+        ),
+        pytest.param(
+            ".claude/settings.json",
+            None,
+            True,
+            id="sibling-settings",
+        ),
+        pytest.param(
+            _LOCAL_SETTINGS,
+            [".claude", _LOCAL_SETTINGS],
+            True,
+            id="named-by-policy",
+        ),
     ],
-    ids=["harness-local", "user-authored", "sibling-settings", "named-by-policy"],
 )
 def test_unmanaged_files_deny_skips_harness_owned_local_files(
     lifecycle_world, rel, directories, governed
@@ -842,6 +856,45 @@ def test_unmanaged_files_deny_refuses_an_edited_personal_copy(lifecycle_world) -
     assert ".claude/skills/p-skill/SKILL.md" in text, text
     assert "unmanaged_files.exclude" in text, text
     assert skill.read_bytes() == edited
+
+
+_STALE_PROMOTED = {"stale.md": {"harness": "cursor", "owner": "o/gone", "digest": "sha256:0"}}
+
+
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "allowed"])
+def test_a_stale_promoted_claim_is_pruned_only_by_an_install_that_commits(
+    lifecycle_world, refused: bool
+) -> None:
+    """Law C (#6980, QL): the install's personal-target selection prunes a promoted
+    claim whose harness left the team. The prune waits for the commit: an install
+    unmanaged_files: deny refuses leaves .git/apm/harness-overlay.json byte for byte,
+    and an install that commits drops the stale claim."""
+    project = lifecycle_world.project
+    _unmanaged_policy(lifecycle_world, "personal-edited", action="deny")
+    local = project / _LOCAL_SETTINGS  # an untracked .claude/ makes claude personal
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text('{"permissions": {"allow": []}}\n', encoding="utf-8")
+    first = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert first.returncode == 0, _text(first)
+    state = project / ".git" / "apm" / "harness-overlay.json"
+    data = json.loads(state.read_text(encoding="utf-8"))
+    data["promoted"] = {"files": _STALE_PROMOTED}
+    state.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    before = state.read_bytes()
+    if refused:
+        skill = project / ".claude" / "skills" / "p-skill" / "SKILL.md"
+        skill.write_bytes(skill.read_bytes() + b"\nmy own edit\n")
+
+    again = driver.run(lifecycle_world, ["install"])
+
+    text = _text(again)
+    if refused:
+        assert again.returncode == 1, text
+        assert state.read_bytes() == before, text
+    else:
+        assert again.returncode == 0, text
+        promoted = json.loads(state.read_text(encoding="utf-8")).get("promoted") or {}
+        assert "stale.md" not in (promoted.get("files") or {}), text
 
 
 def test_unmanaged_files_warn_enforcement_audit_keeps_the_harness_local_skip_line(

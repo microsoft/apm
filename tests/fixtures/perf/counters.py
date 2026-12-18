@@ -30,7 +30,7 @@ from pathlib import Path
 from tests.utils.apm_launcher import ENTRY_GUARD_DIR, guarded_env
 
 SPAWN_COUNTER_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "spawn_counter"
-_TABLES = ("spawns", "git_verbs", "fs", "calls", "fallbacks", "fills")
+_TABLES = ("spawns", "git_verbs", "fs", "calls", "fallbacks", "fills", "self")
 
 # Rule (e), the harness env: a count row's child reads no host-dependent string. The
 # install verdict key hashes the env the run reads (as it must), so an inherited PATH,

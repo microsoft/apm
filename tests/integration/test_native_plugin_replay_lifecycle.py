@@ -195,6 +195,38 @@ def test_a_pending_claude_release_takes_the_full_install(
     assert _HIT in _install(world).stderr
 
 
+@pytest.mark.parametrize(
+    ("ci", "reason"),
+    [
+        (False, "native plugin with a personal harness selected"),
+        # D3: CI selects no personal harness, so the saved one leaves the run's set.
+        (True, "personal harness set changed"),
+    ],
+    ids=["dev", "ci"],
+)
+def test_in_a_git_checkout_a_personal_claude_takes_the_full_run_and_keeps_the_plugin(
+    tmp_path: Path, apm_binary_path: Path, ci: bool, reason: str
+) -> None:
+    """Negative control for the outside-git replay (targets.md:69-71): in a git checkout
+    a personal claude (saved for this clone) makes a native plugin take the full run,
+    and that run keeps the plugin deployed (no release is lost)."""
+    world = _world(tmp_path, apm_binary_path, ("copilot",))
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    world.env = {k: v for k, v in world.env.items() if k not in CI_ENV_VARS}
+    if ci:
+        world.env["CI"] = "true"
+    world.git(world.project, "init", "-q", "--initial-branch=main")
+    world.apm("targets", "add", "claude", "--local")  # this clone's personal claude
+    assert _install(world, APM_INSTALL_FAST_PATH="0").returncode == 0
+
+    replay = _install(world)
+
+    assert replay.returncode == 0, (replay.stdout, replay.stderr)
+    assert f"full run ({reason})" in replay.stderr
+    assert (world.project / ".agents/plugins/kit").is_dir()
+
+
 def test_owned_codex_registrations_take_the_full_install(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
