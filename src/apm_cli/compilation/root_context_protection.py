@@ -173,7 +173,7 @@ def _read_team_names(base_dir: Path) -> tuple[str, ...] | None:
         return None
     if explicit:
         # The declaration's canonical names: the legacy `target: agents` alias reads as
-        # copilot, as install and the deprecation warning read it (HOLD 1.0 REMOVALS).
+        # copilot, as install reads it (OpenAPM 4.2.1 admits it; only the CLI flag is removed).
         return () if declaration.empty_team else declaration.canonical
     from apm_cli.core.team_inference import infer_team_set
     from apm_cli.core.team_inputs import TeamInputsUnknown, gather_team_inputs
