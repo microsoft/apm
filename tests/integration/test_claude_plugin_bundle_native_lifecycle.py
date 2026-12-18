@@ -1326,3 +1326,40 @@ def test_the_printed_approve_command_grants_the_native_bundle_bin(
     assert plugin is not None, _evidence(again)
     assert (plugin / "bin" / "tool").is_file(), _evidence(again)
     assert "Skipped bundle BIN" not in _text(again), _evidence(again)
+
+
+@pytest.mark.parametrize(
+    ("tamper", "named"),
+    [
+        ("unreadable", "cannot read receipt"),
+        ("receipt-fingerprint", "does not match the fingerprint its receipt recorded"),
+        ("copy-edit", "does not match the fingerprint its receipt recorded"),
+    ],
+)
+def test_audit_ci_judges_an_unreadable_or_tampered_native_registration(
+    tmp_path: Path, apm_binary_path: Path, tamper: str, named: str
+) -> None:
+    """#6826 (QL): ``apm audit --ci`` never reads an unusable receipt as "no findings",
+    and checks each plugin copy against the fingerprint its receipt recorded."""
+    scope = _Scope(_World(tmp_path / "world", apm_binary_path), "project")
+    bundle, key = scope.world.pack()
+    scope.grant(key)
+    installed = scope.install(bundle)
+    assert installed.returncode == 0, _evidence(installed)
+    receipt = scope.receipt()
+    if tamper == "unreadable":
+        receipt.write_text("{not json", encoding="utf-8")
+    elif tamper == "receipt-fingerprint":
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        for record in data["plugins"].values():
+            record["fingerprint"] = "sha256:" + "0" * 64
+        receipt.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        plugin = _registered(scope.settings)
+        assert plugin is not None
+        (plugin / "skills" / "s" / "SKILL.md").write_text("edited\n", encoding="utf-8")
+
+    audit = scope.apm("audit", "--ci", "--no-policy")
+
+    assert audit.returncode == 1, _evidence(audit)
+    assert named in _text(audit), _evidence(audit)

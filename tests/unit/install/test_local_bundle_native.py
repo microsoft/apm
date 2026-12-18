@@ -909,3 +909,35 @@ def test_a_bin_folder_in_any_case_is_withheld_without_the_binary_grant(
     _project(_plan(digests, withheld={"bin"}), info.source_dir, staging, slug="s")
     assert not (staging / folder).exists()
     assert (staging / "skills" / "s" / "SKILL.md").exists()
+
+
+def test_audit_reads_an_unsafe_or_missing_receipt_name_as_a_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826: audit gates every receipt name before building a path from it."""
+    import hashlib
+
+    from apm_cli.install.local_bundle_native_audit import audit_bundle_natives
+
+    home = tmp_path / "apm-home"
+    monkeypatch.setenv("APM_HOME", str(home))
+    project = tmp_path / "project"
+    outside = tmp_path / "x"
+    project.mkdir()
+    outside.mkdir()
+    root = str(project.resolve())
+    receipt = (
+        home
+        / "bundle-native"
+        / (hashlib.sha256(f"project:{root}".encode()).hexdigest()[:16] + ".json")
+    )
+    receipt.parent.mkdir(parents=True)
+    plugins = {"escape": {"name": "../x", "fingerprint": "f"}, "nameless": {"fingerprint": "f"}}
+    receipt.write_text(json.dumps({"root": root, "plugins": plugins}), encoding="utf-8")
+
+    found = audit_bundle_natives(project, lambda: None, user_scope=False)
+
+    assert found == [
+        "escape: native plugin: unsafe name in receipt",
+        "nameless: native plugin: unsafe name in receipt",
+    ]

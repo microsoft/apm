@@ -1637,15 +1637,12 @@ def _lockless_natives(deployment_root: Path, manifest: APMPackage, user_scope, n
 
 
 def _unadmitted_natives(deployment_root: Path, allow_provider, *, user_scope: bool) -> list[str]:
-    """Each native bundle registration its grant no longer admits: a deny retires nothing
-    until the next install, so audit judges the receipt itself (#6823)."""
-    from ..install.local_bundle_native import BundleNativeError, unadmitted_bundle_natives
+    """Each native bundle registration its grant no longer admits, a copy off its recorded
+    fingerprint, or an unreadable receipt: a deny retires nothing until the next install,
+    so audit judges the receipt itself (#6823, #6826)."""
+    from ..install.local_bundle_native_audit import audit_bundle_natives
 
-    try:
-        found = unadmitted_bundle_natives(deployment_root, allow_provider, user_scope=user_scope)
-    except BundleNativeError:
-        return []  # indeterminate, as an unreadable package is: install names it
-    return [f"{slug}: native plugin: {reason}" for slug, reason in found]
+    return audit_bundle_natives(deployment_root, allow_provider, user_scope=user_scope)
 
 
 def _unadmitted_bundle_result(found: dict[str, list[str]]) -> CheckResult:
