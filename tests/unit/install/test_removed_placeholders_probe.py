@@ -171,11 +171,22 @@ _NOTICE_TRIGGERS = {
 
 def _fingerprint(value: object, depth: int = 0) -> object:
     """A comparable, name-free and type-free picture of one module global's state."""
+    if isinstance(value, (str, bytes, int, float, bool, type(None))):
+        return value
+    shaped = _shaped_fingerprint(value, depth)
+    if shaped is not None:
+        return shaped
+    state = getattr(value, "__dict__", None)
+    if isinstance(state, dict):
+        return ("object", type(value).__name__, id(value), _fingerprint(state, depth + 1))
+    return ("opaque", type(value).__name__, id(value))
+
+
+def _shaped_fingerprint(value: object, depth: int) -> object:
+    """The fingerprint of a weak container, ContextVar or container; None otherwise."""
     import weakref
     from contextvars import ContextVar
 
-    if isinstance(value, (str, bytes, int, float, bool, type(None))):
-        return value
     if isinstance(value, (weakref.WeakValueDictionary, weakref.WeakKeyDictionary, weakref.WeakSet)):
         # A weak container cannot be a once-latch: its entries vanish on collection.
         return ("weak", type(value).__name__)
@@ -186,21 +197,19 @@ def _fingerprint(value: object, depth: int = 0) -> object:
     if isinstance(value, (set, frozenset)):
         return ("set", tuple(sorted(repr(_fingerprint(item, depth + 1)) for item in value)))
     if isinstance(value, dict):
+        items = list(value.items())
         return (
             "dict",
             tuple(
                 sorted(
                     (repr(_fingerprint(key, depth + 1)), repr(_fingerprint(item, depth + 1)))
-                    for key, item in list(value.items())
+                    for key, item in items
                 )
             ),
         )
     if isinstance(value, (list, tuple)):
         return (type(value).__name__, tuple(_fingerprint(item, depth + 1) for item in value))
-    state = getattr(value, "__dict__", None)
-    if isinstance(state, dict):
-        return ("object", type(value).__name__, id(value), _fingerprint(state, depth + 1))
-    return ("opaque", type(value).__name__, id(value))
+    return None
 
 
 def _apm_globals() -> dict[str, object]:
