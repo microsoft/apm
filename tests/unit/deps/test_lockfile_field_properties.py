@@ -220,6 +220,23 @@ def locked_dependency_kwargs(draw: st.DrawFn) -> dict[str, Any]:
             ),
         )
     )
+    # source: oci evidence (1.1-02): absent, or a recorded verification class.
+    digest = _SHA.map(lambda h: f"sha256:{h}{h[:24]}")
+    kwargs["evidence"] = draw(
+        st.one_of(
+            st.none(),
+            st.fixed_dictionaries(
+                {"class": st.just("manifest-signature")}, optional={"signer": digest}
+            ),
+            st.fixed_dictionaries(
+                {
+                    "class": st.just("content-only"),
+                    "signed_content_digest": digest,
+                    "payload_digests": st.lists(digest, min_size=1, max_size=2, unique=True),
+                }
+            ),
+        )
+    )
     # Replacement evidence has cross-field constraints tested separately.
     kwargs["replacement"] = None
     # The row's hash stream is carried by lockfile_version, not by the row.

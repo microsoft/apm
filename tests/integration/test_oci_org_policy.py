@@ -19,12 +19,14 @@ from apm_cli.core.scope import get_apm_home
 from tests.integration.test_oci_install_pipeline import (
     DIGEST,
     NVIDIA_ROOT,
+    REPORT,
     SKILL_DIRS,
     FakeRegistry,
     _apm,
     _nvidia_root,
     _outcomes,
     _project,
+    _report,
     _trust,
     _withdraw,
 )
@@ -113,11 +115,13 @@ def test_org_policy_forbidding_oms_payload_refuses_a_user_rule_naming_the_policy
     project = _project(tmp_path, registry.ref(), monkeypatch)
     policy = _org_policy(tmp_path, monkeypatch, "  allow_oms_payload: false\n")
 
-    result = _apm("install", "--target", "copilot,claude")
+    result = _apm("install", "--target", "copilot,claude", "-o", REPORT)
 
     assert result.exit_code == 1, result.output
+    assert f"outcome=missing-evidence digest={DIGEST}" in result.output  # carve-out G token
     assert not any((project / d).exists() for d in SKILL_DIRS)
-    (entry,) = _outcomes(project)
+    assert not (project / ".apm-local" / "oci-outcomes.json").exists()
+    (entry,) = _report(project)
     assert (entry["outcome"], entry["pilot_code"]) == ("missing-evidence", "missing-evidence")
     assert "oci.allow_oms_payload: false" in entry["detail"]
     assert str(policy) in json.dumps(entry)

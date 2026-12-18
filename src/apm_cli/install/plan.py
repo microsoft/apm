@@ -677,9 +677,8 @@ def lockfile_satisfies_manifest(
         human-readable strings explaining each mismatch, empty when
         ``satisfied`` is True.
     """
-    from apm_cli.drift import detect_ref_change, revision_pin_mismatch
-
     from apm_cli.deps.lockfile_fields import oci_row_inconsistency
+    from apm_cli.drift import detect_ref_change, revision_pin_mismatch
 
     marketplace_index = lockfile.marketplace_index()
     reasons: list[str] = []
