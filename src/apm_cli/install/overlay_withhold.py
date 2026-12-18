@@ -524,10 +524,10 @@ def note_served(project_root: Path, harnesses: Iterable[str]) -> None:
     _write_state(project_root, _SERVED, sorted(set(harnesses)))
 
 
-def _noted_served(project_root: Path) -> set[str]:
+def _noted_served(project_root: Path, state: dict | None = None) -> set[str]:
     from apm_cli.install.overlay_state_file import _read_state
 
-    noted = _read_state(project_root).get(_SERVED)
+    noted = (_read_state(project_root) if state is None else state).get(_SERVED)
     return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
 
 
@@ -637,7 +637,7 @@ def name_kept_personal(ctx, kept: Iterable[str]) -> None:
         )
 
 
-def unserved_personal(project_root: Path, manifest) -> list[str]:
+def unserved_personal(project_root: Path, manifest, state: dict | None = None) -> list[str]:
     """Saved personal harnesses this clone's receipt holds no file for (#6608).
 
     A harness the developer saved since the last full install (``apm targets
@@ -659,7 +659,7 @@ def unserved_personal(project_root: Path, manifest) -> list[str]:
     team = {*split.team, *(split.declared or ())}
     # A shared destination serves every harness that reads it (#6608 FERkR).
     served = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
-    served |= _noted_served(project_root)  # deployed by a committed run, even with no file
+    served |= _noted_served(project_root, state)  # deployed by a committed run, even w/o file
     return [name for name in saved if name not in team and name not in served]
 
 
@@ -806,7 +806,7 @@ def _readable_replay_refusal(
     gone = unstated_receipt(project_root, manifest)
     if gone and saved is None:  # the harnesses the full run would choose are stated (#6616)
         gone -= set(found if probe else personal_choice(project_root).harnesses)
-    if unserved_personal(project_root, manifest) or gone:
+    if unserved_personal(project_root, manifest, state) or gone:
         return "personal harness set changed"
     from apm_cli.install.team_split import manifest_split
 
@@ -816,7 +816,7 @@ def _readable_replay_refusal(
     team = {*split.team, *(split.declared or ())}
     served = {name for entry in receipt.values() for name in entry.consumers}
     if unexplained := set(found) - team - served:
-        served |= _noted_served(project_root)  # served by a committed run, even with no file
+        served |= _noted_served(project_root, state)  # served by a committed run, even w/o file
         if unexplained - served:
             return "personal harness detected"
     if not (served or set(saved or ()) - team):

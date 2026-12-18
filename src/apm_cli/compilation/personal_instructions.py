@@ -140,12 +140,14 @@ def retire_personal_instructions(project_root: Path, harnesses: Iterable[str]) -
         for name, row in rows.items()
         if isinstance(row, dict) and row.get("harness") in set(harnesses)
     )
+    if not mine:  # nothing to retire writes nothing: no record, no exclude rewrite
+        return RetireResult((), ())
     try:
-        tracked = _tracked(project_root, mine) if mine else frozenset()
+        tracked = _tracked(project_root, mine)
     except _TrackingUnknown:
         return RetireResult((), tuple(mine))  # tracking unknown: keep every file and record
     try:  # an unreadable lock is unknown team ownership, never "no claims"
-        claimed = lock_claimed(project_root, mine, strict=True) if mine else frozenset()
+        claimed = lock_claimed(project_root, mine, strict=True)
     except LockUnreadableError as unknown:
         return RetireResult((), (), tuple(mine), str(unknown), lock=True)
     for name in mine:

@@ -781,7 +781,7 @@ def prune(ctx, dry_run):
                 owned = sorted(trusted_paths - retained_paths)
                 kept = cleanup_keeps(project_root, owned)  # never a tracked personal file (t5a)
                 cleanup = remove_stale_deployed_files(
-                    [path for path in owned if path not in kept],
+                    {path for path in owned if path not in kept},
                     project_root,
                     dep_key=dep_key,
                     targets=None,
