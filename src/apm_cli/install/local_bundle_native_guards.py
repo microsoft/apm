@@ -9,11 +9,10 @@ module owns those guards; ``local_bundle_native`` plans and publishes.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 from .local_bundle_native import _bundle_files, native_eligible
-from .local_bundle_native_inventory import _LSP, _executables, _json
+from .local_bundle_native_inventory import _LSP, _executables, _json, verified_source
 from .local_bundle_native_receipt import _CLAUDE
 
 
@@ -98,7 +97,7 @@ def _native_lsp(bundle_info: Any) -> list[Any]:
     from apm_cli.deps.plugin_parser import lsp_servers_to_apm_deps
     from apm_cli.models.dependency.lsp import LSPDependency
 
-    source = Path(bundle_info.source_dir)
+    source = verified_source(bundle_info, _bundle_files(bundle_info) or {})  # GSPqf
     manifest = _json(source / ".claude-plugin" / "plugin.json")
     present = _executables(
         source, _bundle_files(bundle_info) or {}, manifest if isinstance(manifest, dict) else {}
@@ -154,7 +153,8 @@ def native_policy_subjects(bundle_info: Any) -> list[Any]:
     """The MCP servers the native plugin would start, as org policy subjects."""
     from apm_cli.models.dependency.mcp import MCPDependency
 
-    source = bundle_info.source_dir
+    # The same verified bytes the plan approves from, so policy and approval agree (GSPqf).
+    source = verified_source(bundle_info, _bundle_files(bundle_info) or {})
     manifest = _json(source / ".claude-plugin" / "plugin.json")
     from apm_cli.deps.plugin_parser import claude_native_mcp_servers
 

@@ -17,6 +17,71 @@ _LSP = "lsp"
 _CANVAS = "canvas"  # security.executables.EXEC_TYPE_CANVAS: the canvas grant
 
 
+# One verified copy per bundle (keyed by object id; removed when the bundle is).
+_VERIFIED: dict[int, Path] = {}
+
+
+def verified_source(bundle_info: Any, files: dict[str, str]) -> Path:
+    """The bundle's packed files as verified bytes, in a private folder (#6826 GSPqf).
+
+    Every native decision (eligibility, capability admission, the approved and
+    withheld types, the policy subjects) and the projection read this one copy,
+    each file checked against the ``pack.bundle_files`` digests the approval key
+    binds, so what was decided is what ships. Made once per bundle. A file changed
+    since packing raises the sealed-image refusal; a key that is not a plain
+    contained path is never copied.
+    cost: one verified read and one local write per bundle file, once per install.
+    """
+    cached = _VERIFIED.get(id(bundle_info))
+    if cached is not None:
+        return cached
+    import shutil
+    import tempfile
+    import weakref
+
+    from apm_cli.utils import sealed_files
+    from apm_cli.utils.sealed_probe import verified_bytes
+
+    source = Path(bundle_info.source_dir)
+    copy = Path(tempfile.mkdtemp(prefix="apm-bundle-verified-"))
+    sealed_files.seal_image(
+        source, {}, dict(files), owner=source.name, key=f"verified:{id(bundle_info)}"
+    )
+    try:
+        for relative in sorted(files):
+            if _bundle_relative(relative) != relative:
+                continue
+            data = verified_bytes(source / relative)
+            if data is None:
+                raise sealed_files.changed_error(source / relative)
+            target = copy / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            if (source / relative).stat().st_mode & 0o100:
+                target.chmod(0o700)
+    except BaseException:
+        shutil.rmtree(copy, ignore_errors=True)
+        raise
+    finally:
+        sealed_files.unseal_image(source)
+    try:
+        weakref.finalize(bundle_info, _forget_verified, id(bundle_info), str(copy))
+    except TypeError:  # not weak-referenceable: not cached, removed at exit
+        import atexit
+
+        atexit.register(shutil.rmtree, str(copy), True)
+        return copy
+    _VERIFIED[id(bundle_info)] = copy
+    return copy
+
+
+def _forget_verified(key: int, copy: str) -> None:
+    import shutil
+
+    _VERIFIED.pop(key, None)
+    shutil.rmtree(copy, ignore_errors=True)
+
+
 def _json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))  # sealed-source-exempt: probe only

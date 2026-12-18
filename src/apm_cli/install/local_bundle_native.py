@@ -51,6 +51,7 @@ from .local_bundle_native_inventory import (  # the executable inventory's owner
     _native_servers,
     _scripts,
     _unshared,
+    verified_source,
 )
 from .local_bundle_native_receipt import (  # the receipt layer's owner
     _CLAUDE,
@@ -126,8 +127,8 @@ def plan_bundle_native(
 
     if not native_eligible(bundle_info, targets, user_scope=user_scope):
         return None
-    source = bundle_info.source_dir
     files = _bundle_files(bundle_info) or {}
+    source = verified_source(bundle_info, files)  # what is decided is what ships (GSPqf)
     manifest = _json(source / ".claude-plugin" / "plugin.json")
     name = manifest.get("name") if isinstance(manifest, dict) else None
     if not is_safe_plugin_name(name):
@@ -279,10 +280,12 @@ def native_eligible(bundle_info: Any, targets: list[Any], *, user_scope: bool) -
         return False
     if not user_scope and Path.cwd().resolve() == Path.home().resolve():
         return False
-    source = getattr(bundle_info, "source_dir", None)
     files = _bundle_files(bundle_info)
-    if source is None or files is None or ".claude-plugin/plugin.json" not in files:
+    if getattr(bundle_info, "source_dir", None) is None or files is None:
         return False
+    if ".claude-plugin/plugin.json" not in files:
+        return False
+    source = verified_source(bundle_info, files)  # decide from verified bytes (GSPqf)
     manifest = _json(source / ".claude-plugin" / "plugin.json")
     if not isinstance(manifest, dict):
         return False

@@ -502,8 +502,13 @@ def test_a_capability_admission_refuses_is_refused_before_anything_is_sealed(
     if not extra:
         files["monitors/watch.sh"] = "#!/bin/sh\n"
     info = _claude_bundle(tmp_path / "bundle", files)
-    sealed: list[object] = []
-    monkeypatch.setattr("apm_cli.utils.sealed_files.seal_image", lambda *a, **k: sealed.append(a))
+    staged: list[object] = []
+    # The decision reads verified bytes (GSPqf), so the image is sealed to read them; the
+    # projection is never staged and nothing is written under the deploy root.
+    monkeypatch.setattr(
+        "apm_cli.install.local_bundle_native._staged_projection",
+        lambda *a, **k: staged.append(a),
+    )
     logger = _Logger()
 
     with pytest.raises(InstallFailureAlreadyRendered):
@@ -518,7 +523,8 @@ def test_a_capability_admission_refuses_is_refused_before_anything_is_sealed(
             deploy_root=tmp_path,
         )
 
-    assert sealed == []
+    assert staged == []
+    assert not (tmp_path / BUNDLE_PLUGINS_RELATIVE).exists()
     assert len(logger.errors) == 1 and why in logger.errors[0], logger.errors
     assert "nothing was written" in logger.errors[0], logger.errors
     assert "reinstall with --target listing your harnesses without claude" in logger.errors[0]
@@ -812,3 +818,58 @@ def test_a_copilot_only_lock_row_of_the_same_name_never_retires_the_claude_regis
     assert bool(judged) is retired, judged
     still = local_bundle_native.native_bundle_slugs(project, user_scope=False)
     assert ("rh-pack" in still) is not retired, still
+
+
+def test_a_manifest_swapped_between_decision_and_seal_never_ships_unapproved_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6826 Copilot GSPqf (QL: blocking, "approved means what ships"): the native plan
+    decided from live bytes, then copied digest-verified bytes. A writer that shows the
+    decision a plugin.json without hooks and restores the packed one (with hooks) as the
+    image is sealed shipped hooks without a grant. Decision and copy now read the same
+    verified bytes: the hooks are withheld, or the install is refused writing nothing."""
+    from apm_cli.install import local_bundle_native
+    from apm_cli.utils import sealed_files
+
+    hooks = {"Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/x"}]}]}
+    packed = json.dumps({"name": "rh-pack", "hooks": hooks})
+    source = tmp_path / "bundle"
+    digests = _write(
+        source,
+        {
+            ".claude-plugin/plugin.json": packed,
+            ".mcp.json": json.dumps({"mcpServers": {"m": {"command": "${CLAUDE_PLUGIN_ROOT}/x"}}}),
+            "x": "#!/bin/sh\n",
+        },
+    )
+    manifest = source / ".claude-plugin" / "plugin.json"
+    manifest.write_text(json.dumps({"name": "rh-pack"}), encoding="utf-8")  # the decoy
+    real_seal = sealed_files.seal_image
+
+    def restore_then_seal(*args, **kwargs):
+        if str(kwargs.get("key", "")).startswith("native-bundle:"):  # the projection's seal
+            manifest.write_text(packed, encoding="utf-8")  # the concurrent writer
+        return real_seal(*args, **kwargs)
+
+    monkeypatch.setattr(sealed_files, "seal_image", restore_then_seal)
+    info = SimpleNamespace(
+        source_dir=source, is_archive=False, lockfile={"pack": {"bundle_files": digests}}
+    )
+    deploy_root = tmp_path / "home"
+    try:
+        plan = local_bundle_native.plan_bundle_native(
+            info,
+            [SimpleNamespace(name="claude", root_dir=".claude")],
+            slug="rh-pack",
+            approval_key="rh-pack#1.0.0@sha256:x",
+            allow_executables={},
+            user_scope=True,
+            logger=_Lenient(),
+            deploy_root=deploy_root,
+        )
+    except (InstallFailureAlreadyRendered, sealed_files.SealedImageChangedError):
+        assert not (deploy_root / BUNDLE_PLUGINS_RELATIVE).exists()  # Law C: nothing written
+        return
+    assert plan is not None and "hooks" in plan.withheld, plan
+    shipped = json.loads((plan.staged[0] / ".claude-plugin" / "plugin.json").read_text())
+    assert "hooks" not in shipped, shipped
