@@ -1,0 +1,18 @@
+{
+  "issue": 7040,
+  "pr": 7040,
+  "fixed_in": "Unreleased",
+  "summary": "[STRATEGIC] Oracle gap in Law C (a refusal writes nothing): its root set was project, HOME and APM_HOME, so for a lifecycle cell running APM in a subproject (the project below its git worktree root) the worktree's .git/apm overlay state and .git/info/exclude were outside every captured root, and a refusal that wrote there passed. Law C now also watches that worktree's .git/apm and .git/info (only exclude judged there) whenever the project has no .git of its own.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_lifecycle_law_c_refusal_oracle.py::test_a_subproject_world_watches_its_worktrees_apm_state",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_refused_install_in_a_moved_subproject_writes_nothing"
+  ],
+  "why_missed": "Law C's roots were keyed on world.project, not the git worktree: a subproject's .git/apm and .git/info sat outside them, so no subproject refusal was ever judged there.",
+  "negative_control": "With rehome_record moved back into overlay_state.sync_exclude (before the release gate), the refused-move cell passes Law C without this change (only its own record assertion fails) and fails with this change: 'refused install (exit 1) wrote ['git-apm:harness-overlay.json', 'git-info:exclude']'. A root-level project's captured roots are unchanged (unit cell)."
+}
