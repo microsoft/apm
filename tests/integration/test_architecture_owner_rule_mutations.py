@@ -6904,9 +6904,9 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
     MutationCase(
         guard_id="install-deployment-deploy-write-seam",
         rule_id="install-deployment-deploy-write-seam",
-        path="src/apm_cli/install/phases/targets.py",
-        old="                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)\n",
-        new="                _target_dir.mkdir(parents=True, exist_ok=True)\n",
+        path="src/apm_cli/integration/targets.py",
+        old="            write_seam.mkdir(directory)\n",
+        new="            directory.mkdir()\n",
         intent="install -g creates a target root behind a foreign link (AUD G1).",
     ),
     MutationCase(
