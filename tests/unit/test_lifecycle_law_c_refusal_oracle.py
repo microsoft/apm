@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver, law_c, oracles
+from tests.lifecycle.scenarios._kit import approved_window
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
@@ -474,3 +475,54 @@ def test_a_marketplace_index_is_judged_by_its_own_source(
     found = _unexempt_after(tmp_path, _market_index, output)
 
     assert ("home:.apm/cache/marketplace/lifecycle-market.json" in found) is red, found
+
+
+def test_only_the_named_fault_switches_mark_an_injected_failure() -> None:
+    """QL F: a product fault-injection switch armed makes the failure the test's own."""
+    assert law_c.injected_fault({"APM_TEST_PERSONAL_APPLY": "kill"})
+    assert law_c.injected_fault({"APM_TEST_PRELOAD_FAULT": "1"})
+    assert not law_c.injected_fault({"APM_TEST_PERSONAL_APPLY": ""})
+    assert not law_c.injected_fault({"APM_TEST_ADMIN_POLICY_FILE": "/p.yml", "CI": "1"})
+
+
+def test_an_unlisted_switch_or_none_keeps_a_refusal_judged(tmp_path: Path) -> None:
+    """Negative control for the fault-switch skip: the list is closed."""
+    refused = CommandResult(("apm", "install"), 1, "[x] refused", "", tmp_path)
+
+    assert law_c.judges(refused, {})
+    assert law_c.judges(refused, {"APM_TEST_FOREIGN_OWNED": "1", "APM_TEST_PREVIOUS_STATE": "x"})
+    assert not law_c.judges(refused, {"APM_TEST_PERSONAL_APPLY": "kill"})
+    assert not law_c.judges(CommandResult(("apm", "install"), 0, "", "", tmp_path), {})
+
+
+class _Parked:
+    """A scene whose first install parks; each command writes one marker file."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.calls: list[tuple[str, ...]] = []
+
+    def snapshot(self) -> frozenset[str]:
+        return frozenset(path.name for path in self.root.iterdir())
+
+    def run(self, argv: tuple[str, ...]) -> CommandResult:
+        self.calls.append(argv)
+        (self.root / f"wrote-{len(self.calls)}").write_text("x", encoding="utf-8")
+        parked = len(self.calls) == 1
+        return CommandResult(
+            ("apm", *argv), 1, "Parked" if parked else "[x] refused", "", self.root
+        )
+
+
+def test_the_approved_window_holds_the_final_commands_writes_only(tmp_path: Path) -> None:
+    """The Parked install's write is outside the window; the final refused install's own
+    write is inside it, so Law C still judges what that command wrote."""
+    scene = _Parked(tmp_path)
+
+    before, result = approved_window(
+        scene.run, lambda spec: scene.run(("approve", spec)), scene.snapshot, "kit"
+    )
+    written = scene.snapshot() - before
+
+    assert result.stdout == "[x] refused"
+    assert written == {"wrote-3"}

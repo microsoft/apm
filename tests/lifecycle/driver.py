@@ -171,7 +171,7 @@ def run(
     )
     for hook in tuple(OUTPUT_HOOKS):
         hook(args, result, scope)
-    if before is not None and law_c.refused(result):
+    if before is not None and law_c.judges(result, env):
         _judge_law_c(args, result, before, law_c.capture(roots), actor_paths)
     return result
 
