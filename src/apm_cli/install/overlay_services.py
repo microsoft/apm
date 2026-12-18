@@ -52,6 +52,10 @@ def team_service_decision(ctx, decision, package):
         return decision
     if split.mode == "inferred" and not _team_recorded(root, split):
         return decision  # a new project: an explicit --target selects the team (P01)
+    if split.mode == "inferred" and decision.from_flag and not split.declared:
+        # An empty team (an MCP-only lock) has no runtime to fall back to: the stated
+        # --target selects the services' runtimes, judged by policy as stated (QL 04:20).
+        return decision
     kept = [name for name in names if name not in personal]
     if kept:
         return EffectiveTargetDecision(kept, decision.source)

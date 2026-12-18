@@ -224,8 +224,13 @@ def test_vscode_alias_complies_and_uses_the_copilot_mcp_destination(harness, apm
 
 
 @pytest.mark.promise("P-OWN-effective-install-target-selection")
+@pytest.mark.parametrize(
+    ("ci", "argv"),
+    [(False, ()), (True, ()), (False, ("--target", "claude"))],
+    ids=["local", "ci", "stated-target"],
+)
 def test_install_judges_auto_detected_targets_against_the_allow_list(
-    tmp_path: Path, harness, apm_binary_path: Path
+    tmp_path: Path, harness, apm_binary_path: Path, ci: bool, argv: tuple[str, ...]
 ) -> None:
     """Regression trap (#6616 review, policy_target_check:59): a fresh checkout with no lock,
     no ``targets:`` and an untracked ``.claude/`` (a CI runner) auto-detects claude.
@@ -249,9 +254,14 @@ def test_install_judges_auto_detected_targets_against_the_allow_list(
         policy,
     )
     run_env = {**env, "APM_POLICY_SOURCE": str(policy)}
+    from apm_cli.lens.ci_scope import CI_ENV_VARS
+
+    run_env = {k: v for k, v in run_env.items() if k not in CI_ENV_VARS}
+    if ci:
+        run_env["CI"] = "true"
 
     result = _runner(apm_binary_path).run(
-        ("install", "--parallel-downloads", "0"),
+        ("install", "--parallel-downloads", "0", *argv),
         scenario_id="auto-detected-target-install",
         cwd=project,
         env=run_env,
