@@ -474,7 +474,10 @@ def test_an_empty_team_gives_a_personal_harness_no_shared_mcp_file(
         return
     assert not (ana.project / ".mcp.json").exists(), args
     assert "target: mcp" not in lock, (lock, args)
-    assert "MCP servers are not configured for claude" in result.stdout, args
+    assert (
+        "[i] MCP servers are not configured for claude: a personal target gets the "
+        "package's files, and APM writes MCP config only for the team's targets."
+    ) in result.stdout.splitlines(), args
     assert "Targeting specific" not in result.stdout, args
 
 
