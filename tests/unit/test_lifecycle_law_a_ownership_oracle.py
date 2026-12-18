@@ -52,6 +52,10 @@ _LOCAL = "CLAUDE.local.md"
 _CONFIG = "/home/.claude.json"
 _ENTRY = '{"url": "http://127.0.0.1:8000/registered"}'
 _SERVER = "io.example/registered"
+_LOCAL_BLOCK = (
+    b"<!-- >>> APM-managed team instructions; each compile replaces edits here -->\n"
+    b"Rule.\n<!-- <<< APM-managed team instructions -->\n"
+)
 _ROW = {"harness": "cursor", "sha256": "a" * 64, "project": ".", "root": [1, 2]}
 
 
@@ -281,6 +285,26 @@ def _block(*lines: str) -> bytes:
             (),
             "A1 removed user-owned",
         ),
+        # Control for the whole-file managed block: user bytes outside the personal
+        # compile's block keep the file the user's; removing it fires A3.
+        (
+            _state({"CLAUDE.local.md": b"My notes.\n" + _LOCAL_BLOCK}),
+            _state({}),
+            (),
+            "A3 CLAUDE.local.md: removed bytes outside the managed section",
+        ),
+        # A force-added personal file with a managed block is dual: no rewrite at all,
+        # not even inside the block (review thread BYd).
+        (
+            _state(
+                {_LOCAL: _LOCAL_BLOCK},
+                tracked=[_LOCAL],
+                personal={_LOCAL: _sha(_LOCAL_BLOCK)},
+            ),
+            _state({_LOCAL: _LOCAL_BLOCK.replace(b"Rule.", b"New.")}),
+            (),
+            "A1 rewrote dual-owned CLAUDE.local.md",
+        ),
         # Mutation guard for the sidecar exemption: only the sidecar's name is APM's.
         (
             _state({".github/apm-hooks.json.bak": b"{}"}),
@@ -317,6 +341,8 @@ def _block(*lines: str) -> bytes:
         "file-the-script-does-not-name",
         "sibling-of-a-claimed-folder",
         "crlf-copy-edited-after-raw-record",
+        "local-block-plus-user-bytes-removed",
+        "dual-managed-block-rewritten",
         "sidecar-lookalike",
     ],
 )
@@ -434,6 +460,9 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
             _state({}),
             (),
         ),
+        # #6761: promoting claude to the team takes out a CLAUDE.local.md that holds
+        # only APM's managed block (APM's whole file).
+        (_state({"CLAUDE.local.md": _LOCAL_BLOCK}), _state({}), ()),
         # The user's declared lifecycle script appends to its log.
         (
             _state({"lifecycle-user.log": b"user\n"}, scripts="echo user >> lifecycle-user.log"),
@@ -499,6 +528,7 @@ def test_a_write_its_writer_does_not_own_is_red(before, after, args, rule: str) 
         "generated-gitattributes",
         "merged-lsp-config",
         "crlf-copy-raw-record",
+        "local-block-only-removed",
         "declared-lifecycle-script",
         "claimed-skill-folder",
         "hook-sidecar",
