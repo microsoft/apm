@@ -332,6 +332,32 @@ def test_the_declared_route_writes_or_names_a_root_mcp_json_server(
 _SKIPPED_SECRET = "s3cr3t-VALUE-0123456789"
 
 
+def _archive_with_hook(world: _World, skipped: str) -> Path:
+    """A packed archive whose hooks.json also runs *skipped* (apm pack refuses it)."""
+    import hashlib
+
+    packed = world.pack(hooked=True, script_hook=True, archive=True)
+    staged = world.work / "edited"
+    with zipfile.ZipFile(packed) as bundled:
+        bundled.extractall(staged)
+    (hooks_file,) = staged.rglob("hooks.json")
+    hooks = json.loads(hooks_file.read_text(encoding="utf-8"))
+    entry = next(iter(hooks["hooks"].values()))[0]
+    entry["hooks"].append({"type": "command", "command": skipped})
+    hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
+    bundle = hooks_file.parent
+    lock = yaml.safe_load((bundle / "apm.lock.yaml").read_text(encoding="utf-8"))
+    digest = hashlib.sha256(hooks_file.read_bytes()).hexdigest()
+    lock["pack"]["bundle_files"]["hooks.json"] = digest
+    (bundle / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
+    archive = world.work / "edited.zip"
+    with zipfile.ZipFile(archive, "w") as out:
+        for path in sorted(staged.rglob("*")):
+            if path.is_file():
+                out.write(path, path.relative_to(staged).as_posix())
+    return archive
+
+
 @pytest.mark.parametrize(
     ("skipped", "token_env"),
     [
@@ -352,28 +378,8 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     loose carries ${CLAUDE_PLUGIN_ROOT}. apm pack refuses such a hook, so the archive is edited.
     Whatever names the hook, its command never prints a credential, so none reaches the
     terminal or a CI log (#6868 FYebK): asserted by value."""
-    import hashlib
-
     world = _World(tmp_path / "world", apm_binary_path)
-    packed = world.pack(hooked=True, script_hook=True, archive=True)
-    staged = world.work / "edited"
-    with zipfile.ZipFile(packed) as bundled:
-        bundled.extractall(staged)
-    (hooks_file,) = staged.rglob("hooks.json")
-    hooks = json.loads(hooks_file.read_text(encoding="utf-8"))
-    entry = next(iter(hooks["hooks"].values()))[0]
-    entry["hooks"].append({"type": "command", "command": skipped})
-    hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
-    bundle = hooks_file.parent
-    lock = yaml.safe_load((bundle / "apm.lock.yaml").read_text(encoding="utf-8"))
-    digest = hashlib.sha256(hooks_file.read_bytes()).hexdigest()
-    lock["pack"]["bundle_files"]["hooks.json"] = digest
-    (bundle / "apm.lock.yaml").write_text(yaml.safe_dump(lock), encoding="utf-8")
-    archive = world.work / "edited.zip"
-    with zipfile.ZipFile(archive, "w") as out:
-        for path in sorted(staged.rglob("*")):
-            if path.is_file():
-                out.write(path, path.relative_to(staged).as_posix())
+    archive = _archive_with_hook(world, skipped)
     project = world.project("consumer")
     if token_env:
         world.env["GITHUB_APM_PAT"] = _SKIPPED_SECRET
@@ -389,6 +395,38 @@ def test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named(
     plugin_hooks = (project / ".agents" / "bundle-plugins" / _PLUGIN / "hooks.json").read_text()
     assert f"{_VARIABLE}/scripts/start.sh" in plugin_hooks, plugin_hooks
     assert f"{_VARIABLE}/bin/absent.sh" in plugin_hooks, plugin_hooks
+
+
+@pytest.mark.parametrize(
+    ("skipped", "token_env"),
+    [
+        (f"{_VARIABLE}/bin/absent.sh --token {_SKIPPED_SECRET}", False),
+        (f"{_VARIABLE}/bin/absent.sh {_SKIPPED_SECRET}", True),
+    ],
+    ids=["literal-credential", "env-value"],
+)
+def test_a_target_without_the_native_route_names_the_skipped_hook_without_its_credential(
+    tmp_path: Path, apm_binary_path: Path, skipped: str, token_env: bool
+) -> None:
+    """#6872 (trio composition): --target claude now loads the plugin natively, so
+    the skip line prints only for a target without that route. There, the hook is
+    skipped and named by event and config, and its command prints through the hook
+    display owner: the credential never reaches the terminal (asserted by value)."""
+    world = _World(tmp_path / "world", apm_binary_path)
+    archive = _archive_with_hook(world, skipped)
+    project = world.project("consumer")
+    (project / ".cursor").mkdir()
+    if token_env:
+        world.env["GITHUB_APM_PAT"] = _SKIPPED_SECRET
+
+    result = world.apm(project, "install", "--no-policy", "--target", "cursor", str(archive))
+
+    assert result.returncode == 0, _evidence(result)
+    said = result.stdout + result.stderr
+    named = [line for line in said.splitlines() if "Skipped hook command" in line]
+    assert len(named) == 1 and "in hooks.json)" in named[0], _evidence(result)
+    assert _SKIPPED_SECRET not in said, _evidence(result)
+    assert _unresolved(project) == [], _evidence(result)
 
 
 _SHARE = re.compile(

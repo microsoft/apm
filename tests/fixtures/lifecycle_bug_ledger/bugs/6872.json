@@ -16,7 +16,8 @@
     "tests/unit/install/test_local_bundle_hook_configs.py::test_the_skip_line_masks_a_short_credential_value_as_a_whole_word",
     "tests/unit/utils/test_credential_rendering.py::test_the_credential_collector_reads_apm_credential_vars_only",
     "tests/unit/utils/test_credential_rendering.py::test_the_process_masker_never_rewrites_a_short_credential_inside_json",
-    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named"
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_an_archive_hook_the_route_cannot_rewrite_is_skipped_and_named",
+    "tests/integration/test_claude_plugin_bundle_install_lifecycle.py::test_a_target_without_the_native_route_names_the_skipped_hook_without_its_credential"
   ],
-  "negative_control": "test_the_skip_line_masks_a_short_credential_value_as_a_whole_word keeps the unrelated word 'letmeinside' as written (whole-word match only); red first at dffd112d src the same cell printed 'letmein [REDACTED]', and test_the_process_masker_never_rewrites_a_short_credential_inside_json raised JSONDecodeError at 9536fac0"
+  "negative_control": "test_the_skip_line_masks_a_short_credential_value_as_a_whole_word keeps the unrelated word 'letmeinside' as written (whole-word match only); red first at dffd112d src the same cell printed 'letmein [REDACTED]', and test_the_process_masker_never_rewrites_a_short_credential_inside_json raised JSONDecodeError at 9536fac0 Composed with #6847 (claude loads natively, no skip line): the _shown -> 'return command' mutant turns test_a_target_without_the_native_route_names_the_skipped_hook_without_its_credential[literal-credential] (--target cursor) red, plus the two test_local_bundle_hook_configs skip-line cells."
 }
