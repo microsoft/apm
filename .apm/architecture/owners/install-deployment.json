@@ -373,8 +373,8 @@
     {
       "id": "oci-digest-identity",
       "decision": "How an OCI dependency is identified and fetched: only by its manifest digest; the oci:// grammar, its mandatory sha256 digest and its validation before any fetch live in one module (#6989, #879)",
-      "owner": "deps/oci/reference.py (parse_oci_reference, OCI_SCHEME, format_oci_reference; deps/oci/outcomes.py is the outcome contract); consumer: models/dependency/reference.py DependencyReference.parse; install wiring: install/oci_wiring.py (resolve-callback branch, outcome JSON; override and mirror-fetch receipts only through core/deployment_audit_receipts.py) and commands/trust.py (user-scope trust anchors via deps/oci/config.py)",
-      "selectors": ["src/apm_cli/commands/trust.py", "src/apm_cli/deps/oci/*.py", "src/apm_cli/install/oci_wiring.py"],
+      "owner": "deps/oci/reference.py (parse_oci_reference, OCI_SCHEME, format_oci_reference; deps/oci/outcomes.py is the outcome contract); consumer: models/dependency/reference.py DependencyReference.parse; install wiring: install/oci_wiring.py (resolve-callback branch, outcome JSON; override and mirror-fetch receipts only through core/deployment_audit_receipts.py) and commands/trust.py (user-scope trust anchors via deps/oci/config.py); org trust anchors: policy/oci_policy.py owns the apm-policy oci: block (checks, extends merge, project-layer narrow_oci) and deps/oci/org_policy.py composes it with user scope",
+      "selectors": ["src/apm_cli/commands/trust.py", "src/apm_cli/deps/oci/*.py", "src/apm_cli/install/oci_wiring.py", "src/apm_cli/policy/oci_policy.py"],
       "guards": ["install-deployment-oci-digest-identity"]
     },
     {

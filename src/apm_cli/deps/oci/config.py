@@ -30,9 +30,9 @@ air-gapped installs and tests. Registry-hosted status (a referrer type agreed
 in cncf/toc#2377) is not wired yet; without a source the status is a genuine
 ``unknown`` and ``on_unknown`` decides.
 
-Trust anchors come only from user scope (here) or, later, org policy; a
-project's apm.yml never adds one. TODO(#6989): merge org apm-policy anchors and
-let project policy narrow (never widen) the rule set.
+Trust anchors come only from user scope (here) or org policy (the ``oci:``
+block of apm-policy.yml, composed in :mod:`.org_policy`); a project's apm.yml
+never adds one, and a project-level policy layer can only narrow the org block.
 """
 
 from __future__ import annotations
@@ -211,11 +211,17 @@ def _fetch_status_url(url: str, offline: bool) -> bytes | None:
         raise StatusUnavailable(f"{exc.outcome.value}: {exc.detail}") from None
 
 
-def _status_source(status: dict[str, Any], home: Path | None, path: Path, offline: bool):
-    """A ``JsonStatusSource`` over ``status.sources`` (first match) then ``records_dir``."""
+def _status_source(
+    status: dict[str, Any],
+    home: Path | None,
+    path: Path,
+    offline: bool,
+    org_endpoints: Sequence[tuple[str, str]] = (),
+):
+    """A ``JsonStatusSource`` over org then user ``status.sources`` (first match), then ``records_dir``."""
     import fnmatch
 
-    endpoints = _status_endpoints(status, path)
+    endpoints = [*org_endpoints, *_status_endpoints(status, path)]
     raw = status.get("records_dir")
     if raw is not None and (not isinstance(raw, str) or not raw):
         raise _config_error(path, "status.records_dir must be a path")
@@ -275,8 +281,11 @@ def load_oci_settings(
     overrides: Sequence[Any] = (),
     home: Path | None = None,
     credentials: Any = None,
+    org: Any = None,
 ):
-    """Build :class:`~apm_cli.deps.oci.install.OciSettings` from user scope.
+    """Build :class:`~apm_cli.deps.oci.install.OciSettings` from user scope and *org*.
+
+    *org* is the effective org :class:`~.org_policy.OrgOciPolicy`, or ``None``.
 
     Registry credentials come from the auth owner (``AuthResolver.oci_registry_credentials``:
     the Docker client config and its helpers, one lookup per registry); they go only
@@ -285,6 +294,7 @@ def load_oci_settings(
     from ...cache.oci_blob_store import OciBlobStore
     from ...core.auth import AuthResolver
     from .install import OciSettings
+    from .org_policy import compose_trust
     from .status import StatusPolicy, StatusStore
 
     config = load_user_config(home)
@@ -297,18 +307,29 @@ def load_oci_settings(
         operator=_str_list(status.get("operator_keys"), "status.operator_keys", path),
         publisher=_str_list(status.get("publisher_keys"), "status.publisher_keys", path),
     )
-    key_fps = [k for r in rules for k in r.keys] + list(skeys.operator) + list(skeys.publisher)
-    pems = _material(home, "keys", key_fps)
-    roots = _material(home, "roots", [r for rule in rules for r in rule.roots])
     try:
-        policy = StatusPolicy(on_unknown=str(status.get("on_unknown") or "warn"))
+        user_unknown = StatusPolicy(on_unknown=str(status.get("on_unknown") or "warn")).on_unknown
     except ValueError as exc:
         raise _config_error(path, str(exc)) from None
+    trust = compose_trust(
+        org,
+        user_rules=rules,
+        user_operator=skeys.operator,
+        user_publisher=skeys.publisher,
+        user_on_unknown=user_unknown,
+        user_sources=(),  # user endpoints stay in _status_source, after the org's
+        stored=lambda kind, fps: _material(home, kind, fps),
+        user_file=str(path),
+    )
+    skeys = StatusKeys(operator=trust.operator_keys, publisher=trust.publisher_keys)
+    pems = trust.key_pems
+    policy = StatusPolicy(on_unknown=trust.on_unknown)
     return OciSettings(
-        trust_rules=tuple(rules),
+        trust_rules=trust.rules,
+        refused_rules=trust.refused,
         public_keys=pems,
-        anchor_certs=tuple(roots.values()),
-        status_source=_status_source(status, home, path, offline),
+        anchor_certs=tuple(trust.root_ders.values()),
+        status_source=_status_source(status, home, path, offline, trust.sources),
         status_store=StatusStore(),
         status_policy=policy,
         status_verify=_status_verifier(skeys, pems),

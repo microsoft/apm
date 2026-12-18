@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import unittest
 from dataclasses import fields, is_dataclass
 
@@ -21,6 +22,7 @@ from apm_cli.policy.schema import (
     DependencyPolicy,
     MarketplacePolicy,
     McpPolicy,
+    OciPolicy,
     UnmanagedFilesPolicy,
 )
 
@@ -99,6 +101,9 @@ class TestIsPolicyEmpty(unittest.TestCase):
         p = ApmPolicy(enforcement="block")
         self.assertTrue(_is_policy_empty(p))
 
+
+_PEM = "-----BEGIN PUBLIC KEY-----AAAA-----END PUBLIC KEY-----"
+_FP = "sha256:" + hashlib.sha256(bytes(3)).hexdigest()
 
 ACTIONABLE_POLICY_CASES = {
     ("fetch_failure",): "fetch_failure: block\n",
@@ -201,6 +206,22 @@ ACTIONABLE_POLICY_CASES = {
     ("executables", "require"): "executables:\n  require: [required/tool]\n",
     ("executables", "recommend"): "executables:\n  recommend: [approved/tool]\n",
     ("executables", "enforce"): "executables:\n  enforce: [mandated/tool]\n",
+    # #6989: the org oci: block (trust anchors, status, switches) is actionable.
+    ("oci", "trust"): (
+        f"oci:\n  trust:\n    - path: nvcr.io/*\n      evidence: manifest\n      keys: [{_FP}]\n"
+    ),
+    ("oci", "status", "on_unknown"): "oci:\n  status:\n    on_unknown: block\n",
+    ("oci", "status", "operator_keys"): f"oci:\n  status:\n    operator_keys: [{_FP}]\n",
+    ("oci", "status", "publisher_keys"): f"oci:\n  status:\n    publisher_keys: [{_FP}]\n",
+    ("oci", "status", "key_pem"): (
+        f"oci:\n  status:\n    operator_keys: [{_FP}]\n    key_pem: ['{_PEM}']\n"
+    ),
+    ("oci", "status", "sources"): (
+        "oci:\n  status:\n    sources:\n      - match: nvcr.io/*\n"
+        "        url: https://status.example.com/{digest}\n"
+    ),
+    ("oci", "allow_overrides"): "oci:\n  allow_overrides: false\n",
+    ("oci", "allow_oms_payload"): "oci:\n  allow_oms_payload: false\n",
 }
 
 NON_ACTIONABLE_POLICY_LEAVES = {
@@ -268,6 +289,7 @@ def test_policy_serializer_covers_every_dataclass_leaf() -> None:
             deny=("legacy/tool",),
         ),
         marketplace=MarketplacePolicy(allow=("github.com/contoso/*",)),
+        oci=OciPolicy(allow_overrides=False),
     )
     declared = _dataclass_leaf_paths(policy)
     serialized = _mapping_leaf_paths(_policy_to_dict(policy))

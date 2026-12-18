@@ -3,7 +3,8 @@
 The resolve callback hands every ``source == "oci"`` dependency to
 :func:`download_oci_dependency`. It never reaches the git downloader:
 
-1. build :class:`~apm_cli.deps.oci.install.OciSettings` from user scope plus the
+1. build :class:`~apm_cli.deps.oci.install.OciSettings` from user scope, the
+   ``oci:`` block of the effective org policy (:func:`org_oci_policy`) and the
    ``--override`` waiver given on this command line;
 2. :func:`~apm_cli.deps.oci.install.fetch_verified` fetches and verifies in
    memory, in trust order; any refusal raises ``OciError``, which the callback's
@@ -68,15 +69,60 @@ def requested_overrides(ctx: click.Context | None = None) -> tuple[Any, ...]:
 # --------------------------------------------------------------------------- settings
 
 
-def require_valid_oci_settings() -> None:
-    """Exit 2 (usage) when ``$APM_HOME/oci.yml`` is invalid; called only if an oci:// dep is declared."""
+def org_oci_policy(ctx: Any):
+    """The effective org ``oci:`` block for this install, with its source, or ``None``.
+
+    Read through the policy-outcome owner exactly as other install-entry readers
+    do: ``--no-policy``, ``APM_POLICY_DISABLE=1``, an unusable policy and
+    ``enforcement: off`` apply no org block (the policy gate reports the outcome).
+    """
+    cached = getattr(ctx, "_oci_org_policy", False)
+    if cached is not False:
+        return cached
+    from ..core.scope import is_user_scope, manifest_root
+    from ..deps.oci.org_policy import OrgOciPolicy
+    from ..policy.outcome_routing import discover_trust_policy, resolve_trust_policy
+    from ..policy.schema import OciPolicy
+
+    org = None
+    # --no-policy is refused at install entry under a required admin policy;
+    # APM_POLICY_DISABLE=1 reaches discovery, whose "disabled" outcome routes to None.
+    if not getattr(ctx, "no_policy", False):
+        root = manifest_root(
+            Path(getattr(ctx, "project_root", None) or Path.cwd()),
+            user_scope=is_user_scope(getattr(ctx, "scope", None)),
+        )
+        fetch = discover_trust_policy(root)
+        policy = resolve_trust_policy(
+            root, announce=False, raise_blocking_errors=False, fetch_result=fetch
+        )
+        if policy is not None and policy.enforcement != "off" and policy.oci != OciPolicy():
+            org = OrgOciPolicy(policy.oci, fetch.source or "org policy")
+    with contextlib.suppress(AttributeError):  # slotted or frozen test doubles
+        ctx._oci_org_policy = org
+    return org
+
+
+def require_valid_oci_settings(ctx: Any = None) -> None:
+    """Refuse bad OCI configuration before any fetch; called only if an oci:// dep is declared.
+
+    A bad ``$APM_HOME/oci.yml`` exits 2 (usage); an ``--override`` the org
+    policy forbids (``oci.allow_overrides: false``) is a policy refusal (exit 1).
+    """
     from ..deps.oci.config import load_oci_settings
+    from ..deps.oci.org_policy import override_refusal
     from ..deps.oci.outcomes import OciError
 
+    org = org_oci_policy(ctx)
     try:
-        load_oci_settings(offline=True)  # reads configuration only: never contacts anything
+        load_oci_settings(offline=True, org=org)  # reads configuration only
     except OciError as exc:
         raise click.UsageError(f"{exc.outcome.value}: {exc.detail}") from None
+    refusal = override_refusal(org, requested_overrides())
+    if refusal is not None:
+        from .errors import PolicyViolationError
+
+        raise PolicyViolationError(refusal, policy_source=org.source)
 
 
 def _settings(ctx: Any):
@@ -85,9 +131,16 @@ def _settings(ctx: Any):
     if cached is not None:
         return cached
     from ..deps.oci.config import load_oci_settings
+    from ..deps.oci.org_policy import override_refusal
+    from ..deps.oci.outcomes import OciError, OciOutcome
 
+    org = org_oci_policy(ctx)
+    overrides = requested_overrides()
+    refusal = override_refusal(org, overrides)
+    if refusal is not None:  # every entry refuses first; this guards other callers
+        raise OciError(overrides[0].code if overrides else OciOutcome.UNKNOWN, refusal)
     settings = load_oci_settings(
-        offline=bool(oci_option_values().get("oci_offline")), overrides=requested_overrides()
+        offline=bool(oci_option_values().get("oci_offline")), overrides=overrides, org=org
     )
     with contextlib.suppress(AttributeError):  # slotted or frozen test doubles
         ctx._oci_settings = settings
