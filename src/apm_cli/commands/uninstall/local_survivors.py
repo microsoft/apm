@@ -114,13 +114,15 @@ def _reintegration_error_detail(
     return f"{error_type}: {error}"
 
 
-def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
+def survivor_skill_winners(
+    survivors, lockfile, default_targets, declared=None, integrator=None
+) -> object:
     """The one same-name skill decision the survivor rebuild consumes (#5832).
 
     *survivors* are ``(dep_ref, package_info, targets)`` for every surviving
     package, rebuilt or not: each claims the skill names it would deploy at
     its locked depth, so a name goes to the shallowest declaration (equal
-    depths keep last-writer), as install decides. *default_targets* stand in for a survivor whose
+    depths: the first declared in *declared*), as install decides. *default_targets* stand in for a survivor whose
     own targets are not known (``None``); an empty target list deploys, and claims, nothing.
     """
     from ...install.package_resolution import effective_dependency_selection
@@ -147,6 +149,7 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
                 dep_key=key,
                 depth=locked_depth(lockfile, key),
                 node_id=node_id(dep_ref),
+                order=(declared or {}).get(key, SkillClaim.order),
                 names=effective_skill_names(
                     package_info,
                     selected=selection.skill_subset,
@@ -158,4 +161,24 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
                 ),
             )
         )
-    return select_skill_winners(claims)
+    winners = select_skill_winners(claims)
+    if integrator is not None:
+        # The rebuild writes each tied member once, as install decides (#6662).
+        from types import SimpleNamespace
+
+        from ...install.skill_winners import member_writers
+
+        listings, plans, pairings = {}, {}, {}
+        for dep_ref, package_info, targets in survivors:
+            key = dep_ref.get_unique_key()
+            source = selected_skill_sources(package_info)
+            listings[key] = (package_info, source)
+            plans[key] = SimpleNamespace(
+                projection_targets=default_targets if targets is None else targets,
+                source_plan=None,
+            )
+            pairings[key] = effective_dependency_selection(dep_ref).skill_pairing
+        integrator.skill_member_writers = member_writers(
+            winners, listings, plans, lockfile, pairings
+        )
+    return winners

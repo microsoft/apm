@@ -119,6 +119,7 @@ class TestRegistryRemoteTransport:
             [],
             policy=_policy("stdio", "streamable-http"),
             mcp_deps=[MCPDependency.from_string(SSE_SERVER["name"])],
+            root_mcp_deps=[MCPDependency.from_string(SSE_SERVER["name"])],
         )
         check = _transport_check(result)
         assert not check.passed
@@ -132,6 +133,7 @@ class TestRegistryRemoteTransport:
             [],
             policy=_policy("stdio", "streamable-http"),
             mcp_deps=[MCPDependency.from_string(HTTP_SERVER["name"])],
+            root_mcp_deps=[MCPDependency.from_string(HTTP_SERVER["name"])],
         )
         assert _transport_check(result).passed
 
@@ -147,6 +149,7 @@ class TestRegistryRemoteTransport:
             [],
             policy=ApmPolicy(),
             mcp_deps=[MCPDependency.from_string(SSE_SERVER["name"])],
+            root_mcp_deps=[MCPDependency.from_string(SSE_SERVER["name"])],
         )
         assert fake_registry["calls"] == []
 
@@ -171,7 +174,9 @@ class TestDeclaredTransport:
         """A declaration narrows only when the server offers it; install writes the remote."""
         fake_registry["servers"][SSE_SERVER["name"]] = SSE_SERVER
         dep = MCPDependency.from_dict({"name": SSE_SERVER["name"], "transport": "stdio"})
-        result = run_dependency_policy_checks([], policy=_policy("stdio"), mcp_deps=[dep])
+        result = run_dependency_policy_checks(
+            [], policy=_policy("stdio"), mcp_deps=[dep], root_mcp_deps=[dep]
+        )
         assert _transport_check(result).details == [
             "io.example/sse-server: transport 'sse' not in allowed [stdio]"
         ]
@@ -186,7 +191,7 @@ class TestDeclaredTransport:
         fake_registry["servers"][MULTI_REMOTE_SERVER["name"]] = MULTI_REMOTE_SERVER
         dep = MCPDependency.from_string(MULTI_REMOTE_SERVER["name"])
         result = run_dependency_policy_checks(
-            [], policy=_policy("stdio", "streamable-http"), mcp_deps=[dep]
+            [], policy=_policy("stdio", "streamable-http"), mcp_deps=[dep], root_mcp_deps=[dep]
         )
         assert _transport_check(result).details == [
             "io.example/multi-remote: transport 'sse' not in allowed [stdio, streamable-http]"
@@ -201,14 +206,16 @@ class TestDeclaredTransport:
             MULTI_REMOTE_SERVER["name"]: frozenset({"streamable-http"})
         }
         result = run_dependency_policy_checks(
-            [], policy=_policy("stdio", "streamable-http"), mcp_deps=[dep]
+            [], policy=_policy("stdio", "streamable-http"), mcp_deps=[dep], root_mcp_deps=[dep]
         )
         assert _transport_check(result).passed
 
     def test_declared_disallowed_transport_blocked(self, fake_registry):
         fake_registry["servers"][SSE_SERVER["name"]] = SSE_SERVER
         dep = MCPDependency.from_dict({"name": SSE_SERVER["name"], "transport": "sse"})
-        result = run_dependency_policy_checks([], policy=_policy("stdio"), mcp_deps=[dep])
+        result = run_dependency_policy_checks(
+            [], policy=_policy("stdio"), mcp_deps=[dep], root_mcp_deps=[dep]
+        )
         assert not _transport_check(result).passed
 
     def test_self_defined_resolves_offline(self, fake_registry):
@@ -226,7 +233,7 @@ class TestDeclaredTransportNeedsTheRegistry:
         fake_registry["unreachable"] = True
         dep = MCPDependency.from_dict({"name": SSE_SERVER["name"], "transport": "http"})
         result = run_dependency_policy_checks(
-            [], policy=_policy("stdio", "streamable-http"), mcp_deps=[dep]
+            [], policy=_policy("stdio", "streamable-http"), mcp_deps=[dep], root_mcp_deps=[dep]
         )
         check = _transport_check(result)
         assert not check.passed
@@ -239,6 +246,7 @@ class TestUnresolvedTransport:
             [],
             policy=_policy("stdio"),
             mcp_deps=[MCPDependency.from_string("io.example/missing")],
+            root_mcp_deps=[MCPDependency.from_string("io.example/missing")],
         )
         check = _transport_check(result)
         assert not check.passed

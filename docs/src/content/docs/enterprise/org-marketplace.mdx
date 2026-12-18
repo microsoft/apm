@@ -145,7 +145,7 @@ repository.
    ```
 
    Each locked entry reinstalls its locked commit and is checked against its hashes.
-   <Badge text="New in 0.37" variant="note" /> Locked entries replay without reading the
+   Locked entries replay without reading the
    marketplace at all, so an edit to the marketplace cannot change what CI installs.
    Wire the full check with [Gate pull requests](../enforce-in-ci/).
 
@@ -187,7 +187,7 @@ authoring guide:
   repository and register each with `--path`. This organizes discovery; it is not
   access control. Use separate repositories when audiences need separate access.
 
-<Badge text="New in 0.37" variant="note" /> The lockfile records each git marketplace's
+The lockfile records each git marketplace's
 origin. If someone later points the name `contoso` at a different repository,
 `apm update` fails and names both origins instead of switching silently.
 

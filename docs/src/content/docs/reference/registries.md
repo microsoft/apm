@@ -182,6 +182,8 @@ There are two ways to point a dependency at a registry.
 
 ### String shorthand routed through the default
 
+A project's `registries.default` routes only that manifest's own shorthand dependencies; a transitive shorthand uses the registry only if its intermediate package's `apm.yml` declares `registries.default`, or a user-scope default (`apm config set registry.<name>.default true`) is set, which applies to direct and transitive dependencies alike.
+
 When a default registry is configured -- via `registries.default` in `apm.yml` or `registry.<name>.default true` in `~/.apm/config.json` -- plain `owner/repo#<ref>` shorthand entries route through it:
 
 ```yaml
@@ -199,12 +201,12 @@ dependencies:
 ```
 
 Registry-routed deps must include a version selector. Semver versions and
-ranges (`1.0.0`, `^1.2.3`, `~2.0.0`, `>=1.0.0 <2.0.0`) use range matching
+ranges (`1.0.0`, `^1.2.3`, `~2.0`, `>=1.0.0 <2.0.0`) use range matching
 against the registry catalogue. Non-semver selectors (`stable`, `latest`,
 `v1.4.2`, a branch name, or any opaque string) are matched exactly against
 the registry's published version list. A missing version selector (no
-`#<ref>`) and a malformed range-like ref (e.g. `^1.0` without a patch
-component) are both rejected during `apm install` -- the write gate rejects
+`#<ref>`) and a malformed range-like ref (e.g. `^` or `~a.b`) are both
+rejected during `apm install` -- the write gate rejects
 them before `apm.yml` is changed.
 
 Routing applies to every still-unrouted shorthand entry with a `#<ref>`: a valid semver range is range-matched, any other selector is exact-matched, and a malformed range-like ref is rejected. Object-form entries (`- git:`, `- path:`, `- id:`) are left alone. A marketplace declaration (`{name, marketplace}`) is not routed either: it resolves through its catalog, whose entry names the registry and version.
@@ -252,7 +254,8 @@ registry's published version list:
 | `1.0.0`, `1.4.2` | Exact semver -- resolves to exactly that version |
 | `^1.0.0`, `~1.2.3`, `>=1.2.0 <2.0.0` | Semver range -- APM picks the highest matching version; pre-releases are skipped unless the range names a pre-release on the same `major.minor.patch` |
 | `stable`, `latest`, `v1.4.2`, or any opaque string | Exact match -- matched literally against the registry's published version list |
-| `^1.0`, `~2`, `>=1.0` (range operator, malformed) | Rejected -- looks like a semver range but is invalid (e.g. missing patch); fix the range or drop the operator |
+| `^1.0`, `~2`, `>=1.0` | Semver range with a partial version, read as the [OpenAPM range table](../../specs/openapm-v01/#731-semver-dialect-normative): `^1.0` is `>=1.0.0 <2.0.0`, `~2` is `>=2.0.0 <3.0.0` |
+| `^`, `~a.b`, `^1.2.3.4` (range operator, malformed) | Rejected -- looks like a semver range but does not parse; fix the range or drop the operator |
 | unset (no `#<ref>`) | Rejected -- a version selector is always required for registry-routed dependencies |
 
 Registry-routed deps are byte-for-byte reproducible via `resolved_hash`; Git-routed deps are SHA-reproducible via `resolved_commit`.

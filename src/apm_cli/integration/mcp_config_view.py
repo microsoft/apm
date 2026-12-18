@@ -31,7 +31,7 @@ from apm_cli.deps.path_anchoring import (
 from apm_cli.deps.plugin_root_render import plugin_root_of
 from apm_cli.integration._shared import deduplicate_deps
 from apm_cli.models.apm_package import APMPackage
-from apm_cli.models.dependency.mcp import MCPDependency
+from apm_cli.models.dependency.mcp import HELD_BACK_PREFIX, MCPDependency
 from apm_cli.models.validation import PackageType, detect_package_type
 from apm_cli.security.executables import _strip_version, locked_dependency_approval_keys
 from apm_cli.security.trust import (
@@ -1301,7 +1301,20 @@ def _collect_locked_dependencies(
         _log_skipped_dev_mcp(package, declarer, logger)
         # Only collect prod MCP from transitive packages; devDependencies.mcp
         # are scoped to the package author's own environment (#2340).
+        # Provenance is the selected manifest's own: plugin files beside it or at
+        # the local source, never the lock row's package type (#6297).
+        plugin_dirs = [manifest_path.parent]
+        if dependency.source == "local" and dependency.local_path:
+            plugin_dirs.append(project_root / dependency.local_path)
         for mcp_dependency in package.get_mcp_dependencies():
+            if _hold_back_removed_placeholder(
+                authored_declarations.get(mcp_dependency.name, mcp_dependency),
+                declarer,
+                plugin_dirs,
+                diagnostics=diagnostics,
+                logger=logger,
+            ):
+                continue
             fingerprint = _declaration_fingerprint(
                 dependency, authored_declarations[mcp_dependency.name]
             )
@@ -1383,6 +1396,36 @@ def _collect_locked_dependencies(
     return result
 
 
+def _hold_back_removed_placeholder(
+    dependency: MCPDependency,
+    package: str,
+    plugin_dirs: list[Path],
+    *,
+    diagnostics: DiagnosticCollector | None,
+    logger: _McpViewLogger | None,
+) -> bool:
+    """Hold back a dependency's ``<VAR>`` server (#6297): one warning, never written or recorded.
+
+    The consumer cannot edit the package, so the rest of the install proceeds.
+    Nothing reaches ``mcp_omissions``: every pass of this view, ``--frozen``
+    included, holds the same server back by the same detector. A declaration
+    the package's own plugin files produce (*plugin_dirs*) is the plugin's
+    syntax, not apm.yml's, and is never judged.
+    """
+    message = dependency.removed_placeholder_hold_back(package)
+    if message is None:
+        return False
+    from apm_cli.deps.plugin_parser import plugin_mcp_declarations
+
+    if any(dependency in plugin_mcp_declarations(directory) for directory in plugin_dirs):
+        return False
+    if diagnostics is not None:
+        diagnostics.warn(message)
+    elif logger is not None:
+        logger.warning(message)
+    return True
+
+
 class _ParkedNoticeSilenced:
     """A logger view that drops parked-server notices and keeps every other line.
 
@@ -1394,7 +1437,7 @@ class _ParkedNoticeSilenced:
         self._logger = logger
 
     def warning(self, message: str, *args: Any, **kwargs: Any) -> None:
-        if str(message).startswith("Parked MCP server"):
+        if str(message).startswith(("Parked MCP server", HELD_BACK_PREFIX)):
             return
         self._logger.warning(message, *args, **kwargs)
 
@@ -1478,6 +1521,10 @@ def _collect_unlocked_compat(
         # Only collect prod MCP from packages; devDependencies.mcp are scoped to
         # the package author's own environment (#2340).
         for dependency in package.get_mcp_dependencies():
+            if _hold_back_removed_placeholder(
+                dependency, declarer, [manifest_path.parent], diagnostics=diagnostics, logger=logger
+            ):
+                continue
             if dependency.requires_transitive_trust and not admission.one_off:
                 message = parked_mcp_message(dependency, declarer, REASON_UNTRUSTED_TRANSITIVE)
                 if diagnostics is not None:

@@ -1,0 +1,6 @@
+{
+  "id": "hooks.written_event_is_documented",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Every hook event APM writes for a harness is one that harness documents, mapped to the event its own upstream mapping names, so the hook fires at the same lifecycle point; an event with no equivalent is not written and is named once."
+}

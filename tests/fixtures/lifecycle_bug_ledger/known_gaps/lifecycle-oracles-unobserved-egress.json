@@ -1,0 +1,9 @@
+{
+  "id": "lifecycle-oracles-unobserved-egress",
+  "summary": "Lifecycle oracles observe filesystem snapshots only, never egress, so a network request that precedes a local refusal is visible only to cells that record requests through the loopback GitHub fixture.",
+  "properties": [
+    "outcome.local_refusal_before_network"
+  ],
+  "bounded_by": "tests/integration/test_manifest_experimental_targets_lifecycle.py::test_an_invalid_manifest_keeps_exit_2_with_a_disabled_only_target",
+  "next_decision": "A cross-cutting egress oracle in tests/lifecycle/oracles.py fed by the world's request log."
+}

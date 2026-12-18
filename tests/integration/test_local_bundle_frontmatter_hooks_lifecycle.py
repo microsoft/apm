@@ -713,3 +713,44 @@ def test_an_explicit_bundle_reinstall_retires_hooked_markdown_a_withdrawn_key_ad
     lock = world.lock(consumer)
     assert _DEPLOYED["command"] not in lock["local_deployed_files"]
     assert _DEPLOYED["skill"] in lock["local_deployed_files"]
+
+
+@pytest.mark.parametrize("mode", ["kept", "dry-run"])
+def test_an_explicit_bundle_reinstall_reports_each_markdown_retirement_once(
+    tmp_path: Path, apm_binary_path: Path, mode: str
+) -> None:
+    """#6469 (I9): the bundle Markdown hook re-check runs once per bundle install.
+
+    A withdrawn key leaves one hooked Markdown file to retire. Edited outside
+    APM, it is kept and named once; under ``--dry-run`` the preview is printed once.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _bundle(world, tmp_path, "command")
+    consumer = _consumer(world, f"once-{mode}-consumer")
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {"allow": {key: {"hooks": True}}}
+    dump_yaml(manifest, consumer / "apm.yml")
+    world.apm(consumer, "install", str(bundle))
+    hooked = consumer / _DEPLOYED["command"]
+    if mode == "kept":
+        hooked.write_bytes(hooked.read_bytes() + b"Edited by hand.\n")
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    dump_yaml(manifest, consumer / "apm.yml")
+    before = tree_bytes(consumer / ".claude")
+    lock_before = (consumer / "apm.lock.yaml").read_bytes()
+
+    extra = ("--dry-run",) if mode == "dry-run" else ()
+    text = output(world.apm(consumer, "install", str(bundle), *extra))
+
+    line = {
+        "kept": "Kept 1 Markdown file(s) with frontmatter hooks from local bundle 'fmpkg'",
+        "dry-run": "Would retire 1 Markdown file(s) with frontmatter hooks from local bundle",
+    }[mode]
+    assert text.count(line) == 1, text
+    assert hooked.is_file()
+    if mode == "dry-run":
+        assert tree_bytes(consumer / ".claude") == before
+        assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
+    else:
+        assert _DEPLOYED["command"] in world.lock(consumer)["local_deployed_files"]

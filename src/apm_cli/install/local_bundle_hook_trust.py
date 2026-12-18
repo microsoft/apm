@@ -488,12 +488,40 @@ def retire_merged_bundle_entries(
     Return the configs that could not be rewritten.
     """
     from apm_cli.integration.hook_integrator import HookIntegrator
+    from apm_cli.integration.hook_native_formats import retired_hook_target
 
-    hook_targets = [target for target in targets if target.supports("hooks")]
+    # A retired hook target (Windsurf, #6694) still holds what an older APM wrote.
+    hook_targets = [t for t in targets if t.supports("hooks") or retired_hook_target(t.name)]
     out = HookIntegrator().retire_local_bundle_hooks(
         slug, project_root, hook_targets, current, keep
     )
     return list(out["failed_paths"])
+
+
+def retire_bundles_on_retired_hook_target(project_root: Path, target: Any, sidecar: Path) -> int:
+    """Retire every local bundle whose entries *sidecar* proves on a retired hook target.
+
+    A dropped target keeps local-bundle entries (#3700: a bundle may own hooks outside
+    ``targets:``), but a target no harness reads keeps nothing (#6694). Only entries the
+    ownership record names go; a user's entry stays. Return the configs not rewritten.
+    """
+    from apm_cli.integration.hook_ownership import (
+        parse_local_bundle_hook_source,
+        read_merge_sidecar,
+    )
+
+    slugs = {
+        parsed[0]
+        for entries in read_merge_sidecar(sidecar).values()
+        if isinstance(entries, list)
+        for entry in entries
+        if isinstance(entry, dict)
+        and (parsed := parse_local_bundle_hook_source(entry.get("_apm_source"))) is not None
+    }
+    failed: set[str] = set()
+    for slug in sorted(slugs):
+        failed.update(retire_merged_bundle_entries(project_root, [target], slug))
+    return len(failed)
 
 
 class BundleHookRetirementIncomplete(RuntimeError):
@@ -899,7 +927,8 @@ def reconcile_scope_bundle_hooks(
     lock_dir = get_apm_dir(scope)
     from .local_bundle_markdown_hooks import preflight_bundle_markdown_records
 
-    # Every Markdown hook record is read before the first retirement (#5254).
+    # Every Markdown hook record is read before the first retirement (#5254), once per
+    # command: an explicit bundle install runs this re-check, never a second pass (#6469).
     preflight_bundle_markdown_records(root, targets, scope=scope, logger=logger)
     hooks = retire_unadmitted_bundle_hooks(
         root,

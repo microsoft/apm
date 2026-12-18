@@ -85,6 +85,47 @@ jobs:
       with:
         base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
 
+  # Rule H4 on the tree that lands (#6750): Lint's H4 step judges a PR against the
+  # main it ran on, so a known cell another PR added later escapes it. This job
+  # judges the checked-out merged tree (refs/pull/N/merge, the merge-queue commit,
+  # or a train or main-push head) for the PRs it carries, read from GitHub in one
+  # GraphQL query per PR (closingIssuesReferences plus the body and commit
+  # keywords). A tree without PRs passes with no query. Admin merges call the
+  # same owner first: python -m tests.quality.known_cell_closing --pr N --merge MAIN HEAD.
+  known-cells-closing:
+    name: Known Cells Closing (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # closingIssuesReferences resolves the issues a PR closes (GraphQL).
+      issues: read
+      pull-requests: read
+    steps:
+    # Full history: a train or main push names its PRs in base..HEAD.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+    - name: Known cells cite no issue the landing tree closes
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        BASE_SHA: ${{ inputs.base_sha }}
+      run: |
+        # A merge group's tree also lands every PR queued ahead of its own.
+        case "$EVENT_NAME" in
+          pull_request) set -- --pr "$PR_NUMBER" ;;
+          merge_group) set -- --queue-ref "$QUEUE_REF" --range "$QUEUE_BASE..HEAD" ;;
+          *) set -- --range "${BASE_SHA:-$(git rev-parse HEAD^1)}..HEAD" ;;
+        esac
+        uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$@"
+
   # Windows compatibility gate -- runs at PR time (not just post-merge
   # in build-release.yml) so Windows-only path, encoding, process, and
   # junction regressions are caught before merge (#4115). Each shard runs:
@@ -103,7 +144,9 @@ jobs:
   windows-compat-gate-1:
     name: Windows Compatibility Gate (1/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    # RC3 used 96% of a 20-minute cap and runners vary 1.25-1.43x on the same
+    # tests (#7026); a timeout still cancels the job, which fails the gate.
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -186,7 +229,7 @@ jobs:
   windows-compat-gate-2:
     name: Windows Compatibility Gate (2/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -196,7 +239,7 @@ jobs:
   windows-compat-gate-3:
     name: Windows Compatibility Gate (3/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -206,7 +249,7 @@ jobs:
   windows-compat-gate-4:
     name: Windows Compatibility Gate (4/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -367,6 +410,50 @@ jobs:
         finally:
             source.write_bytes(original)
 
+  # #7056: the OS default LongPathsEnabled=0. Hosted runners enable long paths,
+  # so the job disables them before any Python process starts, then installs a
+  # git: + path: dependency whose cache checkout holds 260+ character paths.
+  windows-long-paths-disabled:
+    name: Windows Long Paths Disabled (#7056)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        persist-credentials: false
+
+    - name: Disable Windows long paths (the OS default)
+      shell: pwsh
+      run: >-
+        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
+        -Name LongPathsEnabled -Value 0 -Type DWord
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+
+    - name: Install dependencies
+      run: uv sync --frozen --extra dev
+
+    - name: Install a dependency whose cache checkout passes MAX_PATH
+      shell: pwsh
+      run: ./scripts/windows_long_paths_repro.ps1
+
+    - name: Prove the long-path copy cells with long paths disabled
+      run: >-
+        uv run --frozen --extra dev pytest -p no:cacheprovider -v
+        tests/unit/utils/test_extended_length_path.py
+
   # Separate the two unchanged workloads so setup and cleanup fit each cap.
   # The contract corpus grew past 5 minutes; a job that hits its cap ends as
   # "cancelled", hiding the ratchet result, so the cap keeps ample headroom.
@@ -413,6 +500,8 @@ jobs:
           tests/quality/test_list_oracle.py \
           tests/quality/test_cli_docs_surface.py \
           tests/quality/test_journey_index.py \
+          tests/quality/test_journey_gate.py \
+          tests/quality/test_twin_layout.py \
           tests/quality/test_generated_obligations.py \
           tests/quality/test_known_cells_cite_open_issues.py \
           tests/quality/test_known_cell_closing.py \
@@ -421,14 +510,16 @@ jobs:
           tests/quality/test_scenario_refusal_credit.py \
           tests/quality/test_cli_command_literals.py \
           tests/quality/test_kill_point_ceiling.py \
-          tests/quality/test_upgrade_allowed_deltas.py
+          tests/quality/test_upgrade_allowed_deltas.py \
+          tests/quality/test_remedy_inventory.py
 
   test-architecture-scaling:
     name: Architecture Scaling (Linux)
     runs-on: ubuntu-24.04
     # The job takes about 250 s at p50 and 296 s at p90 (2026-11-23), so a
     # 5-minute cap cancelled it on slow runners; 10 minutes is headroom only.
-    # It runs only the wall-clock ratio, alone and never in parallel (#5804):
+    # It runs only wall-clock ratios (the linter, and the Codex config round-trip
+    # of #6595), alone and never in parallel (#5804):
     # the equivalence proofs moved to test-architecture-equivalence.
     timeout-minutes: 10
     permissions:
@@ -458,6 +549,7 @@ jobs:
         uv run --frozen --extra dev pytest -p no:cacheprovider -q
         -m benchmark
         tests/perf/test_architecture_linter_scaling.py::test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction
+        tests/perf/test_codex_config_scaling.py
 
   test-architecture-equivalence:
     name: Architecture Equivalence (Linux)
@@ -602,7 +694,7 @@ jobs:
     - name: Run tests with coverage
       run: |
         uv run python -m pytest @shard-files.txt \
-          -n auto --dist worksteal \
+          -n auto --dist worksteal -o faulthandler_timeout=600 \
           --cov --cov-report= --cov-fail-under=60
 
     - name: Rename coverage data for shard
@@ -912,7 +1004,7 @@ jobs:
         printf 'Runner logical CPUs: '
         nproc
         uv run --no-editable --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
-          -n 4 --dist loadgroup --durations=20 \
+          -n 4 --dist loadgroup --durations=20 -o faulthandler_timeout=600 \
           -m 'lifecycle_smoke and not lifecycle_merge_group' @shard-files.txt
 
     # The M-GATE spines write their visited cells to build/gate-cells/;

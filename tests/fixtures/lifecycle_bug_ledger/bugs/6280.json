@@ -1,0 +1,20 @@
+{
+  "issue": 6280,
+  "pr": 6444,
+  "fixed_in": "Unreleased",
+  "summary": "`apm run --list` hid every script argument, even a plain file name (`cat [REDACTED]`), and the 0.42 attempt to show plain operands kept leaking new shell forms (process substitution, a glued header, a line continuation). The display owner is now a positive allowlist: a command shows as written only when every word is a plain literal and none looks like a credential; otherwise its program word and `[REDACTED]`.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/unit/utils/test_hook_command_shape.py::test_the_last_leak_classes_show_only_the_program_word",
+    "tests/unit/utils/test_hook_command_shape.py::test_only_an_all_literal_command_shows_as_written",
+    "tests/unit/utils/test_hook_command_shape.py::test_no_value_of_a_leak_form_is_printed",
+    "tests/integration/test_hook_command_display_owner_e2e.py::test_a_deployed_hook_command_is_displayed_through_the_redaction_owner"
+  ],
+  "why_missed": "the display owner's masking started from 'shown unless it looks risky', so every shell form it did not parse could leak; the oracle enumerated known leak forms and never asserted that a non-literal command shows nothing beyond its program word",
+  "negative_control": "tests/unit/utils/test_hook_command_shape.py::test_only_an_all_literal_command_shows_as_written[file-name]: an all-literal command (cat review.prompt.md) still lists as written"
+}

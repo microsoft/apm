@@ -53,11 +53,11 @@ from apm_cli.marketplace.resolver import (
 )
 from apm_cli.models.dependency.mcp import MCPDependency
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.policy.compilation_target import _check_compilation_target
 from apm_cli.policy.models import CheckResult  # noqa: F401 - used implicitly
 from apm_cli.policy.policy_checks import (
     _INCLUDES_NOT_PROVIDED,
     _check_compilation_strategy,
-    _check_compilation_target,
     _check_dependency_allowlist,
     _check_dependency_denylist,
     _check_includes_explicit,
@@ -475,11 +475,12 @@ class TestCheckCompilationTarget:
         assert result.passed
         assert "No compilation target restrictions" in result.message
 
-    def test_no_target_in_manifest(self):
+    def test_a_declared_empty_team_fails_enforce(self):
+        # targets: [] is a declared selection, so enforce judges it (#6968).
         policy = CompilationPolicy(target=CompilationTargetPolicy(enforce="vscode"))
         result = _check_compilation_target((), policy)
-        assert result.passed
-        assert "No compilation target set" in result.message
+        assert not result.passed
+        assert "apm targets add copilot" in result.next_step
 
     def test_no_selection_with_enforce(self):
         policy = CompilationPolicy(target=CompilationTargetPolicy(enforce="vscode"))
@@ -754,7 +755,9 @@ class TestRunDependencyPolicyChecks:
     def test_mcp_checks_run_when_provided(self):
         policy = ApmPolicy(mcp=McpPolicy(deny=("evil-server",)))
         mcp = _mcp("evil-server")
-        result = run_dependency_policy_checks([], policy=policy, mcp_deps=[mcp])
+        result = run_dependency_policy_checks(
+            [], policy=policy, mcp_deps=[mcp], root_mcp_deps=[mcp]
+        )
         assert not result.passed
         names = [c.name for c in result.checks]
         assert "mcp-denylist" in names
@@ -820,6 +823,7 @@ class TestRunDependencyPolicyChecks:
             effective_target=("claude",),
             manifest_includes=None,
             mcp_deps=[mcp],
+            root_mcp_deps=[mcp],
         )
         names = [c.name for c in result.checks]
         assert "mcp-denylist" in names

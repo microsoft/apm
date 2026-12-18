@@ -1,7 +1,7 @@
 {
   "issue": 5578,
   "fixed_in": "Unreleased",
-  "summary": "apm install -g refused a dotfiles-managed (linked) ~/.claude or ~/.cursor, recorded resolved lock rows that its own uninstall then refused, and replaced a linked settings.json with a regular file; user scope now writes through links the user owns, keeps them links and records the logical path, while dangling or looping links stay refused and named.",
+  "summary": "apm install -g refused a dotfiles-managed (linked) ~/.claude or ~/.cursor, recorded resolved lock rows that its own uninstall then refused, and replaced a linked settings.json with a regular file; user scope now writes through links the user owns, keeps them links and records the logical path, while dangling or looping links stay refused and named. (#6958) The cell's same-target swap relied on a new inode, which Linux does not guarantee; the property is carried by the readlink bytes, now pinned by a different-target swap cell.",
   "failure_modes": [
     "cleanup",
     "ownership"
@@ -40,6 +40,10 @@
     "tests/unit/utils/test_user_link_policy.py::test_a_link_is_never_followed_when_the_apm_cache_cannot_be_located",
     "tests/unit/utils/test_user_link_policy.py::test_a_link_repointed_mid_command_is_judged_afresh",
     "tests/unit/utils/test_user_link_policy.py::test_a_nested_dotfiles_chain_is_followed_from_its_outer_link",
-    "tests/unit/utils/test_user_link_policy.py::test_the_foreign_owner_seam_never_grants_ownership"
-  ]
+    "tests/unit/utils/test_user_link_policy.py::test_the_foreign_owner_seam_never_grants_ownership",
+    "tests/unit/utils/test_user_link_policy.py::test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode[respelled]",
+    "tests/unit/utils/test_user_link_policy.py::test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode[other-directory]",
+    "tests/unit/utils/test_user_link_policy.py::test_a_g_delete_opens_only_the_directory_its_memoized_verdict_judged"
+  ],
+  "negative_control": "mutation: dropping the readlink bytes (pointed) from _hop_identities' tuple -> test_a_g_hop_repointed_while_judged_is_refused_on_a_reused_inode[respelled] DID NOT RAISE ([other-directory] stays green: the final target's identity also changes); mutation: _opened_is returning True -> test_a_g_delete_opens_only_the_directory_its_memoized_verdict_judged deletes the other tree's SKILL.md (red)"
 }

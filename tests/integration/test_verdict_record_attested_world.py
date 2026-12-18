@@ -12,6 +12,7 @@ edited after install #1 makes install #2 prove its verdict itself.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -263,6 +264,111 @@ def test_a_selected_policy_cycle_fails_every_install(world_install) -> None:
         assert "Cycle detected" in stdout + stderr, stdout + stderr
         assert not [t for t in _traces(stderr) if t.endswith("hit")], stderr
     assert (lock_path.read_bytes() if lock_path.exists() else None) == lock
+
+
+# #6475: a policy reached through a remote one. COST: the record hashes each local
+# policy file the loader opened (it already reads them); no policy, no extra read.
+_ORG = "replay-policy"
+
+
+def _serve_policy_repo(world, root: Path, repo: str, document: str) -> None:
+    """Serve *document* as ``apm-policy.yml`` of repository ``_ORG/<repo>``."""
+    from tests.fixtures.perf.generator import commit_bare
+
+    tree = root / f"{repo}-src"
+    tree.mkdir()
+    (tree / "apm-policy.yml").write_text(document, encoding="utf-8")
+    bare = root / f"{repo}.git"
+    commit_bare(bare, tree, tag=None)
+    world.services.serve(f"{_ORG}/{repo}", bare)
+
+
+def _discovered(world, project: Path, document: str) -> None:
+    """Serve *document* as the org policy the project's git remote discovers first."""
+    _serve_policy_repo(world, project.parent, ".github-private", document)
+    env = guarded_env(dict(world.env))
+    git = ("git", "-C", str(project))
+    subprocess.run((*git, "init", "-q", "--initial-branch=main"), env=env, check=True)
+    remote = f"https://github.com/{_ORG}/consumer.git"
+    subprocess.run((*git, "remote", "add", "origin", remote), env=env, check=True)
+
+
+def _local_chain(root: Path, depth: int) -> list[Path]:
+    """*depth* local allow policies, each extending the next."""
+    files = [root / f"local-{level}-policy.yml" for level in range(depth)]
+    for level, path in enumerate(files):
+        extends = f"extends: {files[level + 1]}\n" if level + 1 < depth else ""
+        path.write_text(_ALLOW_POLICY.format(name=f"local-{level}") + extends, encoding="utf-8")
+    return files
+
+
+def _warm(install, extra: dict | None = None) -> None:
+    for _ in range(2):  # the full run, then the run that records its output
+        done = install(extra=extra)
+        assert done[0] == 0, done[1] + done[2]
+    warm = install(extra=extra)
+    assert any(t.endswith("hit") for t in _traces(warm[2])), warm[2]
+
+
+@pytest.mark.parametrize(
+    ("shape", "change"),
+    [
+        ("discovered", "none"),
+        ("discovered", "edit"),
+        ("discovered-deep", "edit"),
+        ("selected", "edit"),
+        ("discovered", "delete"),
+    ],
+)
+def test_a_local_policy_behind_a_remote_one_is_a_live_input(world_install, shape, change) -> None:
+    """#6475: every policy file the loader opened keys the record, also a local file
+    reached through a remote policy. An edit re-checks and the new rule applies; a
+    deletion re-checks and names the missing parent; an unedited chain replays."""
+    install, project, world = world_install
+    chain = _local_chain(project.parent, 2 if shape == "discovered-deep" else 1)
+    extra = None
+    if shape == "selected":
+        # APM_POLICY_SOURCE leaf -> remote repository parent -> local absolute grandparent.
+        remote = _ALLOW_POLICY.format(name="remote") + f"extends: {chain[0]}\n"
+        _serve_policy_repo(world, project.parent, "base", remote)
+        leaf = project.parent / "leaf-policy.yml"
+        leaf.write_text(_ALLOW_POLICY.format(name="leaf") + f"extends: {_ORG}/base\n", "utf-8")
+        extra = {"APM_POLICY_SOURCE": str(leaf)}
+    else:
+        _discovered(world, project, _ALLOW_POLICY.format(name="org") + f"extends: {chain[0]}\n")
+    _warm(install, extra)
+    target = chain[-1]
+    if change == "edit":
+        target.write_text(target.read_text(encoding="utf-8") + _DENY_ALL, encoding="utf-8")
+    elif change == "delete":
+        target.unlink()
+    lock = (project / "apm.lock.yaml").read_bytes()
+
+    code, stdout, stderr = install(extra=extra)
+
+    hits = [t for t in _traces(stderr) if t.endswith("hit")]
+    if change == "none":
+        assert code == 0 and hits, stdout + stderr
+        return
+    assert hits == [], stderr
+    assert "up to date" not in stdout, stdout
+    assert code == 1, stdout + stderr
+    if change == "edit":
+        assert "denied by pattern" in stdout + stderr, stdout + stderr
+    else:
+        assert target.name in stdout + stderr, stdout + stderr
+    assert (project / "apm.lock.yaml").read_bytes() == lock
+
+
+def test_no_policy_in_use_keys_no_policy_file(world_install) -> None:
+    """#6475 control: without a policy the record keys no policy file and replays."""
+    install, project, world = world_install
+    _warm(install)
+    record = json.loads(_records(world)[0].read_text(encoding="utf-8"))
+    keyed = [tag for tag, _ in record["tags"] if tag.startswith("policy")]
+    assert keyed == [], keyed
+    assert record.get("policy_files", []) == [], record.get("policy_files")
+    assert (project / "apm.lock.yaml").is_file()
 
 
 def _assert_full_pipeline_ran(result: tuple[int, str, str]) -> None:

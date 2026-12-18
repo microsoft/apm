@@ -131,6 +131,51 @@ class TestInstallServiceDelegation:
         assert mock_run.call_count == 2
 
 
+class TestInstallServiceInvocationScope:
+    """#6825 review: a programmatic run gets the write-time seal the CLI scope gives."""
+
+    def test_a_programmatic_run_serves_the_bytes_its_seal_bound(self, fake_apm_package, tmp_path):
+        from apm_cli.utils.sealed_files import bind_files
+        from apm_cli.utils.sealed_probe import verified_bytes
+
+        hook = tmp_path / "guard.json"
+        hook.write_bytes(b"approved")
+
+        from apm_cli.models.results import InstallResult
+
+        served = []
+
+        def pipeline(*_args, **_kwargs):
+            bind_files({str(hook): b"approved"})
+            hook.write_bytes(b"swapped")  # replaced after its pin was checked
+            served.append(verified_bytes(hook))
+            return InstallResult()
+
+        with patch("apm_cli.install.pipeline.run_install_pipeline", side_effect=pipeline):
+            InstallService().run(_make_request(fake_apm_package))
+
+        assert served == [b"approved"]
+        assert hook.read_bytes() == b"swapped"
+
+    def test_a_run_inside_the_cli_scope_reuses_it(self, fake_apm_package):
+        from apm_cli.core.invocation_memo import invocation_active, invocation_scope
+        from apm_cli.models.results import InstallResult
+
+        active = []
+
+        def pipeline(*_args, **_kwargs):
+            active.append(invocation_active())  # a nested scope would switch memos off
+            return InstallResult()
+
+        with (
+            invocation_scope(),
+            patch("apm_cli.install.pipeline.run_install_pipeline", side_effect=pipeline),
+        ):
+            InstallService().run(_make_request(fake_apm_package))
+
+        assert active == [True]
+
+
 class TestClickWrapperUsesService:
     def test_install_apm_dependencies_builds_request_and_uses_service(self, fake_apm_package):
         from apm_cli.commands import install as install_mod

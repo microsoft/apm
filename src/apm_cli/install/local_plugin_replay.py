@@ -87,7 +87,9 @@ def _replay_for(ctx: Any, source: Any, materialization: Any) -> PluginReplay | N
     if not _still_sealed(image, seal):
         return None
     dep_ref = source.dep_ref
-    target_names = [target.name for target in ctx.targets]
+    from apm_cli.install.empty_team import native_run_targets
+
+    target_names = native_run_targets(ctx, (target.name for target in ctx.targets))
     if carried_native_row(ctx.existing_lockfile, dep_key, dep_ref.target_subset, target_names):
         return None
     plan = _plan(ctx, source, materialization)
@@ -227,46 +229,35 @@ def _holds(path: Path, skills_root: Path, digest: str) -> str | None:
 def _drop_claimed(
     ctx: Any, materialized: list, replays: dict[str, PluginReplay]
 ) -> dict[str, PluginReplay]:
-    """P5: a skill directory another package of this run also deploys is never replayed."""
+    """P5: a skill another package of this run also deploys is never replayed.
+
+    A contested name takes the full path, where the run's one same-name
+    decision (:func:`apm_cli.install.skill_winners.install_skill_winners`)
+    picks its writer and lockfile owner (#6399).
+    """
     if not replays:
         return replays
+    from apm_cli.install.skill_winners import effective_skill_names
+
     contested: set[str] = set()
     for _source, materialization in materialized:
         if materialization.dep_key in replays or materialization.package_info is None:
             continue
-        contested |= _claimed_skill_dirs(ctx, materialization.package_info)
+        contested |= effective_skill_names(materialization.package_info)
     seen: dict[str, str] = {}
     for key, replay in replays.items():
-        for entry in replay.skill_dirs:
-            if entry in seen:
-                contested.add(entry)
-            seen.setdefault(entry, key)
-    return {key: replay for key, replay in replays.items() if not (replay.skill_dirs & contested)}
+        for name in _skill_names(replay):
+            if name in seen and seen[name] != key:
+                contested.add(name)
+            seen.setdefault(name, key)
+    return {
+        key: replay for key, replay in replays.items() if not (_skill_names(replay) & contested)
+    }
 
 
-def _claimed_skill_dirs(ctx: Any, package_info: Any) -> set[str]:
-    """Skill directories *package_info* deploys this run, by name (no file walk)."""
-    from apm_cli.install.deployed_paths import deployed_path_entry
-    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
-    from apm_cli.integration.skill_integrator import SkillIntegrator
-    from apm_cli.integration.skill_preflight import selected_skill_sources
-
-    selection = selected_skill_sources(package_info)
-    if selection.route not in ("bundle", "subskills"):
-        return set()
-    project_root = Path(ctx.project_root)
-    entries: set[str] = set()
-    for target in ctx.targets:
-        if not target.supports("skills"):
-            continue
-        if selection.route == "bundle":
-            skills_root = project_root / target.skills_rel_root
-        else:
-            skills_root = SkillIntegrator._target_skills_root(target, project_root)
-        for source in selection.children.values():
-            destination = skills_root / promoted_skill_name(source.name)
-            entries.add(deployed_path_entry(destination, project_root, list(ctx.targets)))
-    return entries
+def _skill_names(replay: PluginReplay) -> frozenset[str]:
+    """The skill folder names a replayed package deploys, under any target."""
+    return frozenset(entry.rstrip("/").rsplit("/", 1)[-1] for entry in replay.skill_dirs)
 
 
 def split_replays(ctx: Any, materialized: list) -> tuple[dict[str, PluginReplay], list]:

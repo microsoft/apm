@@ -117,9 +117,15 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
       continue
     fi
 
-    status=$(echo "$payload" | jq -r '.check_runs | sort_by(.started_at) | reverse | .[0].status')
-    conclusion=$(echo "$payload" | jq -r '.check_runs | sort_by(.started_at) | reverse | .[0].conclusion')
-    url=$(echo "$payload" | jq -r '.check_runs | sort_by(.started_at) | reverse | .[0].html_url')
+    # When the newest run was cancelled (re-toggling a label can start a
+    # duplicate run that concurrency cancels while the live run continues),
+    # fall back to the newest run that was neither cancelled nor skipped; an
+    # older skipped run never stands in for a cancelled one. Otherwise the
+    # newest run decides, as before.
+    pick='.check_runs | sort_by(.started_at) | reverse | if (.[0].conclusion != "cancelled") then .[0] else ((map(select(.conclusion != "cancelled" and .conclusion != "skipped")) | .[0]) // .[0]) end'
+    status=$(echo "$payload" | jq -r "$pick | .status")
+    conclusion=$(echo "$payload" | jq -r "$pick | .conclusion")
+    url=$(echo "$payload" | jq -r "$pick | .html_url")
     check_url[i]="$url"
 
     if [ "$status" != "completed" ]; then

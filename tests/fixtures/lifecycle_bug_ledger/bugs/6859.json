@@ -1,0 +1,23 @@
+{
+  "issue": 6859,
+  "pr": 6859,
+  "fixed_in": "Unreleased",
+  "summary": "An untouched personal copy of a CRLF file never retired: its receipt records the canonical digest (CRLF read as LF, since #6846) while both retirement verifiers in utils/pinned_delete.py hashed the raw bytes, so removing the harness kept the copy as a user edit. Both verifiers now compare through content_hash.canonical_digest. Review folds: the digest streams in bounded chunks (content_hash.canonical_digest_of_chunks, the one owner; canonical_digest delegates to it), and the Windows verifier reads the name with os.lstat, so only ENOENT means missing and an access error keeps and names the file instead of dropping its receipt.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_removing_a_personal_harness_retires_an_untouched_crlf_copy",
+    "tests/integration/test_harness_overlay.py::test_retirement_compares_a_crlf_personal_file_by_its_receipt_digest",
+    "tests/unit/utils/test_pinned_delete_windows.py::test_a_file_whose_metadata_cannot_be_read_is_kept_and_named_on_windows",
+    "tests/unit/utils/test_pinned_delete_windows.py::test_a_crlf_split_across_a_read_chunk_still_matches_its_lf_receipt",
+    "tests/unit/utils/test_canonical_digest_chunks.py::test_every_two_chunk_split_digests_the_canonical_image"
+  ],
+  "why_missed": "the edited-bytes oracle compared byte-identical fixtures only, never an EOL-normalized one: every retirement cell wrote LF text, so no cell held a file whose raw sha256 differs from its receipt's canonical digest (red-first at 0feb75ae); the Windows existence check was celled only for a missing name and a denied read, never for a name whose metadata cannot be read, and the CRLF cells held files smaller than one read chunk, so no cell split a CRLF across a read",
+  "negative_control": "tests/integration/test_harness_overlay.py::test_retirement_compares_a_crlf_personal_file_by_its_receipt_digest[edited] (a content edit, not an EOL change, is still kept); tests/integration/test_harness_overlay.py::test_retire_removes_only_unchanged_personal_files_and_keeps_edited_ones (LF unchanged); tests/unit/utils/test_pinned_delete_windows.py::test_a_bare_cr_at_a_read_chunk_boundary_stays_hash_visible (a lone CR at the chunk boundary is not collapsed)",
+  "notes": "Copilot #6913 thread 2, QL ruled a 1.0 fix; #6859 review threads (pinned_delete.py:120 memory) and #6912 (pinned_delete.py:131 lexists) folded here. The windows_compat marker puts the CRLF retirement cell in the PR-time Windows gate. cost: the same reads; memory is bounded by one 1 MiB chunk instead of the whole file; one hash pass for LF text and binary content (one hasher, as the hash-count cells pin), and a CRLF file hashes the bytes after its first CRLF twice (CPU only); the Windows branch does one os.lstat in place of is_symlink plus is_file (two stats)."
+}

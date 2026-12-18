@@ -1,6 +1,7 @@
 """Tests for active_targets() resolution in targets.py."""
 
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -12,7 +13,7 @@ from apm_cli.integration.targets import (
     active_targets,
     resolve_targets,
 )
-from apm_cli.utils.path_security import PathTraversalError
+from apm_cli.utils.path_security import PathTraversalError, strip_extended_prefix_text
 
 pytestmark = pytest.mark.component
 
@@ -57,8 +58,10 @@ class TestActiveTargets:
         except OSError:
             pytest.skip("directory symlinks are unavailable")
 
+        pointer = strip_extended_prefix_text(os.readlink(self.root / ".claude"))
         with pytest.raises(
-            PathTraversalError, match=r"symlinked path component: \.claude\. Replace"
+            PathTraversalError,
+            match=re.escape(f"symlinked path component: .claude -> {pointer}. Replace"),
         ):
             resolve_targets(self.root, explicit_target="claude")
 

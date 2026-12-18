@@ -319,9 +319,54 @@ def test_a_skill_directory_another_package_deploys_takes_the_full_path(world: _W
 
     assert _planned(calls) == (2, 2), calls
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
-    # The full path's last-installed-wins outcome, as today.
-    assert "1 skill replaced by a different package" in again.stdout + again.stderr
-    assert world.deployed("alpha")["SKILL.md"].startswith(b"---\nname: gamma-s0")
+    # The full path's outcome: alpha is declared first, so its copy stays (#6300).
+    assert "replaced by a different package" not in again.stdout + again.stderr
+    assert world.deployed("alpha") == world.source("alpha")
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["identical-bytes", "different-bytes"])
+def test_a_shadowed_unchanged_plugin_never_keeps_the_skill_owner(world: _World, same: bool) -> None:
+    """#5832: a declared native skill wins over an unchanged depth-2 plugin's same-name skill,
+    in the deployed bytes and in the lockfile's owner, even when the plugin would replay."""
+    _plugin(world.plugins / "alpha", "alpha")
+    mid = world.plugins / "mid"
+    mid.mkdir()
+    (mid / "apm.yml").write_text(
+        "name: mid\nversion: 1.0.0\ndependencies:\n  apm:\n    - path: ../alpha\n",
+        encoding="utf-8",
+    )
+    world.manifest(["mid"])
+    first, _calls = world.install()
+    assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+    native = world.plugins / "alpha-s0"
+    native.mkdir()
+    source = world.plugins / "alpha" / "skills" / "alpha-s0" / "SKILL.md"
+    body = source.read_bytes() if same else b"---\nname: alpha-s0\ndescription: d\n---\n# native\n"
+    (native / "SKILL.md").write_bytes(body)
+    world.manifest(["alpha-s0", "mid"])
+
+    again, _calls = world.install()
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert (world.consumer / _SKILLS / "alpha-s0" / "SKILL.md").read_bytes() == body
+    folder = (_SKILLS / "alpha-s0").as_posix()
+    owners = {
+        row["value"].rstrip("/"): row.get("active_owner")
+        for row in world.lock().get("deployments", [])
+        if row["value"].rstrip("/") in (folder, folder + "/SKILL.md")
+    }
+    assert owners and all("alpha-s0" in str(owner) for owner in owners.values()), owners
+    assert not any(
+        path.rstrip("/").startswith(folder)
+        for path in world.row("alpha").get("deployed_files") or ()
+    ), world.row("alpha")
+    lock_before = (world.consumer / "apm.lock.yaml").read_bytes()
+
+    third, _calls = world.install()
+
+    assert third.returncode == 0, third.stdout[-3000:] + third.stderr[-3000:]
+    assert (world.consumer / "apm.lock.yaml").read_bytes() == lock_before
+    assert (world.consumer / _SKILLS / "alpha-s0" / "SKILL.md").read_bytes() == body
 
 
 def test_a_scanner_critical_byte_still_blocks_the_repass(world: _World) -> None:

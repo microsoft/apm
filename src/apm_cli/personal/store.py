@@ -19,13 +19,19 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
+
+from ..core.git_checkout import CheckoutError, find_git_checkout
+from ..core.git_checkout import checkout_state_file as _state_path
+from ..core.git_checkout import norm_path as _norm
+from ..core.git_checkout import read_small as _read_small
+from ..utils.paths import claim_key as claim_key  # re-exported: the shared owner
 
 PROFILES_DIRNAME = "profiles"
-RECORD_DIRNAME = "apm"
-RECORD_FILENAME = "personal-skills.json"
+RECORD_NAME = "personal-skills"
 RECORD_SCHEMA = "apm-personal-skills/1"
 STATE_APPLYING = "applying"
 STATE_APPLIED = "applied"
@@ -118,7 +124,10 @@ def load_profile(name: str) -> SavedProfile:
 
     path = profile_path(name)
     if not path.is_file():
-        raise ProfileError(f"No saved profile '{name}'. Save one with: apm profile save {name}")
+        from ..core.remediation import PROFILE_SAVE_FIRST
+
+        remedy = PROFILE_SAVE_FIRST.bind(name=name).sentence()
+        raise ProfileError(f"No saved profile '{name}'. {remedy}")
     try:
         data = load_yaml(path)
     except Exception as exc:
@@ -155,82 +164,17 @@ class Checkout:
 
     @property
     def record_path(self) -> Path:
-        return self.git_dir / RECORD_DIRNAME / RECORD_FILENAME
-
-
-def _norm(path: Path) -> str:
-    return os.path.normcase(os.path.realpath(path))
-
-
-def _linked_marker(path: Path) -> bool:
-    """Whether *path* exists as a link (any name-surrogate reparse point included)."""
-    from ..utils.path_security import is_link_stat
-
-    try:
-        return is_link_stat(os.lstat(path))
-    except FileNotFoundError:
-        return False
-
-
-def _read_small(path: Path, limit: int = 1 << 16) -> str:
-    """Text of a regular file, never blocking on a FIFO or following a link."""
-    from ..utils.path_security import open_regular_file
-
-    with open_regular_file(path) as handle:
-        return handle.read(limit).decode("utf-8", errors="replace")
-
-
-def _linked_worktree(candidate: Path, marker: Path) -> Path:
-    """The Git directory a ``.git`` file names, proven to point back at *marker*."""
-    try:
-        text = _read_small(marker)
-    except OSError as exc:
-        raise ProfileError(f"The checkout marker {marker} cannot be read ({exc}).") from exc
-    line = next((ln for ln in text.splitlines() if ln.startswith("gitdir:")), "")
-    target = Path(line[len("gitdir:") :].strip()) if line else None
-    if target is None or not str(target):
-        raise ProfileError(f"The checkout marker {marker} names no Git directory.")
-    if not target.is_absolute():
-        target = candidate / target
-    if _linked_marker(target) or not target.is_dir():
-        raise ProfileError(f"The Git directory {target} of this checkout is a link or missing.")
-    try:
-        back = Path(_read_small(target / "gitdir").strip())
-    except OSError:
-        back = None
-    if back is None or _norm(back) != _norm(marker):
-        raise ProfileError(f"The Git directory {target} does not belong to this checkout.")
-    return Path(os.path.realpath(target))
+        return _state_path(self.git_dir, RECORD_NAME, refuse_links=False)
 
 
 def find_checkout(project: Path) -> Checkout | None:
-    """The checkout holding *project*, read from ``.git`` without running Git.
-
-    A ``.git`` directory is the main worktree's Git directory; a ``.git`` file
-    (``gitdir: <path>``) points a linked worktree at its own one, which must
-    point back at it. A ``.git`` that is a link is refused before anything is
-    resolved, so no checkout can reach another checkout's record.
-    """
-    project = Path(os.path.realpath(project))
-    for candidate in (project, *project.parents):
-        marker = candidate / ".git"
-        if _linked_marker(marker):
-            raise ProfileError(f"The checkout marker {marker} is a link; it is not followed.")
-        if marker.is_dir():
-            return Checkout(project=project, git_dir=Path(os.path.realpath(marker)))
-        if os.path.lexists(marker):
-            return Checkout(project=project, git_dir=_linked_worktree(candidate, marker))
-    return None
-
-
-def claim_key(path: str) -> str:
-    """One spelling of a project-relative claim: caseless, ``./`` and trailing ``/`` dropped."""
-    import posixpath
-
-    from ..utils.paths import spelling_key
-
-    normalized = posixpath.normpath(path.replace("\\", "/"))
-    return "" if normalized in (".", "") else spelling_key(normalized)
+    """The checkout holding *project*, read from ``.git`` without running Git
+    (:func:`apm_cli.core.git_checkout.find_git_checkout`); a refusal is a ``ProfileError``."""
+    try:
+        found = find_git_checkout(project)
+    except CheckoutError as exc:
+        raise ProfileError(str(exc)) from exc
+    return None if found is None else Checkout(project=found.project, git_dir=found.git_dir)
 
 
 def bytes_digest(data: bytes) -> str:
@@ -244,6 +188,63 @@ def read_snapshot(path: Path) -> bytes:
 
     with open_regular_file(path) as handle:
         return handle.read()
+
+
+class AuditExclusions(NamedTuple):
+    """What audit leaves out, whether the record was unreadable, and what to tell the user."""
+
+    paths: frozenset[str]
+    unreadable: bool
+    warning: str | None = None
+
+
+def audit_exclusions(project: Path, team_claims: Iterable[str]) -> AuditExclusions:
+    """Exact project-relative paths audit leaves out, and whether the record was unreadable.
+
+    Audit's verdict and output never depend on personal state: it skips exactly
+    the files this checkout's personal record claims that the team lock does
+    not. Offline, one record read. A record that cannot be trusted, or one
+    from another checkout, excludes nothing (fail toward scanning). A Git
+    folder that cannot be examined excludes nothing too, with a warning that
+    names why personal copies are scanned.
+    """
+    from ..utils.diagnostics import printable_ascii_text
+
+    team = set(team_claims)
+    try:
+        checkout = find_checkout(project)
+    except ProfileError:
+        return AuditExclusions(frozenset(), True)
+    except OSError as exc:
+        reason = printable_ascii_text(exc.strerror or str(exc))
+        return AuditExclusions(
+            frozenset(),
+            True,
+            f"Cannot read this checkout's Git folder ({reason}); personal skill copies "
+            "are scanned like any other file.",
+        )
+    if checkout is None:
+        return AuditExclusions(frozenset(), False)
+    record = read_record(checkout)
+    if record.problem is not None:
+        return AuditExclusions(frozenset(), record.problem != "foreign")
+    claimed = {rel for applied in record.profiles.values() for rel in applied.paths()}
+    return AuditExclusions(frozenset(claimed - team), False)
+
+
+def presence(path: Path) -> str:
+    """``present``, ``absent`` (ENOENT only) or ``unknown`` (any other lstat failure).
+
+    The one reading of whether a personal copy exists: only a missing entry is
+    absent; a path that cannot be examined is never reported as gone.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    except OSError:
+        return "unknown"
+    return "present"
 
 
 def file_digest(path: Path) -> str:
@@ -317,6 +318,27 @@ def _parse_profile(raw: Any) -> AppliedProfile:
     return AppliedProfile(state=state, skills=skills, files=files, previous=previous)
 
 
+# Other per-clone state kept next to the personal record, one file per concern.
+CHECKOUT_STATE_NAMES = frozenset({"harness-overlay", "notices"})
+
+
+def checkout_state_file(checkout: Checkout, name: str, *, create: bool = False) -> Path:
+    """This checkout's ``<git-dir>/apm/<name>.json``: the single owner of that folder.
+
+    *name* is one of :data:`CHECKOUT_STATE_NAMES`. With *create*, the folder is
+    made through the private-folder owner (0700). A link on the path is refused.
+    """
+    if name not in CHECKOUT_STATE_NAMES:
+        raise ValueError(f"unknown per-clone state {name!r}")
+    try:
+        path = _state_path(checkout.git_dir, name)
+    except CheckoutError as exc:
+        raise ProfileError(str(exc)) from exc
+    if create:
+        _private_folder(path.parent)
+    return path
+
+
 def _record_linked(checkout: Checkout) -> bool:
     """Whether a link (any name-surrogate reparse point included) sits on the record path."""
     from ..utils.path_security import has_symlink_component
@@ -328,8 +350,13 @@ def read_record(checkout: Checkout) -> Record:
     path = checkout.record_path
     if _record_linked(checkout):
         return Record(problem="linked")
-    if not os.path.lexists(path):
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return Record()
+    except OSError:
+        # Only a missing record is absent: one that cannot be examined is (#6608 A1).
+        return Record(problem="unreadable")
     try:
         if path.stat().st_size > _MAX_RECORD_BYTES:
             raise ValueError("too large")
@@ -391,6 +418,7 @@ def write_record(checkout: Checkout, record: Record) -> None:
 
 
 __all__ = [
+    "CHECKOUT_STATE_NAMES",
     "STATE_APPLIED",
     "STATE_APPLYING",
     "AppliedProfile",
@@ -399,6 +427,7 @@ __all__ = [
     "ProfileError",
     "Record",
     "SavedProfile",
+    "checkout_state_file",
     "claim_key",
     "delete_profile",
     "display_source",

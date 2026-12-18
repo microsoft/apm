@@ -71,6 +71,7 @@ from apm_cli.core.remediation import (
     USER_MANIFEST_MISSING,
 )
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils import interactive
 
 from ..core.auth import AuthResolver
 from ..core.command_logger import InstallLogger
@@ -99,7 +100,7 @@ from ..install.errors import (
 from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle
 from ..install.lsp.integration import LspPreflight
-from ..install.plan import UpdatePlan, render_plan_text
+from ..install.plan import UpdatePlan, primitive_change_details, render_plan_text
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
 from ._helpers import (
     UnknownPackageError,
@@ -272,11 +273,42 @@ def _module_cache_needs_rehydration(
     return has_locked_dependency
 
 
-def _locked_copy_contradicts_lock(
-    lockfile: LockFile | None, modules_dir: Path, keys: frozenset[str] | None = None
+def _missing_copy_keys(lockfile: LockFile | None, modules_dir: Path) -> frozenset[str]:
+    """The locked keys whose copy is not materialized under *modules_dir*."""
+    if lockfile is None:
+        return frozenset()
+    return frozenset(
+        key
+        for key, dependency in lockfile.dependencies.items()
+        if key != "." and not dependency.to_dependency_ref().get_install_path(modules_dir).exists()
+    )
+
+
+def _selected_copies_need_restore(
+    lockfile: LockFile | None,
+    only_packages: list[str] | None,
+    selected_keys: frozenset[str],
+    missing: frozenset[str],
+    contradicting: frozenset[str],
 ) -> bool:
-    """Whether a materialized locked package (of *keys*, when given) no longer matches
-    its ``content_hash``.
+    """Whether any copy this run installs was missing or stale before it ran.
+
+    *selected_keys* is install's effective selection (a named update's resolved
+    subtree, with subdirectory parents and shared children); *missing* and
+    *contradicting* were found before install, which restores copies while it
+    resolves. A named update never touches the others, so their copies stay
+    as found; an unnamed update installs them all.
+    """
+    if not only_packages:
+        return True
+    locked = lockfile.dependencies if lockfile is not None else {}
+    selected = frozenset(key for key in selected_keys if key != "." and key in locked)
+    return bool(selected & (missing | contradicting))
+
+
+def _locked_copy_contradicts_lock(lockfile: LockFile | None, modules_dir: Path) -> frozenset[str]:
+    """The locked keys whose materialized package no longer matches its
+    ``content_hash`` (empty, so falsy, when every copy matches).
 
     An update with no ref change still runs install when a copy contradicts
     the lock, so install's locked-source verdict
@@ -284,22 +316,21 @@ def _locked_copy_contradicts_lock(
     it or refuses, as ``apm install``, ``--frozen`` and ``audit --ci`` do (#4385).
     """
     if lockfile is None:
-        return False
+        return frozenset()
     from apm_cli.install.source_helpers import locked_content_mismatch
 
+    found: set[str] = set()
     for key, dependency in lockfile.dependencies.items():
         # Local packages re-copy from their source on every install, so their
         # copy carries no locked-source verdict (as audit's replay skips them).
         if key == "." or not dependency.content_hash or dependency.source == "local":
             continue
-        if keys is not None and key not in keys:
-            continue
         install_path = dependency.to_dependency_ref().get_install_path(modules_dir)
         if install_path.is_dir() and locked_content_mismatch(
             key, dependency, install_path, lockfile=lockfile
         ):
-            return True
-    return False
+            found.add(key)
+    return frozenset(found)
 
 
 def _executables_need_reconcile(
@@ -375,6 +406,10 @@ def _gate_retirements_pending(
 
 def _reconcile_note(exec_reconcile_required: bool, gate_retirement: bool) -> str | None:
     """The info line for an update that reconciles deployed state without moving refs."""
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():  # its after-commit steps never ran (#7007)
+        return "Finishing an interrupted update: completing its committed deployment."
     if gate_retirement:
         return "Re-checking deployed items against the current gates, as install does."
     if exec_reconcile_required:
@@ -402,11 +437,13 @@ def _enforce_policy_without_changes(
     from apm_cli.install.pipeline_entry import enforce_declared_policy
 
     from ..models.dependency.replacement import project_manifest_dependencies
+    from ..policy.mcp_version_pinning import mcp_policy_subjects
 
+    mcp_subjects = mcp_policy_subjects(apm_package.get_all_mcp_dependencies(), apm_package)
     enforce_declared_policy(
         manifest_root(get_deploy_root(scope), user_scope=scope is _Scope.USER),
         list(project_manifest_dependencies(apm_package)),
-        list(apm_package.get_all_mcp_dependencies()) or None,
+        mcp_subjects or None,
         logger,
         dry_run=dry_run,
         verified_sources=verified_sources,
@@ -660,6 +697,10 @@ def _handle_service_only_update(
     """Reconcile service-only manifests and return whether update is complete."""
     if apm_package.has_any_apm_dependencies():
         return False
+    from apm_cli.install.deploy_replay_state import settled_interrupted_commit
+
+    if settled_interrupted_commit():
+        return False  # a killed run's commit settled: the install pass finishes it (#7007)
     from apm_cli.core.scope import InstallScope, get_apm_dir, get_deploy_root
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
@@ -1018,6 +1059,10 @@ def update(
                 symbol="info",
             )
 
+    from apm_cli.marketplace.catalog_policy import declare_catalog_policy
+
+    # Catalog reads judge marketplace.allow at this project's root (G-MARKETPLACE-DENY-FETCH).
+    declare_catalog_policy(project_root, no_policy=False)
     _run_dep_update(
         assume_yes=assume_yes,
         dry_run=dry_run,
@@ -1239,11 +1284,15 @@ def _manifest_restored_on_failure(backup: list, staged: tuple = ()):
         raise
 
 
-def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run: bool) -> None:
+def _refuse_manifest_then_reconcile_hooks(
+    apm_package, scope, *, logger, dry_run: bool, target=None
+) -> None:
     """Refuse a manifest update cannot honour, then reconcile bundle hooks.
 
     The refusal runs before any hook, script or lock write (#5455); either
-    failure prints one [x] line and exits 1.
+    failure prints one [x] line and exits 1. ``--target`` (*target*) is judged as
+    install judges it: naming only disabled experimental targets prints the
+    enable hints and exits 0 with nothing written (#6328, #6608).
     """
     from apm_cli.install.local_bundle_hook_trust import (
         BundleHookRetirementIncomplete,
@@ -1251,7 +1300,14 @@ def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run
     )
 
     try:
-        reject_manifest_before_write(apm_package, logger)
+        reject_manifest_before_write(
+            apm_package,
+            logger,
+            cli_target=None if dry_run else target,
+            create_config=not dry_run,
+            preview=dry_run,
+            scope=scope,
+        )
         reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
     except (BundleHookRetirementIncomplete, DirectDependencyError) as e:
         logger.error(str(e))  # one [x] line naming what was kept, as install and prune
@@ -1346,13 +1402,13 @@ def _run_dep_update_locked(
     logger = InstallLogger(
         verbose=verbose, dry_run=dry_run, partial=bool(packages), command="update"
     )
-    # Recover what a killed install or migrating update left before apm.yml is
-    # read: planning must see the restored root, never the migrated entry (#5676).
+    # Refuse <VAR> (#6297), then recover what a killed install or migrating update left
+    # before apm.yml is read: planning sees the restored root, never the migrated entry (#5676).
     from apm_cli.install.errors import InstallFailureAlreadyRendered
-    from apm_cli.install.transaction import replay_before_install_entry
+    from apm_cli.install.removed_placeholders import prepare_install_entry
 
     try:
-        replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
+        prepare_install_entry(scope, dry_run=dry_run, logger=logger)
     except InstallFailureAlreadyRendered:
         sys.exit(1)
 
@@ -1368,7 +1424,9 @@ def _run_dep_update_locked(
     # package must be declared even when apm.yml declares no APM dependencies
     # (#4263), so this runs before any reconcile or service-only path.
     only_packages = _resolve_only_packages(packages, project_manifest_dependencies(apm_package))
-    _refuse_manifest_then_reconcile_hooks(apm_package, scope, logger=logger, dry_run=dry_run)
+    _refuse_manifest_then_reconcile_hooks(
+        apm_package, scope, logger=logger, dry_run=dry_run, target=target
+    )
     if _handle_service_only_update(
         apm_package=apm_package,
         scope=scope,
@@ -1442,7 +1500,7 @@ def _run_dep_update_locked(
 
         _refuse_unconfirmed()
 
-        proceed = click.confirm("Apply these changes?", default=False, show_default=True)
+        proceed = interactive.confirm("Apply these changes?", default=False, show_default=True)
         plan_state.proceeded = proceed
         if not proceed:
             _decline_plan()
@@ -1456,7 +1514,9 @@ def _run_dep_update_locked(
         plan_state.plan = plan
         _announce_subdir_migrations(logger, subdir_migrations)
 
-        revision_plan = render_revision_pin_update_plan(revision_pin_updates)
+        revision_plan = render_revision_pin_update_plan(
+            revision_pin_updates, primitive_change_details(plan)
+        )
         if revision_plan:
             _rich_echo(revision_plan)
             _rich_echo("")
@@ -1499,7 +1559,14 @@ def _run_dep_update_locked(
             if not has_pin_repairs:
                 plan_state.cache_rehydration_requested, plan_state.cache_restore_required = (
                     True,
-                    _selected_restore_required,
+                    _cache_rehydration_required
+                    and _selected_copies_need_restore(
+                        _existing_lock,
+                        only_packages,
+                        plan.selected_keys,
+                        _missing_keys,
+                        _contradicting_keys,
+                    ),
                 )
 
         rendered_pin_repairs = _render_pin_repairs_plan(pin_repairs)
@@ -1567,18 +1634,15 @@ def _run_dep_update_locked(
     # A named update retires the migrated root in the same lock write (R173 F5).
     _staged_migrations = tuple(subdir_migrations)
     _retired_roots = frozenset(migration.old_key for migration in _staged_migrations)
+    # Found before install: its resolve phase restores copies before the plan callback.
+    _contradicting_keys = _locked_copy_contradicts_lock(_existing_lock, _modules_dir)
+    _missing_keys = (
+        _missing_copy_keys(_existing_lock, _modules_dir) if only_packages else frozenset()
+    )
     _cache_rehydration_required = _module_cache_needs_rehydration(
         _existing_lock,
         _modules_dir,
-    ) or _locked_copy_contradicts_lock(_existing_lock, _modules_dir)
-    # The report claims a restoration only for the selected packages: a named
-    # update never resolves or downloads the others, so their copies stay as found.
-    _selected_keys = frozenset(only_packages) if only_packages else None
-    _selected_restore_required = _cache_rehydration_required and (
-        _selected_keys is None
-        or _module_cache_needs_rehydration(_existing_lock, _modules_dir, _selected_keys)
-        or _locked_copy_contradicts_lock(_existing_lock, _modules_dir, _selected_keys)
-    )
+    ) or bool(_contradicting_keys)
     _exec_reconcile_required = not _cache_rehydration_required and _executables_need_reconcile(
         _existing_lock, _modules_dir, scope, apm_package
     )

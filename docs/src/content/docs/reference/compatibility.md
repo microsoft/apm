@@ -1,9 +1,12 @@
 ---
 title: Compatibility
-description: Which APM versions can read and write a given apm.lock.yaml, what happens when a teammate or bot runs a newer APM, when the lockfile format changes, and what each kind of release may change.
+description: Which APM versions can read and write a given apm.lock.yaml, what happens when a teammate or bot runs a newer APM, when the lockfile format changes, and the upgrade order.
 sidebar:
   order: 4
 ---
+
+> **Contract:** the lockfile rules on this page are part of the
+> [APM 1.x compatibility guarantees](../compatibility-guarantees/).
 
 `apm.lock.yaml` records two versions:
 
@@ -58,15 +61,13 @@ From APM 0.39.2:
    [i] No harness detected; using targets recorded in apm.lock.yaml: claude, copilot.
    ```
 
-   `--target`, `targets:` and a detected harness still win first. Several
-   detected harnesses, or a recorded target this APM does not know, still exit
-   2.
+   `--target`, `targets:` and a detected harness still win first; several
+   detected harnesses select each of them. A recorded target this APM does not
+   know still exits 2.
 
    The fallback can deploy to several recorded targets. A later install in
-   the same checkout then finds several harness directories and stops with the
-   ambiguous-harness error (exit 2), as it does today. Declare `targets:` in
-   `apm.yml` to avoid this; update bots start from a fresh clone and are not
-   affected.
+   the same checkout then finds those harness directories and deploys to each
+   of them again.
 7. **No-op runs change nothing.** A run that changes nothing leaves the
    lockfile byte-identical; it is never restamped.
 8. **APM never switches itself.** APM does not download or switch APM
@@ -87,26 +88,29 @@ evaluates. See [`apm audit`](../cli/audit/).
 
 ## Versions and deprecations
 
-From 0.41.0, APM releases follow these rules on its documented, non-experimental
-surfaces: commands, flags and exit codes, `--json` output, `apm.yml`,
-`apm.lock.yaml`, primitive file formats, what APM writes into each harness, and
-`apm-policy.yml`.
+From APM 1.0.0, releases follow Semantic Versioning: a patch carries fixes
+only, a minor only adds, and only a major removes a deprecated surface, after
+it has warned. [Compatibility guarantees](../compatibility-guarantees/) states
+the rules, the surfaces they cover and the checks behind them. The
+[deprecations table](../#deprecations) lists what is deprecated today.
 
-- **A patch release (0.41.x) carries fixes only.** It adds no feature, removes
-  nothing and changes no documented behaviour, except to restore it.
-- **Breaking changes land only in a minor release**, after the old behaviour has
-  printed a deprecation warning, naming its replacement, in at least two earlier
-  minor releases. A warning first shipped in 0.42.0 keeps working through 0.43
-  and stops in 0.44.0 at the earliest.
-- **Deprecations announced before 0.41.0 keep their removal targets only if
-  their release conditions are met.** The [deprecations table](../#deprecations)
-  lists the current schedule. [Context file removal](../primitive-types/#migrate-context-files)
-  is postponed until a migration preserves relative links.
+## Newer OpenAPM manifest versions
 
-APM's release tooling enforces both rules: from 0.41.0, a patch release
-refuses new features, removals, breaking changes and upgrade notes, and a
-release refuses to remove a deprecation that has not warned for two minor
-releases.
+`apm.yml` can name its OpenAPM version in `$schema`. For OpenAPM 1.0.0-rc.1
+and later:
+
+- **A later version of a major this APM reads still installs.** For example,
+  `manifest-1.1.0.schema.json` on an APM that reads 1.0.0-rc.1. APM prints one
+  `[i]` line naming the newer version and reads the file under the newest
+  version it knows. It ignores, and keeps, fields it does not know, and still
+  refuses anything the specification marks unsafe to ignore.
+- **An unknown major fails before any write**, naming the major APM reads.
+- **`0.x` identities match only exactly**, because a 0.x minor may break.
+- **Each APM minor release that publishes an OpenAPM manifest schema accepts
+  its `$schema` identity**, so a project can adopt it on the day it ships.
+
+An OpenAPM release candidate carries no compatibility guarantee; the guarantee
+starts at OpenAPM 1.0.0.
 
 ## Upgrade order
 
@@ -119,12 +123,12 @@ format they read. Once 0.39.2 or later rewrites your lockfile, those releases
 refuse it, so move CI and update bots to 0.39.2 or later first.
 
 APM 0.40.3 and later render Copilot hook files in a new shape. On a project
-last installed by 0.39.x, `apm audit --ci` reports those files as drift and
-exits 1 until someone runs `apm install` and commits the result. Until then,
-`apm install --frozen` (and plain `apm install` in CI, which runs frozen)
-fails on those files and names the step: `apm install --no-frozen`, then
-commit. After that, teammates on 0.39.x fail `apm install --frozen` with a hash
-mismatch: they need APM 0.40.3 or later.
+last installed by 0.39.x, APM 0.42.0 and later report those files as stale:
+`apm audit --ci` and `apm install --frozen` print one notice and pass, and the
+next local `apm install` re-renders them. There is nothing to run. APM 0.40.3
+to 0.41.x fail instead until a local `apm install` result is committed. After
+that, teammates on 0.39.x fail `apm install --frozen` with a hash mismatch: they
+need APM 0.40.3 or later.
 
 A bot running an older APM records its own version in `apm_version`; that line
 moving down in a bot PR is expected.

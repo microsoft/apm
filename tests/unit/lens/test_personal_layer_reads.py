@@ -119,3 +119,24 @@ def test_an_unreadable_recorded_file_is_unverifiable(
     assert result.exit_code == 0
     assert "Traceback" not in result.stdout + result.stderr
     assert _personal_rows(result.stdout) == {"my-a": ("unverifiable", "unverifiable")}
+
+
+def test_a_skill_folder_it_cannot_reach_is_unverifiable_not_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recorded folder under a parent without search permission is not proven gone."""
+    project = _applied_project(tmp_path)
+    blocked = os.path.abspath(project / ".claude" / "skills") + os.sep
+    real_lstat = os.lstat
+
+    def searchless_lstat(path, *args, **kwargs):
+        # abspath, not realpath: realpath itself calls os.lstat.
+        if kwargs.get("dir_fd") is None and os.path.abspath(os.fspath(path)).startswith(blocked):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", searchless_lstat)
+    result = _list(project, monkeypatch)
+    assert result.exit_code == 0
+    assert "Traceback" not in result.stdout + result.stderr
+    assert _personal_rows(result.stdout) == {"my-a": ("unverifiable", "unverifiable")}

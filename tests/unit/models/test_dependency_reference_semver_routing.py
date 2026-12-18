@@ -8,8 +8,12 @@ existing literal-routing behaviour.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
+from apm_cli.deps.git_semver_resolver import GitSemverResolver
+from apm_cli.marketplace.ref_resolver import RemoteRef
 from apm_cli.models.dependency.reference import DependencyReference
 
 pytestmark = pytest.mark.unit
@@ -111,3 +115,31 @@ class TestLiteralTagRegressionTrap:
     def test_subpath_shorthand_alias_before_ref_fragment_is_still_rejected(self) -> None:
         with pytest.raises(ValueError, match="Shorthand '@alias' is not supported"):
             DependencyReference.parse("owner/repo/subpath@alias#main")
+
+
+_RANGE_TABLE_TAGS = ["0.2.0", "0.2.7", "0.3.0", "1.4.9", "1.9.0", "2.0.0", "2.3.1", "3.0.0"]
+
+
+@pytest.mark.parametrize(
+    ("spec", "tag"),
+    [
+        pytest.param(">=1.0.0, <2.0.0", "v1.9.0", id="comma-and"),
+        pytest.param("^1 || ^2", "v2.3.1", id="or-union"),
+        pytest.param("~0.2", "v0.2.7", id="tilde-0_x"),
+        pytest.param("1.0.0 - 1.5.0", "v1.4.9", id="hyphen"),
+    ],
+)
+def test_a_range_table_ref_is_classified_semver_and_picks_its_tag(spec: str, tag: str) -> None:
+    """#3648: ref classification routes every range-table form to the semver resolver."""
+    dep = DependencyReference.parse_from_dict(
+        {"git": "https://github.com/acme/repo.git", "ref": spec}
+    )
+    assert dep.ref_kind == "semver"
+    remote = MagicMock()
+    remote.list_remote_refs.return_value = [
+        RemoteRef(name=f"refs/tags/v{t}", sha=str(i) * 40) for i, t in enumerate(_RANGE_TABLE_TAGS)
+    ]
+    result = GitSemverResolver(remote).resolve(
+        owner_repo="acme/repo", package_name="repo", constraint=spec
+    )
+    assert result.resolved_tag == tag

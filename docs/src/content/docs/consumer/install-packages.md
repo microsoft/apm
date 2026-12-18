@@ -17,8 +17,8 @@ apm install microsoft/apm-sample-package#v1.0.0
 APM adds the entry to `apm.yml`, downloads the package and its dependencies
 into `apm_modules/`, and writes files where each harness (the agent tool that
 reads them) looks: `.github/` for GitHub Copilot, `.claude/` for Claude Code.
-It records the commit and file hashes in `apm.lock.yaml`. A failed install
-restores `apm.yml`.
+It records the commit and file hashes in `apm.lock.yaml`. A failed or killed
+install leaves `apm.yml` unchanged.
 
 You can also edit the manifest and run a bare `apm install`:
 
@@ -59,10 +59,17 @@ repository's tags (`v1.2.3`, `review-skills-v1.2.3` or
 `review-skills--v1.2.3`) and locks the highest match. Clones replay that tag;
 [`apm update`](../update-and-refresh/) or an edit to the range moves it.
 
-When two packages require the same dependency, APM keeps the release the
-shallowest declaration selects. If that release misses another declared range
-(`^1.0.0` beside `^2.0.0`), `apm install` and `apm install --frozen` fail and
-name both requiring chains. Align the ranges, then run `apm install`.
+When two packages require the same dependency through ranges, APM keeps the
+release the shallowest declaration selects if it satisfies every range.
+Otherwise it takes the highest release that satisfies them all (`^1.2` beside
+`~1.4.0` picks `v1.4.2`, not `v1.9.0`). A range found deeper that excludes a
+release already selected makes APM select that package again, only ever lower
+(a locked release that a new range excludes is selected fresh once, which can be
+higher).
+If no release satisfies every range (`^1.0.0` beside `^2.0.0`), `apm install`
+fails and names each range with its chain. `apm install --frozen` keeps the
+locked release and fails if a declared range misses it. Align the ranges, then
+run `apm install`.
 
 ## Install one skill from a collection
 
@@ -84,6 +91,13 @@ changes only its `ref`; `skills:`, `targets:` and `alias:` stay.
 A local folder or file installs like any other package. A single file is
 copied alone, so use a folder when it needs companion files. Rerun
 `apm install` after you edit the source.
+
+A package installed from git may list paths inside its own repository. APM
+fetches them at the commit that package resolved at, and refuses one it
+cannot pin to a commit, one that leaves the repository, an absolute path, and
+any path a registry package lists. The refusal names the path, the package
+and a reason code, never a location on your machine, and fails the install
+before anything is committed.
 
 A **bundle** is a `.zip` (or legacy `.tar.gz`) or folder that `apm pack`
 produced, with `plugin.json` at its root:
@@ -166,7 +180,12 @@ class.
 
 In a git repository, `apm install`, `apm update`, `apm uninstall` and
 `apm prune` keep one block at the top of the repository-root
-`.gitattributes` that marks every file `apm.lock.yaml` records as deployed:
+`.gitattributes` that marks every file `apm.lock.yaml` records as deployed.
+APM adds the block when it creates the project's first `apm.lock.yaml`, or on
+the first install after `apm init --discover --apply` wrote a lockfile holding
+only its pins. A project that already has an installed lockfile gets no block
+unless you opt in (see below),
+so upgrading APM never leaves new files in `git status`.
 
 ```text frame="none"
 # BEGIN apm generated files: /
@@ -178,9 +197,9 @@ GitHub then collapses those files in pull request diffs. This is
 presentation only: it is not a trust signal, and committed files do not
 replace `apm install`.
 
-- APM owns the block. Edits inside it are replaced, and a deleted block comes
-  back on the next install. Every line outside the block is left as you wrote
-  it.
+- APM owns the block. Edits inside it are replaced. Every line outside the
+  block is left as you wrote it. Deleting the block in a project with a
+  lockfile turns the marking off until you opt in.
 - The block sits at the top, so your own lines win. For example,
   `/.claude/rules/style.md -linguist-generated` below the block keeps that
   file in review.
@@ -208,19 +227,27 @@ replace `apm install`.
   empty before the first install) is deleted. A file with any other content,
   even one blank line or one comment, is never deleted.
 - The first install that creates a block prints how to opt out.
-- `apm audit` reports a missing or stale block as one `generated-marking`
-  warning; it never changes the exit code.
+- `apm audit` reports a stale block, or a missing one after opting in, as one
+  `generated-marking` warning; it never changes the exit code.
 - If a block marker is damaged or the file has merge conflict markers, a
   normal install stops and changes nothing. Resolve `apm.lock.yaml`, keep
   either block and run `apm install` to regenerate it.
 
-To opt out, commit this line anywhere outside the block:
+To opt an existing project in, commit this line anywhere outside the block;
+the next install adds the block:
+
+```text frame="none"
+# apm: generated-marking on
+```
+
+To opt out, commit this line instead:
 
 ```text frame="none"
 # apm: generated-marking off
 ```
 
-APM then never writes `.gitattributes`; an existing block stays as it is.
+APM then never writes `.gitattributes`; an existing block stays as it is. Use
+one of the two lines, once.
 
 ## Remove a package
 

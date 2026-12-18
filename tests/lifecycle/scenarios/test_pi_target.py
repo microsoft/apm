@@ -26,6 +26,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -37,7 +39,7 @@ from apm_cli.deps.lockfile import LockFile
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver
 from tests.lifecycle.oracles import Evidence, check_obligation
-from tests.lifecycle.scenarios._kit import changed_paths
+from tests.lifecycle.scenarios._kit import approved_window, changed_paths
 from tests.lifecycle.world import use_policy
 from tests.lifecycle.world.contract import World
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -354,9 +356,50 @@ def _recorded_files(snapshots: ArtifactSnapshotSet, root_id: str, deployed: list
     }
 
 
+def _overlay_receipt(world: World) -> dict:
+    """``receipt.files`` of the clone's overlay state (``<git-dir>/apm/harness-overlay.json``)."""
+    git_dir = subprocess.run(
+        ["git", "-C", str(world.project), "rev-parse", "--absolute-git-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    path = Path(git_dir) / "apm" / "harness-overlay.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if git_dir and path.is_file() else {}
+    return (data.get("receipt") or {}).get("files") or {}
+
+
+def _personal_or_parent(path: str, personal: tuple[str, ...]) -> bool:
+    """``<root>:<path>`` is a personal file, a folder holding one, or git's own state."""
+    return _under(path, personal) or any(p.startswith(path + "/") for p in personal)
+
+
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, scope: str) -> None:
+    """#6608 (rule (e)): use_policy makes the project a git checkout, so the seeded
+    untracked harness roots get the package as personal files: only in the clone's
+    overlay receipt, never in the lock, and uninstall removes them. Pi's own team
+    outputs and lock rows hold exactly as before."""
+    scene = _pi_standard_dirs(lifecycle_world, scope, personal=scope == "project")
+
+    assert scene.settings_path.read_text(encoding="utf-8") == USER_SETTINGS
+
+
+def test_pi_install_update_uninstall_outside_git(lifecycle_world: World) -> None:
+    """Control (#6608 rule (e)): outside git a project is legacy, so the old project row
+    holds verbatim (no personal state)."""
+    scene = _pi_standard_dirs(lifecycle_world, "project", personal=False, outside_git=True)
+
+    assert not (lifecycle_world.project / ".git").exists()
+    assert scene.settings_path.read_text(encoding="utf-8") == USER_SETTINGS
+
+
+def _pi_standard_dirs(
+    lifecycle_world: World, scope: str, *, personal: bool, outside_git: bool = False
+) -> PiWorld:
     scene = _scene(lifecycle_world, scope)
+    if outside_git:
+        shutil.rmtree(lifecycle_world.project / ".git")
     foreign = _seed_foreign_roots(scene)
     rid = _deploy_root_id(scope)
     deployed = (scene.layout.skill, scene.layout.prompt)
@@ -365,7 +408,16 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
     install = scene.apm("install", scene.spec)
     installed = scene.snapshot()
     _assert_installed(scene, "v1")
-    outside = _outside_write_set(scope, changed_paths(seeded, installed))
+    mine = tuple(sorted(_overlay_receipt(lifecycle_world))) if personal else ()
+    skip = (*(f"{rid}:{path}" for path in mine), f"{rid}:.git") if personal else ()
+    lock_text = (scene.manifest_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert not [p for p in mine if p in lock_text], f"I1: a personal file is locked: {mine}"
+    assert all(p.split("/")[0] in foreign for p in mine), f"personal outside seeded roots: {mine}"
+    kept = tuple(f"{root}/{FOREIGN_SENTINEL}" for root in foreign) if personal else foreign
+    changed = frozenset(
+        p for p in changed_paths(seeded, installed) if not _personal_or_parent(p, skip)
+    )
+    outside = _outside_write_set(scope, changed)
     assert not outside, f"I5: writes outside the declared write set: {outside}"
     _receipt(
         "HC-DEPLOY-01.skills",
@@ -381,7 +433,7 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
         seeded,
         installed,
         install,
-        Evidence(exit=0, present={rid: deployed}, unchanged={rid: foreign}),
+        Evidence(exit=0, present={rid: deployed}, unchanged={rid: kept}),
     )
     if scope == "project":
         hints = trust_hints(f"{install.stdout}\n{install.stderr}")
@@ -446,7 +498,7 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
     removed = {
         path
         for path in _files(updated, rid) - _files(removed_all, rid)
-        if not _under(f"{rid}:{path}", BOOKKEEPING)
+        if not _under(f"{rid}:{path}", BOOKKEEPING) and path not in mine
     }
     _receipt(
         "HC-UNINSTALL-01",
@@ -457,13 +509,17 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
         Evidence(
             exit=0,
             absent={rid: tuple(sorted(recorded))},
-            unchanged={rid: (*foreign, scene.layout.settings)},
+            unchanged={rid: (*kept, scene.layout.settings)},
             expected=sorted(recorded),
             observed=sorted(removed),
         ),
     )
-    residue = sorted(p for p in changed_paths(seeded, removed_all) if not _under(p, BOOKKEEPING))
-    assert not residue, f"residue after uninstall: {residue}"
+    git_state = (f"{rid}:.git",) if personal else ()
+    residue = sorted(
+        p for p in changed_paths(seeded, removed_all) if not _under(p, (*BOOKKEEPING, *git_state))
+    )
+    assert not residue, f"residue after uninstall (personal files included): {residue}"
+    return scene
 
 
 def _other_target_roots() -> set[str]:
@@ -622,8 +678,28 @@ def _seed(config: Path, text: str = USER_MCP_TEXT) -> None:
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: str) -> None:
-    """M1, M2, M3, M5 (user file kept), M6, I5 at both scopes."""
+    """M1, M2, M3, M5 (user file kept), M6, I5 at both scopes. #6608 (rule (e)): inside
+    use_policy's git checkout the world's untracked harness roots get personal files only
+    (the overlay receipt, never the lock); uninstall removes them."""
+    config = _pi_mcp_round_trip(lifecycle_world, scope, personal=scope == "project")
+
+    assert json.loads(config.read_text(encoding="utf-8")) == USER_MCP
+
+
+def test_pi_mcp_server_round_trip_outside_git(lifecycle_world: World) -> None:
+    """Control (#6608 rule (e)): outside git a project is legacy; the old row verbatim."""
+    config = _pi_mcp_round_trip(lifecycle_world, "project", personal=False, outside_git=True)
+
+    assert not (lifecycle_world.project / ".git").exists()
+    assert json.loads(config.read_text(encoding="utf-8")) == USER_MCP
+
+
+def _pi_mcp_round_trip(
+    lifecycle_world: World, scope: str, *, personal: bool, outside_git: bool = False
+) -> Path:
     scene, roots = _mcp_scene(lifecycle_world, scope)
+    if outside_git:
+        shutil.rmtree(lifecycle_world.project / ".git")
     config = _mcp_path(roots, scope)
     _seed(config)
     seeded = _all_files(roots)
@@ -632,8 +708,17 @@ def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: s
     assert _servers(config).get(MCP_SERVER, {}).get("command") == INERT, config.read_text()
     _assert_user_kept(config, "install")
     installed = _all_files(roots)
+    mine = (
+        tuple(f"project:{p}" for p in sorted(_overlay_receipt(lifecycle_world))) if personal else ()
+    )
+    lock_text = (scene.manifest_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert not [p for p in mine if p.split(":", 1)[1] in lock_text], f"I1: personal locked: {mine}"
     changed = {k for k in installed.keys() | seeded.keys() if installed.get(k) != seeded.get(k)}
-    outside = sorted(p for p in changed if not _under(p, (*_mcp_write_set(scope), "apm-home:")))
+    outside = sorted(
+        p
+        for p in changed
+        if not _under(p, (*_mcp_write_set(scope), "apm-home:")) and not _under(p, mine)
+    )
     assert not outside, f"I5: writes outside the declared write set: {outside}"
     if scope == "user":
         assert not (lifecycle_world.home / ".pi").exists(), "PI_CODING_AGENT_DIR must replace ~/.pi"
@@ -665,6 +750,9 @@ def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: s
         uninstalled,
         Evidence(exit=0, present={root: (rel,)}, expected=USER_MCP, observed=document),
     )
+    left = sorted(p for p in mine if (lifecycle_world.project / p.split(":", 1)[1]).exists())
+    assert not left, f"uninstall kept personal files: {left}"
+    return config
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
@@ -707,8 +795,12 @@ def test_pi_mcp_refuses_a_malformed_user_file(
     _seed(config, MALFORMED[kind])
     before = config.read_bytes()
 
-    pre = ArtifactSnapshotSet.capture(roots)
-    result = _approved(scene, "install", scene.spec)
+    pre, result = approved_window(
+        lambda argv: driver.run(scene.world, argv, scope=scene.scope),
+        lambda spec: scene.apm("approve", spec),
+        lambda: ArtifactSnapshotSet.capture(roots),
+        scene.spec,
+    )
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert "Unknown target" not in output, output
@@ -897,7 +989,9 @@ def test_pi_mcp_refused_server_is_neither_configured_nor_claimed(
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert result.returncode == 0, output
-    assert f"Skipping MCP server '{name}'" in output, output
+    # A dependency's <VAR> is held back before any adapter sees it (#6297).
+    notice = "Held back MCP server" if case == "args-angle-alias" else "Skipping MCP server"
+    assert f"{notice} '{name}'" in output, output
     assert "(configured)" not in output, output
     assert name not in _pi_claims(scene), _pi_claims(scene)
 
@@ -930,7 +1024,8 @@ def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
     lifecycle_world: World, scope: str
 ) -> None:
     """Uninstall removes only entries that still match what APM wrote: an installed
-    server whose command the user edited is preserved, byte for byte, and named."""
+    server whose command the user edited is preserved, byte for byte, named once and
+    released. The removal converged, so it exits 0 (#4864, QL ruling (1))."""
     scene, roots = _mcp_scene(lifecycle_world, scope)
     config = _mcp_path(roots, scope)
     _seed(config)
@@ -944,7 +1039,168 @@ def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
 
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
-    assert "Preserved MCP connection" in output and MCP_SERVER in output, output
+    assert result.returncode == 0, output
+    kept = (
+        f"[!] Kept your edited MCP server '{MCP_SERVER}' entry in the pi config ({config}): "
+        "it is yours now and APM no longer manages it."
+    )
+    assert output.count(kept) == 1, output
+    assert output.count("Kept your edited MCP server") == 1, output
+    assert "Uninstall incomplete" not in output, output
+
+    # The kept edit is the user's now (#4864): APM releases its claim, so the next
+    # install converges instead of failing until the user deletes their own edit.
+    after = driver.run(lifecycle_world, ("install",), scope=scope)
+
+    output = " ".join(f"{after.stdout}\n{after.stderr}".split())
+    assert after.returncode == 0, output
+    assert "Preserved MCP connection" not in output, output
+    assert "Kept your edited MCP server" not in output, output
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
+
+
+def _leftover_edited_claim(scene: PiWorld, config: Path) -> bytes:
+    """Install the package, edit its server, then drop the package from the manifest by
+    hand: the state a partial uninstall leaves (the claim stays, nothing declares it)."""
+    _seed(config)
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["mcpServers"][MCP_SERVER]["command"] = "my-own-launcher"
+    config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    manifest = scene.manifest_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = []
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return config.read_bytes()
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_install_releases_a_proven_edit_left_by_a_partial_uninstall(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 M1 (QL ruling (1)): a claim no declaration backs, on an entry its recorded
+    hash proves the user edited, is kept and released by install. The install has
+    converged: it exits 0 naming the entry and its file once; the next install exits 0
+    with no line, the entry untouched and unclaimed."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    edited = _leftover_edited_claim(scene, config)
+
+    first = driver.run(lifecycle_world, ("install",), scope=scope)
+    output = " ".join(f"{first.stdout}\n{first.stderr}".split())
+    assert first.returncode == 0, output
+    kept = (
+        f"[!] Kept your edited MCP server '{MCP_SERVER}' entry in the pi config ({config}): "
+        "it is yours now and APM no longer manages it."
+    )
+    assert output.count(kept) == 1, output
+    assert output.count("Kept your edited MCP server") == 1, output
+    assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
+    second = driver.run(lifecycle_world, ("install",), scope=scope)
+    output = " ".join(f"{second.stdout}\n{second.stderr}".split())
+    assert second.returncode == 0, output
+    assert "Kept your edited MCP server" not in output, output
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
+
+
+@pytest.mark.parametrize("scope", ["project"])
+def test_pi_mcp_prune_releases_a_proven_edit_of_an_orphaned_package(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 (QL ruling (1)): prune removes the orphaned package and keeps its server's
+    proven user edit, named once and released: it converged (exit 0). A second prune
+    has nothing to do: exit 0, no line."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    edited = _leftover_edited_claim(scene, config)
+
+    pruned = driver.run(lifecycle_world, ("prune",), scope=scope)
+    output = " ".join(f"{pruned.stdout}\n{pruned.stderr}".split())
+    assert pruned.returncode == 0, output
+    assert output.count(f"Kept your edited MCP server '{MCP_SERVER}'") == 1, output
+    assert "Prune incomplete" not in output, output
+    assert config.read_bytes() == edited
+    assert MCP_SERVER not in _pi_claims(scene), _pi_claims(scene)
+    again = driver.run(lifecycle_world, ("prune",), scope=scope)
+    output = " ".join(f"{again.stdout}\n{again.stderr}".split())
+    assert again.returncode == 0, output
+    assert "Kept your edited MCP server" not in output, output
+    assert config.read_bytes() == edited
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_frozen_install_never_releases_a_leftover_proven_edit(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 M1 (QL ruling (1) b): a frozen install cannot change the lock, so it never
+    releases the claim: it refuses (exit 1), writes nothing, and names the plain
+    install that converges."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    edited = _leftover_edited_claim(scene, config)
+    before = scene.snapshot()
+
+    frozen = driver.run(lifecycle_world, ("install", "--frozen"), scope=scope)
+    output = " ".join(f"{frozen.stdout}\n{frozen.stderr}".split())
+    assert frozen.returncode == 1, output
+    assert "Frozen install refused (kept-mcp-entries): nothing was written." in output, output
+    command = "apm install -g" if scope == "user" else "apm install"
+    assert f"then run '{command}' to confirm no kept MCP entry remains" in output, output
+    assert scene.snapshot().snapshots == before.snapshots
+    assert config.read_bytes() == edited
+    assert MCP_SERVER in _pi_claims(scene), _pi_claims(scene)
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_install_keeps_refusing_an_unverifiable_leftover_claim(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 M1 control: without a recorded native hash nothing proves the edit, so the
+    leftover claim is never released: every install refuses and the claim stays."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    edited = _leftover_edited_claim(scene, config)
+    lock_path = scene.manifest_root / "apm.lock.yaml"
+    document = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    for row in document.get("deployments") or []:
+        if row.get("target") == "mcp":
+            row["content_hash"] = None
+    lock_path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+    for _ in range(2):
+        result = driver.run(lifecycle_world, ("install",), scope=scope)
+        output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+        assert result.returncode == 1, output
+        assert "Kept your edited MCP server" not in output, output
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert MCP_SERVER in _pi_claims(scene), _pi_claims(scene)
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_install_never_releases_a_still_declared_edited_server(
+    lifecycle_world: World, scope: str
+) -> None:
+    """#4864 M1 control: deselecting pi retires a still-declared package's server there,
+    outside the release scope, so the user's edit is refused and stays claimed."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    scene.set_targets("pi", "claude")
+    config = _mcp_path(roots, scope)
+    _seed(config)
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["mcpServers"][MCP_SERVER]["command"] = "my-own-launcher"
+    config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    edited = config.read_bytes()
+    scene.set_targets("claude")
+
+    result = driver.run(lifecycle_world, ("install",), scope=scope)
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 1, output
+    assert "Kept your edited MCP server" not in output, output
+    assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
+    assert MCP_SERVER in _pi_claims(scene), _pi_claims(scene)
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
@@ -1138,14 +1394,24 @@ def _write_agent_plugin(plugin: Path) -> None:
     )
 
 
+# A developer with harnesses at home (they are personal targets, #6608) and one
+# without (no personal target): the Agent Plugins refusal holds for both.
+_HOMES = (
+    pytest.param(True, marks=pytest.mark.home_harnesses, id="home-harnesses"),
+    pytest.param(False, id="no-home-harness"),
+)
+
+
+@pytest.mark.parametrize("home", _HOMES)
 def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
-    lifecycle_world: World,
+    lifecycle_world: World, home: bool
 ) -> None:
     """Today: Pi hosts no Agent Plugins, so the package is refused with a [!] line
     naming the host target and a plain-skill hint; nothing reaches Pi. The hint,
     run as printed, installs the skill (skill Step 9: execute every printed hint).
     """
     world = lifecycle_world
+    assert (world.home / ".copilot").is_dir() == home, "the world's home harnesses"
     use_policy(world, "allow")
     _write_agent_plugin(world.project / "vendor" / AGENT_PLUGIN)
     data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}
@@ -1236,12 +1502,16 @@ def _plugin_writes(before: dict, after: dict) -> list[str]:
     )
 
 
-def test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin(lifecycle_world: World) -> None:
+@pytest.mark.parametrize("home", _HOMES)
+def test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin(
+    lifecycle_world: World, home: bool
+) -> None:
     """HC-PLUGIN-01.refuse (req-tg-011, dependency-scoped skip): in one install with an
     Agent Plugins v1 dep and an ordinary skill dep, Pi skips only the plugin with one
     [!] line naming it, and the ordinary skill still deploys. Exit 0, as for any other
     non-host target."""
     world = lifecycle_world
+    assert (world.home / ".copilot").is_dir() == home, "the world's home harnesses"
     _mixed_batch(world)
     roots = {"project": world.project, "home": world.home}
     before, pre = _all_files(roots), ArtifactSnapshotSet.capture(roots)

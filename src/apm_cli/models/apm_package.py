@@ -105,6 +105,20 @@ _apm_yml_cache_lock = threading.Lock()
 # read paths), and a per-path map would reintroduce the
 # iteration/mutation problem the lock exists to solve.
 _apm_yml_cache_generation = 0
+# Concurrent misses of one (generation, key) parse it once (#5838); made on first miss.
+_apm_yml_fills: Any = None
+
+
+def _apm_yml_flight() -> Any:
+    """The SingleFlight of apm.yml parses, imported on the first miss (not at import)."""
+    global _apm_yml_fills
+    if _apm_yml_fills is None:
+        from ..core.single_flight import SingleFlight
+
+        with _apm_yml_cache_lock:
+            if _apm_yml_fills is None:
+                _apm_yml_fills = SingleFlight()
+    return _apm_yml_fills
 
 
 def clear_apm_yml_cache() -> None:
@@ -143,6 +157,10 @@ _V01_REGISTRY_KEYS = ("aliases", "insecure", "url")
 
 def _reject_unknown_registry_keys(name: str, body: dict, known: tuple[str, ...]) -> None:
     """Reject a mistyped ``registries.<name>`` key; ``x-`` extension keys are ignored."""
+    from .manifest_contract import unknown_fields_ignored
+
+    if unknown_fields_ignored():
+        return
     unknown = sorted(str(key) for key in body if key not in known and not _is_extension_key(key))
     if unknown:
         raise ValueError(
@@ -198,14 +216,15 @@ def manifest_registries(manifest_path: Path) -> dict[str, str] | None:
     config layers. Raises like the manifest loader on an invalid file.
     """
     from ..utils.yaml_io import load_yaml
-    from .manifest_contract import negotiate_manifest_contract
+    from .manifest_contract import interpreting_manifest, negotiate_manifest_contract
 
     data = load_yaml(manifest_path) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{manifest_path} must be a YAML mapping")
-    registries, _default = _parse_registries_block(
-        data, manifest_path, negotiate_manifest_contract(data), create_config=False
-    )
+    with interpreting_manifest(data):
+        registries, _default = _parse_registries_block(
+            data, manifest_path, negotiate_manifest_contract(data), create_config=False
+        )
     return registries
 
 
@@ -233,7 +252,7 @@ def _parse_registries_block(
     """
     from .manifest_contract import ManifestContract
 
-    if manifest_contract is ManifestContract.OPENAPM_V01:
+    if manifest_contract in (ManifestContract.OPENAPM_V01, ManifestContract.OPENAPM_V1):
         return _parse_v01_registries_block(data, apm_yml_path)
 
     from ..deps.registry.url_scheme import registry_url_error
@@ -722,6 +741,35 @@ class APMPackage:
         warning_handler: Callable[[list[str], Path], None] | None = _warn_unknown_manifest_keys,
         warn_deprecated: bool = True,
     ) -> "APMPackage":
+        """Construct a package under its manifest contract's unknown-field rule.
+
+        Arguments and errors are those of :meth:`_interpret_mapping`.
+        """
+        from .manifest_contract import interpreting_manifest
+
+        with interpreting_manifest(manifest_data):
+            return cls._interpret_mapping(
+                manifest_data,
+                package_path=package_path,
+                source_path=source_path,
+                manifest_path=manifest_path,
+                create_config=create_config,
+                warning_handler=warning_handler,
+                warn_deprecated=warn_deprecated,
+            )
+
+    @classmethod
+    def _interpret_mapping(
+        cls,
+        manifest_data: Mapping[str, Any],
+        *,
+        package_path: Path,
+        source_path: Path | None,
+        manifest_path: Path | None,
+        create_config: bool,
+        warning_handler: Callable[[list[str], Path], None] | None,
+        warn_deprecated: bool,
+    ) -> "APMPackage":
         """Construct a package from already interpreted manifest data.
 
         This is the public construction owner for manifest semantics. File
@@ -775,9 +823,16 @@ class APMPackage:
         source_manifest = manifest_path or manifest_file(package_path)
         resolved_source = resolve_path(source_path) if source_path is not None else None
 
-        from .manifest_contract import negotiate_manifest_contract
+        from .manifest_contract import (
+            announce_newer_manifest_contract,
+            negotiate_manifest_contract,
+        )
 
         manifest_contract = negotiate_manifest_contract(data)
+        if announce_newer_manifest_contract(data, source_manifest):
+            # A newer OpenAPM minor may define keys this APM does not know;
+            # forward compatibility ignores and keeps them without a warning.
+            warning_handler = None
 
         # Required fields
         if "name" not in data:
@@ -984,31 +1039,48 @@ class APMPackage:
         # this thread parses (a concurrent rewrite of the manifest), the
         # insert below is skipped so pre-rewrite bytes cannot re-poison
         # the cache. Plain int read is GIL-atomic; writers bump under the
-        # lock.
+        # lock. The generation is part of the fill key, so a caller that
+        # arrives after a clear never joins a fill started before it (#5838).
         generation_snapshot = _apm_yml_cache_generation
 
-        from .manifest_io import load_manifest
-
-        # A DuplicateManifestKeyError (ValueError) propagates as-is: its
-        # message already names the file, key and lines.
+        fills = _apm_yml_flight()
+        claim = fills.claim((generation_snapshot, cache_key))
+        if claim.shared:
+            return claim.answer
+        stored = False
         try:
-            data = load_manifest(apm_yml_path)
-        except yaml.YAMLError as e:
-            raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
+            cached = _apm_yml_cache.get(cache_key)
+            if cached is not None:
+                fills.release(claim, cached, share=True)
+                return cached
+            from .manifest_io import load_manifest
 
-        if not isinstance(data, dict):
-            raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
+            # A DuplicateManifestKeyError (ValueError) propagates as-is: its
+            # message already names the file, key and lines.
+            try:
+                data = load_manifest(apm_yml_path)
+            except yaml.YAMLError as e:
+                raise ValueError(f"Invalid YAML format in {apm_yml_path}: {e}")  # noqa: B904
 
-        result = cls.from_mapping(
-            data,
-            package_path=apm_yml_path.parent,
-            source_path=resolved_source,
-            manifest_path=apm_yml_path,
-            create_config=create_config,
-        )
-        with _apm_yml_cache_lock:
-            if _apm_yml_cache_generation == generation_snapshot:
-                _apm_yml_cache[cache_key] = result
+            if not isinstance(data, dict):
+                raise ValueError(f"apm.yml must contain a YAML object, got {type(data)}")
+
+            result = cls.from_mapping(
+                data,
+                package_path=apm_yml_path.parent,
+                source_path=resolved_source,
+                manifest_path=apm_yml_path,
+                create_config=create_config,
+            )
+            with _apm_yml_cache_lock:
+                # A nested same-key parse inside its own fill stays local.
+                stored = _apm_yml_cache_generation == generation_snapshot
+                if stored and claim.role != "nested":
+                    _apm_yml_cache[cache_key] = result
+        finally:
+            if not stored:  # an error or a stale generation: waiters parse again
+                fills.release(claim)
+        fills.release(claim, result, share=True)
         return result
 
     def get_apm_dependencies(self) -> list[DependencyReference]:
@@ -1192,6 +1264,9 @@ class PackageInfo:
     # without ``skill_paths`` (the legacy lookup), else the recorded
     # ``{name: subpath}`` map replayed without walking.
     locked_skill_paths: dict[str, str] | None = None
+    # Whether the content equals this dependency's apm.lock.yaml row (#6261):
+    # ``None`` when unknown (the root project), set by the install template.
+    matches_lock_row: bool | None = None
 
     def get_canonical_dependency_string(self) -> str:
         """Get the canonical dependency string for this package.

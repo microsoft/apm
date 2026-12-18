@@ -34,7 +34,7 @@ version:       <string>                    # REQUIRED -- semver (e.g. 1.0.0)
 description:   <string>                    # optional
 author:        <string>                    # optional
 license:       <string>                    # optional -- SPDX (e.g. MIT)
-targets:       <list<enum>>                  # optional -- canonical; includes copilot|claude|grok-build|...
+targets:       <list<enum>>                  # optional -- canonical; the team's harnesses (copilot|claude|grok-build|...); [] = team commits no harness files; edit with apm targets add|remove
 target:        <string | list>               # legacy compatibility; prefer targets:
 type:          <enum>                      # optional -- instructions|skill|hybrid|prompts
 scripts:       <map<string, string>>       # optional -- named commands
@@ -74,6 +74,14 @@ targets: [claude, copilot]
 
 CLI equivalent: `--target claude,copilot` (comma-separated).
 
+`targets:` is the team set: every clone and CI run deploys it and
+`apm.lock.yaml` records it. Edit it with `apm targets add|remove <harness>`.
+In a git checkout, a harness only you use is personal: `apm targets add
+<harness> --local` saves it for this clone, keeps its files out of git and
+never records it in `apm.lock.yaml`. `targets: []` means the team commits no
+harness files: `apm install` still locks dependencies and each developer's
+harness is personal.
+
 Signals include recognized `.github/` Copilot files and subdirectories for
 `copilot`, `.claude/` or `CLAUDE.md` for `claude`, `.grok/` for stable
 `grok-build`, `.cursor/` or legacy `.cursorrules` for `cursor`, `.codex/` for
@@ -93,7 +101,8 @@ manifest rejects it as an unknown target.
 | `target: ""` or `target: []` (empty) | parse error -- remove the field to auto-detect |
 | `target: [all, claude]` (`all` mixed with other targets) | parse error -- use `all` alone |
 | `target: opencode,claude,copilot` (CSV string in YAML) | accepted; parses identically to the list form |
-| Both fields omitted | auto-detect from the signals above |
+| `targets: []` (empty list) | accepted -- the team commits no harness files; dependencies are still locked |
+| Both fields omitted | auto-detect from the signals above; every detected harness is deployed, and in a git checkout only harnesses `apm.lock.yaml` records or git tracks are the team's (others stay personal) |
 
 ## What to commit
 
@@ -102,6 +111,7 @@ manifest rejects it as an unknown target.
 | `apm.yml` | Yes | Manifest -- declares dependencies |
 | `apm.lock.yaml` | Yes | Lockfile -- pins exact commits for reproducibility |
 | `.gitignore` | Yes | `apm install` adds `apm_modules/` to it |
+| `.gitattributes` | Yes | APM keeps a block at the top marking deployed files `linguist-generated`, so pull request diffs collapse them |
 | `.apm/` | Yes, if present | Local primitives you author (instructions, agents, etc.) |
 | Native plugins and settings: `.agents/plugins/`, `.claude/settings.json`, `.github/copilot/settings.json`, `.mcp.json` | Yes | Harnesses load them from the repository without running APM |
 | Compiled root files: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md` | Yes | Harnesses and cloud agents read them as checked out |

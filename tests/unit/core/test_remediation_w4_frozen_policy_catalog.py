@@ -21,7 +21,14 @@ pytestmark = [
     pytest.mark.promise("P-OWN-remediation-advice", "P-COMPAT-frozen-tips-name-no-frozen"),
 ]
 
-_OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
+# The W4 blocks live in the owner's catalog part, imported by core/remediation.py.
+_OWNER = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "apm_cli"
+    / "core"
+    / "remediation_install_policy.py"
+)
 _BLOCK = re.compile(
     r"# -- W4 frozen-policy --\n(?P<body>.*?)# -- end W4 frozen-policy --",
     re.S,
@@ -91,6 +98,13 @@ COMPONENT_ONLY: dict[str, str] = {
     "pins the unusable row",
     "kept-mcp-claim-stale": "executed by test_native_mcp_collision_lifecycle::"
     "test_a_stale_kept_claim_is_config_consistency_and_install_converges",
+    "mcp-user-scope-install": "executed as printed by test_mcp_registry_argument_reference_"
+    "lifecycle::test_the_printed_user_scope_remedy_installs_the_skipped_server and "
+    "test_mcp_ci_env_fallback_lifecycle::test_the_printed_user_scope_remedy_installs_the_"
+    "skipped_server (#6673)",
+    "mcp-user-scope-declared": "executed as printed by test_mcp_registry_argument_reference_"
+    "lifecycle::test_the_printed_user_scope_remedy_keeps_the_declared_package and "
+    "test_mcp_project_env_reference::test_the_printed_user_scope_hint_installs_the_server (#6673)",
     "kept-mcp-entry-unproven": "executed by test_native_mcp_collision_lifecycle::"
     "test_the_kept_entry_remedy_converges_with_the_receipt_untouched",
     "kept-mcp-entries": "needs a deleted lockfile and an edited MCP entry; covered by "
@@ -110,12 +124,15 @@ COMPONENT_ONLY: dict[str, str] = {
     "required-package-unlocked": "executed end to end by "
     "tests/integration/test_policy_refusal_stderr_lifecycle.py (RA-015)",
     "unmanaged-file-track": _POLICY,
+    "user-policy-source-unset": "proved end to end by "
+    "tests/lifecycle/security/test_user_scope_policy_source.py, which sets the key and "
+    "asserts -g enforces it",
 }
 
 
 def _block_ids() -> list[str]:
     match = _BLOCK.search(_OWNER.read_text(encoding="utf-8"))
-    assert match, "W4 frozen-policy block markers missing from core/remediation.py"
+    assert match, "W4 frozen-policy block markers missing from core/remediation_install_policy.py"
     return re.findall(r'_entry\(\s*"([a-z0-9-]+)"', match.group("body"))
 
 

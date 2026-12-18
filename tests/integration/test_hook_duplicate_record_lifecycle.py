@@ -56,7 +56,7 @@ def _entries(cell: _Scoped) -> list[tuple[str, str]]:
 
 def _deployed(cell: _Scoped) -> tuple[str, str]:
     """APM's unedited p.sh entry: exactly one."""
-    found = [(e, j) for e, j in _entries(cell) if "p.sh" in j and "--strict" not in j]
+    found = [(e, j) for e, j in _entries(cell) if "p.sh" in j and " strict" not in j]
     assert len(found) == 1, found
     return found[0]
 
@@ -110,7 +110,7 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
     assert (_records(cell), _records(cell, kept=True)) == (1, 1), sidecar  # one proves
     event, entry = _deployed(cell)
     _add_twin(cell, event, entry)
-    edited = [j for _, j in _entries(cell) if "--strict" in j]
+    edited = [j for _, j in _entries(cell) if " strict" in j]
     assert len(edited) == 1, _entries(cell)
 
     again = cell.apm("install")
@@ -118,7 +118,7 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
     assert again.returncode == 0, _text(again)
     after = _entries(cell)
     assert after.count((event, entry)) == 2, after  # APM's entry and the user's twin
-    assert [j for _, j in after if "--strict" in j] == edited, after
+    assert [j for _, j in after if " strict" in j] == edited, after
     sidecar = cell.sidecar.read_text(encoding="utf-8")
     assert (_records(cell), _records(cell, kept=True)) == (1, 1), sidecar
     # R134: only the edited APM entry is named; the user's twin gives 0 lines (R94 S5).
@@ -132,12 +132,19 @@ def test_a_user_twin_survives_reinstall_and_uninstall(
 
     text = _text(refused)
     assert refused.returncode == 1, text
-    assert text.count("Cannot remove") == 1 and text.count("--strict") == 1, text
+    assert text.count("Cannot remove") == 1, text
+    if cell.user:  # an absolute user-scope script path: #6280 masks it, nothing leaks
+        notice = text.split("Cannot remove", 1)[1].split("): ", 1)[0] + ")"
+        assert notice.endswith("(command: bash [REDACTED])"), text
+        assert " strict" not in notice and "/p.sh" not in notice, text
+        assert str(cell.world.isolated.home) not in notice, text
+    else:
+        assert text.count(" strict") == 1, text
     assert cell.config.read_bytes() == before
 
     # The refusal's remedy: remove the edited entry, then rerun. Only APM's proven copy
     # goes; the user's twin stays byte-identical and is named once (rule F).
-    _remove_entries(cell, "--strict")
+    _remove_entries(cell, " strict")
     removed = _uninstall(cell)
 
     text = _text(removed)

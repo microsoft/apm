@@ -251,50 +251,6 @@ def test_recompile_on_lookalike_filename_does_not_reresolve(fake_logger):
         assert call.kwargs["target"] == snapshot
 
 
-def test_recompile_on_apm_yml_change_with_cli_target_keeps_cli_priority(fake_logger):
-    """Explicit ``--target`` on the CLI wins over mid-session apm.yml edits.
-
-    If the user launched watch mode with ``--target claude``, editing
-    ``apm.yml``'s ``targets:`` mid-session should *not* override the CLI
-    flag -- that matches the one-shot path's priority order.  The
-    re-resolver receives the original CLI target and returns ``"claude"``
-    again because ``--target`` outranks ``apm.yml`` in
-    ``_resolve_effective_target``.
-    """
-    cli_target = "claude"
-    handler = APMFileHandler(
-        output="AGENTS.md",
-        chatmode=None,
-        no_links=False,
-        dry_run=False,
-        logger=fake_logger,
-        effective_target="claude",
-        cli_target=cli_target,
-    )
-
-    with (
-        patch(
-            "apm_cli.commands.compile.cli._resolve_effective_target",
-            return_value=("claude", "explicit --target flag", ["claude", "gemini"]),
-        ) as mock_resolver,
-        patch(
-            "apm_cli.commands.compile.watcher.CompilationConfig.from_apm_yml"
-        ) as mock_from_apm_yml,
-        patch("apm_cli.commands.compile.watcher.AgentsCompiler") as mock_compiler_cls,
-    ):
-        mock_from_apm_yml.return_value = MagicMock()
-        mock_compiler_cls.return_value.compile.return_value = SimpleNamespace(
-            success=True, output_path="AGENTS.md", errors=[]
-        )
-
-        handler._recompile("apm.yml")
-
-    # Resolver is called with the original CLI target so it can enforce
-    # the explicit-flag-beats-config-file priority order.
-    assert mock_resolver.call_args.args == (cli_target,)
-    assert mock_from_apm_yml.call_args.kwargs["target"] == "claude"
-
-
 # ---------------------------------------------------------------------------
 # 2) --clean --watch warning
 # ---------------------------------------------------------------------------

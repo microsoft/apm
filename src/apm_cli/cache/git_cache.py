@@ -1465,7 +1465,8 @@ class GitCache:
 
     def bare_ref_sha(self, url: str, ref: str) -> str | None:
         """Resolve *ref* against the cached bare for *url* without network, or None."""
-        from ..utils.git_env import exact_named_commit, get_git_executable, git_subprocess_env
+        from ..utils.git_env import get_git_executable, git_subprocess_env
+        from ..utils.git_exact_ref import exact_named_commit
 
         bare_dir = self._db_root / cache_shard_key(url)
         if not (bare_dir.is_dir() and self._bare_trusted(bare_dir)):

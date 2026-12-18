@@ -616,6 +616,14 @@ jobs:
           cp ./scripts/test-dependency-integration.sh /tmp/apm-isolated-test/ 2>/dev/null || true
           cp ./scripts/github-token-helper.sh /tmp/apm-isolated-test/ 2>/dev/null || true
 
+          # The darwin-x64 binary of npm "latest" @github/copilot (1.0.128)
+          # aborts at load (dyld: thread-local variables larger than 4GB).
+          # Pin release validation on Intel macOS to the CI Copilot CLI pin;
+          # setup still runs and its version check must report that version.
+          if [[ "$MACOS_BINARY" == *x86_64 ]]; then
+            echo "APM_RELEASE_VALIDATION_COPILOT_VERSION=$(tr -d '[:space:]' < .github/scripts/ci/copilot-cli-version)" >> "$GITHUB_ENV"
+          fi
+
           cd /tmp/apm-isolated-test
           chmod +x "./dist/$MACOS_BINARY/apm"
           ln -s "$(pwd)/dist/$MACOS_BINARY/apm" "$(pwd)/apm"
@@ -1543,3 +1551,120 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           verbose: true
+
+  # The #6279 release performance budget (.github/workflows/perf-release-budget.yml).
+  # Non-gating: no release job needs these, and they never block or undo a release.
+  # A red perf-budget is a budget gap, not a failed release; never re-tag for it.
+  # perf-budget is READ-ONLY (it benches the published wheel, so it waits for
+  # publish-pypi, and it skips prereleases). Attaching the asset and reporting run
+  # in the separate least-privilege jobs after it. A recover-tag re-publish skips
+  # create-release, so it never starts a second budget run; a dispatch for a tag
+  # already running queues (concurrency per tag).
+  perf-budget:
+    name: Perf release budget (non-gating, #6279)
+    needs: [create-release, publish-pypi]
+    if: >-
+      ${{ !cancelled() && needs.create-release.result == 'success' &&
+      needs.publish-pypi.result == 'success' &&
+      needs.create-release.outputs.is_prerelease != 'true' }}
+    # The per-tag chain lock, shared with the recovery workflow, held by this ONE job
+    # from preflight through publication (#6920 review): the called chain runs the
+    # read-only budget, then the upload, so a queued recovery dispatch never passes
+    # preflight while this run's asset is unpublished. contents: write is the ceiling
+    # the nested upload needs; the budget job inside stays contents: read.
+    permissions:
+      contents: write
+    concurrency:
+      group: perf-release-budget-chain-${{ github.ref_name }}
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/perf-release-budget-chain.yml
+    with:
+      tag: ${{ github.ref_name }}
+
+  perf-budget-scorecard:
+    name: Update the 1.0 scorecard row (#6279)
+    # The row shows only the asset this run published.
+    needs: [perf-budget]
+    if: >-
+      ${{ !cancelled() && needs.perf-budget.outputs.asset == 'true' &&
+      needs.perf-budget.outputs.published == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    # Read-modify-write of one comment: one release's update at a time.
+    concurrency:
+      group: perf-budget-scorecard
+      cancel-in-progress: false
+      queue: max
+    steps:
+    # Only the validator and row renderer, from this run's trusted ref; no bench here.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        sparse-checkout: scripts/perf/release_budget_asset.py
+        sparse-checkout-cone-mode: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: perf-budget-asset
+        path: asset
+    - name: Upsert this release's row in the one scorecard comment
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+        ATTEMPT: ${{ needs.perf-budget.outputs.attempt }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        marker='<!-- apm-perf-budget-scorecard:v1 -->'
+        # The one comment this workflow owns: by the Actions bot, starting with the marker.
+        ids=$(gh api "repos/${GITHUB_REPOSITORY}/issues/6272/comments" --paginate \
+          --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")
+        id=${ids%%$'\n'*}
+        work=$(mktemp -d)
+        if [ -n "$id" ]; then
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/$id" --jq .body > "$work/existing.md"
+        else
+          : > "$work/existing.md"
+        fi
+        python3 scripts/perf/release_budget_asset.py scorecard --tag "$TAG" --attempt "$ATTEMPT" \
+          --run-url "$RUN_URL" --existing "$work/existing.md" asset > "$work/body.md"
+        if [ -n "$id" ]; then
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/$id" -F "body=@$work/body.md" >/dev/null
+          echo "[+] updated scorecard comment $id" >> "$GITHUB_STEP_SUMMARY"
+        else
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/6272/comments" -F "body=@$work/body.md" >/dev/null
+          echo "[+] created the scorecard comment" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+  perf-budget-notify:
+    name: Report a perf budget run with no numbers (#6279)
+    # A red budget with numbers shows in the scorecard row; this fires when no row
+    # could be written (no asset, or the upload or the row update failed) or a
+    # population has no judged result (VOID in the row, and reported here too).
+    # perf-budget's result also carries a measured FAIL or INCONCLUSIVE verdict, so the
+    # upload is judged by the chain's attached output, never by that result.
+    needs: [perf-budget, perf-budget-scorecard]
+    if: >-
+      ${{ !cancelled() && needs.perf-budget.result != 'skipped' &&
+      (needs.perf-budget.outputs.asset != 'true' || needs.perf-budget.outputs.complete != 'true' ||
+      needs.perf-budget.outputs.attached != 'true' ||
+      needs.perf-budget-scorecard.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+    - name: Comment on the 1.0 scorecard
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+        RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        # Only a release-shaped tag reaches the bot comment; anything else is named, not echoed.
+        tag='(not a vX.Y.Z tag)'
+        if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then tag="$TAG"; fi
+        gh issue comment 6272 --repo "$GITHUB_REPOSITORY" --body \
+          "[!] perf-budget ${tag}: a measurement or its row is missing (not a failed release; never re-tag for it). Run: ${RUN}"

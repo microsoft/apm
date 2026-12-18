@@ -22,6 +22,15 @@
       "guards": ["audit-primitive-discovery"]
     },
     {
+      "id": "derived-body-description",
+      "decision": "Description derived from a Markdown body for a Cursor rule or a Codex agent that declares none",
+      "owner": "integration/body_description.py (body_description: past HTML comments and fenced code blocks, a heading kept whole, else the first sentence); integration/instruction_integrator.py and integration/agent_integrator.py call it",
+      "selectors": [
+        "src/apm_cli/integration/body_description.py"
+      ],
+      "guards": ["hooks-integrations-body-description"]
+    },
+    {
       "id": "native-instruction-projection",
       "decision": "Native instruction filename and rendered content projection shared by installation and per-source user-root coverage",
       "owner": "integration/instruction_integrator.py (InstructionIntegrator._prepare_rule_plan, deployed_rule_matches)",
@@ -112,17 +121,27 @@
     },
     {
       "id": "mcp-env-prompt",
-      "decision": "Whether an MCP environment-variable prompt may run: never without a terminal on stdin, a CI marker or the E2E flag; a refused prompt resolves without input and names the required variables left unset",
-      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed, stdout_is_interactive, pinned_stdout_terminal); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py, install/deployment_plan.py (bin admission), core/json_envelope.py (reserved_stdout pins the verdict)",
+      "decision": "Whether an MCP environment-variable prompt may run: never without a terminal on stdin, a CI marker or the E2E flag; a refused prompt resolves without input and names the required variables left unset; whether a trust prompt may run: only with terminals on stdin and stdout and neither CI nor APM_NON_INTERACTIVE set",
+      "owner": "utils/env_prompt.py (CI_ENV_MARKERS, env_prompts_allowed, stdout_is_interactive, pinned_stdout_terminal, trust_prompt_allowed); consumers: registry/operations.py (RegistryOperations._prompt_for_environment_variables), adapters/client/base.py (MCPClientAdapter._should_skip_env_prompts), adapters/client/copilot.py, install/deployment_plan.py (bin admission), core/json_envelope.py (reserved_stdout pins the verdict), install/trust_question.py (asks_trust) and security/executables.py (_is_interactive) return trust_prompt_allowed",
       "selectors": ["src/apm_cli/utils/env_prompt.py"],
       "guards": ["hooks-integrations-mcp-env-prompt-owner"]
     },
     {
       "id": "mcp-env-reference",
-      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, and a dependency value that starts with a prefix a harness executes",
-      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, RuntimeEnvSubstitution)",
-      "selectors": ["src/apm_cli/mcp_env_reference.py"],
+      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, a dependency value that starts with a prefix a harness executes, and an apm.yml <VAR> placeholder removed in v1.0.0 (#6297: refused in the project manifest before any write, held back for a dependency)",
+      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, RuntimeEnvSubstitution); MCPDependency.removed_placeholders detects <VAR>, install/removed_placeholders.py refuses a project manifest's and integration/mcp_config_view.py holds a dependency's back (every install path: the fast path declines to it), except declarations the package's own plugin files produce (deps/plugin_parser.py plugin_mcp_declarations)",
+      "selectors": [
+        "src/apm_cli/mcp_env_reference.py",
+        "src/apm_cli/install/removed_placeholders.py"
+      ],
       "guards": ["hooks-integrations-mcp-env-reference-owner"]
+    },
+    {
+      "id": "mcp-required-marker",
+      "decision": "Whether an MCP registry field (environment variable, package or runtime argument, argument variable) is required, under every registry spelling in one precedence: isRequired, then is_required, then required; an explicit null is unspecified; install names a disagreement once per server (#6634)",
+      "owner": "mcp_required_marker.py (registry_required_marker, registry_field_is_required, required_marker_conflicts); consumers: registry/operations.py, mcp_env_reference.py, integration/mcp_integrator_install.py, adapters/client/base.py, copilot.py, vscode.py, gemini.py, _mcp_runtime_args.py",
+      "selectors": ["src/apm_cli/mcp_required_marker.py"],
+      "guards": ["hooks-integrations-mcp-required-marker"]
     },
     {
       "id": "mcp-passthrough-denylist",

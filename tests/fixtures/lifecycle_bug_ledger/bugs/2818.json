@@ -1,0 +1,44 @@
+{
+  "issue": 2818,
+  "pr": [
+    6781,
+    6818
+  ],
+  "fixed_in": "Unreleased",
+  "summary": "Gaps of apm install against proposed OpenAPM 0.1.93 req-mf-016 clause (e): G1, a path declarer was classified by a string heuristic over its package's source instead of the kind of reference it was fetched through; G2, a same-repository path child was fetched at the declarer's moving selector when no full commit was known, including after a resolution error; G3, a refusal printed the path guard's message, which carries resolved filesystem locations. G4, a local package locked by an absolute anchored_local_path was not disclosed in install output; G5, a refused remote-declared path was skipped and the install exited 0 with the lock written. Declarers are now classified by reference kind, a same-repository child is pinned to a full commit or refused, and a refusal states a fixed reason and code, an update's authentication failure resolving the declarer's ref surfaces as that auth error, and a refusal fails the install before the lockfile is written; each absolute anchor is now disclosed once in install output, with a label in CI; and (#6818) --frozen did not compare a same-repository child's locked commit with the commit its parent pins it to, which it now refuses, naming both.",
+  "failure_modes": [
+    "outcome",
+    "reference"
+  ],
+  "properties": [
+    "source.ref_cache_coherent",
+    "output.ci_local_path_nondisclosure",
+    "outcome.status_matches_state"
+  ],
+  "promise": "P-LAW-source.ref_cache_coherent",
+  "why_missed": "G1: every cell built the declaring package with a source string the heuristic classified correctly, and every remote reference the CLI parses has an owner/repo repo_url, so no cell gave a declarer whose reference kind and source string disagree; G2: the #5525 cells always recorded a full commit on the declarer's fetch, and the one cell without one (test_without_a_known_parent_commit_the_child_keeps_the_selector) pinned the identity helper, not the install fetch, so keeping the selector was asserted as correct; G3: the remote-parent refusal cells asserted the declared path, the package and the word 'outside' were present, never that a resolved location was absent. G5: the remote-parent escape cell (test_remote_parent_cannot_adopt_local_file_or_erase_prior_ownership) read the lock after the refusal and asserted the parent row was added, but never asserted the exit code, so a skipped refusal exiting 0 was pinned as correct. G4: the absolute-anchor cells (e.g. test_lock_identity_case_matrix) asserted the lock row's anchor and never read install output for a disclosure, since no promise required one before proposed 0.1.93 clause (h). G5 (update): the #5463 pre-plan check keyed on graph nodes, and a refused child is no node, so an unchanged update over a lock an earlier APM wrote reported it current (Copilot on aa7c7e37). G4 in CI (944d2a7a): the G4 cells read the line outside CI only, so the raw declared path a local replacement under HOME prints was caught only by test_local_path_labels (lifecycle smoke), which now pins it. (e)(2) frozen agreement (#6818): ImmutableRequirements.add returned early for every pinned_by_parent child, so no frozen check ever read a parent-pinned child's lock row, and no cell gave a lock whose child and parent commits disagree.",
+  "regression_tests": [
+    "tests/integration/test_local_single_file_matrix.py::test_a_remote_parent_refusal_names_no_filesystem_location",
+    "tests/unit/deps/test_same_repo_pin.py::test_a_same_repo_file_with_no_knowable_commit_is_refused",
+    "tests/unit/deps/test_same_repo_pin.py::test_an_update_pins_a_same_repo_file_to_the_commit_it_resolves",
+    "tests/unit/deps/test_apm_resolver_helpers.py::TestIsRemoteParent::test_owner_repo_shorthand_returns_true",
+    "tests/integration/test_deps_resolver_resolution.py::TestResolverIsRemoteParent::test_none_parent_is_not_remote",
+    "tests/integration/test_local_single_file_matrix.py::test_a_refused_remote_parent_path_fails_the_install",
+    "tests/unit/deps/test_same_repo_pin.py::test_an_auth_failure_resolving_the_plugin_ref_is_reported_as_auth",
+    "tests/unit/deps/test_same_repo_pin.py::test_an_offline_update_refuses_a_same_repo_file_naming_the_origin",
+    "tests/integration/test_local_single_file_matrix.py::test_each_absolute_local_anchor_is_disclosed_once",
+    "tests/unit/install/test_remote_path_refusal_outcome.py::test_an_unchanged_update_with_a_refused_remote_path_fails_before_its_plan",
+    "tests/unit/deps/test_absolute_anchor_disclosure.py::test_a_no_op_install_does_not_repeat_the_disclosure",
+    "tests/spec_conformance/test_manifest_reqs.py::test_consumer_refuses_local_paths_from_a_declarer_of_unknown_kind",
+    "tests/spec_conformance/test_manifest_reqs.py::test_consumer_never_fetches_a_same_repo_child_at_a_moving_selector",
+    "tests/spec_conformance/test_manifest_reqs.py::test_consumer_refusal_diagnostic_names_no_filesystem_location",
+    "tests/unit/deps/test_absolute_anchor_disclosure.py::test_an_anchor_a_row_records_under_another_key_is_not_repeated",
+    "tests/unit/deps/test_absolute_anchor_disclosure.py::test_a_frozen_replay_discloses_nothing",
+    "tests/unit/install/test_remote_path_refusal_outcome.py::test_an_unexpected_record_of_refusals_fails_closed",
+    "tests/lifecycle/scenarios/test_local_path_labels.py::test_ci_text_output_shows_a_local_replacement_as_a_local_path_label",
+    "tests/unit/deps/test_same_repo_pin.py::test_a_frozen_install_refuses_a_child_locked_at_another_commit_than_its_parent",
+    "tests/unit/deps/test_same_repo_pin.py::test_a_frozen_install_keeps_a_child_locked_at_its_parent_s_commit",
+    "tests/lifecycle/scenarios/test_same_repo_path_commit.py::test_frozen_refuses_a_file_locked_at_another_commit_than_its_plugin"
+  ],
+  "negative_control": "G1: src/apm_cli/deps/same_repo_pin.py declarer_kind returning DeclarerKind.LOCAL for every reference fails test_owner_repo_shorthand_returns_true; G2: pin_same_repo_child returning the child unchanged fails test_a_same_repo_file_with_no_knowable_commit_is_refused (the file is fetched at the selector, as on main 2a708035); the control test_an_update_pins_a_same_repo_file_to_the_commit_it_resolves keeps an update that resolves the selector installing; G3: refusal_detail returning str(exc) fails test_a_remote_parent_refusal_names_no_filesystem_location on the leaked tmp path, as on main 2a708035. G5: src/apm_cli/install/outcome.py remote_local_path_refused returning False fails test_a_refused_remote_parent_path_fails_the_install on exit 0 with apm.lock.yaml written, as on 520b89da; the auth cell fails when same_repo_child_reference swallows an update's authentication failure, as on 520b89da. G4: src/apm_cli/deps/local_identity.py absolute_anchor_disclosures returning [] fails test_each_absolute_local_anchor_is_disclosed_once on the first anchor (0 == 1), as at aa7c7e37. G4 (no-op): absolute_anchor_disclosures ignoring the prior lockfile fails test_a_no_op_install_does_not_repeat_the_disclosure and the CLI cell's no-op reinstall, as at 435a53da. (e)(2) frozen agreement: deleting the pinned_by_parent call to ImmutableRequirements._check_inherited_commit lets test_a_frozen_install_refuses_a_child_locked_at_another_commit_than_its_parent pass the mismatch, as on main 23232a73; test_a_frozen_install_keeps_a_child_locked_at_its_parent_s_commit keeps an agreeing lock installing."
+}

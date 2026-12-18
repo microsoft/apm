@@ -76,8 +76,9 @@ def _load_raw_apm_yml(project_root: Path, *, quiet: bool = False) -> dict | None
     if not apm_yml_path.exists():
         return None
     try:
-        with open(apm_yml_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+        from apm_cli.utils.yaml_io import read_served_text
+
+        data = yaml.safe_load(read_served_text(apm_yml_path))
     except FileNotFoundError:
         # TOCTOU: file disappeared between exists() check and open(); normal condition.
         return None
@@ -914,83 +915,6 @@ def mcp_policy_restricts(policy: ApmPolicy) -> bool:
     )
 
 
-def _check_compilation_target(
-    targets: tuple[str, ...] | None,
-    policy: CompilationPolicy,
-    *,
-    source: str = "apm.yml",
-) -> CheckResult:
-    """Check 11: the selected target profiles match compilation-target policy.
-
-    *targets* must be an :attr:`EffectiveTargetDecision.canonical_targets`
-    projection: aliases resolved, ``all`` expanded, MCP-only targets mapped to
-    their primitive profile. ``None`` or empty means nothing is selected.
-    """
-    from ..core.target_detection import (
-        EffectiveTargetDecision,
-        canonical_policy_target_name,
-        canonical_policy_target_names,
-    )
-
-    enforce = canonical_policy_target_name(policy.target.enforce)
-    allow = canonical_policy_target_names(policy.target.allow)
-
-    if not enforce and allow is None:
-        return CheckResult(
-            name="compilation-target",
-            passed=True,
-            message="No compilation target restrictions configured",
-        )
-
-    if not targets:
-        return CheckResult(
-            name="compilation-target",
-            passed=True,
-            message="No compilation target set in manifest",
-        )
-
-    target_list = list(targets)
-    if enforce:
-        required = (
-            EffectiveTargetDecision("all", "policy").canonical_targets or ()
-            if enforce == "all"
-            else (enforce,)
-        )
-        missing = [name for name in required if name not in target_list]
-        if missing:
-            return CheckResult(
-                name="compilation-target",
-                passed=False,
-                message=f"Enforced target '{enforce}' not present in {target_list}",
-                details=[f"targets: {target_list} (source: {source}), enforced: {enforce}"],
-                rule_hits=(value_hit(0, "compilation.target.enforce", policy.target.enforce),),
-            )
-    elif allow is not None:
-        disallowed = [name for name in target_list if name not in allow]
-        if disallowed:
-            return CheckResult(
-                name="compilation-target",
-                passed=False,
-                message=f"Target(s) {disallowed} not in allowed list {sorted(allow)}",
-                details=[f"targets: {target_list} (source: {source}), allowed: {sorted(allow)}"],
-                rule_hits=(
-                    allow_hit(
-                        0,
-                        "compilation.target.allow",
-                        lambda listed: bool(
-                            set(disallowed) - set(canonical_policy_target_names(listed) or ())
-                        ),
-                    ),
-                ),
-            )
-
-    return CheckResult(
-        name="compilation-target",
-        passed=True,
-        message="Compilation target compliant",
-    )
-
-
 def _check_compilation_strategy(
     raw_yml: dict | None,
     policy: CompilationPolicy,
@@ -1224,6 +1148,12 @@ def _classify_primitive_type(rel_path: str) -> str | None:
     return None
 
 
+_FLOOR_NOTE = (
+    "A parent policy still checks files a child policy's unmanaged_files.exclude lists: "
+    "an exclusion only narrows its own policy. Move it into the parent policy to apply it."
+)
+
+
 def _check_unmanaged_files(
     project_root: Path,
     lock: LockFile | None,
@@ -1232,6 +1162,7 @@ def _check_unmanaged_files(
     dependency_deny: tuple[str, ...] | None = None,
     mcp_deny: tuple[str, ...] | None = None,
     projected_writes: Iterable[str] = (),
+    personal_files: Iterable[str] = (),
 ) -> CheckResult:
     """Check 16: surface files in governance dirs not tracked in apm.lock.yaml.
 
@@ -1269,6 +1200,11 @@ def _check_unmanaged_files(
                 if f.endswith("/"):
                     deployed_dir_prefixes.append(cleaned + "/")
 
+    # Personal files are never locked, but receipt-proven ones APM keeps out of git are
+    # APM's, not unmanaged (#5955 (c)); an install adds the ones it proved or wrote.
+    from apm_cli.install.overlay_state import excluded_personal_files
+
+    deployed |= {*personal_files, *excluded_personal_files(project_root)}
     dir_prefix_tuple = tuple(deployed_dir_prefixes)
 
     scan = unmanaged_scan.scan_governed_files(project_root, policy.directories)
@@ -1288,8 +1224,16 @@ def _check_unmanaged_files(
 
     details: list[str] = []
     flagged: set[str] = set(scan.exempt)
+    from .unmanaged_scan import absolute_claims
+
+    absolute = absolute_claims(project_root, deployed, dir_prefix_tuple, scan.files)
+
+    def _claimed(rel: str, file_path: Path) -> bool:
+        claim = rel in deployed or rel.startswith(dir_prefix_tuple) or rel in absolute
+        return claim and file_path.is_file()
+
     for rel, file_path in scan.files:
-        if (rel in deployed or rel.startswith(dir_prefix_tuple)) and file_path.is_file():
+        if _claimed(rel, file_path):
             continue
         if first_matching_pattern(rel, exclude) is not None:
             continue
@@ -1297,15 +1241,30 @@ def _check_unmanaged_files(
         primitive_type = _classify_primitive_type(rel)
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, primitive_type, deny_hit))
-    for rel in _unclaimed_projected_writes(
+    planned = _unclaimed_projected_writes(
         projected_writes, scan.roots, exclude, deployed, dir_prefix_tuple, flagged
-    ):
+    )
+    for rel in planned:
+        deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
+        details.append(_format_unmanaged_detail(rel, _classify_primitive_type(rel), deny_hit))
+    own_count = len(details)
+    flagged.update(planned)
+
+    def _planned(roots, floor_exclude, seen):
+        return _unclaimed_projected_writes(
+            projected_writes, roots, floor_exclude, deployed, dir_prefix_tuple, seen
+        )
+
+    floors = unmanaged_scan.floor_flags(project_root, policy, scan, _claimed, flagged, _planned)
+    floor_only = floors.files
+    refused = [*scan.refused, *(line for line, _ in floors.refused)]
+    for rel in sorted(floor_only):
         deny_hit = _unmanaged_deny_conflict(rel, dependency_deny, mcp_deny)
         details.append(_format_unmanaged_detail(rel, _classify_primitive_type(rel), deny_hit))
     unmanaged_count = len(details)
-    notes = tuple(scan.notes)
+    notes = tuple(scan.notes) + ((_FLOOR_NOTE,) if floor_only or floors.refused else ())
 
-    if not details and not scan.refused:
+    if not details and not refused:
         return CheckResult(
             name="unmanaged-files",
             passed=True,
@@ -1317,14 +1276,17 @@ def _check_unmanaged_files(
     # a refused entry (outside the project) leads and names its own fix.
     if details:
         details.append(_UNMANAGED_NEXT_ACTION)
-    details[:0] = scan.refused
-    refusal = scan.refused[0] if scan.refused and not unmanaged_count else None
+    details[:0] = refused
+    refusal = refused[0] if refused and not unmanaged_count else None
     # Refused and flagged lines are violations; the trailing next-action line is advice.
-    hits = value_hits(
-        len(scan.refused) + unmanaged_count, "unmanaged_files.action", policy.effective_action
-    )
+    # Each file carries the strictest action of the layers that flag it (#7084).
+    actions = [policy.effective_action] * len(scan.refused)
+    actions += [action for _, action in floors.refused]
+    actions += [policy.effective_action] * own_count
+    actions += [floor_only[rel] for rel in sorted(floor_only)]
+    hits = tuple(value_hit(i, "unmanaged_files.action", a) for i, a in enumerate(actions))
 
-    if policy.effective_action == "warn":
+    if "deny" not in actions:
         return CheckResult(
             name="unmanaged-files",
             passed=True,
@@ -1633,6 +1595,8 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     mcp_brought_in_by: Mapping[str, str] | None = None,
     effective_target: tuple[str, ...] | None = None,
     effective_target_source: str = "effective target",
+    effective_personal_targets: tuple[str, ...] = (),
+    effective_deployed_targets: tuple[str, ...] | None = None,
     fetch_outcome: str | None = None,
     fail_fast: bool = True,
     manifest_includes=_INCLUDES_NOT_PROVIDED,
@@ -1645,6 +1609,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     bundled_deps: Iterable[DependencyReference] | LocalBundleSubjects = (),
     depth_lockfile: LockFile | None = None,
     require_deps: Iterable[DependencyReference] | None = None,
+    root_mcp_deps: Sequence | None = None,
 ) -> CIAuditResult:
     """Evaluate :class:`ApmPolicy` against an already-resolved dependency set.
 
@@ -1683,6 +1648,12 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     effective_target_source:
         Where the target selection came from (``apm.yml``, ``--target flag``,
         ...), named in compilation-target violation details.
+    effective_personal_targets:
+        This run's personal harnesses, judged by ``allow`` only, never by
+        ``enforce`` (#6968).
+    effective_deployed_targets:
+        The set this run deploys, which ``allow`` judges; ``None`` judges the
+        effective target plus the personal harnesses.
     fetch_outcome:
         Human-readable label for diagnostic context (e.g.
         ``"cached"``, ``"fetched"``).  Currently informational only.
@@ -1822,14 +1793,24 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     # run MCP checks so they report "no X configured" for completeness.
     if mcp_deps is not None:
         mcp_checks = mcp_policy_checks(mcp_list, policy)
+        # Pins judge the root declarations themselves, never the merged set (#6590).
+        from .mcp_version_pinning import check_mcp_pinned_version
+
+        if root_mcp_deps is None:
+            raise TypeError("root_mcp_deps is required when mcp_deps is judged")
+        mcp_checks.append(check_mcp_pinned_version(list(root_mcp_deps), policy.mcp))
         remaining_checks += _with_mcp_declarers(mcp_checks, mcp_list, mcp_brought_in_by)
     # Target / compilation + manifest tail checks.
-    if effective_target is not None:
+    from .compilation_target import _check_compilation_target
+
+    if effective_target is not None or effective_personal_targets:
         remaining_checks.append(
             _check_compilation_target(
                 effective_target,
                 policy.compilation,
                 source=effective_target_source,
+                personal=effective_personal_targets,
+                deployed=effective_deployed_targets,
             )
         )
     if manifest_includes is not _INCLUDES_NOT_PROVIDED:
@@ -1863,6 +1844,11 @@ def _audit_source_dependencies(
     deps = list(project_manifest_dependencies(manifest))
     if lock is None:
         return deps
+    from ..deps.lockfile_support import locked_marketplace_sources, policy_source
+
+    # A marketplace declaration is judged as its locked verified source, as install judges it.
+    verified = locked_marketplace_sources(lock)
+    deps = [policy_source(dep, verified) for dep in deps]
     seen = {dep.get_unique_key() for dep in deps}
     for locked in lock.get_package_dependencies():
         if locked.depth <= 1 or locked.get_unique_key() in seen:
@@ -1966,6 +1952,7 @@ def run_policy_checks(
 
     # -- Delegate dependency + MCP checks to shared seam ---------------
     from ._constraint_pinning import collect_manifest_declarations
+    from .mcp_version_pinning import root_mcp_policy_inputs
     from .required_graph import LockEvidence, required_presence_graph
 
     dep_result = run_dependency_policy_checks(
@@ -1982,6 +1969,7 @@ def run_policy_checks(
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,
+        root_mcp_deps=root_mcp_policy_inputs(manifest),
         # effective_target=None: the manifest target check runs below.
         fail_fast=fail_fast,
         manifest_includes=manifest.includes,
@@ -2022,12 +2010,12 @@ def run_policy_checks(
 
     # -- Disk-level checks that only apply to full-project audits --
 
-    # Compilation checks (11-13). Audit judges the targets the manifest
-    # declares, through the same projection the install gate uses.
-    from ..core.target_detection import EffectiveTargetDecision
-    from ..models.apm_package import package_target_selection
+    # Compilation checks (11-13). Audit judges the team set install judges, through
+    # the same projection the install gate uses (#6655, #6968).
+    from ..core.target_detection import audited_team_decision
+    from .compilation_target import _check_compilation_target
 
-    manifest_decision = EffectiveTargetDecision(package_target_selection(manifest), "apm.yml")
+    manifest_decision = audited_team_decision(project_root, manifest)
     if (
         _run(
             _check_compilation_target(

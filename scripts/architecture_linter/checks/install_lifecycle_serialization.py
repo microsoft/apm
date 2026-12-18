@@ -61,8 +61,9 @@ SERIALIZED_LIFECYCLE_ROUTES: dict[str, dict[str, str]] = {
     "src/apm_cli/commands/install.py": {"install": "serialized_lifecycle_unless_fresh_preview"},
     "src/apm_cli/commands/lifecycle.py": {
         "lifecycle_init": "serialized_lifecycle",
-        "lifecycle_trust": "serialized_lifecycle",
-        "lifecycle_untrust": "serialized_lifecycle",
+        # Run from a lock holder's own lifecycle script, a trust change fails fast (#6460).
+        "lifecycle_trust": "serialized_lifecycle_refusing_nested",
+        "lifecycle_untrust": "serialized_lifecycle_refusing_nested",
     },
     "src/apm_cli/commands/lock.py": {"_run_lock": "serialized_lifecycle"},
     "src/apm_cli/commands/marketplace/__init__.py": {
@@ -78,6 +79,10 @@ SERIALIZED_LIFECYCLE_ROUTES: dict[str, dict[str, str]] = {
     "src/apm_cli/commands/marketplace/plugin/set.py": {"set_cmd": "serialized_lifecycle"},
     "src/apm_cli/commands/plugin/init.py": {"init": "serialized_lifecycle"},
     "src/apm_cli/commands/prune.py": {"prune": "serialized_lifecycle_unless"},
+    "src/apm_cli/commands/targets.py": {
+        "add": "serialized_lifecycle",
+        "remove": "serialized_lifecycle",
+    },
     "src/apm_cli/commands/runtime.py": {
         "setup": "serialized_lifecycle",
         "remove": "serialized_lifecycle",

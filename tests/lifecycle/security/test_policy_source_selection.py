@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 from dataclasses import replace
@@ -30,6 +31,7 @@ import yaml
 from tests.lifecycle import driver, oracles
 from tests.lifecycle.security.test_policy_outcomes import _replay
 from tests.lifecycle.world import World, routes, use_policy
+from tests.lifecycle.world.clone import clone
 from tests.lifecycle.world.services import (
     API_HOST,
     DENIED_PACKAGE,
@@ -616,4 +618,110 @@ def test_a_git_ish_or_uri_selection_is_rejected_never_a_path(
     assert result.returncode == 1, _output(result)
     assert "accepts a local policy file or an https:// URL" in _output(result), _output(result)
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+# -- user scope ignores the selection ---------------------------------------------
+# Documented: "User scope (-g) ignores it" (reference/environment-variables.md,
+# APM_POLICY_SOURCE). A deny-everything selection must not change what a user-scope
+# install decides, deploys or prints; at project scope it blocks (negative control).
+
+_DENY_EVERYTHING = {
+    "name": "deny-everything",
+    "version": "1.0",
+    "enforcement": "block",
+    "dependencies": {"deny": ["**"]},
+}
+_USER_PACKAGE = "p-skill"
+# Per-root bookkeeping that differs between twin worlds by design: caches, and
+# the deployment ledger's random installation identity and receipts keyed by it
+# (core/deployment_ledger.py). Receipts are counted instead.
+_VOLATILE_PARTS = ("cache", "logs", "tmp", ".apm-local", "deployment-receipts")
+
+
+def _deny_everything_file(world: World) -> str:
+    policy = world.root / "deny-everything.yml"
+    policy.write_text(yaml.safe_dump(_DENY_EVERYTHING), encoding="utf-8")
+    return str(policy)
+
+
+def _user_tree(world: World) -> dict[str, str]:
+    """Every durable file under HOME and APM_HOME, by path, with its content digest.
+
+    The world's own root is masked so twin worlds compare byte for byte.
+    """
+    tree: dict[str, str] = {}
+    root_text = str(world.root).encode()
+    for root, label in ((world.home, "home"), (world.apm_home, "apm_home")):
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root)
+            if not path.is_file() or path.is_symlink():
+                continue
+            if any(part in _VOLATILE_PARTS for part in rel.parts):
+                continue
+            body = path.read_bytes().replace(root_text, b"<world>")
+            tree[f"{label}:{rel.as_posix()}"] = hashlib.sha256(body).hexdigest()
+    return tree
+
+
+def _normalized_lines(world: World, result: CommandResult) -> list[str]:
+    """Output lines with the world root and elapsed times masked."""
+    text = _output(result).replace(str(world.root), "<world>")
+    text = re.sub(r"\b\d+(\.\d+)?s\b", "<t>s", text)
+    return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+
+
+_USER_SCOPE_NOTICE = (
+    "[i] APM_POLICY_SOURCE does not apply to user-scope (-g) commands; run "
+    "'apm config set policy-source <file-or-https-url>' to enforce an org policy on "
+    "user-scope (-g) commands."
+)
+
+
+def _user_install(world: World) -> CommandResult:
+    return driver.run(world, ["install", world.packages[_USER_PACKAGE].spec], scope="user")
+
+
+def test_user_scope_install_ignores_a_selected_source(
+    lifecycle_world: World, lifecycle_template: World, tmp_path
+) -> None:
+    """``apm install -g`` with a deny-everything APM_POLICY_SOURCE == its twin run unset."""
+    unset = lifecycle_world
+    unset.env.pop("APM_POLICY_SOURCE", None)
+    before = _user_tree(unset)
+    control = _user_install(unset)
+    assert control.returncode == 0, _output(control)
+    assert _user_tree(unset) != before, "the control install deployed nothing"
+    assert "APM_POLICY_SOURCE" not in _output(control), _output(control)
+
+    selected = clone(lifecycle_template, tmp_path / "twin")
+    selected.services.reset()
+    source = _deny_everything_file(selected)
+    _select(selected, source)
+    assert _user_tree(selected) == before
+    result = _user_install(selected)
+
+    assert result.returncode == control.returncode, _output(result)
+    assert _user_tree(selected) == _user_tree(unset)
+    assert len(list(selected.apm_home.glob("deployment-receipts/*.json"))) == len(
+        list(unset.apm_home.glob("deployment-receipts/*.json"))
+    )
+    # #3703: only the notice naming the ignored variable is new (QL rule (e)).
+    expected = [_USER_SCOPE_NOTICE, *_normalized_lines(unset, control)]
+    assert _normalized_lines(selected, result) == expected
+    for marker in ("deny-everything", "Policy:", str(source)):
+        assert marker not in _output(result), _output(result)
+
+
+def test_project_scope_install_enforces_the_same_selected_source(lifecycle_world: World) -> None:
+    """Negative control: the same selection blocks the same package at project scope."""
+    world = lifecycle_world
+    _select(world, _deny_everything_file(world))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, ["install", world.packages[_USER_PACKAGE].spec])
+
+    assert result.returncode == 1, _output(result)
+    assert "deny-everything" in _output(result), _output(result)
     assert not oracles.durable_changes(before, replay.observe())

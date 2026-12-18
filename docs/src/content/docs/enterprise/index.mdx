@@ -44,6 +44,7 @@ Each stage is reversible. Move on when the exit criteria hold in your pilot repo
 | 3. Policy in warn | `apm-policy.yml` with `enforcement: warn`; CI adds `--policy org` | `apm policy status --check` passes everywhere; warnings triaged |
 | 4. Block | `enforcement: block` and `fetch_failure: block` in the policy; `policy.fetch_failure_default: block` in each `apm.yml` | A pull request that adds a denied source fails; a run that cannot load the policy fails |
 | 5. Executables and inventory | The executables gate with recommended approvals; `apm lock export` | Every hook and MCP server is approved; an inventory per release |
+| 6. Every machine | `apm config set policy-source` for user-scope installs; the machine policy file with `required: true` | `apm policy status -g --check` passes on every managed laptop; a denied `apm install -g` is refused |
 
 ## Tasks
 
@@ -51,6 +52,7 @@ Each stage is reversible. Move on when the exit criteria hold in your pilot repo
   <LinkCard title="Agent supply chain security model" description="What each control does and does not do, and the threat model." href="./security/" />
   <LinkCard title="Set an org policy" description="Restrict package sources for every repository, starting in warn." href="./apm-policy/" />
   <LinkCard title="Gate pull requests" description="Make the lockfile and policy check a required CI check." href="./enforce-in-ci/" />
+  <LinkCard title="Enforce policy on every developer machine" description="Govern user-scope installs and set a machine policy developers cannot bypass." href="./govern-every-machine/" />
   <LinkCard title="Control executables" description="Decide which packages may run hooks, MCP servers and scripts." href="./control-executables/" />
   <LinkCard title="Build your organization's marketplace" description="Publish approved agent capabilities that teams install by name." href="./org-marketplace/" />
   <LinkCard title="Install through a proxy or offline" description="Route downloads through a mirror, or install with no network." href="./registry-proxy/" />

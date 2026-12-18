@@ -1698,7 +1698,17 @@ def test_a_fifo_as_the_other_scopes_lockfile_refuses_without_blocking(
     assert "nothing was changed" in output and "aside" in output, output
 
 
-_RECORDED = ("claude", "gemini", "windsurf")
+# Two kept targets plus the one dropped without reinstall: the first other merge target
+# that carries hooks at both scopes (registry-derived; Windsurf carries none since #6694).
+_RECORDED = (
+    "claude",
+    "gemini",
+    sorted(
+        name
+        for name in _MERGE_HOOK_TARGETS
+        if name not in {"claude", "gemini"} and KNOWN_TARGETS[name].supports_at_user_scope("hooks")
+    )[0],
+)
 
 
 @pytest.mark.parametrize("via", ["uninstall", "install-drop"])
@@ -1706,7 +1716,7 @@ _RECORDED = ("claude", "gemini", "windsurf")
 def test_uninstall_retires_the_package_on_a_target_dropped_without_reinstall(
     tmp_path: Path, apm_binary_path: Path, scope: str, via: str
 ) -> None:
-    """R149: pkga deploys to claude, gemini and windsurf; the manifest then drops windsurf
+    """R149: pkga deploys to claude, gemini and a third target; the manifest then drops it
     without a reinstall. Removing pkga (uninstall, or dropping it from apm.yml and
     installing) retires its entries on EVERY config that holds them, the dropped target
     included. Uninstall keeps another package's entry there (#2250). Once installs
@@ -1742,7 +1752,7 @@ def test_uninstall_retires_the_package_on_a_target_dropped_without_reinstall(
     manifest(_RECORDED, [str(p) for p in packages.values()])
     world.apm("install", *flag, cwd=world.isolated.home)
     assert all(_runs(c, "pkga-marker") and _runs(c, "pkgk-marker") for c in configs.values())
-    manifest(_RECORDED[:2], [str(p) for p in packages.values()])  # windsurf dropped, no reinstall
+    manifest(_RECORDED[:2], [str(p) for p in packages.values()])  # the third dropped, no reinstall
 
     if via == "uninstall":
         args = ("uninstall", *flag, str(packages["pkga"]))
@@ -1756,7 +1766,9 @@ def test_uninstall_retires_the_package_on_a_target_dropped_without_reinstall(
     left = [name for name, config in configs.items() if _runs(config, "pkga-marker")]
     assert left == [], f"pkga's entries outlived its removal on {left}\n{output}"
     if via == "uninstall":
-        assert _runs(configs["windsurf"], "pkgk-marker"), "the dropped target lost another package"
+        assert _runs(configs[_RECORDED[2]], "pkgk-marker"), (
+            "the dropped target lost another package"
+        )
 
     def hook_bytes() -> dict:
         return {
@@ -2524,7 +2536,7 @@ def test_upgrade_never_retires_a_user_edited_copy_of_a_home_root_local_hook(
     for row in config["hooks"]["PreToolUse"]:
         for handler in row.get("hooks", []):
             if f"{marker}.sh" in handler["command"]:
-                handler["command"] += " --strict"  # the user's edit: no record matches it
+                handler["command"] += " strict"  # the user's edit: no record matches it
     shared.config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     (edited,) = shared.entries(marker)
     user_lock = shared.user_dir / "apm.lock.yaml"
@@ -2537,7 +2549,7 @@ def test_upgrade_never_retires_a_user_edited_copy_of_a_home_root_local_hook(
 
     assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
     assert edited in shared.entries(marker), "a user-edited entry was retired"
-    assert sum("--strict" in json.dumps(e) for e in shared.entries(marker)) == 1
+    assert sum(" strict" in json.dumps(e) for e in shared.entries(marker)) == 1
     assert script.is_file(), "the script a kept entry runs was deleted"
 
 

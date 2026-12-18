@@ -1,0 +1,22 @@
+{
+  "issue": 6941,
+  "pr": 6941,
+  "fixed_in": "Unreleased",
+  "summary": "After apm install -g deployed into a client root an environment variable places outside the home folder (HERMES_HOME), apm init --discover --global aborted reading that deployment claim against the home folder.",
+  "why_missed": "The outside-HOME discovery cells read and applied a skill but never ran a global install into that root before discovering again, so no cell had a deployment claim outside the scan root.; no cell crossed the claim roots with Cowork's chosen folder, a link swapped in after install, or a traversal-shaped relative locator; deviation (QL-accepted): an escaping relative claim is named and skipped, not refused, since a refusal broke the JSON report (I6); the property kept is 'never managed', guarded by the prune and uninstall cell",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_init_discover_target_matrix.py::test_discovery_after_a_global_install_into_an_outside_hermes_home_completes",
+    "tests/integration/test_init_discover_target_matrix.py::test_a_claim_outside_every_read_root_is_named_once_and_never_offered",
+    "tests/integration/test_init_discover_target_matrix.py::test_a_claim_under_coworks_chosen_folder_is_managed_never_offered",
+    "tests/integration/test_init_discover_target_matrix.py::test_a_claim_relinked_into_another_client_root_is_never_managed",
+    "tests/integration/test_init_discover_target_matrix.py::test_a_relative_claim_is_never_reanchored_on_a_client_root",
+    "tests/integration/test_init_discover_target_matrix.py::test_an_escaping_relative_claim_survives_a_later_prune_and_uninstall"
+  ],
+  "negative_control": "tests/integration/test_init_discover_target_matrix.py::test_a_link_out_of_an_outside_hermes_home_is_refused Before the one-owner fold (a76503f2): the Cowork cell names the claim skipped while the same skill is offered for adoption; the relink cell reads Codex's own native skill as managed through the client-root fallback; the relative cell suppresses the unrelated HERMES_HOME skill as managed. The outside-home control asserts a plain claim under a read root stays managed."
+}

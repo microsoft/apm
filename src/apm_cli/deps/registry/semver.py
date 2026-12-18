@@ -8,34 +8,23 @@ all version parsing, ordering, and range matching to ``apm_cli.marketplace``.
 
 from __future__ import annotations
 
-import re
-
-from apm_cli.marketplace.semver import SemVer, parse_semver, prerelease_allowed, satisfies_range
-
-_RANGE_OPERATORS = (">=", "<=", ">", "<", "^", "~", "=")
-_WILDCARD_RE = re.compile(r"^\d+\.\d+\.[xX*]$")
-
-
-def _is_range_component(component: str) -> bool:
-    """Return whether one space-separated range component is syntactically valid."""
-    if not component:
-        return False
-    if _WILDCARD_RE.match(component):
-        return True
-    for op in _RANGE_OPERATORS:
-        if component.startswith(op):
-            return parse_semver(component[len(op) :]) is not None
-    return parse_semver(component) is not None
+from apm_cli.marketplace.semver import (
+    SemVer,
+    parse_range,
+    parse_semver,
+    prerelease_allowed,
+    satisfies_range,
+)
 
 
 def is_semver_range(spec: str) -> bool:
     """Return ``True`` iff *spec* is a valid semver version or range.
 
     Used at parse time to reject branch names, commit SHAs, and arbitrary refs
-    when an entry routes through a registry.
+    when an entry routes through a registry. The grammar is
+    :func:`~apm_cli.marketplace.semver.parse_range`'s (OpenAPM v0.1 section 7.3.1).
     """
-    parts = spec.strip().split()
-    return bool(parts) and all(_is_range_component(part) for part in parts)
+    return parse_range(spec) is not None
 
 
 def match_version(spec: str, version: str) -> bool:

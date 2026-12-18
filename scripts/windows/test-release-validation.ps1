@@ -163,13 +163,42 @@ function Test-BasicCommand {
 
 # --- Test: runtime setup ---
 
+# The pinned Copilot CLI's test-owned cache dir (COPILOT_CACHE_HOME).
+$script:CopilotPkgCache = $null
+
+function Remove-CopilotPkgCache {
+    if ($script:CopilotPkgCache -and (Test-Path -LiteralPath $script:CopilotPkgCache)) {
+        Remove-Item -Recurse -Force -LiteralPath $script:CopilotPkgCache -ErrorAction SilentlyContinue
+    }
+    $script:CopilotPkgCache = $null
+}
+
 function Test-RuntimeSetup {
     Write-TestHeader "README Step 2: apm runtime setup"
 
-    # Install GitHub Copilot CLI
-    Write-Host "Running: $script:BINARY_PATH runtime setup copilot"
+    # Install GitHub Copilot CLI. CI may pin it via
+    # APM_RELEASE_VALIDATION_COPILOT_VERSION (see test-release-validation.sh);
+    # the version check still runs and must report the pinned version. The pin
+    # runs on a test-owned COPILOT_CACHE_HOME (documented for "auto-update
+    # packages": https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
+    # that Remove-CopilotPkgCache deletes; COPILOT_PKG_CACHE_HOME, which the shipped
+    # loader (@github/copilot 1.0.122) reads first, is removed. The user's
+    # ~/.copilot/pkg and %LOCALAPPDATA%\copilot are never read or deleted.
+    $copilotArgs = @('runtime', 'setup', 'copilot')
+    if ($env:APM_RELEASE_VALIDATION_COPILOT_VERSION) {
+        $copilotArgs += @('--version', $env:APM_RELEASE_VALIDATION_COPILOT_VERSION)
+        $env:COPILOT_AUTO_UPDATE = 'false'
+        if (-not $script:CopilotPkgCache) {
+            $name = 'apm-release-copilot-' + [guid]::NewGuid().ToString('N')
+            $script:CopilotPkgCache = Join-Path ([System.IO.Path]::GetTempPath()) $name
+            New-Item -ItemType Directory -Path $script:CopilotPkgCache -Force | Out-Null
+        }
+        $env:COPILOT_CACHE_HOME = $script:CopilotPkgCache
+        Remove-Item Env:COPILOT_PKG_CACHE_HOME -ErrorAction SilentlyContinue
+    }
+    Write-Host "Running: $script:BINARY_PATH $($copilotArgs -join ' ')"
     Write-Host "--- Command Output Start ---"
-    $result = & $script:BINARY_PATH runtime setup copilot 2>&1
+    $result = & $script:BINARY_PATH @copilotArgs 2>&1
     $exitCode = $LASTEXITCODE
     $result | Out-Host
     Write-Host "--- Command Output End ---"
@@ -373,6 +402,129 @@ function Test-HeroGuardrailing {
     }
 }
 
+# --- Long paths: the shipped binary past 260 characters (#6690) ---
+
+function Invoke-Apm {
+    param([string[]]$Arguments)
+    Write-Host "Running: $script:BINARY_PATH $($Arguments -join ' ')"
+    & $script:BINARY_PATH @Arguments 2>&1 | Out-Host
+    return $LASTEXITCODE
+}
+
+function Test-LongPathLifecycle {
+    Write-TestHeader "Long paths: install, audit and uninstall past 260 characters"
+    # The logic proof is the source-tree cell
+    # tests/integration/test_resolution_failure_lifecycle.py::
+    #   test_a_package_staged_past_260_characters_installs_and_verifies (#6096).
+    # This cell holds the same promise for the shipped binary (#6690).
+    $package = "microsoft/apm-sample-package"
+    # The project root stays below the 248-character directory limit, so it can be
+    # a working directory; every file the install deploys then lies past 260.
+    $rootLength = 228
+    $base = (Get-Location).Path
+    $padding = $rootLength - $base.Length - "lp".Length - 3
+    if ($padding -lt 2) {
+        Write-ErrorText "Working directory is too long for the long-path cell: $base"
+        return $false
+    }
+    $outer = Join-Path $base ("l" * [Math]::Ceiling($padding / 2))
+    $parent = Join-Path $outer ("p" * [Math]::Floor($padding / 2))
+    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    Push-Location $parent
+    try {
+        if ((Invoke-Apm @("init", "lp", "--yes", "--target", "copilot")) -ne 0) {
+            Write-ErrorText "apm init failed under the long project root"
+            return $false
+        }
+        Push-Location "lp"
+        try {
+            $root = (Get-Location).Path
+            Write-Info "Project root: $($root.Length) characters"
+            if ((Invoke-Apm @("install", $package)) -ne 0) {
+                Write-ErrorText "apm install $package failed under a long path"
+                return $false
+            }
+            $lock = Join-Path $root "apm.lock.yaml"
+            $deployed = @(
+                Select-String -LiteralPath $lock -Pattern '^\s*-\s+(\.[A-Za-z0-9_-]+/\S+)\s*$' |
+                    ForEach-Object { $_.Matches[0].Groups[1].Value }
+            )
+            if ($deployed.Count -eq 0) {
+                Write-ErrorText "apm.lock.yaml records no deployed files for $package"
+                return $false
+            }
+            $longest = ($deployed | ForEach-Object { (Join-Path $root $_).Length } | Measure-Object -Maximum).Maximum
+            Write-Info "Longest deployed path: $longest characters"
+            if ($longest -le 260) {
+                Write-ErrorText "No deployed path is longer than 260 characters ($longest)"
+                return $false
+            }
+            # A deployed entry is a file or, for a skill, its directory.
+            foreach ($relative in $deployed) {
+                if (-not (Test-Path -LiteralPath (Join-Path $root $relative))) {
+                    Write-ErrorText "Deployed entry is missing: $relative"
+                    return $false
+                }
+            }
+            $skill = @($deployed | Where-Object { $_ -like "*/skills/style-checker" })
+            $source = Join-Path $root "apm_modules/microsoft/apm-sample-package/.apm/skills/style-checker/SKILL.md"
+            if ($skill.Count -ne 1 -or -not [IO.File]::Exists($source)) {
+                Write-ErrorText "The style-checker skill or its package copy is missing"
+                return $false
+            }
+            $copy = Join-Path (Join-Path $root $skill[0]) "SKILL.md"
+            Write-Info "Deployed skill path: $($copy.Length) characters"
+            $copyHash = (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash
+            $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            if ($copyHash -ne $sourceHash) {
+                Write-ErrorText "Deployed skill bytes differ from the package: $copy"
+                return $false
+            }
+            if ((Invoke-Apm @("audit", "--ci")) -ne 0) {
+                Write-ErrorText "apm audit --ci failed under a long path"
+                return $false
+            }
+            if ((Invoke-Apm @("uninstall", $package)) -ne 0) {
+                Write-ErrorText "apm uninstall $package failed under a long path"
+                return $false
+            }
+            $left = @($deployed | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) })
+            if ($left.Count -gt 0) {
+                Write-ErrorText "uninstall left deployed files: $($left -join ', ')"
+                return $false
+            }
+            $residues = @(
+                "apm_modules/microsoft/apm-sample-package",
+                "apm_modules/github/awesome-copilot",
+                "apm_modules/.apm-resolution-staging"
+            )
+            foreach ($residue in $residues) {
+                if (Test-Path -LiteralPath (Join-Path $root $residue)) {
+                    Write-ErrorText "uninstall left $residue"
+                    return $false
+                }
+            }
+            $manifest = Join-Path $root "apm.yml"
+            if (Select-String -LiteralPath $manifest -SimpleMatch "apm-sample-package" -Quiet) {
+                Write-ErrorText "apm.yml still names $package after uninstall"
+                return $false
+            }
+            # The package and the dependency it brought in leave no lock row.
+            if ((Test-Path -LiteralPath $lock) -and (Select-String -LiteralPath $lock -Pattern "repo_url:" -Quiet)) {
+                Write-ErrorText "apm.lock.yaml still records a dependency after uninstall"
+                return $false
+            }
+            Write-Success "Long paths: $($deployed.Count) entries deployed (longest $longest characters), audited and removed"
+            return $true
+        } finally {
+            Pop-Location
+        }
+    } finally {
+        Pop-Location
+        Remove-Item -LiteralPath $outer -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # --- Main ---
 
 function Main {
@@ -396,7 +548,7 @@ function Main {
     Write-Host "Binary found: $script:BINARY_PATH"
 
     $testsPassed = 0
-    $testsTotal = 4  # Prerequisites, basic commands, runtime setup, guardrailing
+    $testsTotal = 5  # Prerequisites, basic commands, runtime setup, guardrailing, long paths
     $dependencyTestsRun = $false
     $inferenceTestsRun = $false
 
@@ -462,6 +614,13 @@ function Main {
             Write-ErrorText "Hero scenario 2 (2-min guardrailing) failed"
         }
 
+        # The shipped binary installs, audits and removes paths past 260 characters
+        if (Test-LongPathLifecycle) {
+            $testsPassed++
+        } else {
+            Write-ErrorText "Long-path lifecycle (#6690) failed"
+        }
+
         # Run dependency integration tests if available and GitHub token is set
         if ($dependencyTestsRun) {
             Write-Info "Running dependency integration tests with real GitHub repositories"
@@ -507,6 +666,8 @@ function Main {
         Write-Host "    - Project initialization"
         Write-Host "    - Install APM packages"
         Write-Host "    - Compile to AGENTS.md guardrails"
+        Write-Host ""
+        Write-Host "  Long paths: install, audit and uninstall past 260 characters"
         if ($inferenceTestsRun) {
             Write-Host "    - Run prompts with guardrails"
         }
@@ -527,5 +688,11 @@ function Main {
     }
 }
 
-# Run main function
-Main
+# Run main function (a test dot-sources this file to call one step)
+if ($MyInvocation.InvocationName -ne '.') {
+    try {
+        Main
+    } finally {
+        Remove-CopilotPkgCache
+    }
+}

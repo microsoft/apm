@@ -1,45 +1,52 @@
 ---
 title: Compatibility guarantees
-description: What APM keeps stable from 0.41.0 on, which checks run today and which are planned.
+description: What APM 1.x keeps stable, which checks enforce it, and how deprecations are retired.
 sidebar:
   order: 4
 ---
 
-Starting with APM 0.41.0, the surfaces on this page are frozen.
+From APM 1.0.0, the surfaces on this page follow Semantic Versioning: no 1.x
+release removes or breaks them.
 
 ## The rules
 
-These three rules apply to every surface below:
-
-- **Patch release (for example 0.41.2):** fixes only. A frozen surface changes
-  only to restore its documented behavior.
-- **Minor release (for example 0.42.0):** additions, such as new commands,
-  flags, optional fields or targets. A breaking change requires a warning
-  naming the replacement in at least two earlier minor releases. Only a
-  removal version already announced before 0.41.0 is exempt. An earlier
-  warning without a removal version does not qualify. Longer compatibility
-  windows still apply.
+- **Patch release (1.0.x):** fixes only. A frozen surface changes only to
+  restore its documented behavior.
+- **Minor release (1.x.0):** additions only, such as new commands, flags,
+  optional fields or targets. A deprecated surface keeps working and warns,
+  naming its replacement.
+- **Major release (2.0.0):** the only release that removes a deprecated
+  surface or changes one incompatibly, after it has warned in at least two
+  minor releases and not before the date its warning names. Example: the
+  singular `target:` key goes in v2.0.0 or later, not before 2027-02-17.
+  Below, "follows the major rule" means this.
+- **OpenAPM:** the OpenAPM changes APM adopts within 1.x are additive; see
+  [newer OpenAPM versions](../compatibility/#newer-openapm-manifest-versions).
 - **Excluded:** anything documented as experimental, including the features
   behind [`apm experimental`](../experimental/), APM's internal Python modules,
-  and changes harness vendors make on their side. Planned: a check that
-  experimental commands and flags stay behind the opt-in
-  ([#6302](https://github.com/microsoft/apm/issues/6302)).
+  and changes harness vendors make on their side. Experimental targets,
+  configuration keys and options marked `[experimental]` stay behind their
+  opt-in; checked by
+  [`test_experimental_gates_lifecycle.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_experimental_gates_lifecycle.py).
 
-Earlier deprecations keep their [announced removal targets](../#deprecations),
-subject to their release conditions. [Context files](../primitive-types/#migrate-context-files)
-still work. Their [removal](https://github.com/microsoft/apm/issues/6035#issuecomment-7698490841)
-is postponed until a migration preserves relative links, and is not scheduled.
-Removal also requires a decision on reclassifying context files, a reviewed
-scope that supersedes the original and [migration notes](https://github.com/microsoft/apm/issues/6272).
+The [deprecations table](../#deprecations) lists every deprecated surface and
+the removal its warning announces. A surface whose announced removal version
+has passed keeps working until a major release. [Context files](../primitive-types/#reference-files)
+are no longer deprecated: they are reference files linked from instructions, and
+no removal is planned ([#6035](https://github.com/microsoft/apm/issues/6035)).
 
 Current and planned checks:
 
 - Most deprecation warnings the installed CLI prints have their text and output
   stream pinned:
   [`test_deprecation_warnings_installed_cli.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_deprecation_warnings_installed_cli.py).
-- During release prep, `changelog_fragments.py` rejects patch entries for
-  new features or breaking changes and catalog removals that violate the
-  warning period. Both `render --version` and `assemble` run these checks. See
+- During release prep, `changelog_fragments.py` (`render --version` and
+  `assemble`) rejects `Added`, `Removed`, `Breaking changes` and
+  `Upgrade notes` entries in a patch release. It refuses to drop a deprecation
+  in a patch, before the removal version or date its warning announced, or
+  before it has warned in two minor releases (removals announced before 0.41.0
+  are exempt from that count). It does not refuse a removal in a minor
+  release. See
   [`test_changelog_fragments.py`](https://github.com/microsoft/apm/blob/main/tests/unit/scripts/test_changelog_fragments.py)
   and [`test_release_policy_removals.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_release_policy_removals.py).
 - Planned: tests install with the previous release, upgrade, and check that
@@ -83,8 +90,8 @@ Current and planned checks:
   [`apm runtime`](../cli/runtime/), are excluded.
 - **Rule:** a documented command or flag keeps its name and meaning. A
   documented exit code keeps its meaning. Renaming or removing either one
-  follows the minor rule, as `apm deps update` did when it was deprecated in
-  favor of `apm update`.
+  follows the major rule; `apm deps update`, for example, still works and
+  warns in favor of `apm update`.
 - **Enforced by:**
   [`test_cli_docs_surface.py`](https://github.com/microsoft/apm/blob/main/tests/quality/test_cli_docs_surface.py)
   (the documented commands and flags match the CLI),
@@ -97,12 +104,19 @@ Current and planned checks:
 
 - **Covers:** the JSON that commands print with `--json` or `--format json`.
 - **Rule:** every JSON document whose top level is an object carries
-  `schema_version` (today `1`) and changes that version only in a minor
-  release. Adding a field keeps the version.
+  `schema_version` (today `1`). Adding a field keeps the version. A breaking
+  shape ships as a new `schema_version`, only in a major release.
 - **Array outputs:** `apm targets --json` and `apm experimental list --json`
   print a JSON array. They keep that shape, as an implicit schema version 1.
-  Wrapping either in an object is a breaking change: it follows the minor
-  rule, and the new shape is schema version 2.
+  Wrapping either in an object is a breaking change: it ships only in a major
+  release, as schema version 2.
+- **Published schema:** `apm audit --ci --format json` reports validate
+  against
+  [`audit-ci-output-v1.schema.json`](/apm/specs/schemas/audit-ci-output-v1.schema.json)
+  ([example](/apm/specs/examples/audit-ci-output-v1.example.json)).
+  Its bytes never change: a removed or renamed key, a changed type or a new
+  enum value ships in a major release as a new schema at a new URL, with
+  `schema_version` 2.
 - **Enforced by:**
   [`test_json_output_shapes.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_json_output_shapes.py)
   pins the keys, value types and `schema_version` of every JSON output,
@@ -116,7 +130,7 @@ Current and planned checks:
   instructions, prompts, hooks and MCP server config.
 - **Rule:** a file that installs today keeps installing. New optional fields
   and formats arrive in minor releases. Dropping a field or format follows the
-  minor rule.
+  major rule.
 - **Enforced by:**
   [`test_discovery_parser.py`](https://github.com/microsoft/apm/blob/main/tests/unit/primitives/test_discovery_parser.py)
   and
@@ -138,7 +152,7 @@ Current and planned checks:
   files is the harness vendor's behavior and is not covered.
 - **Rule:** a target keeps the paths and formats it writes. New targets and new
   output files arrive in minor releases. Moving or renaming an output follows
-  the minor rule. Experimental targets (`copilot-app`, `copilot-cowork`,
+  the major rule. Experimental targets (`copilot-app`, `copilot-cowork`,
   `grok-cloud`, `openclaw`) are excluded.
 - **Enforced by:**
   [`test_manifest_reqs.py`](https://github.com/microsoft/apm/blob/main/tests/spec_conformance/test_manifest_reqs.py)
@@ -149,10 +163,14 @@ Current and planned checks:
 
 ### `apm-policy.yml`
 
-- **Covers:** every field in the [policy schema](../policy-schema/).
+- **Covers:** every field in the [policy schema](../policy-schema/), including
+  the `$schema` [contract pin](../policy-schema/#contract-pin-schema) and
+  `schema_required`.
 - **Rule:** existing fields keep their meaning. New optional fields arrive in
-  minor releases. Removing a field or changing its meaning follows the minor
-  rule.
+  minor releases. Removing a field or changing its meaning follows the major
+  rule. A `$schema` naming a newer version of a major this APM reads loads
+  with a warning; under `schema_required: true`, APM refuses it. An unknown
+  major is refused.
 - **Partial coverage:**
   [`test_policy_reqs.py`](https://github.com/microsoft/apm/blob/main/tests/spec_conformance/test_policy_reqs.py#L227-L244)
   validates a sample against the v0.1 schema and checks selected properties:
@@ -162,5 +180,8 @@ Current and planned checks:
 
 ## Related
 
-- [Compatibility](../compatibility/): lockfile versions and upgrade order.
+- [Compatibility](../compatibility/): lockfile versions, newer OpenAPM
+  manifests and upgrade order.
 - [Experimental](../experimental/): what is not frozen.
+- [Performance budget](../performance-budget/): each stable release is
+  benched against the previous one.

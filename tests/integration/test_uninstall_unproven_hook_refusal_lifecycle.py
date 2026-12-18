@@ -303,7 +303,7 @@ def test_uninstall_refuses_an_edited_entry_under_a_legacy_leaf_marker(
     doc = json.loads(cell.config.read_text(encoding="utf-8"))
     hooks = [hook for entry in doc["hooks"]["PreToolUse"] for hook in entry["hooks"]]
     (edited,) = [hook for hook in hooks if needle in hook["command"]]
-    edited["command"] += " --strict"
+    edited["command"] += " strict"
     cell.config.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
     _assert_uninstall_refused(cell, f"Cannot remove a hook entry in {cell.shown} that matches ")

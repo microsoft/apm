@@ -7,6 +7,9 @@ used by the resolver to pick the best published version.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from apm_cli.deps.registry.semver import (
@@ -61,26 +64,42 @@ class TestIsSemverRange:
             "not-a-version",
             "@invalid",
             "v1.0.0",
+            # A bare partial version stays a literal ref (a ``1.4`` release
+            # branch or tag); a range needs an operator or a wildcard.
             "1.2",
             "1",
-            "^1.2",
-            "~1.2",
-            ">=1",
-            "<2",
-            ">=1,<2",
-            "1.x",
-            "1.*",
-            "*",
             # pip-style ``==1.2.3`` is NOT part of the node-semver grammar
             # APM follows; rejecting it points users at the supported
             # ``=1.2.3`` / bare ``1.2.3`` forms.
             "==1.2.3",
             "=garbage",
-            "=1.2",
+            "^",
+            "~a.b",
         ],
     )
     def test_rejects_invalid_refs(self, spec):
         assert not is_semver_range(spec)
+
+    @pytest.mark.parametrize(
+        ("spec", "lowest", "first_excluded"),
+        [
+            # Formerly rejected two-part forms read as OpenAPM v0.1 section 7.3.1 (#6702).
+            ("^1.2", "1.2.0", "2.0.0"),
+            ("~1.2", "1.2.0", "1.3.0"),
+            (">=1", "1.0.0", None),
+            ("<2", "0.0.0", "2.0.0"),
+            (">=1,<2", "1.0.0", "2.0.0"),
+            ("1.x", "1.0.0", "2.0.0"),
+            ("1.*", "1.0.0", "2.0.0"),
+            ("*", "0.0.0", None),
+            ("=1.2", "1.2.0", "1.3.0"),
+        ],
+    )
+    def test_partial_range_has_the_spec_bounds(self, spec, lowest, first_excluded):
+        assert is_semver_range(spec)
+        assert match_version(spec, lowest)
+        if first_excluded is not None:
+            assert not match_version(spec, first_excluded)
 
 
 class TestMatchVersion:
@@ -224,3 +243,25 @@ class TestPickBestBuildMetadataTiebreak:
     )
     def test_tiebreak_is_order_independent(self, versions):
         assert pick_best("^1.2.3", versions) == "1.2.3+zeta"
+
+
+_SEMVER_ORACLE = (
+    Path(__file__).resolve().parents[2]
+    / "fixtures"
+    / "spec-conformance"
+    / "resolution"
+    / "semver-dialect.json"
+)
+
+
+def _comma_and_oracle_rows() -> list:
+    cases = json.loads(_SEMVER_ORACLE.read_text(encoding="utf-8"))["cases"]
+    return [pytest.param(c, id=c["id"]) for c in cases if c["id"] == "comma-and"]
+
+
+@pytest.mark.parametrize("case", _comma_and_oracle_rows())
+def test_registry_picker_reads_a_comma_as_and(case):
+    """The comma AND is an APM extension to node-semver, so no requirement is cited."""
+    space_and = " ".join(case["range"].replace(",", " ").split())
+    assert pick_best(case["range"], case["tags"]) == case["expected"]
+    assert pick_best(space_and, case["tags"]) == case["expected"], "a comma reads as the space AND"

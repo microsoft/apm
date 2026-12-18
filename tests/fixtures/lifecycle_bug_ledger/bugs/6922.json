@@ -1,0 +1,24 @@
+{
+  "issue": 6922,
+  "pr": 6922,
+  "fixed_in": "Unreleased",
+  "summary": "build-release.yml released the per-tag perf-budget lock between its budget job and its upload job, so a queued recovery dispatch could pass preflight and publish its own attempt-1 asset first, and the original upload then failed in pending() on different bytes. One release job now holds the lock and calls perf-release-budget-chain.yml, which runs the read-only budget and then the contents:write upload inside it. (#6913 review) The assemble job's pattern download of perf-budget-result-* extracted a single judged population's files flat into results/ (download-artifact puts a pattern's only match in the path itself), while build() reads results/perf-budget-result-<pop>/, so every population went VOID; each result artifact now carries its own folder and the download merges them. (#6922 review) With one job holding the chain, perf-budget's result also failed on a fully measured FAIL or INCONCLUSIVE verdict, so the release notify posted 'a measurement or its row is missing' beside a published row; it now reads the chain's attached output, set only when the upload step finished.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_perf_release_budget_workflow.py::test_one_holder_keeps_the_per_tag_lock_from_preflight_through_publication[build-release.yml]",
+    "tests/unit/test_perf_release_budget_workflow.py::test_the_chain_workflow_splits_read_and_write_inside_the_lock",
+    "tests/unit/test_perf_release_budget_workflow.py::test_assemble_finds_every_judged_population_however_many_results_exist[judged0]",
+    "tests/unit/test_perf_release_budget_workflow.py::test_a_measured_red_budget_that_published_sends_no_missing_notice",
+    "tests/integration/test_perf_release_budget_steps.py::test_the_chain_reports_attached_only_when_the_upload_finished[uploaded]",
+    "tests/integration/test_perf_release_budget_steps.py::test_the_chain_reports_attached_only_when_the_upload_finished[carried-by-another-run]",
+    "tests/integration/test_perf_release_budget_steps.py::test_the_chain_reports_attached_only_when_the_upload_finished[retried]"
+  ],
+  "component_only": "ci-gate: the per-tag lock is a GitHub Actions concurrency key on release jobs; only the workflow structure and a tagged release run exercise it, no CLI surface",
+  "why_missed": "Holding one per-tag lock through publication was asserted inside one job, never across the job boundary: test_one_per_tag_lock_holds_the_chain_through_publication checked that perf-budget and perf-budget-upload each named the group, and no test asked whether the lock is free between them. The asset cells built results/perf-budget-result-<pop>/ by hand and never modelled the download step, so the one-match flat extraction of actions/download-artifact was never exercised. Folding upload into the lock-holding job changed what that job's result means (it now carries the verdict), and the notify condition kept reading the result as 'upload failed'; no cell ran a measured red verdict through the notify condition.",
+  "negative_control": "tests/unit/test_perf_release_budget_workflow.py::test_one_holder_keeps_the_per_tag_lock_from_preflight_through_publication[perf-release-budget-recovery.yml] (workflow-level lock, green before and after); mutation: giving the chain's upload job its own concurrency group again, or splitting it back out of the lock-holding release job -> the build-release case fails on two holders; tests/unit/test_perf_release_budget_workflow.py::test_assemble_finds_every_judged_population_however_many_results_exist[judged1] (two judged populations: per-artifact folders, green before and after); tests/integration/test_perf_release_budget_steps.py::test_the_chain_reports_attached_only_when_the_upload_finished[refused] (a different published file: the upload fails and attached stays unset, green before and after)"
+}

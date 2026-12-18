@@ -36,6 +36,7 @@ from apm_cli.core.remediation import ORPHANED_PACKAGES_PRUNE, kept_note
 from apm_cli.core.scope import is_user_scope
 from apm_cli.drift import detect_stale_files
 from apm_cli.install.deployed_paths import user_link_relpath
+from apm_cli.install.overlay_pull_risk import cleanup_keeps
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
 from apm_cli.utils.paths import portable_relpath
@@ -81,6 +82,17 @@ def kept_prior_values(ctx: InstallContext, prior_files: list[str]) -> list[str]:
     return [path for path in prior_files if evidence.kept(path)]
 
 
+def rebuild_unreadable_released_record(ctx) -> None:
+    """``apm install`` rebuilds an unreadable released-source record before cleanup."""
+    from apm_cli.core.released_sources import load_released
+
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    if load_released(ctx.project_root, user_scope=user_scope) is None:
+        from apm_cli.integration.released_rebuild import rebuild_released_record
+
+        rebuild_released_record(ctx.project_root, deployment_evidence(ctx), user_scope=user_scope)
+
+
 def run(ctx: InstallContext) -> None:
     """Execute orphan cleanup and intra-package stale-file cleanup.
 
@@ -93,9 +105,14 @@ def run(ctx: InstallContext) -> None:
 
     frozen_disposition = InstallService.frozen_disposition(ctx)
     receipt_retirements: list[Path] = []
+    from apm_cli.integration.protected_sources import forget_resolved_sources, note_resolved_sources
+
+    resolved = note_resolved_sources(ctx)  # a new transitive local source counts (#6553)
     try:
+        rebuild_unreadable_released_record(ctx)
         _run_cleanup(ctx, receipt_retirements, frozen_disposition=frozen_disposition)
     finally:
+        forget_resolved_sources(resolved)
         from apm_cli.utils.path_security import close_preflight_link_pins
 
         close_preflight_link_pins()  # the -g link pins stale cleanup took (R-5720)
@@ -127,6 +144,7 @@ def _remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
     from apm_cli.core.receipt_orphans import remove_receipt_orphans
     from apm_cli.core.scope import InstallScope
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.overlay_policy import cleanup_withheld
     from apm_cli.install.phases.finalize import kept_overwrites_fail_install
     from apm_cli.install.service import InstallService
 
@@ -158,6 +176,7 @@ def _remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         targets=ctx.targets,
         prior=ctx.existing_lockfile,
         deployed=[value for values in ctx.package_deployed_files.values() for value in values],
+        withheld=cleanup_withheld(ctx),
     )
     if ctx.logger:
         ctx.logger.receipt_orphan_cleanup(cleanup)
@@ -265,10 +284,19 @@ def _run_cleanup(
             orphan_only_files = [
                 path for path in decision.removed_files[_orphan_key] if path not in kept_scripts
             ]
+            orphan_only_files = _keep_linked_orphan_legacy(
+                ctx,
+                user_scope,
+                _orphan_key,
+                _orphan_dep,
+                orphan_only_files,
+                orphan_cleanup_retained,
+            )
             if not orphan_only_files:
                 continue
+            keep = cleanup_keeps(project_root, list(orphan_only_files))  # t5a owner
             _orphan_result = remove_stale_deployed_files(
-                orphan_only_files,
+                [rel for rel in orphan_only_files if rel not in keep],
                 project_root,
                 dep_key=_orphan_key,
                 # targets=None -> validate against all KNOWN_TARGETS, not
@@ -323,6 +351,32 @@ def _run_cleanup(
 
         unlocked_hook_entries.remove(ctx)  # entries a pulled lock no longer accounts for (#6260)
 
+    _cleanup_stale_files(
+        ctx,
+        receipt_retirements,
+        surviving_files,
+        package_cleanup_retained,
+        frozen_disposition=frozen_disposition,
+    )
+
+
+def _cleanup_stale_files(
+    ctx: InstallContext,
+    receipt_retirements: list[Path],
+    surviving_files: frozenset[str],
+    package_cleanup_retained: dict,
+    *,
+    frozen_disposition: FrozenDisposition,
+) -> None:
+    """The stale-file half of :func:`_run_cleanup` (moved verbatim; complexity budget)."""
+    existing_lockfile = ctx.existing_lockfile
+    project_root = ctx.project_root
+    _targets = ctx.targets
+    diagnostics = ctx.diagnostics
+    logger = ctx.logger
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    package_deployed_files = ctx.package_deployed_files
+
     # ------------------------------------------------------------------
     # Stale-file cleanup: within each package still present in the
     # manifest, remove files that were in the previous lockfile's
@@ -331,7 +385,11 @@ def _run_cleanup(
     # Complements the package-level orphan cleanup above, which handles
     # packages that left the manifest entirely.
     # ------------------------------------------------------------------
-    if package_deployed_files:
+    # A declared empty team preserves every prior team record (req-mf-030 (c)): only
+    # the migration or the removal of its dependency deletes one, never a stale pass.
+    from apm_cli.install import empty_team
+
+    if package_deployed_files and not empty_team.declared(ctx):
         frozen_retained: list[str] = []
         for dep_key, new_deployed in package_deployed_files.items():
             # Skip packages whose integration reported errors this run --
@@ -339,6 +397,8 @@ def _run_cleanup(
             # wrongly deleted.
             if diagnostics.count_for_package(dep_key, "error") > 0:
                 continue
+            if dep_key in getattr(ctx, "native_carried_keys", ()):
+                continue  # a held native plugin deployed nothing; its row stands (#6825)
 
             prev_dep = (
                 existing_lockfile.get_dependency(dep_key) if existing_lockfile else None
@@ -380,7 +440,15 @@ def _run_cleanup(
 
             if not stale:
                 continue
+            if user_scope:
+                stale -= _keep_linked_user_legacy(ctx, stale, new_deployed, prev_dep, dep_key)
+                if not stale:
+                    continue
 
+            if not user_scope:  # a personal output git tracks is never stale (t5a owner)
+                stale -= cleanup_keeps(project_root, sorted(stale))
+                if not stale:
+                    continue
             cleanup_result = remove_stale_deployed_files(
                 stale,
                 project_root,
@@ -421,6 +489,56 @@ def _run_cleanup(
                 logger.stale_cleanup(dep_key, cleanup_result)
         if frozen_retained and logger:
             logger.frozen_stale_kept(sorted(frozen_retained))
+
+
+def _keep_linked_user_legacy(
+    ctx: InstallContext, stale: set[str], new_deployed: list[str], prev_dep, dep_key: str
+) -> set[str]:
+    """Keep stale -g paths in a legacy skill folder a link reaches (#6453).
+
+    The user-scope reach of legacy retirement never deletes through a link: the
+    folder is named once with its target (install/skill_path_migration.py owns the
+    check and the line), and its paths keep their lock claim.
+    """
+    kept = linked_user_legacy_paths(ctx, stale)
+    if kept:
+        present = set(new_deployed)  # one set: no membership scan of the growing list
+        new_deployed.extend(path for path in sorted(kept) if path not in present)
+        ctx.package_cleanup_retained[dep_key] = ctx.package_cleanup_retained.get(dep_key, {}) | {
+            path: prev_dep.deployed_file_hashes.get(path) for path in kept
+        }
+    return kept
+
+
+def linked_user_legacy_paths(ctx: InstallContext, paths: set[str]) -> set[str]:
+    """The -g *paths* in a legacy skill folder a link reaches: the one verdict (#6453)."""
+    from apm_cli.install.skill_path_migration import _legacy_folder, linked_user_legacy_folders
+    from apm_cli.integration.skill_layout import legacy_skill_roots, legacy_skill_split
+
+    roots = legacy_skill_roots(user_scope=True)
+    linked = linked_user_legacy_folders(ctx.project_root, paths)
+    # The verdict keys each folder by the owner's POSIX spelling: one lookup per path
+    # (a claim keeps its own spelling), never a scan of every linked folder.
+    return {
+        path
+        for path in paths
+        if legacy_skill_split(path, roots) is not None and _legacy_folder(path, roots) in linked
+    }
+
+
+def _keep_linked_orphan_legacy(
+    ctx: InstallContext, user_scope: bool, key: str, dep, files: list[str], retained: dict
+) -> list[str]:
+    """An orphan's -g files in a linked legacy folder stay, claimed in *retained* (#6453).
+
+    Returns the files orphan cleanup may still remove.
+    """
+    kept = linked_user_legacy_paths(ctx, set(files)) if user_scope and files else set()
+    if kept:
+        retained.setdefault(key, {}).update(
+            {path: dep.deployed_file_hashes.get(path) for path in kept}
+        )
+    return [path for path in files if path not in kept]
 
 
 def _retain_frozen_stale(

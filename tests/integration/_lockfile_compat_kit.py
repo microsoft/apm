@@ -30,7 +30,7 @@ UNKNOWN_FIELDS = (TOP_FIELD, DEP_FIELD, DEPLOY_FIELD)
 NEWER = re.compile(
     r"\[!\][^\[]*?was written by APM (\S+?), newer than this APM (\S+?)[.;,]?(?:\s|$)"
 )
-_TIMING = re.compile(r"\b\d+(?:\.\d+)?s\b")
+_TIMING = re.compile(r"\b\d+(?:\.\d+)?m?s\b")
 
 
 def collapsed(text: str) -> str:

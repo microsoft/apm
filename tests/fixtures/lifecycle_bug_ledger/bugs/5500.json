@@ -1,0 +1,18 @@
+{
+  "issue": 5500,
+  "pr": 6947,
+  "fixed_in": "Unreleased",
+  "summary": "is_home_or_above's OSError fallback continued to the next candidate, so a spelling of HOME or a HOME parent that differs only in case on a folding volume, whose identity check raised (a permission change or a delete racing the walk), was not the ceiling and a marker there could be taken as a project root. A spelling-key match whose identity cannot be checked now counts as home-or-above (fail closed). Cost: none added (the same samefile per HOME-chain spelling match).",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "why_missed": "the N11 fail-closed cell stat-failed only exact HOME-chain spellings, which the fast path already catches, so the case-variant OSError branch was never exercised",
+  "regression_tests": [
+    "tests/unit/deps/test_apm_resolver_helpers.py::TestRepositoryRelativeAnchorIdentity::test_a_case_variant_home_spelling_whose_stat_fails_is_still_the_ceiling"
+  ],
+  "negative_control": "the same cell asserts a spelling with no key match (users/other) stays not-ceiling; test_a_case_variant_home_spelling_is_home_where_the_volume_folds keeps the real-volume decision",
+  "component_only": "pure-function: is_home_or_above's fallback fires only when a stat races a permission change or a delete on a folding volume, which no installed-CLI journey can stage deterministically"
+}

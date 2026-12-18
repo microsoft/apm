@@ -26,7 +26,11 @@ from pathlib import Path
 from apm_cli.utils.file_ops import robust_rmtree
 from tests.lifecycle.upgrade.worlds import World
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
-from tests.utils.lifecycle_evidence import OutputOracleError
+from tests.utils.lifecycle_evidence import (
+    OutputOracleError,
+    expect_output_violation,
+    output_violations,
+)
 
 SEQUENCE: tuple[tuple[str, ...], ...] = (
     ("install",),
@@ -48,6 +52,10 @@ _NOISE = (
 )
 
 
+#: The stderr line a seeded fault prints when it fires, before APM runs.
+FAULT_FIRED = "upgrade-lane: seeded fault fired"
+
+
 @dataclass(frozen=True)
 class Engine:
     """One APM build: a label (its version) and the argv that starts it."""
@@ -55,6 +63,8 @@ class Engine:
     label: str
     command: tuple[str, ...]
     env: Mapping[str, str] = field(default_factory=dict)
+    # A seeded engine: its fault may end the interpreter before APM prints anything.
+    seeded: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,10 +158,19 @@ def run_command(world: World, engine: Engine, args: Sequence[str], env: Mapping[
         if name == "PYTHONPATH" and child.get(name):
             value = os.pathsep.join([value, child[name]])
         child[name] = value
+    # A command the seeded fault ended printed nothing of APM's, so JSON mode has no
+    # JSON to check: the fault is its finding, never an I6 one. A seeded command the
+    # fault did not end is held to I6 like any other.
+    fault = (
+        expect_output_violation("I6", reason="a seeded fault ends the interpreter before APM")
+        if engine.seeded
+        else contextlib.nullcontext()
+    )
     try:
-        result: CommandResult = _runner(engine).run(
-            full, scenario_id=f"upgrade-{world.name}-{engine.label}", cwd=world.cwd, env=child
-        )
+        with fault:
+            result: CommandResult = _runner(engine).run(
+                full, scenario_id=f"upgrade-{world.name}-{engine.label}", cwd=world.cwd, env=child
+            )
     except OutputOracleError as error:
         text = str(error)
         code = re.search(r"returncode=(-?\d+)", text)
@@ -163,8 +182,17 @@ def run_command(world: World, engine: Engine, args: Sequence[str], env: Mapping[
             snapshot(world.state_roots),
             oracle_error=text.splitlines()[1] if "\n" in text else text,
         )
+    unchecked = None
+    if engine.seeded and FAULT_FIRED not in result.stderr:
+        i6 = [v for v in output_violations(full, result, child) if v.law == "I6"]
+        unchecked = f"I6: {i6[0].message}" if i6 else None
     return Step(
-        tuple(args), result.returncode, result.stdout, result.stderr, snapshot(world.state_roots)
+        tuple(args),
+        result.returncode,
+        result.stdout,
+        result.stderr,
+        snapshot(world.state_roots),
+        oracle_error=unchecked,
     )
 
 
@@ -299,13 +327,20 @@ def run_upgrade_cell(root: Path, world_name: str, producer: Engine, candidate: E
     return cell
 
 
-def findings(cell: Cell) -> list[str]:
-    """Every U1 to U4 finding for *cell*; empty means the law holds."""
+def candidate_findings(cell: Cell) -> list[str]:
+    """The U1 to U4 findings that rest on the candidate's own runs only.
+
+    U1 compares with the state the producer wrote before its baseline run, so
+    none of them depends on that run: a known producer refusal (#6332) never
+    hides them, nor a later candidate step the producer refused to run.
+    """
     from tests.lifecycle.upgrade import oracles
 
     upgraded = cell.upgraded.step("install").after
-    out = oracles.u1_no_churn(cell.producer_state, upgraded)
     control = cell.control.step("install")
+    out = oracles.u1_no_churn(cell.producer_state, upgraded)
+    out += oracles.u3_candidate(cell.upgraded)
+    out += oracles.unreferenced_candidate(cell.baseline, cell.upgraded, cell.producer_state)
     if control.returncode != 0:
         # No reference without a successful fresh install: an error, never a pass.
         out.append(
@@ -313,23 +348,11 @@ def findings(cell: Cell) -> list[str]:
             f"{control.output[-800:]}"
         )
     out += oracles.u2_control_equality(upgraded, control.after, roots=cell.roots)
-    out += oracles.u3_exit_parity(cell.baseline, cell.upgraded)
-    # Every other command's post-state against the producer's own run of it: a
-    # command that damages state with matching output is still caught.
-    for args, step in cell.upgraded.steps.items():
-        base = cell.baseline.steps.get(args)
-        if args == ("install",) or base is None:
-            continue
-        out += oracles.u1_command_state(args, base.after, step.after)
-    probes = [
-        ("control", cell.candidate.label, control),
-        *(("back", cell.producer.label, step) for step in cell.back.values()),
-    ]
-    out += [
-        f"U3 '{' '.join(step.args)}' output oracle ({where}, {label}): {step.oracle_error}"
-        for where, label, step in probes
-        if step.oracle_error
-    ]
+    if control.oracle_error:
+        out.append(
+            f"U3 '{' '.join(control.args)}' output oracle (control, {cell.candidate.label}): "
+            f"{control.oracle_error}"
+        )
     if cell.prep is None or cell.prep.returncode != 0:
         exit_code = "not run" if cell.prep is None else f"exit {cell.prep.returncode}"
         out.append(
@@ -339,6 +362,30 @@ def findings(cell: Cell) -> list[str]:
         out.append(
             f"U3 'install' output oracle (prep, {cell.candidate.label}): {cell.prep.oracle_error}"
         )
+    return out
+
+
+def findings(cell: Cell) -> list[str]:
+    """Every U1 to U4 finding for *cell*; empty means the law holds."""
+    from tests.lifecycle.upgrade import oracles
+
+    out = candidate_findings(cell)
+    out += [
+        line for line in oracles.u3_exit_parity(cell.baseline, cell.upgraded) if line not in out
+    ]
+    # Every other command's post-state against the producer's own run of it: a
+    # command that damages state with matching output is still caught.
+    for args, step in cell.upgraded.steps.items():
+        base = cell.baseline.steps.get(args)
+        if args == ("install",) or base is None:
+            continue
+        out += oracles.u1_command_state(args, base.after, step.after)
+    out += [
+        f"U3 '{' '.join(step.args)}' output oracle (back, {cell.producer.label}): "
+        f"{step.oracle_error}"
+        for step in cell.back.values()
+        if step.oracle_error
+    ]
     if ("install", "--frozen") in cell.back:
         frozen = cell.back[("install", "--frozen")]
         known = [

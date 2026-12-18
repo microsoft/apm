@@ -1,0 +1,23 @@
+{
+  "issue": 6035,
+  "pr": 6652,
+  "fixed_in": "Unreleased",
+  "summary": "apm compile resolved a context link by bare file name from one shared registry, after merging every instruction into the output, so a dependency's instruction could link the project's same-name file (or the reverse); it now resolves each link from its own instruction and names ambiguous bare names.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "promise": "P-INV-I9",
+  "why_missed": "no compile cell had two packages ship the same context file name, and the only context-link cells linked a single project file from the project's own instruction; and no cell linked a missing in-package context file from a project instruction, whose project-root reading resolves outside the project and was named as leaving its package; #6652 signed with Integration 'train-carried' and no train ran it before landing, so its red [none] cell reached main; the project-root reading skipped every out-of-package resolve, so a symlink out of the project was dropped silently and the link fell through to the package's registered copy",
+  "regression_tests": [
+    "tests/integration/test_context_reference_lifecycle.py::test_each_instruction_links_the_context_file_of_its_own_package",
+    "tests/integration/test_context_reference_lifecycle.py::test_a_bare_name_two_packages_ship_is_named_once_and_left_as_written",
+    "tests/integration/test_context_reference_lifecycle.py::test_a_link_that_leaves_its_package_is_left_as_written_and_named",
+    "tests/integration/test_context_deprecation_lifecycle.py::test_compile_never_calls_context_files_deprecated",
+    "tests/unit/compilation/test_link_resolver.py::TestResolveLinksForCompilation::test_a_missing_in_package_context_link_is_not_named_as_leaving_the_package",
+    "tests/unit/compilation/test_link_resolver.py::TestResolveLinksForCompilation::test_a_project_root_symlink_out_of_the_project_is_named_not_skipped"
+  ],
+  "negative_control": "mutation: src/apm_cli/compilation/link_resolver.py _resolve_context_link 'if ctx.compile_lookup' -> 'if False' (registry-first lookup) -> test_each_instruction_links_the_context_file_of_its_own_package fails on the shared link resolving to .apm/context/arch.context.md (the 4 cells fail on main 6710c8e8 the same way)"
+}

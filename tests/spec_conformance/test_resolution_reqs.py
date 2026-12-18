@@ -26,7 +26,7 @@ from apm_cli.deps.git_remote_ops import (
     validate_ls_remote_tag_output,
 )
 from apm_cli.deps.plugin_parser import _map_plugin_artifacts
-from apm_cli.deps.registry.semver import pick_best
+from apm_cli.deps.registry.semver import is_semver_range, pick_best
 from apm_cli.deps.revision_pins import (
     RevisionPinResolutionError,
     RevisionPinResolutionResult,
@@ -76,6 +76,9 @@ from tests.spec_conformance._helpers import (
 )
 from tests.unit.adopt.test_native_skill_collision import (
     test_native_skill_preserves_unowned_directory as _native_skill_collision_contract,
+)
+from tests.unit.deps.test_immutable_requirement_conflicts import (
+    test_a_reselection_lists_tags_once_and_records_a_final_chain as _run_intersection_pick,
 )
 from tests.unit.deps.test_immutable_requirement_conflicts import (
     test_a_selected_release_must_satisfy_every_declared_range as _run_range_contract,
@@ -145,6 +148,16 @@ def test_unmet_version_ranges_fail_closed_without_first_wins(
     """Clause 2: a release missing a declared range fails closed naming both chains."""
     _run_range_contract(tmp_path, first, second, valid, frozen)
     assert not (tmp_path / "apm.lock.yaml").exists(), "no lock is written on a conflict"
+
+
+@pytest.mark.req("req-rs-001")
+def test_a_diamond_selects_the_highest_release_satisfying_every_range(tmp_path: Path) -> None:
+    """Clause 1 (OpenAPM 0.1.101, #6797): a range found after selection that excludes
+    the selected release re-selects it, at the highest release every range admits,
+    and the lock records the nearest live chain as its constraint."""
+    _run_intersection_pick(tmp_path)
+    shared = tmp_path / "apm_modules" / "org" / "shared" / "apm.yml"
+    assert "name: shared-v1.4.0" in shared.read_text(encoding="utf-8")
 
 
 @pytest.mark.req("req-rs-010")
@@ -448,32 +461,38 @@ def test_resolver_honours_prerelease_inclusion_rules():
     assert pr, "oracle MUST exercise pre-release / build-metadata cases"
 
 
-# Oracle cases whose range grammar (partial versions, comma AND, `||`
-# OR, X-ranges) the registry parse-time gate `is_semver_range` does not
-# accept yet. Widening that shared gate is outside the #3466 scope.
-_REGISTRY_GRAMMAR_GAPS = frozenset({"tilde-0_x", "comma-and", "or-union"})
+# Oracle cases the registry gate read only once #6702 widened the shared
+# range grammar: a partial version under `~` and the `||` union are
+# node-semver forms. The comma AND is an APM extension node-semver lacks,
+# so its cell lives in tests/unit/registry/test_semver.py, outside this suite.
+_PARTIAL_AND_UNION_CASES = frozenset({"tilde-0_x", "or-union"})
+_COMMA_AND_EXTENSION_CASES = frozenset({"comma-and"})
 
 
-def _registry_oracle_cases(*, grammar_gaps: bool) -> list:
+def _registry_oracle_cases(*, only: frozenset[str] | None = None) -> list:
     oracle = load_json_fixture("resolution", "semver-dialect.json")
+    later = _PARTIAL_AND_UNION_CASES | _COMMA_AND_EXTENSION_CASES
     return [
         pytest.param(case, id=case["id"])
         for case in oracle["cases"]
-        if not case["prerelease_optin"] and (case["id"] in _REGISTRY_GRAMMAR_GAPS) == grammar_gaps
+        if not case["prerelease_optin"]
+        and (case["id"] in only if only is not None else case["id"] not in later)
     ]
 
 
 @pytest.mark.req("req-rs-007")
 @pytest.mark.req("req-rs-014")
-@pytest.mark.parametrize("case", _registry_oracle_cases(grammar_gaps=False))
+@pytest.mark.parametrize("case", _registry_oracle_cases())
 def test_registry_picker_matches_semver_dialect_oracle(case):
     """Registry version selection honours section 7.3.1 pre-release opt-in."""
     assert pick_best(case["range"], case["tags"]) == case["expected"]
 
 
-@pytest.mark.xfail(strict=True, reason="#3648 registry range grammar does not accept this form yet")
-@pytest.mark.parametrize("case", _registry_oracle_cases(grammar_gaps=True))
-def test_registry_picker_range_grammar_gaps(case):
+@pytest.mark.req("req-rs-007")
+@pytest.mark.parametrize("case", _registry_oracle_cases(only=_PARTIAL_AND_UNION_CASES))
+def test_registry_picker_reads_partial_and_union_ranges_as_node_semver(case):
+    """A partial version under `~` and a `||` union pick the oracle's tag (#6702)."""
+    assert is_semver_range(case["range"]), "the registry gate admits the node-semver form"
     assert pick_best(case["range"], case["tags"]) == case["expected"]
 
 
@@ -914,3 +933,35 @@ def test_documented_case_insensitive_hosts_do_not_depend_on_the_environment(
     lock.add_dependency(LockedDependency(repo_url="Org/Repo", host=host, resolved_commit="a" * 40))
     lock.write(tmp_path / "apm.lock.yaml")
     assert f"- repo_url: {expected}\n" in (tmp_path / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.req("req-pr-003")
+def test_equal_depth_transitive_skills_go_to_the_first_in_lockfile_order() -> None:
+    """Transitive deps are appended in lockfile order; at equal depth the first one wins."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.skill_winners import SkillClaim, declaration_order, select_skill_winners
+
+    first = LockedDependency(
+        repo_url="_local/a", depth=2, source="local", local_path="./vendor/z/a"
+    )
+    later = LockedDependency(
+        repo_url="_local/z", depth=2, source="local", local_path="./vendor/a/z"
+    )
+    lock = LockFile()
+    for row in (later, first):
+        lock.dependencies[row.get_unique_key()] = row
+    order = declaration_order([], lockfile=lock)
+    claims = [
+        SkillClaim(
+            row.get_unique_key(),
+            2,
+            row.get_unique_key(),
+            frozenset({"review"}),
+            order[row.get_unique_key()],
+        )
+        for row in (later, first)
+    ]
+
+    assert [row.repo_url for row in lock.get_all_dependencies()] == ["_local/a", "_local/z"]
+    assert select_skill_winners(claims).winner_of("review") == first.get_unique_key()
+    assert_spec_contains("transitive deps appended in lockfile order", "first declared")

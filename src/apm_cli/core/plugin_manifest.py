@@ -35,7 +35,7 @@ from apm_cli.core.scope import manifest_file
 
 from ..utils.atomic_io import write_text_lf
 from ..utils.console import _rich_info, _rich_success, _rich_warning
-from ..utils.credential_rendering import mask_text_userinfo
+from ..utils.credential_rendering import gitlab_token_pattern, mask_text_userinfo
 from ..utils.path_security import ensure_path_within
 from .remediation import PLUGIN_MCP_OWNERSHIP_UNKNOWN
 
@@ -184,7 +184,7 @@ _KNOWN_SECRET_TOKEN_RE = re.compile(
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|A(?:KIA|SIA)[A-Z0-9]{12,}"
     r"|AIza[A-Za-z0-9_-]{30,}"
-    r"|glpat-[A-Za-z0-9_-]{20,}"
+    r"|" + gitlab_token_pattern() + r""
     r"|npm_[A-Za-z0-9]{20,}"
     r"|pypi-[A-Za-z0-9_-]{20,}"
     r"|hf_[A-Za-z0-9]{20,}"

@@ -1,0 +1,19 @@
+{
+  "issue": 7032,
+  "pr": 7032,
+  "fixed_in": "Unreleased",
+  "summary": "On the pre-tag train (#6672's personal instruction file), compile recorded a personal CLAUDE.local.md by worktree path. After the team project moved inside the repository (sub/ to moved/), the exclude block kept the stale /sub/CLAUDE.local.md line and install never re-keyed the record, so moved/CLAUDE.local.md was untracked and git add -A would stage the private file. The record now follows the project by folder identity, as the personal receipt rows do: one mapping feeds the exclude block and the stored record, so the stale line goes and the moved path is excluded on the next install or compile.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "team.personal_files_kept_out_of_staging"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_a_moved_subproject_keeps_its_personal_file_out_of_git",
+    "tests/lifecycle/scenarios/test_personal_instructions.py::test_an_unmoved_subproject_keeps_its_exclude_byte_for_byte"
+  ],
+  "why_missed": "The move/rehome axis covered receipt rows, not compile's personal-instruction record: the exclude block read that record's worktree keys verbatim, and no cell moved a project after a personal compile.",
+  "negative_control": "On the base (#6980 cb9510b1 src) the move cell fails: after install in moved/, the exclude block holds /sub/CLAUDE.local.md and not /moved/CLAUDE.local.md, and git check-ignore does not match moved/CLAUDE.local.md. A mutant whose rehome mapping returns the recorded keys fails it the same way; the unmoved control passes on both."
+}

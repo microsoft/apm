@@ -193,3 +193,42 @@ def test_folder_swapped_for_a_link_below_the_root_is_refused(tmp_path: Path) -> 
     with pytest.raises(OSError):
         walk_module._list_dir(str(swapped), below_root=True)
     assert [row[0] for row in walk_module._list_dir(str(real), below_root=True)] == ["secret"]
+
+
+class _Entry:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def is_symlink(self) -> bool:
+        return False
+
+    def is_dir(self, follow_symlinks: bool = True) -> bool:
+        return False
+
+    def is_file(self, follow_symlinks: bool = True) -> bool:
+        return True
+
+    def stat(self, follow_symlinks: bool = True) -> os.stat_result:
+        # A plain file: Windows asks every entry whether it is a junction, so its
+        # attribute fields are 0, never None (POSIX ignores them).
+        return os.stat_result(
+            (0o100644, 0, 0, 1, 0, 0, 0, 0, 0, 0), {"st_file_attributes": 0, "st_reparse_tag": 0}
+        )
+
+
+def test_a_huge_directory_is_read_only_up_to_the_entry_allowance() -> None:
+    """The cap bounds the work: at most allowance + 1 entries are drained (#6342 :444)."""
+    from apm_cli.lens.readers.walk import _entries
+
+    drained = []
+
+    def entries():
+        for index in range(500):
+            drained.append(index)
+            yield _Entry(f"f{index:03d}")
+
+    rows = _entries(entries(), 10)
+
+    assert len(drained) == 11
+    assert len(rows) == 11
+    assert rows == sorted(rows)

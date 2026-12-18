@@ -1,0 +1,13 @@
+# apm journey golden v1: J26 step 14
+$ git add -A
+[exit 0]
+--- stdout
+--- stderr
+$ git -c maintenance.auto=false -c gc.auto=0 commit -qm "renovate: lock maintenance"
+[exit 0]
+--- stdout
+--- stderr
+$ git clone -q . ../consumer2
+[exit 0]
+--- stdout
+--- stderr

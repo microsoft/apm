@@ -195,6 +195,12 @@ def resolve_catalog_credential(
     token = environ.get(variables.token) or ""
     user = environ.get(variables.user)
     password = environ.get(variables.password)
+    if token or password or user:
+        from apm_cli.utils.secret_registry import register_secret, register_userinfo
+
+        register_secret(token)
+        # An opaque token may be the username with an empty password (#6768).
+        register_userinfo(user or "", password or "")
     if not token and user is None and password is None:
         return anonymous_catalog_credential(marketplace, binding_url, bound=True)
     require_unambiguous_name(marketplace, peer_names)

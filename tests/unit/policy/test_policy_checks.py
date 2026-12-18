@@ -8,10 +8,13 @@ from pathlib import Path
 import pytest
 
 from apm_cli.models.apm_package import clear_apm_yml_cache
+from apm_cli.policy.compilation_target import _check_compilation_target
+from apm_cli.policy.mcp_version_pinning import (
+    check_mcp_pinned_version as _check_mcp_pinned_version,
+)
 from apm_cli.policy.models import CheckResult, CIAuditResult  # noqa: F401
 from apm_cli.policy.policy_checks import (
     _check_compilation_strategy,
-    _check_compilation_target,
     _check_dependency_allowlist,
     _check_dependency_denylist,
     _check_includes_explicit,  # noqa: F401
@@ -498,6 +501,201 @@ class TestMcpSelfDefined:
         assert result.passed
 
 
+# -- Check 10a: mcp-pinned-version ----------------------------------
+
+
+class TestMcpPinnedVersion:
+    def test_disabled_by_default(self):
+        mcp = _make_mcp_deps(["io.github.owner/server"])
+        result = _check_mcp_pinned_version(mcp, McpPolicy())
+        assert result.passed
+        assert not result.details
+
+    def test_fail_unpinned_registry_server(self):
+        mcp = _make_mcp_deps(["io.github.owner/server"])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert not result.passed
+        assert result.details == [
+            "io.github.owner/server: no version (declare an exact version such as 1.2.3)"
+        ]
+        assert [s.ref for s in result.subjects] == ["io.github.owner/server"]
+
+    @pytest.mark.parametrize("version", ["", "  ", "latest", "LATEST"])
+    def test_fail_placeholder_versions(self, version):
+        mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert not result.passed
+
+    @pytest.mark.parametrize(
+        "version",
+        ["^1.2.0", "~1.2.0", "1.x", "1.2.X", "*", ">=1.0.0", "1.0.0 || 2.0.0"],
+    )
+    def test_fail_floating_range_versions(self, version):
+        mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert not result.passed
+        assert len(result.details) == 1
+        assert result.details[0].startswith("io.github.owner/server: ")
+
+    def test_pass_pinned_registry_server(self):
+        mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": "1.4.2"}])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert result.passed
+
+    @pytest.mark.parametrize("version", ["1.2.0", "v1.2.0", "1.2.0-rc.1"])
+    def test_pass_exact_pinned_versions(self, version):
+        mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert result.passed
+
+    def test_self_defined_server_is_not_judged(self):
+        mcp = _make_mcp_deps(
+            [{"name": "local-srv", "registry": False, "transport": "stdio", "command": "node"}]
+        )
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert result.passed
+
+    def test_transitive_server_is_not_judged(self):
+        mcp = _make_mcp_deps(["io.github.owner/server"])
+        mcp[0].resolved_by = "some/package"
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert result.passed
+
+    def test_each_unpinned_server_is_named_once(self):
+        mcp = _make_mcp_deps(
+            [
+                "io.github.owner/one",
+                {"name": "io.github.owner/two", "version": "2.0.0"},
+                "io.github.owner/one",
+            ]
+        )
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert [s.ref for s in result.subjects] == ["io.github.owner/one"]
+
+    @pytest.mark.parametrize("version", [False, True, [], {}, 1, 1.2])
+    def test_fail_non_string_versions(self, version):
+        mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert not result.passed
+        assert result.details == [
+            "io.github.owner/server: version is not a string "
+            "(declare an exact version such as 1.2.3)"
+        ]
+
+    def test_unpinned_duplicate_fails_when_the_effective_server_is_pinned(self):
+        """A first-wins projection keeps the pin; the later root declaration still fails."""
+        root = _make_mcp_deps(
+            [
+                {"name": "io.github.owner/server", "version": "1.2.0"},
+                {"name": "io.github.owner/server"},
+            ]
+        )
+        result = _check_mcp_pinned_version(root, McpPolicy(require_pinned_version=True))
+        assert not result.passed
+        assert [s.ref for s in result.subjects] == ["io.github.owner/server"]
+
+    @pytest.mark.parametrize("version", ["1.2", "1", "abc", "1.2.3.4", "release-2024", "01.2.3"])
+    def test_fail_a_version_that_is_not_one_exact_release(self, version):
+        """Not a range or wildcard, still not an exact SemVer release: never a pin."""
+        mcp = _make_mcp_deps([{"name": "io.github.owner/server", "version": version}])
+        result = _check_mcp_pinned_version(mcp, McpPolicy(require_pinned_version=True))
+        assert result.details == [
+            f"io.github.owner/server: '{version}' is not an exact version "
+            "(declare an exact version such as 1.2.3)"
+        ]
+
+    def test_locked_audit_rejects_an_unpinned_duplicate_root_declaration(self, tmp_path: Path):
+        """Audit with a lockfile judges every root declaration, not the kept server."""
+        from apm_cli.policy.policy_checks import run_policy_checks
+        from apm_cli.policy.schema import ApmPolicy
+
+        server = "io.example/server"
+        (tmp_path / "apm.yml").write_text(
+            "name: test\n"
+            "version: 1.0.0\n"
+            "dependencies:\n"
+            "  mcp:\n"
+            f"    - name: {server}\n"
+            "      version: '1.2.0'\n"
+            "devDependencies:\n"
+            "  mcp:\n"
+            f"    - name: {server}\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "apm.lock.yaml").write_text(
+            "lockfile_version: '1'\n"
+            "generated_at: '2025-01-01T00:00:00Z'\n"
+            "dependencies: []\n"
+            "mcp_servers:\n"
+            f"  - {server}\n",
+            encoding="utf-8",
+        )
+
+        result = run_policy_checks(
+            tmp_path,
+            ApmPolicy(mcp=McpPolicy(require_pinned_version=True)),
+            fail_fast=False,
+        )
+        check = next(item for item in result.checks if item.name == "mcp-pinned-version")
+        assert not check.passed
+        assert [subject.ref for subject in check.subjects] == [server]
+
+    def test_locked_audit_accepts_one_pinned_root_declaration(self, tmp_path: Path):
+        from apm_cli.policy.policy_checks import run_policy_checks
+        from apm_cli.policy.schema import ApmPolicy
+
+        server = "io.example/server"
+        (tmp_path / "apm.yml").write_text(
+            "name: test\n"
+            "version: 1.0.0\n"
+            "dependencies:\n"
+            "  mcp:\n"
+            f"    - name: {server}\n"
+            "      version: '1.2.0'\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "apm.lock.yaml").write_text(
+            "lockfile_version: '1'\n"
+            "generated_at: '2025-01-01T00:00:00Z'\n"
+            "dependencies: []\n"
+            "mcp_servers:\n"
+            f"  - {server}\n",
+            encoding="utf-8",
+        )
+
+        result = run_policy_checks(
+            tmp_path,
+            ApmPolicy(mcp=McpPolicy(require_pinned_version=True)),
+            fail_fast=False,
+        )
+        check = next(item for item in result.checks if item.name == "mcp-pinned-version")
+        assert check.passed
+        assert not check.details
+
+    @pytest.mark.parametrize("version_yaml", ["false", "[]", "{}"])
+    def test_audit_rejects_non_string_version_yaml(self, tmp_path: Path, version_yaml: str):
+        from apm_cli.policy.policy_checks import run_policy_checks
+        from apm_cli.policy.schema import ApmPolicy
+
+        (tmp_path / "apm.yml").write_text(
+            "name: test\n"
+            "version: 1.0.0\n"
+            "dependencies:\n"
+            "  mcp:\n"
+            "    - name: io.example/server\n"
+            f"      version: {version_yaml}\n",
+            encoding="utf-8",
+        )
+        result = run_policy_checks(
+            tmp_path,
+            ApmPolicy(mcp=McpPolicy(require_pinned_version=True)),
+            fail_fast=False,
+        )
+        check = next(item for item in result.checks if item.name == "mcp-pinned-version")
+        assert not check.passed
+        assert "not a string" in check.details[0]
+
+
 # -- Check 11: compilation-target -----------------------------------
 
 
@@ -805,6 +1003,28 @@ class TestContentTypes:
         allowed = ManifestPolicy(content_types={"allow": ["skill", "agent", "command", "Rules"]})
         assert check_content_types({"p": (root,)}, allowed).passed
 
+    @pytest.mark.parametrize("count", [10, 200])
+    def test_the_walk_never_enters_dependency_trees(self, tmp_path, monkeypatch, count):
+        """Cost: apm_modules, node_modules and .git are pruned, not walked and filtered."""
+        import os
+
+        from apm_cli.policy.content_types_check import package_content_kinds
+
+        root = self._package(tmp_path, ".apm/skills/my-a/SKILL.md")
+        for i in range(count):
+            self._package(root, f"apm_modules/dep{i}/.apm/agents/a.agent.md")
+            self._package(root, f"node_modules/m{i}/index.js")
+        real = os.scandir
+        opened: list[str] = []
+
+        def counting(path=".", *args, **kwargs):
+            opened.append(os.fspath(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "scandir", counting)
+        assert package_content_kinds(root) == {"skill"}
+        assert len(opened) <= 6, opened
+
     def test_plugin_manifest_components_at_custom_paths_count(self, tmp_path):
         from apm_cli.policy.content_types_check import package_content_kinds
 
@@ -917,3 +1137,85 @@ def test_an_unreadable_recorded_path_makes_the_proof_fail_not_the_audit(tmp_path
     )
 
     assert _final_symlinks(set(lock.dependencies), [], project) is None
+
+
+class TestEnforceJudgesADeclaredEmptyTeam:
+    """#6968 (QL 21:59): ``targets: []`` is a declared selection, so ``enforce`` judges it;
+    an undeclared selection (``None``) is unchanged, and personal harnesses are judged by
+    ``allow`` only."""
+
+    def test_a_declared_empty_team_fails_enforce_and_names_the_add_remedy(self):
+        result = _check_compilation_target(_decision_targets([]), _target_policy(enforce="claude"))
+
+        assert not result.passed
+        assert "apm targets add claude" in result.next_step
+        assert [r.command for r in result.remediations] == ["apm targets add claude"]
+
+    def test_control_an_undeclared_selection_still_passes_enforce(self):
+        result = _check_compilation_target(
+            _decision_targets(None), _target_policy(enforce="claude")
+        )
+
+        assert result.passed
+
+    def test_a_personal_harness_is_never_judged_by_enforce(self):
+        result = _check_compilation_target(
+            None, _target_policy(enforce="claude"), personal=("cursor",)
+        )
+
+        assert result.passed
+
+    def test_a_personal_harness_is_judged_by_allow(self):
+        result = _check_compilation_target(
+            None, _target_policy(allow=["claude"]), personal=("cursor",)
+        )
+
+        assert not result.passed
+        assert "cursor" in result.message
+
+
+class TestEnforceAndAllowAreJudgedIndependently:
+    """#6968 add-on (QL 22:24): with both rules set, ``allow`` is still judged when
+    ``enforce`` passes, and a selection failing both reports both."""
+
+    def test_a_disallowed_target_fails_even_when_enforce_passes(self):
+        policy = _target_policy(enforce="claude", allow=["claude"])
+
+        result = _check_compilation_target(_decision_targets(["claude", "cursor"]), policy)
+
+        assert not result.passed
+        assert "cursor" in result.message
+        assert [hit.rule for hit in result.rule_hits] == ["compilation.target.allow"]
+
+    def test_a_selection_failing_both_rules_reports_both(self):
+        policy = _target_policy(enforce="claude", allow=["claude"])
+
+        result = _check_compilation_target(_decision_targets(["cursor"]), policy)
+
+        assert not result.passed
+        assert "Enforced target 'claude'" in result.message and "cursor" in result.message
+        assert [hit.rule for hit in result.rule_hits] == [
+            "compilation.target.enforce",
+            "compilation.target.allow",
+        ]
+        assert len(result.details) == 2
+
+    def test_control_a_selection_passing_both_rules_passes(self):
+        policy = _target_policy(enforce="claude", allow=["claude", "copilot"])
+
+        result = _check_compilation_target(_decision_targets(["claude", "copilot"]), policy)
+
+        assert result.passed
+
+
+def test_an_enforce_all_miss_names_every_missing_target_in_one_add() -> None:
+    """#6968 review: under `enforce: all`, the remedy adds every enforced target, so
+    running it clears the verdict (naming only the first never converged)."""
+    from apm_cli.core.target_detection import EffectiveTargetDecision
+
+    result = _check_compilation_target(_decision_targets([]), _target_policy(enforce="all"))
+    required = EffectiveTargetDecision("all", "policy").canonical_targets
+
+    assert not result.passed
+    assert result.next_step.count("apm targets add ") == 1
+    assert all(name in result.next_step for name in required), result.next_step

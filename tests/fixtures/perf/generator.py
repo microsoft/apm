@@ -233,7 +233,12 @@ def _prompt(prose: _Prose, name: str) -> str:
 
 def _hook(name: str, matcher: str) -> dict[str, object]:
     command = {"type": "command", "command": f"echo {name}"}
-    return {"hooks": {"PostToolUse": [{"matcher": matcher, "hooks": [command]}]}}
+    groups = [{"matcher": matcher, "hooks": [command]}]
+    if matcher != "*":
+        # A translatable group beside the skipped one: Copilot still gets a file (#6261).
+        skipped = {"type": "command", "command": f"echo {name}-skipped"}
+        groups = [{"matcher": "*", "hooks": [command]}, {"matcher": matcher, "hooks": [skipped]}]
+    return {"hooks": {"PostToolUse": groups}}
 
 
 def _mcp(name: str) -> dict[str, object]:

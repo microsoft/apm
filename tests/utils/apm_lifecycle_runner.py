@@ -182,6 +182,12 @@ class ApmLifecycleRunner:
                     stdout=stdout,
                     stderr=stderr,
                 ) from exc
+            except BaseException:
+                # An interrupted run (Ctrl-C, an outer `timeout -s INT`) never leaves the
+                # child's process group running on a shared host: kill it and reap it.
+                _terminate_process_tree(process)
+                process.wait(timeout=10)
+                raise
         return CommandResult(
             command=command,
             returncode=process.returncode,

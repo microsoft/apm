@@ -246,8 +246,8 @@ def test_dry_run_of_a_project_without_hooks_or_dependencies_prints_what_it_did(
         "[i] Dry run mode - showing what would change:",
         "[i] No dependencies found in apm.yml",
         "[i] [dry-run] Stale-file cleanup (renames within a package or in the project's "
-        ".apm/ content) is not previewed -- it requires running integration. Run without "
-        "--dry-run to apply.",
+        ".apm/ content) and same-name skill winners are not previewed -- they require "
+        "running integration. Run without --dry-run to apply.",
         "",
         "[i] Dry run completed: would make no changes in Ns.",
     ], preview.stdout

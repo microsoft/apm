@@ -30,6 +30,8 @@ from tests.integration._target_policy_kit import (
     block_policy,
     changed_paths,
     check_text,
+    ci_mode_env,
+    commit_harness_folders,
     names_word,
     quoted_tokens,
     target_policy_world,
@@ -61,6 +63,9 @@ class GateRow:
     # Canonical names the failure message must quote, and tokens it must not.
     names: frozenset[str] = field(default_factory=frozenset)
     never_names: frozenset[str] = field(default_factory=frozenset)
+    # None inherits the env; "dev" scrubs the CI markers; "ci"/"ci-tracked" set CI=true,
+    # and "ci-tracked" commits the harness dirs first (D3 + S111).
+    mode: str | None = None
 
 
 def _dep(name: str, *subset: str) -> dict:
@@ -113,7 +118,17 @@ ROWS: dict[str, GateRow] = {
         {"target": "all"}, {"allow": ["all"]}, passes=True
     ),
     "plural-all-folds-to-auto-detect-and-passes": GateRow(
-        {"targets": ["all"]}, CLAUDE_COPILOT, passes=True, dirs=(".claude",)
+        {"targets": ["all"]}, CLAUDE_COPILOT, passes=True, dirs=(".claude",), mode="dev"
+    ),
+    # Contract row (D3 + S111): in CI only tracked harness folders count. A committed
+    # .claude/ (a real clone) deploys claude in CI, which the policy allows. The untracked
+    # [ci] case (nothing deploys, no lock) is test_target_declaration_install_lifecycle's.
+    "plural-all-folds-to-auto-detect-and-passes[ci-tracked]": GateRow(
+        {"targets": ["all"]},
+        CLAUDE_COPILOT,
+        passes=True,
+        dirs=(".claude",),
+        mode="ci-tracked",
     ),
     "allow-all-policy-accepts-plural-claude": GateRow(
         {"targets": ["claude"]}, {"allow": ["all"]}, passes=True
@@ -130,8 +145,23 @@ ROWS: dict[str, GateRow] = {
     "enforced-target-missing-from-plural-list-is-rejected": GateRow(
         {"targets": ["cursor"]}, {"enforce": "claude"}, passes=False, names=frozenset({"claude"})
     ),
+    # A git checkout on a developer's box, no lock: the untracked cursor is the only
+    # candidate, judged and refused rc 1 as in v0.42 (QL, Group B). Nothing infers a
+    # team from git here, so audit still judges the manifest and passes (rc 0) while
+    # install refuses (rc 1); either side drifting fails.
     "auto-detected-target-is-judged-by-install-only": GateRow(
-        {}, CLAUDE_COPILOT, passes=True, install_passes=False, dirs=(".cursor",)
+        {}, CLAUDE_COPILOT, passes=True, install_passes=False, dirs=(".cursor",), mode="dev"
+    ),
+    # D3 + S111: in CI a committed .cursor/ is judged and refused as in v0.42. The
+    # tracked marker infers the team, so audit judges that team too and fails with the
+    # same rule (#7021, D6: v0.42's audit passed here).
+    "inferred-team-is-judged-by-audit-and-install[ci-tracked]": GateRow(
+        {},
+        CLAUDE_COPILOT,
+        passes=False,
+        dirs=(".cursor",),
+        names=frozenset({"cursor"}),
+        mode="ci-tracked",
     ),
     "cli-target-override-is-judged-by-install-only": GateRow(
         {"targets": ["claude"]},
@@ -167,10 +197,14 @@ def test_audit_and_install_agree_on_target_policy(
     with target_policy_world(tmp_path, apm_binary_path, policy, packages=("pkg-a", "pkg-b")) as tw:
         deps = list(row.dependencies) if row.dependencies is not None else ["contoso/pkg-a#v1.0.0"]
         project = tw.consumer("consumer", row.declaration, dependencies=deps, dirs=row.dirs)
+        env = ci_mode_env(tw.env, row.mode)
+        if row.mode == "ci-tracked":
+            commit_harness_folders(project, row.dirs, env)
 
-        tw.run(project, "install", "--no-policy", step="1-setup-no-policy")
+        tw.run(project, "install", "--no-policy", step="1-setup-no-policy", env=env)
         manifest = (project / "apm.yml").read_bytes()
-        lockfile = (project / "apm.lock.yaml").read_bytes()
+        lock_path = project / "apm.lock.yaml"
+        lockfile = lock_path.read_bytes() if lock_path.exists() else None
 
         unrestricted = "all" in (row.target_policy.get("allow") or ())
         result, check = tw.audit_read_only(project, step="2-audit", unrestricted=unrestricted)
@@ -188,19 +222,28 @@ def test_audit_and_install_agree_on_target_policy(
             assert not (row.never_names & quoted_tokens(check_text(check))), check
 
         before = tree_snapshot(project)
-        result = tw.run(project, "install", *row.install_args, step="3-install", expected=(0, 1))
+        result = tw.run(
+            project, "install", *row.install_args, step="3-install", expected=(0, 1), env=env
+        )
         assert result.returncode == (0 if install_passes else 1), output(result)
         if not install_passes:
             after = tree_snapshot(project)
             assert after == before, f"blocked install wrote: {changed_paths(before, after)}"
             violation = violation_text(result)
             assert violation, f"no compilation-target violation:\n{output(result)}"
+            # A refusal never also claims a withhold (Group B: one judged set; outside
+            # git there is no personal harness to withhold, targets.md:69-71).
+            assert "Not deploying personal harness" not in output(result), output(result)
             missing = sorted(name for name in row.names if not names_word(violation, name))
             assert not missing, f"install must name {missing}: {violation}"
             assert not (row.never_names & quoted_tokens(violation)), violation
         assert (project / "apm.yml").read_bytes() == manifest, "install rewrote apm.yml"
+        if row.mode == "ci":  # D3 by value: nothing deployed for the untracked folders
+            for directory in row.dirs:
+                deployed = [p for p in (project / directory).rglob("*") if p.is_file()]
+                assert deployed == [], deployed
         if not install_passes:
-            assert (project / "apm.lock.yaml").read_bytes() == lockfile
+            assert (lock_path.read_bytes() if lock_path.exists() else None) == lockfile
 
 
 def test_extends_chain_intersects_canonical_target_names(

@@ -72,7 +72,10 @@ class TestPolicyInstallParity:
         production = MCPDependency.from_dict({"name": DUAL_SERVER["name"], "transport": "stdio"})
         development = MCPDependency.from_string(DUAL_SERVER["name"])
         result = run_dependency_policy_checks(
-            [], policy=_policy("stdio"), mcp_deps=[production, development]
+            [],
+            policy=_policy("stdio"),
+            mcp_deps=[production, development],
+            root_mcp_deps=[production, development],
         )
         assert _transport_check(result).passed
 

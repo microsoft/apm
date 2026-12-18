@@ -1,0 +1,17 @@
+{
+  "issue": 6595,
+  "pr": 6689,
+  "fixed_in": "Unreleased",
+  "summary": "A global MCP install or uninstall costs the same per entry however many unrelated Codex projects ~/.codex/config.toml holds: tomlkit 0.15.0 round-tripped the file in time quadratic in its table count (about 142 s at 500 entries), and the floor is now tomlkit 0.15.3, which is linear.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "filesystem.open_world_observation"
+  ],
+  "regression_tests": [
+    "tests/perf/test_codex_config_scaling.py::test_a_global_mcp_write_costs_the_same_per_entry_with_many_codex_projects"
+  ],
+  "why_missed": "The scaling oracles counted file-system operations only, and those stayed flat as unrelated Codex project entries grew; no cell measured CPU growth inside a parser dependency, so a quadratic tomlkit round-trip of the user's config.toml shipped unseen.",
+  "negative_control": "With the locked tomlkit 0.15.0 the cell is red: the per-entry cost of the Codex global write grew 7.9x from 50 to 500 entries (0.192 s vs 15.205 s). With 0.15.3 it is about 0.9x."
+}

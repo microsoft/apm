@@ -1,0 +1,21 @@
+{
+  "issue": 6646,
+  "pr": 6684,
+  "fixed_in": "Unreleased",
+  "summary": "apm outdated reported a tag pin up-to-date whenever the highest remote tag was a SemVer pre-release: tags were sorted with SemVer, but the final check used is_newer_version, which returns False for any SemVer pre-release. A stable pin now compares against the latest stable tag, and a pre-release pin against all tags in SemVer order.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_outdated_command_logic.py::TestTagPinComparison::test_stable_pin_skips_prerelease_and_reports_newer_stable",
+    "tests/unit/test_outdated_command_logic.py::TestTagPinComparison::test_prerelease_pin_is_outdated_by_a_later_prerelease",
+    "tests/unit/test_outdated_command_logic.py::TestTagPinComparison::test_prerelease_pin_is_outdated_by_a_prerelease_of_a_later_version",
+    "tests/unit/test_outdated_command_logic.py::TestTagPinComparison::test_prerelease_pin_is_outdated_once_its_release_exists",
+    "tests/lifecycle/scenarios/test_outdated_prerelease_tags.py::test_outdated_compares_pre_release_tags_by_the_pin_kind"
+  ],
+  "why_missed": "The outdated cells never placed a pre-release tag on the remote: every tag-pin case used stable-only tag sets, so the final is_newer_version comparison, which returns False for any SemVer pre-release, was never exercised.",
+  "negative_control": "tests/unit/test_outdated_command_logic.py::TestTagPinComparison::test_stable_only_tag_sets_keep_their_result"
+}
