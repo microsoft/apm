@@ -1,0 +1,17 @@
+{
+  "issue": 7024,
+  "pr": 7024,
+  "fixed_in": "Unreleased",
+  "summary": "When two packages shipped an instruction of the same name, apm compile kept the first declared and never said so: with targets [codex] compile is the only writer, so the skipped package's instruction reached no output and no line named it, even under --verbose (primitive-types.md: report which source wins). Compile now prints one [!] line per dropped instruction from the recorded PrimitiveCollection.conflicts, through the remediation catalog, in install's wording.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "why_missed": "install's collision warning covers only files it deploys; compile-only targets had no oracle on PrimitiveCollection.conflicts",
+  "regression_tests": [
+    "tests/integration/test_claude_agents_md_pack_lifecycle.py::test_compile_names_the_instruction_a_same_name_winner_dropped"
+  ],
+  "negative_control": "tests/integration/test_claude_agents_md_pack_lifecycle.py::test_compile_names_the_instruction_a_same_name_winner_dropped was red on RC3 6da0a3ac (no line); test_compile_names_nothing_without_a_same_name_instruction prints none for two distinct instruction names"
+}
