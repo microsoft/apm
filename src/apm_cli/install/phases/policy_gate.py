@@ -357,10 +357,16 @@ def _prefetch_policy_refusal(ctx: InstallContext):
 
     state: dict = {}
 
+    from apm_cli.marketplace.catalog_policy import locked_catalog_denied
+
     def denied(dep_ref) -> bool:
         if "policy" not in state:
             state["policy"] = prefetch_identity_policy(_policy_root(ctx), no_policy=ctx.no_policy)
-        return identity_policy_denial(dep_ref, state["policy"]) is not None
+        if identity_policy_denial(dep_ref, state["policy"]) is not None:
+            return True
+        # A locked marketplace dependency whose catalog marketplace.allow refuses is
+        # never cloned either (the gate names the rule).
+        return locked_catalog_denied(ctx.existing_lockfile, dep_ref, state["policy"])
 
     def refuse(dep_ref) -> bool:
         if not denied(dep_ref):
