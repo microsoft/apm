@@ -335,21 +335,18 @@ class _LockPersistence:
     before: frozenset[str] | None = None
 
 
-def _report_mcp_cleanup_failure(cleanup_error: Exception, logger: CommandLogger) -> None:
+def _report_mcp_cleanup_failure(
+    cleanup_error: Exception, logger: CommandLogger, path_remedy: str, config_remedy: str
+) -> None:
     """Name an MCP cleanup failure after the package was removed, with its recovery."""
     recovery = ""
     if isinstance(cleanup_error, PathTraversalError):
-        recovery = (
-            f" {MCP_ENTRY_STALE.bind(fix='fix the MCP config path').sentence()}"
-            " The package was already removed from apm.yml."
-        )
+        recovery = f" {path_remedy} The package was already removed from apm.yml."
     elif isinstance(cleanup_error, MCPUninstallCleanupError):
         # A kept entry's refusal already names its one remedy (#4864 R-U).
-        recovery = (
-            ""
-            if cleanup_error.remedied
-            else f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
-        ) + " Lock ownership was retained."
+        recovery = ("" if cleanup_error.remedied else f" {config_remedy}") + (
+            " Lock ownership was retained."
+        )
     logger.error(
         "Uninstall incomplete: package removal completed, but MCP cleanup failed: "
         f"{cleanup_error}{recovery}"
@@ -1806,7 +1803,13 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             if not warn_released_only(cleanup_error, logger):
                 mcp_cleanup_error = cleanup_error
                 mcp_cleanup_fatal = True
-                _report_mcp_cleanup_failure(cleanup_error, logger)
+                # The remedies render here, uninstall's own (remedy inventory).
+                _report_mcp_cleanup_failure(
+                    cleanup_error,
+                    logger,
+                    MCP_ENTRY_STALE.bind(fix="fix the MCP config path").sentence(),
+                    MCP_ENTRY_STALE.bind(fix="fix the reported target configs").sentence(),
+                )
         except Exception as cleanup_error:
             mcp_cleanup_error = cleanup_error
             logger.error(
