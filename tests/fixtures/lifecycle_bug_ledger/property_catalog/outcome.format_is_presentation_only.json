@@ -3,5 +3,5 @@
   "phase": 0,
   "oracle_tier": "outcome",
   "law": "--format json changes only how results are shown; what a command admits, writes, deploys or runs is identical to the text run.",
-  "forward": "#5999"
+  "forward": "#7127"
 }
