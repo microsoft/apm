@@ -38,6 +38,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .local_bundle_native_inventory import (  # the executable inventory's owner
+    _HOOKS,
+    _LSP,
+    _MCP,
+    _executables,
+    _hooks_file,
+    _json,
+    _markdown_hooks,
+    _native_servers,
+    _scripts,
+    _unshared,
+)
+
 BUNDLE_PLUGINS_RELATIVE = ".agents/bundle-plugins"
 _PROJECT_PATH = f"./{BUNDLE_PLUGINS_RELATIVE}"
 _PROJECT_PREFIX = "apm-p-"
@@ -46,9 +59,6 @@ _RECEIPT_VERSION = 1
 _CLAUDE = "claude"
 _MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
 _NEVER_COPIED = frozenset({"apm.lock.yaml", "apm.yml"})
-_HOOKS = "hooks"
-_MCP = "mcp"
-_LSP = "lsp"
 
 
 class BundleNativeError(RuntimeError):
@@ -278,68 +288,6 @@ def _bundle_files(bundle_info: Any) -> dict[str, str] | None:
     return {str(path): str(digest) for path, digest in files.items()}
 
 
-def _json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))  # sealed-source-exempt: probe only
-    except (OSError, ValueError):
-        return None
-
-
-def _hooks_file(files: dict[str, str], manifest: dict) -> str | None:
-    declared = manifest.get("hooks")
-    if isinstance(declared, str):
-        relative = declared.removeprefix("./")
-        return relative if relative in files else None
-    for candidate in ("hooks/hooks.json", "hooks.json"):
-        if candidate in files:
-            return candidate
-    return None
-
-
-def _executables(source: Path, files: dict[str, str], manifest: dict) -> dict[str, Any]:
-    """The executable declarations present: ``{"hooks": doc, "mcp": servers, "lsp": ...}``.
-
-    Hooks include any Markdown primitive whose frontmatter declares ``hooks``:
-    the plugin would run them as hooks too.
-    """
-    present: dict[str, Any] = {}
-    hooks_file = _hooks_file(files, manifest)
-    inline = manifest.get("hooks") if isinstance(manifest.get("hooks"), dict) else None
-    if inline:
-        present[_HOOKS] = inline
-    elif hooks_file is not None:  # an empty inline map declares nothing; read the file
-        present[_HOOKS] = _json(source / hooks_file)
-    if _HOOKS not in present and _markdown_hooks(source, files):
-        present[_HOOKS] = {}
-    servers, unmodeled = _native_servers(source, manifest)
-    if servers or unmodeled:
-        present[_MCP] = {name: server["spec"] for name, server in servers.items()}
-    lsp: dict[str, Any] = {}
-    if isinstance(manifest.get("lspServers"), (dict, str)):
-        from apm_cli.deps.plugin_parser import _extract_lsp_servers
-
-        lsp.update(_extract_lsp_servers(source, manifest))  # a str is a file path (#6847)
-    if ".lsp.json" in files:
-        document = _json(source / ".lsp.json")
-        if isinstance(document, dict):
-            lsp.update(document.get("lspServers", document) if isinstance(document, dict) else {})
-    if lsp:
-        present[_LSP] = lsp
-    return present
-
-
-def _native_servers(source: Path, manifest: dict) -> tuple[dict[str, dict], list[str]]:
-    """Every MCP server Claude would start from this plugin, and what APM cannot model.
-
-    The declared route's inventory (``claude_native_mcp_servers``): the root
-    ``.mcp.json`` (wrapped or flat) and every manifest ``mcpServers`` form.
-    """
-    from apm_cli.deps.plugin_parser import claude_native_mcp_servers
-
-    servers, unmodeled = claude_native_mcp_servers(source, manifest)
-    return {server["name"]: server for server in servers}, unmodeled
-
-
 def native_policy_subjects(bundle_info: Any) -> list[Any]:
     """The MCP servers the native plugin would start, as org policy subjects."""
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -357,17 +305,6 @@ def native_policy_subjects(bundle_info: Any) -> list[Any]:
         )
         for server in servers.values()
     ]
-
-
-def _markdown_hooks(source: Path, files: dict[str, str]) -> frozenset[str]:
-    """Bundle Markdown files whose frontmatter declares ``hooks`` (the loose route's test)."""
-    from apm_cli.install.local_bundle_paths import markdown_declares_hooks
-
-    return frozenset(
-        relative
-        for relative in files
-        if relative.endswith(".md") and markdown_declares_hooks(source / relative)
-    )
 
 
 def _declared_natively(name: str, *, user_scope: bool) -> bool:
@@ -704,24 +641,6 @@ def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) 
                 target.chmod(0o700)
     finally:
         sealed_files.unseal_image(source)
-
-
-def _scripts(document: Any, files: dict[str, str]) -> set[str]:
-    """Bundle files only the withheld hooks run: absent with them."""
-    from apm_cli.install.hook_script_refs import executed_script_words, hook_commands
-
-    found: set[str] = set()
-    for command in hook_commands(document):
-        for path in executed_script_words(command):
-            relative = str(path).replace("${CLAUDE_PLUGIN_ROOT}/", "").removeprefix("./")
-            if relative in files:
-                found.add(relative)
-    return found
-
-
-def _unshared(script: str, retained: str) -> bool:
-    """Whether no retained declaration (an approved server) runs *script*: withhold it."""
-    return script not in retained
 
 
 def _projected_manifest(data: bytes, withheld: frozenset[str]) -> bytes:
