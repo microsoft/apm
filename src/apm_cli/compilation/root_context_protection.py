@@ -374,11 +374,32 @@ def hand_authored_root_context_blocks_write(
     if has_generated_marker_header(prefix, accepted_markers):
         return False
     protected_paths.add(path)
+    if canonical_name == "AGENTS.md":
+        # Law A: never advise deleting the team's own AGENTS.md; name the opt-in instead.
+        note = (
+            f"Protected {rel_path}: hand-authored file will not be overwritten."
+            f"{_managed_section_hint(canonical_name, base_dir)}"
+        )
+        if note not in warnings:
+            warnings.append(note)
+        return True
     warnings.append(
         f"Protected {rel_path}: hand-authored file will not be overwritten. "
-        f"{ROOT_CONTEXT_HAND_AUTHORED.sentence()}{_managed_section_hint(canonical_name, base_dir)}"
+        f"{ROOT_CONTEXT_HAND_AUTHORED.sentence()}"
     )
     return True
+
+
+_MANAGED_SECTION_HINT_LEAD = " To keep your text and let APM write the team's section, add "
+
+
+def is_agents_md_protection_note(text: str) -> bool:
+    """Whether *text* is the hand-written AGENTS.md notice: information, not a warning.
+
+    The user's file is safe and nothing is wrong, so compile renders it as one
+    ``[i]`` line instead of a ``[!]`` that would repeat on every compile (#6981).
+    """
+    return text.startswith("Protected ") and _MANAGED_SECTION_HINT_LEAD in text
 
 
 def _managed_section_hint(name: str, base_dir: Path) -> str:
@@ -389,7 +410,6 @@ def _managed_section_hint(name: str, base_dir: Path) -> str:
 
     start, end = _managed_section_markers(base_dir)
     return (
-        f" To keep your text and let APM write the team's section, add '{start}' and "
-        f"'{end}' where APM should write and set 'compilation.agents_md.mode: "
-        "managed_section' in apm.yml."
+        f"{_MANAGED_SECTION_HINT_LEAD}'{start}' and '{end}' where APM should write and "
+        "set 'compilation.agents_md.mode: managed_section' in apm.yml."
     )

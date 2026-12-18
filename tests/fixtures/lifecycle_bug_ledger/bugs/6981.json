@@ -17,6 +17,8 @@
     "tests/unit/compilation/test_agents_md_determinism.py::test_agents_md_bytes_do_not_depend_on_install_state",
     "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md",
     "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_keeps_a_hand_written_agents_md",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_touches_no_personal_file",
+    "tests/unit/compilation/test_project_root_context_protection.py::test_a_hand_written_agents_md_is_kept_with_one_info_line_naming_the_opt_in",
     "tests/integration/test_claude_agents_md_lifecycle.py::test_claude_install_then_compile_routes_instructions_to_agents_md",
     "tests/integration/test_claude_agents_md_lifecycle.py::test_hand_authored_claude_md_keeps_rules_until_it_imports_agents_md",
     "tests/integration/test_install_compile_copilot_dedup_e2e.py::test_compile_without_github_instructions_includes_content",

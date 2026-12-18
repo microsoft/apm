@@ -984,6 +984,19 @@ def _report_distributed_live_success(
         logger.success("Compilation completed successfully!", symbol="check")
 
 
+def _report_compile_warnings(logger: CommandLogger, warnings: list[str]) -> None:
+    """Print compile warnings; a hand-written AGENTS.md notice is one ``[i]`` (#6981)."""
+    from ...compilation.root_context_protection import is_agents_md_protection_note
+
+    for note in (w for w in warnings if is_agents_md_protection_note(w)):
+        logger.progress(note, symbol="info")
+    real = [w for w in warnings if not is_agents_md_protection_note(w)]
+    if real:
+        logger.warning(f"Compilation completed with {len(real)} warning(s):")
+        for warning in real:
+            logger.warning(f"  {warning}")
+
+
 def _report_protected_no_write(
     logger: CommandLogger,
     stats: dict[str, object],
@@ -1115,7 +1128,7 @@ def _compile_personal_instructions(
 
 @serialized_lifecycle_unless("dry_run")
 @lockfile_writer(LockfileWriter.COMPILE)
-def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
+def _run_compilation(
     logger: CommandLogger,
     target: str | list[str] | None,
     output: str,
@@ -1456,10 +1469,7 @@ def _run_compilation(  # noqa: PLR0912 -- one flow per compile mode
                     _display_next_steps(output)
 
     # Display warnings for all compilation modes
-    if result.warnings:
-        logger.warning(f"Compilation completed with {len(result.warnings)} warning(s):")
-        for warning in result.warnings:
-            logger.warning(f"  {warning}")
+    _report_compile_warnings(logger, result.warnings)
 
     if result.errors:
         logger.error(f"Compilation failed with {len(result.errors)} errors:")
@@ -1869,6 +1879,10 @@ def compile(  # noqa: PLR0913 -- Click handler
                 def prepare() -> None:
                     _pre_compile_then_validate(logger, verbose, source_root, clean=clean, run=True)
 
+            if target is None and _manifest_target(source_root or Path(".")) == []:
+                # targets: []: a plain compile writes the team's AGENTS.md only; your
+                # personal file is `apm compile --target <harness>`'s (#6981 part 2).
+                return
             _compile_personal_instructions(
                 target,
                 dry_run,

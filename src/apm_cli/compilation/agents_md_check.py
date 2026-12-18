@@ -106,7 +106,7 @@ def agents_md_drift(project_root: Path, targets: Iterable[object]) -> list[Drift
 def root_context_compile_remedy(outputs: str):
     """The one ``apm compile`` root-context remedy for *outputs*: install's project
     hint and ``agents-md-current`` both render it (one remedy-inventory row)."""
-    from ..core.remediation_install_policy import ROOT_CONTEXT_COMPILE
+    from ..core.remediation import ROOT_CONTEXT_COMPILE
 
     return ROOT_CONTEXT_COMPILE.bind(outputs=outputs)
 

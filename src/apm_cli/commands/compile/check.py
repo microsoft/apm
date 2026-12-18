@@ -17,8 +17,8 @@ def refused_with_check(flags: dict[str, object]) -> str | None:
     if not given:
         return None
     return (
-        f"Cannot use --check together with {', '.join(given)}: --check judges what a plain "
-        "'apm compile' writes in this directory"
+        f"Cannot use --check together with {', '.join(given)}: --check judges the team's "
+        "project-root AGENTS.md exactly as a plain compile writes it in this directory"
     )
 
 

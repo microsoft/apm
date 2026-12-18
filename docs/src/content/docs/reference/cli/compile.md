@@ -57,10 +57,12 @@ directory.
 
 Under `targets: []` (the team commits no harness files), a plain
 `apm compile` writes only the team's `AGENTS.md`: harness-neutral team
-content, never a harness's own root file. A hand-written `AGENTS.md` without
-markers is left untouched, and compile names the `<!-- apm:start -->` and
-`<!-- apm:end -->` markers (with `compilation.agents_md.mode: managed_section`)
-that let APM write the team's section into it.
+content, never a harness's own root file and never your personal file
+(`apm compile --target <harness>` writes that). A hand-written `AGENTS.md` without
+markers is left untouched: compile prints one `[i]` line naming the
+`<!-- apm:start -->` and `<!-- apm:end -->` markers (with
+`compilation.agents_md.mode: managed_section`) that let APM write the team's
+section into it.
 
 The root `CLAUDE.md` also imports installed packages' root
 `CLAUDE.md` files using manifest and lockfile paths, including transitive

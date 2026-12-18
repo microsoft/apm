@@ -47,10 +47,11 @@ steps:
     docs:
       page: reference/cli/compile.md
       commands: [apm compile --target copilot]
-    note: .github/instructions/ already covers Copilot, so AGENTS.md is not written
-    files: []
-    key_lines: ["AGENTS.md not generated (1 file) -- .github/instructions/ already covers Copilot"]
-    forbidden_lines: [Compilation completed but produced no output files]
+    note: >-
+      the team declares targets, so AGENTS.md stays complete for every reader and is
+      written even though .github/instructions/ also carries the instruction (#5393, #6981)
+    files: [AGENTS.md]
+    forbidden_lines: [Compilation completed but produced no output files, "AGENTS.md not generated"]
   - n: 5
     run: [apm install --frozen]
     exit: 0
