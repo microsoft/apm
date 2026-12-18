@@ -131,3 +131,47 @@ def test_a_personal_install_that_deploys_into_github_creates_it_with_its_files(
     github = bob.project / ".github"
     files = [p for p in github.rglob("*") if p.is_file()] if github.is_dir() else []
     assert files, result.stdout + result.stderr
+
+
+_SCOPED_RULE = '---\napplyTo: "**/*.py"\ndescription: Python rule\n---\nType every function.\n'
+_HOOK = (
+    '{"hooks": {"PreToolUse": [{"matcher": "Bash", '
+    '"hooks": [{"type": "command", "command": "echo guard"}]}]}}\n'
+)
+_MCP = (
+    "dependencies:\n  mcp:\n    - name: team-db\n      registry: false\n"
+    "      transport: stdio\n      command: team-db-server\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("family", "target", "written"),
+    [
+        ("instructions", "claude", ".claude/rules/python.md"),
+        ("hooks", "claude", ".claude/settings.json"),
+        ("mcp", "cursor", ".cursor/mcp.json"),
+    ],
+)
+def test_a_first_install_that_writes_creates_its_root_per_family(
+    tmp_path: Path, family: str, target: str, written: str
+) -> None:
+    """Positive control for lazy roots (#7022, QL condition 3): a missing root is
+    created by the first write of each family, instructions, hooks and MCP."""
+    from tests.lifecycle.team_world import TeamWorld
+
+    dev = TeamWorld(tmp_path).dev("ana", harness=target)
+    manifest = f"name: team\nversion: 1.0.0\ntargets: [{target}]\n"
+    if family == "instructions":
+        dev.write(".apm/instructions/python.instructions.md", _SCOPED_RULE)
+    elif family == "hooks":
+        dev.write(".apm/hooks/guard.json", _HOOK)
+    else:
+        manifest += _MCP
+    dev.write("apm.yml", manifest)
+    root = dev.project / written.split("/", 1)[0]
+    assert not root.exists()
+
+    result = dev.apm("install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (dev.project / written).is_file(), result.stdout + result.stderr
