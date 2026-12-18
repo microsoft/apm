@@ -59,17 +59,23 @@ HELPER_ASSERTION = re.compile(r"^_?(assert|expect|verify|check)")
 # even when its oracles read the lockfile or the model in process. The upgrade
 # lane's ``run_upgrade_cell`` (tests/lifecycle/upgrade/lane.py) and the crash
 # grid's ``run_kill_cell`` (tests/lifecycle/crash/seam.py) run every command
-# through ApmLifecycleRunner.
+# through ApmLifecycleRunner; the edit grid's ``run_edit_cell``
+# (tests/lifecycle/crash/edit_seam.py) runs the same installed script. ``TeamWorld`` (tests/lifecycle/team_world.py) runs
+# each developer's command through tests/lifecycle/driver.py.
 DRIVER_NAMES = frozenset(
     {
+        "TeamWorld",
         "apm_binary",
         "apm_binary_path",
         "apm_command",
+        # The apm script of a wheel built from the tree (tests/integration/conftest.py).
+        "apm_wheel_binary",
         "apm_engine_command",
         "ApmLifecycleRunner",
         "driver",
         "lifecycle_template",
         "lifecycle_world",
+        "run_edit_cell",
         "run_kill_cell",
         "run_upgrade_cell",
     }

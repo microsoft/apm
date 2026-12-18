@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
 
 # These imports are expected to fail on current main; that is the TDD-red point.
 from apm_cli.core.errors import (
-    AmbiguousHarnessError,
     NoHarnessError,
 )
 from apm_cli.core.target_detection import (
@@ -147,11 +147,78 @@ def test_resolution_autodetect_zero_signals_error(tmp_path):
         resolve_targets(tmp_path)
 
 
-def test_resolution_autodetect_multi_signals_error(tmp_path):
+def test_resolution_autodetect_multi_signals_select_their_union(tmp_path):
+    """#5955 T3: several root harnesses never cause an ambiguity error."""
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".cursor").mkdir()
-    with pytest.raises(AmbiguousHarnessError):
-        resolve_targets(tmp_path)
+    (tmp_path / "CLAUDE.md").write_text("", encoding="utf-8")
+    before = sorted(tmp_path.rglob("*"))
+
+    resolved = resolve_targets(tmp_path)
+
+    assert resolved.targets == ["claude", "cursor"]
+    assert resolved.source == "auto-detect from claude (.claude/, CLAUDE.md), cursor (.cursor/)"
+    assert sorted(tmp_path.rglob("*")) == before  # resolving writes nothing
+
+
+_AMBIGUITY = frozenset({"AmbiguousHarnessError", "render_ambiguous_error"})
+
+
+def _ambiguity_in_resolve_targets(source: str) -> list[str]:
+    """Names that would let resolve_targets stop on several harnesses again."""
+    tree = ast.parse(source)
+    resolve = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "resolve_targets"
+    )
+    found = {
+        node.id if isinstance(node, ast.Name) else node.attr
+        for node in ast.walk(resolve)
+        if isinstance(node, ast.Name | ast.Attribute)
+    }
+    found |= {
+        alias.name
+        for node in ast.walk(resolve)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    }
+    return sorted(found & _AMBIGUITY)
+
+
+def test_resolve_targets_never_raises_an_ambiguity_error():
+    """#5955 T3 guard: several root harnesses select their union, so resolve_targets
+    neither imports nor raises the ambiguity error."""
+    import apm_cli.core.target_detection as owner
+
+    source = Path(owner.__file__).read_text(encoding="utf-8")
+    assert _ambiguity_in_resolve_targets(source) == []
+    # Negative control: a raise slipped back into the owner is caught.
+    mutant = source.replace(
+        "def resolve_targets(",
+        "def resolve_targets(*_a, **_k):\n"
+        "    from apm_cli.core.errors import AmbiguousHarnessError\n"
+        "    raise AmbiguousHarnessError([])\n\n\ndef _resolve_targets_unused(",
+        1,
+    )
+    assert _ambiguity_in_resolve_targets(mutant) == ["AmbiguousHarnessError"]
+
+
+def test_resolution_autodetect_home_harnesses_never_add_a_team_target(tmp_path, monkeypatch):
+    """#5955: only root markers select; a harness installed in HOME is never a team target."""
+    home = tmp_path / "home"
+    for folder in (".cursor", ".codex", ".copilot"):
+        (home / folder).mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    before = sorted(tmp_path.rglob("*"))
+
+    resolved = resolve_targets(project)
+
+    assert resolved.targets == ["claude"]
+    assert sorted(tmp_path.rglob("*")) == before  # neither HOME nor the project changes
 
 
 # ---------------------------------------------------------------------------

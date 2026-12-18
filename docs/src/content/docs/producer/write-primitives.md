@@ -160,7 +160,7 @@ punctuation) fails the install before anything is written. Every other hook harn
 gets only the events its docs list: an unknown event is skipped for that harness with one
 warning, never written as a hook it would not run.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
-APM prints hook commands as their program, flags, script paths and hosts, with values masked.
+APM prints a hook command as written only when every word is a plain literal (such as `python3 hooks/check.py`); any other command prints as its program word followed by `[REDACTED]`. A relative Windows path (`hooks\check.py`) prints like its `/` spelling; a drive or UNC path is absolute and prints as `[REDACTED]`. `${CLAUDE_PROJECT_DIR}` before a plain relative path is shown by name, never expanded.
 
 Commands (slash commands) have no folder of their own: APM builds them from your
 prompts, as described above.

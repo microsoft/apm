@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from apm_cli.core.errors import AmbiguousHarnessError, NoHarnessError
+from apm_cli.core.errors import NoHarnessError
 from apm_cli.core.target_detection import resolve_effective_target_decision
 
 pytestmark = pytest.mark.component
@@ -138,12 +138,16 @@ def test_copilot_mcp_config_is_a_copilot_project_signal(_saved, tmp_path: Path) 
 
 
 @patch("apm_cli.config.get_install_target", return_value=None)
-def test_unrestricted_ambiguous_project_fails_closed(_saved, tmp_path: Path) -> None:
+def test_unrestricted_multi_harness_project_selects_each(_saved, tmp_path: Path) -> None:
+    """#5955 T3: several root harnesses select their union."""
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".cursor").mkdir()
+    before = sorted(tmp_path.rglob("*"))
 
-    with pytest.raises(AmbiguousHarnessError):
-        _resolve(tmp_path)
+    decision = _resolve(tmp_path)
+
+    assert decision.canonical_targets == ("claude", "cursor")
+    assert sorted(tmp_path.rglob("*")) == before  # deciding writes nothing
 
 
 @patch("apm_cli.config.get_install_target", return_value=None)

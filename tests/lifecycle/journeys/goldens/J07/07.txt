@@ -2,7 +2,7 @@
 $ apm list
 [exit 0]
 --- stdout
-Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: claude, codex, copilot One harness, e.g.: apm list -t claude   One name, e.g.: apm list live
+Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: copilot One harness, e.g.: apm list -t copilot   One name, e.g.: apm list live
 
 ./.agents/skills (4 copies)
   NAME     KIND   SCOPE    STATUS                                    PACKAGE@PIN
@@ -19,7 +19,7 @@ Agent config for <PROJECT> (project scope) and ~ (user scope) Harnesses: claude,
     0 untracked (no APM package).
 [>] One name, e.g.:             apm list live
 [>] One folder, e.g.:           apm list ./.agents/skills
-[>] One harness, e.g.:          apm list -t claude
+[>] One harness, e.g.:          apm list -t copilot
 [>] Copies compared by content: apm list -v
 [>] A ticket:                   apm list -f json
 [i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
@@ -36,7 +36,7 @@ triage (skill): 1 copy
     from acme/release-kit, in ./apm.yml
 
 [i] Which copy a harness loads is up to that harness: see its docs
-[>] Only one harness's folders, e.g.: apm list triage -t claude
+[>] Only one harness's folders, e.g.: apm list triage -t copilot
 [i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
 --- stderr
 $ apm list ./.agents/skills

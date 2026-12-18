@@ -81,7 +81,7 @@ SCENARIOS: dict[str, Scenario] = {
         ("compile", "--dry-run"),
         "stderr",
         "[!] apm.yml uses the deprecated 'target:' key; 'target:' will be removed in "
-        "v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. "
+        "v2.0.0 or later (not before 2027-02-17) in favor of 'targets:'. "
         "Replace 'target: claude' with "
         "'targets: [claude]'.",
     ),

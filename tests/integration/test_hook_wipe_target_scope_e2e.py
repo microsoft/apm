@@ -374,7 +374,7 @@ def test_a_dropped_target_keeps_an_unproven_entry_of_the_removed_package(
         ]
         codex_sidecar.write_text(json.dumps(sidecar), encoding="utf-8")
     else:
-        entry["hooks"][0]["command"] += " --strict"
+        entry["hooks"][0]["command"] += " strict"
     codex_settings.write_text(json.dumps(config), encoding="utf-8")
     kept_entry = json.dumps({k: v for k, v in entry.items() if k != "_apm_source"})
     _narrow_targets(project, ["claude"])

@@ -321,13 +321,11 @@ def display_hook_command(text: str) -> str:
     )
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    # Only a bounded prefix is ever read; a cut command still reads as cut.
-    bound = 2 * COMMAND_DISPLAY_CAP
-    line = " ".join(text[:bound].split())
-    if len(text) > bound:
-        line = line.ljust(COMMAND_DISPLAY_CAP + 1)
+    # Only a bounded prefix is ever read, unnormalised: the owner judges every
+    # character, so a line break is never collapsed into a plain space (#6444).
+    bound = COMMAND_DISPLAY_CAP + 1
     # Shaped first: its bounded, linear pass is all the later steps ever read.
-    shaped = shape_command_line(line)
+    shaped = shape_command_line(text[:bound])
     return printable_ascii_text(redact_secrets(redact_embedded_urls(shaped, drop_query=True)))
 
 

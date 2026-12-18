@@ -21,12 +21,15 @@ import threading
 import time
 from pathlib import Path
 
+from apm_cli.utils.sealed_probe import MemberTooLargeError
 from apm_cli.utils.stat_token import clock_is_host, stamp_of
 from apm_cli.utils.stat_token import trusted as stamp_trusted
 
 _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
+# Paths a seal recorded as absent (#6802): a file appearing there later stays absent.
+_ABSENT: set[str] = set()
 # Stamp trust lives on the invocation scope (core.invocation_memo), never here:
 # outside a scope, or while scopes overlap, nothing is trusted and every read
 # hashes. Its tables, see _trust(): member -> the (st_dev, st_ino, st_size,
@@ -103,6 +106,7 @@ def reset() -> None:
     with _LOCK:
         _FILES.clear()
         _MEMBERS.clear()
+        _ABSENT.clear()
         _ROOTS.clear()
         _SEALS.clear()
         _ROOT_MEMBERS.clear()
@@ -177,6 +181,46 @@ def seal_image(
             _ROOT_MEMBERS.setdefault(base, {}).update(bound)
             _index_directories(base, bound)
     return token
+
+
+def bind_files(files: dict[str, bytes]) -> None:
+    """Serve these exact bytes for these paths for the rest of the command (#6802).
+
+    No image root is sealed, so every other path reads as before. An approved
+    hook bundle is bound when its package is written: the pin is checked on
+    these bytes and the parse and the copy consume them.
+    """
+    import hashlib
+
+    if _trust() is None:
+        return  # outside a command's invocation scope nothing is bound (no leak)
+    with _LOCK:
+        for path, data in files.items():
+            key = _key(path)
+            if key in _MEMBERS or _sealed_root(os.path.dirname(key)) is not None:
+                continue  # an image seal already verifies it: never rebind its digest
+            _FILES[key] = data
+            _MEMBERS[key] = hashlib.sha256(data).hexdigest()
+
+
+def bind_absent(paths) -> None:
+    """Record *paths* as absent for the rest of the command (#6802).
+
+    A lookup the seal judged (which ``package.json`` governs a hook) keeps its
+    answer: a file created at one of these paths afterwards is not consulted. A
+    path a seal already verified is never recorded absent: its seal refuses it
+    once it is missing, so the lookup cannot skip it.
+    """
+    if _trust() is None:
+        return  # outside a command's invocation scope nothing is bound (no leak)
+    with _LOCK:
+        _ABSENT.update(key for key in map(_key, paths) if key not in _MEMBERS)
+
+
+def sealed_absent(path: str | Path) -> bool:
+    """Whether a seal recorded *path* as absent."""
+    with _LOCK:
+        return _key(path) in _ABSENT
 
 
 def _index_directories(base: str, keys) -> None:
@@ -299,13 +343,20 @@ def _sealed_root(key: str) -> str | None:
         key = parent
 
 
-def read_sealed(path: str | Path, *, ctime_is_change_time: bool | None = None) -> bytes | None:
+def read_sealed(
+    path: str | Path,
+    *,
+    ctime_is_change_time: bool | None = None,
+    max_bytes: int | None = None,
+) -> bytes | None:
     """The single reader of a sealed image member: the bytes to scan, parse or copy.
 
     None when *path* is in no sealed image. A synthesized file is served from its
     seal; any other member is read once and that buffer is returned only when it
     hashes to the member's bound digest. A member changed, deleted or added after
-    the seal raises :func:`changed_error`; it is never skipped.
+    the seal raises :func:`changed_error`; it is never skipped. A member over
+    *max_bytes* raises :class:`MemberTooLargeError` before it is buffered, and is
+    never returned (#6825 review). cost: one fstat per read, already taken.
     """
     import hashlib
 
@@ -314,14 +365,20 @@ def read_sealed(path: str | Path, *, ctime_is_change_time: bool | None = None) -
         return None
     synthesized = sealed(path)
     if synthesized is not None:
+        if max_bytes is not None and len(synthesized) > max_bytes:
+            raise MemberTooLargeError(path, len(synthesized), max_bytes)
         return synthesized
     if not digest:  # under a sealed image, but no member was verified there
         raise changed_error(path)
     read_at = time.time_ns()
     try:
-        data, status, after = _read_regular_file_status(path)
+        data, status, after = _read_regular_file_status(path, max_bytes=max_bytes)
     except OSError as exc:
         raise changed_error(path) from exc
+    except MemberTooLargeError as exc:
+        if _stamped_size_differs(path, exc.size):
+            raise changed_error(path) from exc
+        raise
     member = _key(path)
     trust = _trust()
     with _LOCK:
@@ -352,20 +409,30 @@ def read_sealed(path: str | Path, *, ctime_is_change_time: bool | None = None) -
     return data
 
 
+def _stamped_size_differs(path: str | Path, size: int) -> bool:
+    """Whether *path*'s seal stamped a size other than *size* (it changed since)."""
+    trust = _trust()
+    with _LOCK:
+        stamp = trust[0].get(_key(path)) if trust is not None else None
+    return stamp is not None and stamp[2] != size
+
+
 def _read_regular_file(path: str | Path) -> bytes:
     """*path*'s bytes in one read, never through a final link and never blocking."""
     return _read_regular_file_status(path)[0]
 
 
 def _read_regular_file_status(
-    path: str | Path,
+    path: str | Path, *, max_bytes: int | None = None
 ) -> tuple[bytes, os.stat_result, os.stat_result]:
     """*path*'s bytes and its open descriptor's status before and after the read,
     never through a final link and never blocking.
 
     A link swapped in for a member is refused at open (``O_NOFOLLOW``; an
     ``lstat`` where the platform lacks it); a FIFO or device opens without
-    blocking (``O_NONBLOCK``) and is refused before any read.
+    blocking (``O_NONBLOCK``) and is refused before any read. A file over
+    *max_bytes* (by its descriptor's size, or growing past it mid-read) raises
+    :class:`MemberTooLargeError` without buffering the rest.
     """
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -376,9 +443,15 @@ def _read_regular_file_status(
         status = os.fstat(fd)
         if not stat.S_ISREG(status.st_mode):
             raise OSError(f"not a regular file: {path}")
+        if max_bytes is not None and status.st_size > max_bytes:
+            raise MemberTooLargeError(path, status.st_size, max_bytes)
         chunks = []
+        total = 0
         while chunk := os.read(fd, 1 << 20):
             chunks.append(chunk)
+            total += len(chunk)
+            if max_bytes is not None and total > max_bytes:
+                raise MemberTooLargeError(path, total, max_bytes)
         after = os.fstat(fd)
     finally:
         os.close(fd)

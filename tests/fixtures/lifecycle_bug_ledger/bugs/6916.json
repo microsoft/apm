@@ -1,0 +1,21 @@
+{
+  "issue": 6916,
+  "pr": 6916,
+  "fixed_in": "Unreleased",
+  "summary": "apm prune deleted a clone's proven personal file (receipted, kept out of git by the managed exclude, bytes held) once a teammate added a team harness that reads its folder: remove_receipt_orphans never applied excluded_personal_files, which only the audit --ci and install --frozen predicate did. The one orphan-selection owner now keeps proven personal files for every command that deploys nothing (prune, its preview, audit --ci, install --frozen); install, which re-derives the personal set, still retires the personal outputs it no longer deploys.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_prune_keeps_a_live_personal_file_in_a_shared_folder",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_prune_still_removes_a_personal_output_no_longer_proven",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_the_next_install_keeps_and_names_an_edited_withheld_personal_file",
+    "tests/lifecycle/scenarios/test_team_overlay.py::test_the_next_install_retires_a_withheld_unedited_personal_render",
+    "tests/lifecycle/security/test_incremental_deploy_differential.py::test_install_after_a_change_equals_a_fresh_deploy"
+  ],
+  "why_missed": "The live-personal exclusion was applied inline in held_orphan_paths only, so audit --ci and install --frozen kept the file while prune and install cleanup, which call remove_receipt_orphans directly, never saw it; no cell ran apm prune after a team target change made a personal file's folder a team harness input.",
+  "negative_control": "The keep cell fails on ebc140b8 (red commit 667b7922): prune prints Cleaned 1 deployed file(s) and deletes .agents/skills/solo/SKILL.md. The control cell passes before and after the fix: once the managed exclude line is gone, prune --dry-run lists the file and prune removes it. The next install, which withholds codex from the team-read folder and names why, retires the unedited render prune kept (test_the_next_install_retires_a_withheld_unedited_personal_render) and keeps and names an edited one (test_the_next_install_keeps_and_names_an_edited_withheld_personal_file)."
+}

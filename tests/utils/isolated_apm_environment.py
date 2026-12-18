@@ -279,6 +279,23 @@ ISOLATED_USER_ROOT_ENV_NAMES = frozenset(
 # developer's value would let a test write workflows into their real app database.
 # Stripped like the user roots above; a test may still pin one through overrides.
 ISOLATED_HARNESS_STATE_ENV_NAMES = frozenset({"APM_COPILOT_APP_DB"})
+
+
+def _transport_env_names() -> frozenset[str]:
+    """Inherited proxy, TLS and HTTP variables that change git's ref request.
+
+    The product's in-process ref listing answers only when none is set and runs
+    ``git ls-remote`` otherwise (``anonymous_ref_listing._FALLBACK_ENV``), so a
+    host value (``GIT_PROXY_COMMAND``, ``SSL_CERT_DIR``, ...) moved a world's
+    counts off the path CI measures. Stripped like the user roots; a test may
+    still set one through overrides.
+    """
+    from apm_cli.deps.anonymous_ref_listing import _FALLBACK_ENV
+
+    return frozenset(name.upper() for name in _FALLBACK_ENV)
+
+
+ISOLATED_TRANSPORT_ENV_NAMES = _transport_env_names()
 DURABLE_ENVIRONMENT_ROOTS = (
     "HOME",
     "USERPROFILE",
@@ -332,6 +349,7 @@ def _should_strip_inherited(name: str) -> bool:
         normalized_name in _PROTECTED_OVERRIDE_NAMES
         or normalized_name in ISOLATED_USER_ROOT_ENV_NAMES
         or normalized_name in ISOLATED_HARNESS_STATE_ENV_NAMES
+        or normalized_name in ISOLATED_TRANSPORT_ENV_NAMES
         or normalized_name.startswith(_STRIPPED_ENV_PREFIXES)
     )
 
@@ -426,8 +444,11 @@ class IsolatedApmEnvironment:
             directory.mkdir(parents=True)
 
         git_config = root / "gitconfig"
+        # No git call starts a detached auto-maintenance: it writes
+        # .git/objects/maintenance.lock while a snapshot walks the tree (#6961, #7035).
         git_config.write_text(
-            '[protocol "file"]\n\tallow = always\n',
+            '[protocol "file"]\n\tallow = always\n'
+            "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
             encoding="utf-8",
         )
         (home / ".gitconfig").write_text(

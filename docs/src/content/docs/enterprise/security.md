@@ -97,8 +97,11 @@ risk that remains.
 - **No malware or semantic scanning.** The content scan covers hidden Unicode and nothing else.
 - **Not a sandbox.** Policy decides what gets installed. The harness decides what runs
   and with which permissions; configure it there.
-- **Project installs, not user installs.** Org policy is discovered from the repository's git remote, so
-  user-scope installs (`apm install -g`) are not governed by it.
+- **Project installs, unless you opt user scope in.** Org policy is discovered from the repository's git remote, so
+  when the `policy-source` key is unset, user-scope installs (`apm install -g`) are not governed by it. See
+  [Govern user-scope installs](../apm-policy/#govern-user-scope-installs). A
+  [machine policy](../apm-policy/#set-a-machine-policy-as-an-administrator) still applies
+  there, with no opt-in.
 :::
 
 ## HTTPS transport trust

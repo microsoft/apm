@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-> **Normative reference:** This page describes the CLI's v0.3 working draft. [OpenAPM v0.1, Section 4](../../specs/openapm-v01/#4-manifest-format-apmyml) defines the normative contract; proposed amendment 0.1.48 selects a [corrected dependency/MCP schema](/apm/specs/schemas/manifest-v0.1.48.schema.json). Review, publication and supporting CLI release remain separate steps. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
+> **Normative reference:** This page describes the CLI's v0.3 working draft. [OpenAPM v0.1, Section 4](../../specs/openapm-v01/#4-manifest-format-apmyml) defines the normative contract; proposed amendment 0.1.89 selects a [manifest schema](/apm/specs/schemas/manifest-v0.1.89.schema.json) (the 0.1.48 dependency/MCP correction that also admits `targets: []`). Review, publication and supporting CLI release remain separate steps. See [schema identity and status](../../specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
 
 <dl>
 <dt>Version</dt><dd>0.3 (Working Draft)</dd>
@@ -77,7 +77,8 @@ Two fields are REQUIRED at parse time: `name` and `version`. All other fields ar
 
 The standard `$schema` key selects the manifest contract; omission selects
 APM's current working draft. The corrected OpenAPM v0.1 candidate uses
-`https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.48.schema.json`.
+`https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.89.schema.json`
+(0.1.48 also remains accepted; it rejects `targets: []`).
 Adopt that explicit URL only after the resource is published and with a CLI
 version that recognizes it; its presence in this reference does not announce
 either event. Unknown identities fail closed, not
@@ -204,8 +205,8 @@ For project-scope commands, when both fields are omitted, APM auto-detects from 
 Once set, the field is authoritative.
 An org policy can require the declaration: with
 [`manifest.require_explicit_targets`](../policy-schema/#manifest), `apm audit --ci`
-fails unless `apm.yml` declares valid, non-empty targets. Install and compile still
-auto-detect.
+fails unless `apm.yml` has a valid `targets:` declaration, including an explicit empty
+list. Install and compile still auto-detect.
 
 ```yaml
 # Single target
@@ -221,6 +222,20 @@ targets:
 ```
 
 When a list is specified, only those targets are compiled, installed, and packed; no output is generated for unlisted targets.
+
+`targets: []` declares that the team commits no harness files: every harness is
+the developer's own ([req-mf-030](../../specs/openapm-editors-draft/#req-mf-030)). `apm install`
+locks the dependencies and deploys nothing for the team. A harness of your own
+(saved for this clone, in your home folder, or an untracked project folder) gets
+the team's content as personal output: kept out of git and out of
+`apm.lock.yaml`, with native plugins deployed loose. With no harness of your own
+(CI, a fresh clone) the install prints
+`Targets: none, the team commits no harness files`. A lockfile written earlier keeps
+its records and files until you remove the last team harness with
+`apm targets remove <harness>`; after a hand edit to `[]`, name a harness the
+lockfile still records. An empty list in `~/.apm/apm.yml`, and `targets: null`
+or `""`, are parse errors. The empty list needs the first APM release that
+implements req-mf-030; older releases refuse it before writing anything.
 
 Use `targets:` with a YAML list in new manifests. A scalar remains accepted
 as a one-item compatibility input. Declaring both fields is a parse error.
@@ -414,6 +429,8 @@ Unknown keys under a registry entry MUST be rejected at parse time (typo guard);
 
 **Effective default registry:** project `registries.default` if present; otherwise the registry marked `"default": true` in `~/.apm/config.json` (via `apm config set registry.<name>.default true`). Only one default is active at a time.
 
+A project's `registries.default` routes only that manifest's own shorthand dependencies; a transitive shorthand uses the registry only if its intermediate package's `apm.yml` declares `registries.default`, or a user-scope default (`apm config set registry.<name>.default true`) is set, which applies to direct and transitive dependencies alike.
+
 For full client semantics - auth, lockfile fields, and routing rules - see the [Registries guide](../registries/). For the wire contract servers implement, see the [Registry HTTP API](../registry-http-api/).
 
 ### 3.12. Extension keys
@@ -559,6 +576,8 @@ The `host:port` shorthand resolves as HTTPS. SSH custom ports require the
 `ssh://` URL form.
 
 When a default registry is configured - via `registries.default` in `apm.yml` or `registry.<name>.default true` in `~/.apm/config.json` - plain `shorthand_form` entries with a `#<selector>` route through that registry instead of Git.
+
+A project's `registries.default` routes only that manifest's own shorthand dependencies; a transitive shorthand uses the registry only if its intermediate package's `apm.yml` declares `registries.default`, or a user-scope default (`apm config set registry.<name>.default true`) is set, which applies to direct and transitive dependencies alike.
 
 `clone-url` MAY include a `:port` segment on `https://`, `http://`, and `ssh://git@` forms (e.g. `ssh://git@host:7999/owner/repo.git`). The SCP shorthand `git@host:path` cannot carry a port - `:` is the path separator in that form. When a port is present, APM preserves it across all clone attempts: the SSH attempt uses `ssh://host:PORT/...` and the HTTPS fallback uses `https://host:PORT/...` (same port on both protocols). For HTTPS custom-port dependencies, APM writes the scheme-free shorthand `host:PORT/owner/repo[#ref]` to `apm.yml` and can parse that form on the next run. The shorthand port `:443` normalizes to no port.
 

@@ -144,7 +144,9 @@ jobs:
   windows-compat-gate-1:
     name: Windows Compatibility Gate (1/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    # RC3 used 96% of a 20-minute cap and runners vary 1.25-1.43x on the same
+    # tests (#7026); a timeout still cancels the job, which fails the gate.
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -227,7 +229,7 @@ jobs:
   windows-compat-gate-2:
     name: Windows Compatibility Gate (2/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -237,7 +239,7 @@ jobs:
   windows-compat-gate-3:
     name: Windows Compatibility Gate (3/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -247,7 +249,7 @@ jobs:
   windows-compat-gate-4:
     name: Windows Compatibility Gate (4/4)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:

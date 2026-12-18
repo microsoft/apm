@@ -178,13 +178,14 @@ def preflight_lsp_targets(ctx: "InstallContext") -> None:
     if not _graph_declares_trusted_lsp(ctx):
         return
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
 
-    decision = ctx.target_decision
+    decision = service_preflight_decision(ctx)  # the projection the LSP write uses (FPpKp)
     require_lsp_capable_target(
         _resolve_lsp_target_runtimes(
             project_root=ctx.project_root,
             user_scope=ctx.scope is InstallScope.USER,
-            runtime=preflight.runtime,
+            runtime=team_service_runtime(preflight.runtime, ctx.target_decision, decision),
             exclude=preflight.exclude,
             apm_config=lsp_target_config(ctx.apm_package),
             explicit_target=decision.value if decision is not None else ctx.target_override,

@@ -32,12 +32,6 @@ class NoHarnessError(TargetResolutionError):
     pass
 
 
-class AmbiguousHarnessError(TargetResolutionError):
-    """Multiple distinct harness signals detected -- user must disambiguate."""
-
-    pass
-
-
 class UnknownTargetError(TargetResolutionError):
     """A target token is not in the canonical set."""
 
@@ -70,16 +64,42 @@ def _signal_list() -> str:
     )
 
 
+# Signals that never select a harness on their own (#5955): the refusal names each found.
+_WEAK_SIGNALS = ((".github", True), ("AGENTS.md", False), (".mcp.json", False), (".agents", True))
+
+
+def _weak_signals_found(project_root: Path | None) -> str:
+    """The refusal's line naming each weak signal in *project_root*, or nothing."""
+    if project_root is None:
+        return ""
+    import shutil
+
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    found = [
+        f"{name}/" if is_dir else name
+        for name, is_dir in _WEAK_SIGNALS
+        if ((project_root / name).is_dir() if is_dir else (project_root / name).is_file())
+    ]
+    # A harness's CLI on PATH is a weak signal too: one which() per harness (#5955).
+    found += [f"{name} on PATH" for name in sorted(KNOWN_TARGETS) if shutil.which(name)]
+    if not found:
+        return ""
+    return f"It found {', '.join(found)}, which never select a harness on their own.\n"
+
+
 def render_no_harness_error(project_root: Path | None = None) -> str:
     """Render the 3-section error for 'no signal detected'.
 
-    Convergence item 10: simplified copy with discovery-before-action.
+    Convergence item 10: simplified copy with discovery-before-action. Weak
+    signals found in *project_root* are named, never acted on (#5955).
     """
     return (
         "No harness detected\n"
         "\n"
         f"APM scanned for harness markers ({_signal_list()})"
         " but found none in this project.\n"
+        f"{_weak_signals_found(project_root)}"
         "\n"
         "Previously APM defaulted to copilot; this is now explicit.\n"
         "\n"
@@ -93,30 +113,6 @@ def render_no_harness_error(project_root: Path | None = None) -> str:
         "\n"
         "  targets:\n"
         "    - claude"
-    )
-
-
-def render_ambiguous_error(project_root: Path | None, detected: list[str]) -> str:
-    """Render the 3-section error for 'multiple harnesses detected'."""
-    detected_csv = ", ".join(detected)
-    # Both remedies name the whole detected set, so either one converges.
-    declared = "\n".join(f"    - {target}" for target in detected)
-    return (
-        f"Multiple harnesses detected: {detected_csv}\n"
-        "\n"
-        f"APM found signals for {detected_csv} but cannot decide which\n"
-        "to deploy to. Pin your targets explicitly.\n"
-        "\n"
-        "Fix with one of:\n"
-        "\n"
-        f"  apm install --target {','.join(detected)}\n"
-        f"  apm install --target {','.join(detected)} --dry-run   # preview first\n"
-        "  apm targets                            # see all detected harnesses\n"
-        "\n"
-        "Or declare in apm.yml:\n"
-        "\n"
-        "  targets:\n"
-        f"{declared}"
     )
 
 

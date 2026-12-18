@@ -260,6 +260,33 @@ def _unset_config_key(key: str) -> None:
     _invalidate_config_cache()
 
 
+def get_policy_source() -> str | None:
+    """Return the user-scope policy source (``apm config set policy-source``), or None."""
+    value = get_config_if_exists().get("policy_source")
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def set_policy_source(ref: str) -> str:
+    """Store the policy source ``-g`` commands enforce; return the stored ref (#3703).
+
+    Accepts what ``APM_POLICY_SOURCE`` accepts: an ``https://`` URL or a local
+    policy file, stored as an absolute path so it never depends on the cwd.
+
+    Raises:
+        ValueError: If *ref* is neither form.
+    """
+    from apm_cli.policy.selected_source import user_source_ref
+
+    stored = user_source_ref(ref)
+    update_config({"policy_source": stored})
+    return stored
+
+
+def unset_policy_source() -> None:
+    """Remove the user-scope policy source; ``-g`` then loads no org policy, as before."""
+    _unset_config_key("policy_source")
+
+
 def unset_temp_dir() -> None:
     """Remove the ``temp_dir`` key from the config file.
 

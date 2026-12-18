@@ -10,12 +10,14 @@ repositories stay with the template.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import stat
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -41,7 +43,11 @@ def remove_tree(path: Path, *, missing_ok: bool = True) -> None:
         raise FileNotFoundError(path)
     for root, _dirs, files in os.walk(path):
         for name in files:
-            os.chmod(os.path.join(root, name), stat.S_IWRITE | stat.S_IREAD)
+            entry = os.path.join(root, name)
+            # Never through a link: chmod follows one onto a file outside the tree, and
+            # a link is unlinked whatever its target's mode (Linux has no lchmod).
+            if not os.path.islink(entry):
+                os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
     shutil.rmtree(path)
 
 
@@ -55,6 +61,81 @@ def copy_tree(source: Path, dest: Path) -> str:
         remove_tree(dest)
     shutil.copytree(source, dest, symlinks=True)
     return "copytree"
+
+
+@contextlib.contextmanager
+def restored(root: Path) -> Iterator[None]:
+    """Run the body in place at *root*, then put *root* back exactly as it was.
+
+    The body sees the world at its own paths and entries, so user-scope state APM keys
+    by a hash of the resolved root, and receipts bound to a root's inode, still match;
+    a clone at another path, or a swapped-in copy, would orphan them. On exit every
+    entry is synced back from a snapshot in place: added entries are removed, changed
+    files get their old bytes, mode and times in the same inode, deleted ones return.
+    """
+    snapshot = root.parent / f"{root.name}.snapshot"
+    remove_tree(snapshot)
+    copy_tree(root, snapshot)
+    try:
+        yield
+    finally:
+        _sync_back(snapshot, root)
+        remove_tree(snapshot)
+
+
+def _sync_back(snapshot: Path, root: Path) -> None:
+    """Make *root* equal *snapshot* entry by entry, keeping every surviving inode."""
+    for current, dirs, files in os.walk(root, topdown=False):
+        for name in files + dirs:
+            path = Path(current, name)
+            kept = snapshot / path.relative_to(root)
+            if not os.path.lexists(kept) or _kind(kept) != _kind(path):
+                if path.is_dir() and not path.is_symlink():
+                    remove_tree(path)
+                else:
+                    if not path.is_symlink():
+                        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)  # git's read-only packs
+                    path.unlink()
+    folders = []
+    for current, dirs, files in os.walk(snapshot):
+        for name in dirs + files:
+            kept = Path(current, name)
+            path = root / kept.relative_to(snapshot)
+            if kept.is_symlink():
+                if not path.is_symlink() or os.readlink(path) != os.readlink(kept):
+                    if os.path.lexists(path):
+                        path.unlink()
+                    os.symlink(os.readlink(kept), path)
+            elif kept.is_dir():
+                path.mkdir(exist_ok=True)
+                folders.append((kept, path))
+            else:
+                _restore_file(kept, path)
+    folders.append((snapshot, root))
+    for kept, path in reversed(folders):  # deepest first: a child's writes move its parent's mtime
+        shutil.copystat(kept, path)
+
+
+def _kind(path: Path) -> str:
+    if path.is_symlink():
+        return "link"
+    return "dir" if path.is_dir() else "file"
+
+
+def _restore_file(kept: Path, path: Path) -> None:
+    before, now = kept.stat(), (path.stat() if path.exists() else None)
+    same = now is not None and (before.st_size, before.st_mtime_ns, before.st_mode) == (
+        now.st_size,
+        now.st_mtime_ns,
+        now.st_mode,
+    )
+    if same and kept.read_bytes() == path.read_bytes():
+        return
+    if now is not None:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    with open(path, "wb") as handle:  # in place: the inode survives
+        handle.write(kept.read_bytes())
+    shutil.copystat(kept, path)
 
 
 def clone(template: World, dest: Path) -> World:

@@ -42,6 +42,7 @@ it reaches this module, so withheld writes are never staged or flushed.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 from collections.abc import Callable, Iterator
@@ -64,7 +65,9 @@ class LockfileWriter(StrEnum):
     ``apm mcp install`` forwards to ``apm install --mcp`` (``INSTALL_MCP``);
     ``apm deps update`` is an ``UPDATE``; ``apm lock`` runs the install
     service in lockfile-only mode under ``LOCK``; ``apm unpack`` records the
-    files it wrote under ``UNPACK``.
+    files it wrote under ``UNPACK``; ``apm init --discover --apply`` pins the
+    skills it declares in place under ``INIT`` (#6550); ``apm targets remove`` of
+    the last team harness migrates the lockfile to the empty team under ``TARGETS``.
     """
 
     INSTALL = "install"
@@ -76,6 +79,8 @@ class LockfileWriter(StrEnum):
     PRUNE = "prune"
     COMPILE = "compile"
     UNPACK = "unpack"
+    INIT = "init"
+    TARGETS = "targets"
 
 
 class _Removed:
@@ -520,6 +525,24 @@ def after_lockfile_commit(action: Callable[[], None], *, first: bool = False) ->
         scope.after_commit.append(action)
 
 
+# Writes that reach disk with every lockfile commit, right before it (#6383): an
+# ``apm.yml`` an install staged in process. Registered when staged, so the order
+# holds even when the lockfile commits before the install transaction completes.
+_companions: list[Callable[[], None]] = []
+
+
+def publish_with_lockfile(action: Callable[[], None]) -> None:
+    """Run *action* right before the next lockfile write this process commits."""
+    if action not in _companions:
+        _companions.append(action)
+
+
+def forget_lockfile_companion(action: Callable[[], None]) -> None:
+    """Drop *action* registered by :func:`publish_with_lockfile`, if it never ran."""
+    with contextlib.suppress(ValueError):
+        _companions.remove(action)
+
+
 def before_lockfile_commit(action: Callable[[], None]) -> None:
     """Run *action* just before what this command staged is written (#4863).
 
@@ -648,7 +671,7 @@ def _commit(scope: _WriteScope) -> None:
             mark()
     rendered = []
     for key, document in scope.pending.items():
-        prior, on_disk = None, True
+        prior, on_disk = None, False  # a removal is what the command left: noted below
         if not isinstance(document, _Removed):
             prior = _disk_bytes(key)  # one read: compared as text, put back as bytes
             text = None if prior is None else decode_lockfile_bytes(prior)
@@ -661,6 +684,10 @@ def _commit(scope: _WriteScope) -> None:
         rendered.append((key, document, on_disk, prior))
     # The marks and rendering ran; nothing is published yet: a SIGTERM dropped there stops here.
     raise_if_terminated()
+    if rendered:  # the staged apm.yml goes to disk with its lockfile, never without it
+        companions, _companions[:] = list(_companions), []
+        for companion in companions:
+            companion()
     published: list[tuple[Path, bytes | None]] = []
     batch = dict(scope.pending)  # what a retry must publish again if this commit stops
     try:
@@ -711,3 +738,13 @@ def _note_published(path: Path, data: bytes | None) -> None:
     from .previous_user_state import note_published
 
     note_published(_key(path), data)
+
+
+def persist_retired_lockfile(lockfile: object, path: Path) -> None:
+    """Commit a lockfile a retirement changed; raises when the write fails.
+
+    The one commit site uninstall and the empty-team migration share
+    (req-mf-030 (d)): uninstall catches the failure and warns, while the
+    migration lets it abort so its journal puts every file back.
+    """
+    lockfile.write(path)

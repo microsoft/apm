@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
+from apm_cli.utils import interactive
+
 from ...core.command_logger import library_logger
 from ...core.deprecations import deprecation_message
 from ...core.token_manager import GitHubTokenManager
@@ -847,8 +849,6 @@ class CopilotClientAdapter(MCPClientAdapter):
                 self._last_env_placeholder_keys.add(match.group(1))
             return self._translate_env_placeholder_for_runtime(value)
 
-        from rich.prompt import Prompt
-
         env_overrides = env_overrides or {}
         # Managed collection (env_overrides) or a refused prompt (CI, E2E, no TTY).
         skip_prompting = self._should_skip_env_prompts(env_overrides)
@@ -864,7 +864,7 @@ class CopilotClientAdapter(MCPClientAdapter):
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
                 prompt_text = f"Enter value for {env_name}"
-                env_value = Prompt.ask(prompt_text, password=True)
+                env_value = interactive.rich_prompt(prompt_text, password=True)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)

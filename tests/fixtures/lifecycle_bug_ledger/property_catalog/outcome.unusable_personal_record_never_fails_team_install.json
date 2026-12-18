@@ -1,0 +1,6 @@
+{
+  "id": "outcome.unusable_personal_record_never_fails_team_install",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "A personal-harness record APM cannot use (unreadable, unparsable, linked, or in a folder it cannot examine) never fails the team install: only the personal layer is disabled, under one [!] naming the record and the repair."
+}

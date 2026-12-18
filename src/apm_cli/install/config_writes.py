@@ -25,6 +25,19 @@ def _project_relative(path: Path, project_root: Path) -> str | None:
     return path.name if parent == "." else f"{parent}/{path.name}"
 
 
+def _client_root_label(path: Path) -> str | None:
+    """*path*'s absolute POSIX label when it sits under a configured client root."""
+    import os
+
+    from apm_cli.policy.unmanaged_scan import client_roots
+
+    parent = Path(os.path.realpath(path.parent))
+    for root in client_roots():
+        if parent == root or root in parent.parents:
+            return (parent / path.name).as_posix()
+    return None
+
+
 def mcp_config_files(
     runtimes: Iterable[str],
     *,
@@ -51,7 +64,14 @@ def mcp_config_files(
         except (ValueError, OSError, TypeError):
             continue
         rel = _project_relative(config_path, project_root)
+        if rel is None and user_scope:
+            # A client root outside the scope root (CODEX_HOME): named by absolute path,
+            # as unmanaged_files judges it (#6734, amendment 0.1.98).
+            rel = _client_root_label(config_path)
         if rel is None:
+            continue
+        if rel.startswith("/"):
+            found[rel] = None
             continue
         top = rel.split("/", 1)[0]
         if (
@@ -165,6 +185,8 @@ def lsp_config_files(
             continue
         path = LSPIntegrator.config_path(runtime, project_root, user_scope=user_scope)
         rel = _project_relative(path, project_root)
+        if rel is None and user_scope:
+            rel = _client_root_label(path)
         if rel is not None:
             found[rel] = None
     return tuple(found)
@@ -180,10 +202,14 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
         prepare_lsp_integration,
     )
     from apm_cli.install.mcp.collision_preflight import _Silent
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
     from apm_cli.install.template import effective_allow_map
 
     filters = getattr(ctx, "lsp_preflight", None)
-    if not isinstance(filters, LspPreflight) or ctx.target_decision is None:
+    if not isinstance(filters, LspPreflight):
+        return ()
+    decision = service_preflight_decision(ctx)
+    if decision is None:
         return ()
     user_scope = is_user_scope(ctx.scope)
     prepared = prepare_lsp_integration(
@@ -195,10 +221,10 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
         logger=_Silent(),
         existing_lock=getattr(ctx, "existing_lockfile", None),
         user_scope=user_scope,
-        runtime=filters.runtime,
+        runtime=team_service_runtime(filters.runtime, ctx.target_decision, decision),
         exclude=filters.exclude,
-        target_context=(lsp_target_config(ctx.apm_package), ctx.target_decision.value, ctx.scope),
-        target_decision=ctx.target_decision,
+        target_context=(lsp_target_config(ctx.apm_package), decision.value, ctx.scope),
+        target_decision=decision,
         executable_context=(effective_allow_map(ctx), True),
         no_policy=ctx.no_policy,
         # A native plugin this run declares loads its servers itself (#4956).
@@ -223,18 +249,24 @@ def _pipeline_mcp_config_files(ctx: Any) -> tuple[str, ...]:
     """MCP config files the install pipeline's MCP stage would write for *ctx*."""
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
+    from apm_cli.install.overlay_services import service_preflight_decision, team_service_runtime
 
-    if not ctx.preview_mcp_dependencies or ctx.target_decision is None:
+    if not ctx.preview_mcp_dependencies:
+        return ()
+    decision = service_preflight_decision(ctx)
+    if decision is None:
         return ()
     filters = ctx.lsp_preflight
+    raw = filters.runtime if filters else getattr(ctx, "runtime", None)
     return projected_mcp_config_files(
         project_root=ctx.project_root,
         user_scope=is_user_scope(ctx.scope),
-        runtime=filters.runtime if filters else getattr(ctx, "runtime", None),
+        # The MCP write's own runtime filter (Copilot config_writes:224).
+        runtime=team_service_runtime(raw, ctx.target_decision, decision),
         exclude=filters.exclude if filters else getattr(ctx, "exclude", None),
         apm_config=lsp_target_config(ctx.apm_package),
-        explicit_target=ctx.target_decision.value,
-        target_decision=ctx.target_decision,
+        explicit_target=decision.value,
+        target_decision=decision,
         scope=ctx.scope,
         mcp_deps=ctx.preview_mcp_dependencies,
         lockfile=getattr(ctx, "existing_lockfile", None),
@@ -249,6 +281,7 @@ def refuse_unmanaged_service_writes(
     prepared_lsp: Any,
     target_context: tuple[Any, Any, Any],
     dry_run: bool = False,
+    runtime: str | None = None,
 ) -> None:
     """Judge ``unmanaged_files`` on a services-only install before it writes (#4956).
 
@@ -257,7 +290,9 @@ def refuse_unmanaged_service_writes(
     to write are judged here as one projection, with the files already in the
     governed directories, under the policy of the root the install writes to.
     An install that writes no config file is not judged; *dry_run* previews
-    the verdict without stopping.
+    the verdict without stopping. *runtime* is the service write's own filter
+    (team_service_runtime), never the raw ``--runtime`` (Copilot
+    service_integration:104).
     """
     from apm_cli.constants import InstallMode
     from apm_cli.core.scope import get_deploy_root, is_user_scope, manifest_root
@@ -276,7 +311,7 @@ def refuse_unmanaged_service_writes(
         projected += projected_mcp_config_files(
             project_root=ctx.project_root,
             user_scope=user_scope,
-            runtime=ctx.runtime,
+            runtime=runtime,
             exclude=ctx.exclude,
             apm_config=apm_config,
             explicit_target=target_decision.value,
@@ -294,7 +329,9 @@ def refuse_unmanaged_service_writes(
         )
     if not projected:
         return  # no config write: the install changes nothing the gate governs
-    check = refuse_unmanaged_files(
+    # Warnings land on the logger's collector, which the post-install summary renders
+    # once, with the MCP policy gate's, when no pipeline ran (#6587).
+    refuse_unmanaged_files(
         ctx.logger,
         policy,
         ctx.project_root,
@@ -302,9 +339,6 @@ def refuse_unmanaged_service_writes(
         dry_run=dry_run,
         projected_writes=projected,
     )
-    if check is not None and check.details and not dry_run:
-        # No pipeline summary renders this entry's warnings; render them as --mcp does.
-        ctx.logger.render_summary()
 
 
 def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
@@ -340,7 +374,7 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         )
         if not (declared or recorded):
             return
-        decision = resolve_package_target_decision(
+        requested = resolve_package_target_decision(
             ctx.project_root,
             package=package,
             explicit_target=ctx.target or ctx.runtime,
@@ -348,6 +382,11 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         )
     except Exception:  # the real install reports an unreadable manifest, lock or target
         return
+    from apm_cli.install.overlay_services import team_service_decision, team_service_runtime
+
+    # The preview judges the service write's own projection and runtime filter.
+    decision = team_service_decision(ctx, requested, package)
+    runtime = team_service_runtime(ctx.runtime, requested, decision)
     apm_config = lsp_target_config(package)
     prepared_lsp = prepare_lsp_integration(
         apm_package=package,
@@ -358,7 +397,7 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         logger=_Silent(),
         existing_lock=existing_lock,
         user_scope=user_scope,
-        runtime=ctx.runtime,
+        runtime=runtime,
         exclude=ctx.exclude,
         target_context=(apm_config, decision.value, ctx.scope),
         target_decision=decision,
@@ -371,4 +410,5 @@ def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
         prepared_lsp=prepared_lsp,
         target_context=(apm_config, decision, ctx.scope),
         dry_run=True,
+        runtime=runtime,
     )

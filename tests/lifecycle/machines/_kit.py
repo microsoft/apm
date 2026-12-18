@@ -34,6 +34,7 @@ from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
     Operation,
+    apm_home_snapshot,
     check_cross_cutting,
     operation_for,
 )
@@ -188,6 +189,7 @@ class Bench:
             lock=lock,
             managed_paths=frozenset(managed),
             user_scope=self.scope == "user",
+            apm_home=apm_home_snapshot(self.world.apm_home),
         )
 
     def _state(self) -> tuple[LifecycleStateSnapshot, LockFile | None]:

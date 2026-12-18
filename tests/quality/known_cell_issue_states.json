@@ -1,7 +1,6 @@
 {
   "description": "GitHub state of every issue a strict known cell cites; regenerate with 'python -m tests.quality.known_cell_issues --write'.",
   "issues": {
-    "2818": "OPEN",
     "3094": "OPEN",
     "3703": "OPEN",
     "4543": "OPEN",
@@ -9,12 +8,14 @@
     "5461": "OPEN",
     "5955": "OPEN",
     "5999": "OPEN",
-    "6280": "OPEN",
+    "6299": "OPEN",
     "6315": "OPEN",
     "6332": "OPEN",
-    "6383": "OPEN",
     "6403": "OPEN",
-    "6513": "OPEN",
-    "6552": "OPEN"
+    "6609": "OPEN",
+    "6875": "OPEN",
+    "6981": "OPEN",
+    "7008": "OPEN",
+    "7029": "OPEN"
   }
 }

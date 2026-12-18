@@ -20,7 +20,9 @@ last tag" in ``docs/src/content/docs/contributing/release-proof-design.md``.
 from __future__ import annotations
 
 import json
+import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +32,7 @@ from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.lifecycle.known import KnownFailure, signature_mismatch
 from tests.lifecycle.upgrade import producers
 from tests.lifecycle.upgrade.lane import (
+    FAULT_FIRED,
     Cell,
     Engine,
     Run,
@@ -58,11 +61,11 @@ N_1 = producers.previous_release(CANDIDATE)
 
 # The 0.38 -> 0.39 escape, seeded into the candidate: from HOME, a missing git
 # executable stops the command before it reads any state.
-GIT_FROM_HOME_FAULT = """
+GIT_FROM_HOME_FAULT = f"""
 import os, shutil, sys
 from pathlib import Path
 if Path.cwd().resolve() == Path.home().resolve() and shutil.which("git") is None:
-    sys.stderr.write("[x] git executable not found on PATH\\n")
+    sys.stderr.write("[x] git executable not found on PATH\\n" + {FAULT_FIRED!r} + "\\n")
     sys.stderr.flush()
     os._exit(1)
 """
@@ -89,7 +92,9 @@ def seeded(engine: Engine, fault: str, directory: Path) -> Engine:
     """
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "sitecustomize.py").write_text(fault + _CHAIN, encoding="utf-8")
-    return Engine(f"{engine.label}+fault", engine.command, {"PYTHONPATH": str(directory)})
+    return Engine(
+        f"{engine.label}+fault", engine.command, {"PYTHONPATH": str(directory)}, seeded=True
+    )
 
 
 # Cells that fail on a filed product bug: strict, so a fix turns them green and
@@ -128,16 +133,16 @@ WINDOWS_RELEASED_0_40 = KnownFailure(
 _ON_WINDOWS_RELEASED_0_40 = (
     WINDOWS_RELEASED_0_40.mark() if sys.platform == "win32" else (lambda test: test)
 )
-# The seeded-fault control on Windows: the 0.40.3 baseline refuses too (#6332), so
-# exit parity hides U3 and the fault shows only as the control's U2 finding.
+# The seeded-fault control on Windows: the producer baseline refuses its recreated
+# root too (#6332), so exit parity hides the fault's U3 'install' finding. Keyed on
+# the baseline's own exit, which the assertion names, not on a later finding.
+WINDOWS_FAULT_BASELINE = KnownFailure(
+    "#6332",
+    "on Windows the producer baseline refuses on a recreated root, so exit parity hides U3",
+    r"(?s)producer baseline 'install' by \S+ exit 1:.*appears to have been recreated",
+)
 _ON_WINDOWS_FAULT_AS_U2 = (
-    KnownFailure(
-        "#6332",
-        "on Windows the producer baseline refuses on a recreated root, so the fault is U2 not U3",
-        r"U2 control 'install' by candidate\+fault exit 1",
-    ).mark()
-    if sys.platform == "win32"
-    else (lambda test: test)
+    WINDOWS_FAULT_BASELINE.mark() if sys.platform == "win32" else (lambda test: test)
 )
 
 
@@ -200,8 +205,12 @@ def _phases(
     audit: int = 0,
     oracle_error: str | None = None,
     candidate_label: str = "candidate",
+    later: tuple[tuple[str, ...], int, str, bytes] | None = None,
 ) -> Cell:
-    """A cell whose phases exit as given (a refusal prints the #6332 line), run in memory."""
+    """A cell whose phases exit as given (a refusal prints the #6332 line), run in memory.
+
+    *later* is one more candidate step (args, exit, output, apm.yml after it); the
+    producer's own run of it refuses whenever its baseline install does."""
     state = {"project/apm.yml": b"same"}
     old, new = Engine("0.41.0", ("apm",)), Engine(candidate_label, ("apm",))
 
@@ -211,11 +220,17 @@ def _phases(
 
     upgraded = install(new, candidate, state, oracle_error)
     upgraded.steps[("audit", "--ci")] = Step(("audit", "--ci"), audit, "", "", state)
+    baseline = install(old, producer, state)
+    if later is not None:
+        args, code, out, manifest = later
+        upgraded.steps[args] = Step(args, code, out, "", {"project/apm.yml": manifest})
+        refused = _RECREATED if producer else ""
+        baseline.steps[args] = Step(args, producer, refused, "", state)
     return Cell(
         "home",
         old,
         new,
-        baseline=install(old, producer, state),
+        baseline=baseline,
         upgraded=upgraded,
         control=install(new, 0, {"project/apm.yml": control_state}),
         roots=("/w/upgraded", "/w/control"),
@@ -232,6 +247,11 @@ def _phases(
         (_phases(producer=1, control_state=b"other"), False),
         (_phases(producer=1, audit=1), False),
         (_phases(producer=1, oracle_error="non-ASCII output"), False),
+        (_phases(producer=1, later=(("install", "--frozen"), 0, "", b"same")), True),
+        (_phases(producer=1, later=(("install", "--frozen"), 0, "", b"rewritten")), False),
+        (_phases(producer=1, later=(("install", "--frozen"), 1, "[x] boom\n", b"same")), False),
+        (_phases(producer=1, later=(("list", "--format", "json"), 1, _RECREATED, b"same")), False),
+        (_phases(producer=1, later=(("update", "--yes"), 0, "", b"pinned")), True),
     ],
     ids=[
         "producer-refusal-only",
@@ -239,6 +259,11 @@ def _phases(
         "candidate-finding-behind-it",
         "candidate-audit-fails",
         "upgraded-oracle-error",
+        "frozen-clean-behind-producer-refusal",
+        "frozen-rewrites-apm-yml",
+        "frozen-fails-unrelated",
+        "later-step-refuses",
+        "update-rewrites-its-pins",
     ],
 )
 def test_only_the_producer_baseline_refusal_matches_the_windows_xfail(
@@ -280,7 +305,72 @@ def test_a_candidate_that_needs_git_from_home_turns_the_home_cell_red(tmp_path: 
     assert upgraded.returncode == 1
     assert "git executable not found" in upgraded.stderr
     problems = findings(cell)
-    assert any(problem.startswith("U3 'install' exit 1") for problem in problems), problems
+    assert any(problem.startswith("U3 'install' exit 1") for problem in problems), (
+        _fault_control_message(cell, problems)
+    )
+
+
+def _fault_control_message(cell: Cell, problems: list[str]) -> str:
+    """Why the fault's U3 'install' finding is missing. The producer baseline is named,
+    with its output, only when it refused its recreated root (#6332) and the output
+    oracle passed it; any other exit leaves the #6332 cell unmatched, so it turns red."""
+    baseline = cell.baseline.step("install")
+    if (
+        baseline.returncode != 0
+        and baseline.oracle_error is None
+        and "appears to have been recreated" in baseline.output
+    ):
+        head = (
+            f"producer baseline 'install' by {cell.producer.label} exit {baseline.returncode}:"
+            f" {baseline.output}"
+        )
+    else:
+        head = f"no #6332 baseline refusal (baseline 'install' exit {baseline.returncode})"
+    return "\n".join([head, *problems])
+
+
+@pytest.mark.parametrize(
+    ("refusal", "oracle_error", "counts"),
+    [(True, None, True), (False, None, False), (True, "I6: invalid JSON", False)],
+    ids=["recreated-root-refusal", "other-exit-1", "baseline-oracle-error"],
+)
+def test_only_a_recreated_root_refusal_matches_the_windows_fault_cell(
+    refusal: bool, oracle_error: str | None, counts: bool
+) -> None:
+    """Negative control (#6332, VL on #6881): the Windows fault cell matches only the
+    baseline's recreated-root refusal; any other baseline exit 1, or a baseline step
+    the output oracle refused, turns the cell red."""
+    cell = _phases(producer=1)
+    step = cell.baseline.step("install")
+    stdout = step.stdout if refusal else "[x] another refusal\n"
+    cell.baseline.steps[("install",)] = replace(step, stdout=stdout, oracle_error=oracle_error)
+    item = SimpleNamespace(get_closest_marker=lambda name: WINDOWS_FAULT_BASELINE.mark().mark)
+    failed = AssertionError(_fault_control_message(cell, ["U2 added: home/x"]))
+
+    assert (signature_mismatch(item, failed) is None) is counts, str(failed)
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["fault-fired", "unmarked-crash"])
+def test_a_command_the_seeded_fault_ends_is_the_faults_finding_never_i6(
+    tmp_path: Path, marked: bool
+) -> None:
+    """A seeded fault that ends the interpreter before APM prints leaves no JSON to
+    check: no I6 finding (the 06:00 Windows lane red, #6332). A crash without the
+    fault's line is still held to I6."""
+    line = FAULT_FIRED if marked else "[x] an unmarked crash"
+    fault = f"import os, sys\nsys.stderr.write({line!r} + '\\n')\nos._exit(1)\n"
+    engine = seeded(candidate_engine(instrumented=True), fault, tmp_path / "fault")
+    world = SimpleNamespace(
+        name="fault", cwd=tmp_path, scope_args=(), state_roots={"home": tmp_path / "h"}
+    )
+
+    step = run_command(world, engine, ("list", "--format", "json"), dict(os.environ))
+
+    assert step.returncode == 1 and step.stdout == "", step
+    if marked:
+        assert step.oracle_error is None, step.oracle_error
+    else:
+        assert (step.oracle_error or "").startswith("I6: JSON mode printed invalid JSON"), step
 
 
 @pytest.mark.slow

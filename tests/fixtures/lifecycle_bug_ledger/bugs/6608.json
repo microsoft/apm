@@ -1,0 +1,20 @@
+{
+  "issue": 6608,
+  "pr": 6608,
+  "fixed_in": "Unreleased",
+  "summary": "With apm.yml declaring targets: [pi] and copilot installed in the developer's home folder (a personal target), an Agent Plugins v1 dependency was admitted through the personal copilot: it deployed to .agents/plugins/ and was declared in the team's .github/copilot/settings.json instead of being refused for pi. Personal targets are now excluded from the native-plugin verdict and its writes, and the skip hint names only the team's targets. A personal harness's own unedited copy (recorded in the per-clone overlay receipt, not the lock) was also treated as a file APM did not write, so a package update withheld that harness and kept the old bytes; the deployment session now claims this clone's personal files from the overlay receipt (owner and content hash must match and the file must still hold those bytes; a lock claim wins). apm list credited a personal harness's receipt-only copy as STATUS locked, PACKAGE this project; it now lists as personal (personal:<package>), with personal: true on the JSON item.",
+  "failure_modes": [
+    "ownership"
+  ],
+  "properties": [
+    "team.lock_follows_team_intent_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin",
+    "tests/lifecycle/security/test_incremental_deploy_differential.py::test_install_after_a_change_equals_a_fresh_deploy",
+    "tests/lifecycle/scenarios/test_list_conformance.py::test_a_personal_copy_lists_as_personal_never_locked"
+  ],
+  "why_missed": "the world opt-in (8ba8b2a2) left project-scope cells without home harnesses, so no personal target existed and the personal-overlay path was unreachable from every refusal cell; the native-plugin rows passed vacuously (red-first: both regression tests' [home-harnesses] ids); the incremental-vs-fresh differential ran without home harnesses until the #6608 world opt-in, so no personal copy was ever updated in place (red-first: its [file-content] id); list witnesses asserted paths, not status (red-first: test_a_personal_copy_lists_as_personal_never_locked)",
+  "negative_control": "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint[no-home-harness]"
+}

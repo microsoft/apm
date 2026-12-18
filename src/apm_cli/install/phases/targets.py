@@ -14,8 +14,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from apm_cli.integration import write_seam
-
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
     from apm_cli.integration.targets import TargetProfile
@@ -91,6 +89,16 @@ def _read_yaml_targets(ctx) -> list[str] | None:
     return package_target_declaration(ctx.apm_package).restriction()
 
 
+def _empty_team_targets(ctx):
+    """apm.yml ``targets: []`` selects no team target, never auto-detect (req-mf-030 (a))."""
+    from apm_cli.core.target_detection import ResolvedTargets, declares_empty_team
+
+    decision = getattr(ctx, "target_decision", None)
+    if decision is None or not declares_empty_team(decision):
+        return None
+    return ResolvedTargets(targets=[], source="apm.yml targets: []", auto_create=False)
+
+
 def declared_target_profiles(ctx: InstallContext) -> list[TargetProfile] | None:
     """Return the scope-applied target profiles whose lockfile entries are legitimate.
 
@@ -135,6 +143,7 @@ def _create_target_dirs(
     project_root: Path,
     explicit: str | None,
     logger: Any = None,
+    created: list[Path] | None = None,
 ) -> list[Path]:
     """Create root_dir for each target when auto_create=True or explicit is set.
 
@@ -142,8 +151,11 @@ def _create_target_dirs(
     are skipped: their directories live outside the project tree and are
     created by the integrator's deploy logic, not here.
 
-    Returns the list of directories actually created.
+    Returns the list of directories actually created. Given *created* (the
+    transaction's live list), each directory is appended as it is made, so an
+    error part way never discards the record a rollback reads.
     """
+    from apm_cli.integration.targets import make_target_root
     from apm_cli.utils.path_security import refuse_unusable_link
 
     targets = [_t for _t in targets if _t.resolved_deploy_root is None]
@@ -152,7 +164,7 @@ def _create_target_dirs(
     # before any root is created, so a refusal leaves no directory behind.
     for _t in targets:
         refuse_unusable_link(project_root, _t.root_dir, _t.name)
-    created: list[Path] = []
+    created = [] if created is None else created
     for _t in targets:
         if not _t.auto_create and not explicit:
             continue
@@ -165,7 +177,7 @@ def _create_target_dirs(
         if not _target_dir.exists():
             try:
                 # Through the seam: a -g root behind a link another user owns is refused (#5578).
-                write_seam.mkdir(_target_dir, parents=True, exist_ok=True)
+                make_target_root(_target_dir, created)
             except PermissionError:
                 if logger:
                     _display_root = f"~/{_root}/"
@@ -174,7 +186,6 @@ def _create_target_dirs(
                         f"Check directory permissions or use a different --target."
                     )
                 raise SystemExit(1) from None
-            created.append(_target_dir)
             if logger:
                 logger.verbose_detail(f"Created {_root}/ ({_t.name} target)")
     return created
@@ -357,7 +368,7 @@ def _resolve_targets_by_scope(
     """
     import click as _click
 
-    from apm_cli.core.target_detection import format_provenance
+    from apm_cli.core.errors import NoHarnessError
     from apm_cli.core.target_detection import resolve_targets as _resolve_targets_v2
 
     if is_user:
@@ -380,8 +391,8 @@ def _resolve_targets_by_scope(
                     "No global targets resolved -- nothing will be "
                     "deployed. Check 'target:' in apm.yml or use --target."
                 )
-        ctx.created_target_roots.extend(
-            _create_target_dirs(targets, ctx.project_root, explicit, ctx.logger)
+        _create_target_dirs(
+            targets, ctx.project_root, explicit, ctx.logger, created=ctx.created_target_roots
         )
         return targets
 
@@ -421,19 +432,35 @@ def _resolve_targets_by_scope(
     if _skip_v2:
         return targets
 
-    try:
-        _resolved = _resolve_targets_v2(
-            ctx.project_root,
-            flag=_v2_flag,
-            yaml_targets=_v2_yaml,
-            flag_source=getattr(ctx, "target_override_source", None) or "--target flag",
-        )
-    except _click.UsageError as exc:
-        if ctx.logger:
-            ctx.logger.error(str(exc), symbol="error")
-        raise SystemExit(2) from exc
+    from apm_cli.install.team_split import inferred_resolution, untracked_only_resolution
 
-    _provenance_msg = format_provenance(_resolved)
+    # An inferred team with nothing chosen resolves from the team set, never detection:
+    # an untracked folder is this developer's, not the team's (#6616 targets:437, :213).
+    _inferred = _v2_flag is None and _v2_yaml is None and ctx.target_override is None
+    _resolved = None
+    if _inferred:
+        _resolved = inferred_resolution(ctx) or untracked_only_resolution(ctx)
+    try:
+        if _resolved is None:
+            _resolved = _empty_team_targets(ctx) or _resolve_targets_v2(
+                ctx.project_root,
+                flag=_v2_flag,
+                yaml_targets=_v2_yaml,
+                flag_source=getattr(ctx, "target_override_source", None) or "--target flag",
+            )
+    except _click.UsageError as exc:
+        # An inferred team needs no marker in the checkout (#6616): it deploys its
+        # team, and this developer's harnesses, instead of "No harness detected".
+        _resolved = inferred_resolution(ctx) if isinstance(exc, NoHarnessError) else None
+        if _resolved is None:
+            if ctx.logger:
+                ctx.logger.error(str(exc), symbol="error")
+            raise SystemExit(2) from exc
+
+    from apm_cli.install.harness_overlay import personal_profiles as selection_personal_profiles
+    from apm_cli.install.harness_overlay import selection_line
+
+    _provenance_msg = selection_line(_resolved, ctx)
     from apm_cli.install import verdict_attest
 
     verdict_attest.note_run_targets(_provenance_msg)
@@ -448,7 +475,9 @@ def _resolve_targets_by_scope(
 
     try:
         _v2_targets = materialize_project_target_profiles(
-            ctx.project_root, _resolved.targets, ctx.created_target_roots
+            ctx.project_root,
+            [*_resolved.targets, *(t for t in ctx.personal_targets if t not in _resolved.targets)],
+            ctx.created_target_roots,
         )
     except PermissionError as exc:
         if ctx.logger:
@@ -458,6 +487,7 @@ def _resolve_targets_by_scope(
             )
         raise SystemExit(1) from None
 
+    _v2_targets = selection_personal_profiles(ctx, _v2_targets)
     _v2_names = {t.name for t in _v2_targets}
     _legacy_only = [t for t in targets if t.name not in _v2_names and t.name not in _CANONICAL]
     return _v2_targets + _legacy_only
@@ -508,11 +538,39 @@ def run(ctx: InstallContext) -> None:
         ctx.target_override = target_decision.value
         ctx.target_override_source = target_decision.source
 
+    from apm_cli.install.team_split import announce_inferred_team, team_decision, team_split
+
+    if ctx.scope is not InstallScope.USER:
+        team_split(ctx)
+        teamed = team_decision(ctx, target_decision)
+        if teamed is not target_decision:
+            target_decision = ctx.target_decision = teamed
+            ctx.target_override = teamed.value
+            ctx.target_override_source = teamed.source
+        announce_inferred_team(ctx)
     _explicit = target_decision.value
     if _explicit == "all":
         from apm_cli.core.target_catalog import expand_all
 
         _explicit = list(expand_all("install"))
+    from apm_cli.install.harness_overlay import select_personal_targets
+    from apm_cli.install.overlay_pull_risk import personal_state_present, warn_personal_at_risk
+
+    personal = select_personal_targets(ctx, user_scope=ctx.scope is InstallScope.USER)
+    from apm_cli.install.target_hints import gate_personal_targets
+
+    gate_personal_targets(ctx, target_decision.value if target_decision.from_flag else None)
+    from apm_cli.install.overlay_policy import withhold_before_roots
+
+    withhold_before_roots(ctx)  # #5955 clause 8: before any personal root is checked or made
+    if ctx.scope is not InstallScope.USER and (
+        personal or personal_state_present(ctx.project_root)
+    ):
+        # Before any write: a pull can destroy an edit (#5955), also one a local remove
+        # kept after its harness stopped being selected (#6840). With no personal
+        # harness and no overlay state file, nothing is read (one stat).
+        ctx.overlay_state_seen = True  # the dead-owner retirement reads only then (G9)
+        warn_personal_at_risk(ctx)
 
     _is_user = ctx.scope is InstallScope.USER
 
@@ -574,9 +632,23 @@ def run(ctx: InstallContext) -> None:
         "skill": SkillIntegrator(),
         "command": CommandIntegrator(),
         "hook": HookIntegrator(),
-        "instruction": InstructionIntegrator(),
+        "instruction": InstructionIntegrator(lock_held=_lock_held_files(ctx)),
         "canvas": CanvasIntegrator(),
     }
+
+
+def _lock_held_files(ctx) -> frozenset[str] | None:
+    """The deployed files a ``--frozen`` install holds: every path the committed lock
+    records. Frozen verifies, so it retires none of them (R1); ``None`` otherwise."""
+    from apm_cli.install.service import InstallService
+
+    lock = InstallService.frozen_replay_lockfile(ctx)
+    if lock is None:
+        return None
+    held = set(lock.local_deployed_files)
+    for dependency in lock.get_all_dependencies():
+        held.update(dependency.deployed_files)
+    return frozenset(held)
 
 
 def run_targets_phase(ctx) -> None:
@@ -634,7 +706,9 @@ def run_targets_phase(ctx) -> None:
 
         target_dir = project_root / profile.root_dir
         if not target_dir.exists() and profile.materializes_root:
-            write_seam.mkdir(target_dir, parents=True, exist_ok=True)
+            from apm_cli.integration.targets import make_target_root
+
+            make_target_root(target_dir, ctx.created_target_roots)
 
         # NOTE: do NOT set resolved_deploy_root on static targets.
         # That field is reserved for dynamic-root targets (cowork) and is

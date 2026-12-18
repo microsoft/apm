@@ -1,0 +1,19 @@
+{
+  "issue": 6977,
+  "pr": 6984,
+  "fixed_in": "Unreleased",
+  "summary": "Under targets: [] (an empty team) a CI update on a runner with a harness folder in HOME printed a blank 'Targets:' line and 'Updated 1 APM dependency.' while apm.lock.yaml stayed byte-unchanged, so update bots replanned forever. The empty team's lock-only decision read home harness detection without the CI gate the personal target selection applies; one gate (overlay_choice.detects_personal: never in CI) now serves both, so a CI run locks the graph and names the empty team.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "team.lock_follows_team_intent_only"
+  ],
+  "why_missed": "TEAM_SHAPE [] was never crossed with CI x a harness folder in HOME.",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_ci_update_on_a_runner_with_a_home_harness_moves_the_lock",
+    "tests/lifecycle/journeys/test_journeys.py::test_journey[J35]"
+  ],
+  "negative_control": "tests/lifecycle/scenarios/test_team_empty_update.py::test_a_ci_update_on_a_runner_without_a_harness_moves_the_lock (no home harness: green before and after); mutation: overlay_choice.detects_personal returns True -> the home-harness cell fails 'CI runner update did not move the lock'"
+}
