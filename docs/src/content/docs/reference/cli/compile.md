@@ -68,7 +68,10 @@ run `apm compile --clean` to remove them.
 Under `targets: []` (the team commits no harness files), a plain
 `apm compile` writes only the team's `AGENTS.md`: harness-neutral team
 content, never a harness's own root file and never your personal file
-(`apm compile --target <harness>` writes that). A hand-written `AGENTS.md` without
+(`apm compile --target <harness>` writes that). In a git checkout outside CI,
+compile writes the team's instructions for a personal Claude Code (one
+`targets:` does not declare) into an APM-marked section of `CLAUDE.local.md`;
+see [Personal instructions](../targets/#personal-instructions). A hand-written `AGENTS.md` without
 markers is left untouched: compile prints one `[i]` line naming the
 `<!-- apm:start -->` and `<!-- apm:end -->` markers (with
 `compilation.agents_md.mode: managed_section`) that let APM write the team's
@@ -123,7 +126,9 @@ Resolution order for which targets to compile:
 
 1. `--target` / `--all` on the command line
 2. `targets:` field in `apm.yml`
-3. Auto-detection from the
+3. In a git checkout, the team inferred from `apm.lock.yaml` and git-tracked
+   harness folders (only the harness-neutral `AGENTS.md` when git cannot tell)
+4. Outside git, auto-detection from the
    [documented filesystem signals](../targets/#detection-signals)
 
 Use [`apm targets`](../targets/) to preview what auto-detection
@@ -322,8 +327,9 @@ apm compile -g
 full per-target breakdown). These files are committed (see
 [What to commit](../../../concepts/how-apm-works/#what-to-commit)), which raises
 a consistency problem: without `target:` or `targets:` set in
-`apm.yml`, auto-detection decides which files to produce based on which tool
-folders exist on the current machine. A contributor with only `.claude/` locally
+`apm.yml`, a compile outside a git checkout decides which files to produce based on which tool
+folders exist on the current machine (inside git, it infers the team from
+`apm.lock.yaml` and git-tracked harness folders). A contributor with only `.claude/` locally
 produces `claude` output only; a developer who also has `.github/`
 triggers the two-or-more-folders rule and gets the full `all` expansion
 -- producing `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and

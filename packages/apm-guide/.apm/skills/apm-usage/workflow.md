@@ -93,7 +93,7 @@ manifest rejects it as an unknown target.
 | `target: ""` or `target: []` (empty) | parse error -- remove the field to auto-detect |
 | `target: [all, claude]` (`all` mixed with other targets) | parse error -- use `all` alone |
 | `target: opencode,claude,copilot` (CSV string in YAML) | accepted; parses identically to the list form |
-| Both fields omitted | auto-detect from the signals above |
+| Both fields omitted | auto-detect from the signals above; every detected harness is deployed, and in a git checkout only harnesses `apm.lock.yaml` records or git tracks are the team's (others stay personal) |
 
 ## What to commit
 

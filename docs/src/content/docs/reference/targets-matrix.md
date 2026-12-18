@@ -67,7 +67,8 @@ priority:
 
 1. `--target` / `--all` on the command line.
 2. `targets:` in `apm.yml`.
-3. `apm install` only: the saved `apm config set target` default.
+3. `apm install` only: the saved `apm config set target` default (deprecated; use
+   `apm targets add <harness> --local`).
 4. Auto-detection from filesystem signals (table below).
 
 For MCP installation, the equivalent explicit legacy `--runtime` flag also

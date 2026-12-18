@@ -64,8 +64,9 @@ Reviewing a package before you add it is still your job.
 A harness is the agent tool that reads the files: GitHub Copilot, Claude Code, Cursor, Codex,
 Gemini CLI, OpenCode, Windsurf, Kiro and others. Each reads its own folder, such as `.github/`
 for Copilot and `.claude/` for Claude Code; several share `.agents/skills/`. The `targets:`
-field names the harnesses APM writes for. Without it, APM looks for harness folders, and stops
-with `No harness detected` if it finds none. `apm targets` shows the result.
+field names the harnesses APM writes for. Without it, APM writes for every harness folder it
+finds (in a git checkout, the team's are those `apm.lock.yaml` records or git tracks; the rest
+stay yours), and stops with `No harness detected` if it finds none. `apm targets` shows the result.
 [Choose your harnesses](../../consumer/choose-harnesses/).
 
 ### 6. Install and frozen install

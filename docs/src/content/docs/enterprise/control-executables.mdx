@@ -26,8 +26,8 @@ turns on when any of these holds:
 
 Once on, a dependency's executables are **parked**: not deployed until someone approves
 them. In CI or any non-interactive run, `apm install` still succeeds and lists what it
-parked; in a terminal it asks whether to trust each package, and a yes deploys on the
-next install. Every decision follows one
+parked; in a terminal it asks whether to trust each package, and a yes deploys it in
+the same run. Every decision follows one
 ladder, and deny wins: org deny, user deny, project deny, project allow, user allow, org
 recommend, else parked.
 
