@@ -1449,7 +1449,7 @@ class DependencyReference(ProviderCoordinateMixin):
             if presentation_path_parts[-1].endswith(".git"):
                 presentation_path_parts[-1] = presentation_path_parts[-1][:-4]
         path = "/".join(path_parts)
-        had_git_marker = "_git" in path_parts
+        git_index = path_parts.index("_git") if "_git" in path_parts else None
         if "_git" in path_parts:
             git_idx = path_parts.index("_git")
             path_parts = path_parts[:git_idx] + path_parts[git_idx + 1 :]
@@ -1466,7 +1466,7 @@ class DependencyReference(ProviderCoordinateMixin):
             # dev.azure.com encodes org as the first path segment; URL path is org/proj/repo (3 parts).
             is_vs_legacy = is_visualstudio_legacy_hostname(hostname)
             path_parts, org_in_path = legacy_visualstudio_path(
-                hostname, path_parts, had_git_marker=had_git_marker
+                hostname, path_parts, git_index=git_index
             )
             inject_visualstudio_org = is_vs_legacy and not org_in_path
             min_ado_parts = 2 if inject_visualstudio_org else 3

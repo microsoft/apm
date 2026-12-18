@@ -161,12 +161,12 @@ def parse_host_qualified_reference(
     repo_url: str
     virtual_path: str | None = None
     if is_azure_devops_hostname(host):
-        had_git_marker = "_git" in path_segments
+        git_index = path_segments.index("_git") if "_git" in path_segments else None
         ado_segments = _decode_ado_shorthand_segments(
             [segment for segment in path_segments if segment != "_git"]
         )
         ado_segments, org_in_path = legacy_visualstudio_path(
-            host, ado_segments, had_git_marker=had_git_marker
+            host, ado_segments, git_index=git_index
         )
         repo_count = 2 if is_visualstudio_legacy_hostname(host) and not org_in_path else 3
         if len(ado_segments) < repo_count:

@@ -82,28 +82,55 @@ class LegacyAzureDevOpsOrganizationMismatchError(ValueError):
         )
 
 
+class LegacyAzureDevOpsProjectError(ValueError):
+    """A ``*.visualstudio.com`` path names no single project before ``_git``."""
+
+    def __init__(self, host: str) -> None:
+        self.host = host
+        super().__init__(
+            f"'{host}' paths name one Azure DevOps project before '_git'. Write it as "
+            f"'{host}/<project>/_git/<repo>[/<path>]'."
+        )
+
+
 def legacy_visualstudio_path(
-    host: str, segments: list[str], *, had_git_marker: bool
+    host: str, segments: list[str], *, git_index: int | None
 ) -> tuple[list[str], bool]:
     """The Azure DevOps path segments of a legacy ``*.visualstudio.com`` package path.
 
-    Returns ``(segments, org_in_path)``. The host names the organization: a
-    leading ``DefaultCollection`` (any case) is the legacy collection segment and
-    is skipped, leaving ``project/repo[/path]``. A path without ``_git`` and with
-    three or more segments carries the organization first, and it must be the
-    host's: another one would identify a repository the clone never reads.
-    Other hosts pass through with ``org_in_path`` True.
+    *segments* are the path without its ``_git`` marker; *git_index* is the
+    marker's position (``None`` without one), so the repository is always the
+    segment after it. Returns ``(segments, org_in_path)``. The host names the
+    organization: a leading ``DefaultCollection`` (any case) is the legacy
+    collection segment and is skipped, leaving ``project/repo[/path]``. Before
+    ``_git`` the path names exactly one project, after an optional
+    ``DefaultCollection`` or organization segment; anything else is refused,
+    never re-read as another project and repository. A path without ``_git``
+    and with three or more segments carries the organization first, and it
+    must be the host's: another one would identify a repository the clone never
+    reads. Other hosts pass through with ``org_in_path`` True.
     """
     from ...utils.github_host import is_visualstudio_legacy_hostname
 
     if not is_visualstudio_legacy_hostname(host):
         return segments, True
-    if segments and segments[0].lower() == "defaultcollection":
-        return segments[1:], False
-    if had_git_marker or len(segments) <= 2:
-        return segments, False
     organization = host.split(":", 1)[0].split(".", 1)[0]
-    if segments[0].lower() != organization.lower():
+    leading = segments[0].lower() if segments else ""
+    if git_index is not None:
+        if git_index == 1 and leading != "defaultcollection":
+            return segments, False
+        if git_index != 2 or len(segments) < 3:
+            raise LegacyAzureDevOpsProjectError(host)
+        if leading == "defaultcollection":
+            return segments[1:], False
+        if leading != organization.lower():
+            raise LegacyAzureDevOpsOrganizationMismatchError(host, segments[0], organization)
+        return segments, True
+    if leading == "defaultcollection":
+        return segments[1:], False
+    if len(segments) <= 2:
+        return segments, False
+    if leading != organization.lower():
         raise LegacyAzureDevOpsOrganizationMismatchError(host, segments[0], organization)
     return segments, True
 
