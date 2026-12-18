@@ -179,3 +179,21 @@ def test_a_parent_floor_keeps_its_own_refusal(tmp_path: Path) -> None:
 
     assert result.passed is False, result
     assert "links outside the project" in result.message, result.message
+
+
+def test_a_refusal_two_floors_share_keeps_the_strictest_action(tmp_path: Path) -> None:
+    # Both ancestor floors (enterprise warn, org deny, default roots) refuse the same
+    # escaping harness root; the repo narrows to docs. The org's deny must win.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.md").write_text("x\n", encoding="utf-8")
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / ".claude").symlink_to(outside, target_is_directory=True)
+    chain = [_layer("warn"), _layer("deny"), _layer(directories=("docs",))]
+
+    result = _check_unmanaged_files(root, None, resolve_policy_chain(chain).unmanaged_files)
+
+    assert result.passed is False, result
+    assert "links outside the project" in result.message, result.message
+    assert [hit.entry for hit in result.rule_hits] == ["deny"], result.rule_hits
