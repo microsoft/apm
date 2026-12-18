@@ -590,3 +590,100 @@ class TestDevinHookIntegration:
             assert "// Dotfiles Devin settings" in after
             assert '"agent"' in after
             assert '"hooks"' not in after
+
+    def test_jsonc_compact_objects_and_event_upgrade_separator(self, tmp_path: Path) -> None:
+        integrator = HookIntegrator()
+
+        # 1. Compact root object with comment where last value touches '}'
+        proj_compact_root = tmp_path / "compact_root"
+        (proj_compact_root / ".devin").mkdir(parents=True)
+        cfg_root = proj_compact_root / ".devin" / "config.json"
+        cfg_root.write_text('/* local settings */{"agent":{"model":"devin"}}', encoding="utf-8")
+
+        pkg_dir = tmp_path / "pkg_v1"
+        (pkg_dir / ".apm" / "hooks").mkdir(parents=True)
+        (pkg_dir / ".apm" / "hooks" / "h.json").write_text(
+            json.dumps({"hooks": {"SessionStart": [{"type": "command", "command": "echo v1"}]}}),
+            encoding="utf-8",
+        )
+        pkg_v1 = PackageInfo(
+            package=APMPackage(name="devin-upgrade", version="1.0.0"),
+            install_path=pkg_dir,
+            resolved_reference=None,
+            installed_at=datetime.now().isoformat(),
+        )
+        assert (
+            integrator.integrate_hooks_for_target(
+                KNOWN_TARGETS["devin"], pkg_v1, proj_compact_root
+            ).files_integrated
+            == 1
+        )
+        raw_root = cfg_root.read_text(encoding="utf-8")
+        assert "/* local settings */" in raw_root
+        assert '"SessionStart"' in raw_root
+
+        # 2. Compact hooks object with comment where last event value touches '}'
+        proj_compact_hooks = tmp_path / "compact_hooks"
+        (proj_compact_hooks / ".devin").mkdir(parents=True)
+        cfg_hooks = proj_compact_hooks / ".devin" / "config.json"
+        cfg_hooks.write_text(
+            '/* keep */{"hooks":{"PreToolUse":[{"matcher":"exec","hooks":[{"type":"command","command":"echo u"}]}]}}',
+            encoding="utf-8",
+        )
+        assert (
+            integrator.integrate_hooks_for_target(
+                KNOWN_TARGETS["devin"], pkg_v1, proj_compact_hooks
+            ).files_integrated
+            == 1
+        )
+        raw_hooks = cfg_hooks.read_text(encoding="utf-8")
+        assert "/* keep */" in raw_hooks
+        assert '"PreToolUse"' in raw_hooks
+        assert '"SessionStart"' in raw_hooks
+
+        # 3. Upgrading a package from SessionStart -> SessionEnd while retaining a user PreToolUse
+        # event (and no trailing comma on SessionStart) preserves the separator and user comment.
+        proj_upgrade = tmp_path / "upgrade"
+        (proj_upgrade / ".devin").mkdir(parents=True)
+        cfg_upgrade = proj_upgrade / ".devin" / "config.json"
+        cfg_upgrade.write_text(
+            "{\n"
+            "  // User settings\n"
+            '  "hooks": {\n'
+            "    // Local PreToolUse comment\n"
+            '    "PreToolUse": [\n'
+            '      {"matcher": "exec", "hooks": [{"type": "command", "command": "echo local"}]}\n'
+            "    ]\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        assert (
+            integrator.integrate_hooks_for_target(
+                KNOWN_TARGETS["devin"], pkg_v1, proj_upgrade
+            ).files_integrated
+            == 1
+        )
+        # Upgrade package in place: drop SessionStart, add SessionEnd
+        (pkg_dir / ".apm" / "hooks" / "h.json").write_text(
+            json.dumps({"hooks": {"SessionEnd": [{"type": "command", "command": "echo v2"}]}}),
+            encoding="utf-8",
+        )
+        pkg_v2 = PackageInfo(
+            package=APMPackage(name="devin-upgrade", version="2.0.0"),
+            install_path=pkg_dir,
+            resolved_reference=None,
+            installed_at=datetime.now().isoformat(),
+        )
+        assert (
+            integrator.integrate_hooks_for_target(
+                KNOWN_TARGETS["devin"], pkg_v2, proj_upgrade
+            ).files_integrated
+            == 1
+        )
+        raw_upgraded = cfg_upgrade.read_text(encoding="utf-8")
+        assert "// User settings" in raw_upgraded
+        assert "// Local PreToolUse comment" in raw_upgraded
+        assert '"PreToolUse"' in raw_upgraded
+        assert '"SessionEnd"' in raw_upgraded
+        assert '"SessionStart"' not in raw_upgraded

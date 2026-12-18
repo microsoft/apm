@@ -481,6 +481,9 @@ def _patch_jsonc_object(
                 (val_start, val_end, _format_json_value(new_val, indent=indent, depth=depth))
             )
 
+    added_keys = [k for k in data if k not in existing_keys]
+    deleted_commas: set[int] = set()
+
     # Handle removals without deleting adjacent comments.
     removed_indices = [idx for idx, e in enumerate(entries) if e[0] not in data]
     for idx in removed_indices:
@@ -497,17 +500,21 @@ def _patch_jsonc_object(
 
         if trailing_comma != -1:
             del_end = trailing_comma + 1
+            deleted_commas.add(trailing_comma)
         else:
             del_end = val_end
-            # If this was the last entry and there is a preceding kept entry, drop its comma.
+            # Drop the preceding kept member's comma only when nothing will follow it
+            # (neither another kept entry nor newly added keys).
             prev_kept = [i for i in kept_indices if i < idx]
-            if prev_kept:
+            has_following_kept = any(i > idx for i in kept_indices)
+            if prev_kept and not has_following_kept and not added_keys:
                 prev_idx = prev_kept[-1]
                 prev_comma = _find_token_outside_comments(
                     source, entries[prev_idx][4], key_start, ","
                 )
                 if prev_comma != -1:
                     edits.append((prev_comma, prev_comma + 1, ""))
+                    deleted_commas.add(prev_comma)
 
         # Consume trailing horizontal whitespace and a single newline if the line is now empty.
         rest_pos = del_end
@@ -521,13 +528,7 @@ def _patch_jsonc_object(
         edits.append((del_start, del_end, ""))
 
     # Handle newly added keys while preserving all comments inside the object (including comment-only roots).
-    added_keys = [k for k in data if k not in existing_keys]
     if added_keys:
-        if kept_indices:
-            last_kept_end = entries[kept_indices[-1]][4]
-            after_last = _find_token_outside_comments(source, last_kept_end, close_brace, ",")
-            if after_last == -1:
-                edits.append((last_kept_end, last_kept_end, ","))
         lines = []
         for idx_k, k in enumerate(added_keys):
             val_str = _format_json_value(data[k], indent=indent, depth=depth)
@@ -544,7 +545,21 @@ def _patch_jsonc_object(
         else:
             insert_pos = close_brace
             prefix = "\n"
-        edits.append((insert_pos, insert_pos, prefix + block))
+
+        comma_pos: int | None = None
+        if kept_indices:
+            last_kept_end = entries[kept_indices[-1]][4]
+            after_last = _find_token_outside_comments(source, last_kept_end, close_brace, ",")
+            if after_last == -1 or after_last in deleted_commas:
+                comma_pos = last_kept_end
+
+        if comma_pos is not None and comma_pos == insert_pos:
+            # Compact object where the last value touches '}'; emit comma before the new block.
+            edits.append((insert_pos, insert_pos, "," + prefix + block))
+        else:
+            if comma_pos is not None:
+                edits.append((comma_pos, comma_pos, ","))
+            edits.append((insert_pos, insert_pos, prefix + block))
 
     # Apply edits from right to left so offsets stay valid.
     result = source
