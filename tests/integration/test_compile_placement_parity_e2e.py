@@ -152,7 +152,9 @@ def test_compile_placement_and_file_inclusion_parity(tmp_path: Path, monkeypatch
     }
     assert _sentinels_by_agents_file(project_root) == {
         ".github/workflows/AGENTS.md": {"workflows"},
-        "AGENTS.md": {"python", "src-ts", "vendor-ts", "cfg-recursive"},
+        # src/ holds only subdirectories: src/**/*.ts lands at that common ancestor (#7039).
+        "AGENTS.md": {"python", "vendor-ts", "cfg-recursive"},
+        "src/AGENTS.md": {"src-ts"},
         "src/ext/AGENTS.md": {"cfg-flat"},
     }
 
