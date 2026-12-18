@@ -3464,3 +3464,36 @@ def test_an_authored_empty_ownership_map_is_hands_off_for_audit_and_install(
     assert install.returncode == 0, install.stdout + install.stderr
     assert scenario.path("claude").read_bytes() == before
     assert "notes" in scenario.servers("claude")
+
+
+def test_an_empty_map_still_retires_a_fingerprinted_row_the_lock_no_longer_lists(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """#6655 re-land, the refinement's other side (QL): under an empty
+    ``mcp_target_servers`` map, a fingerprinted row whose server the lock no longer
+    lists in ``mcp_servers`` is still a pending retirement. APM's unedited render is
+    retired on its fingerprint, on a machine without the write receipt, and a repeat
+    install converges. Only a server the lock still lists is hands-off."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    scenario.declare([{**_http(), "targets": ["claude"]}])
+    _success(scenario.install())
+    lock_path = scenario.root / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    lock["mcp_target_servers"] = {}
+    lock.pop("mcp_servers", None)
+    lock.pop("mcp_configs", None)
+    dump_yaml(lock, lock_path)
+    scenario.declare([])
+    for receipts in scenario.isolated.config_root.glob("deployment-receipts*"):
+        shutil.rmtree(receipts)
+
+    audit = scenario.audit("--no-fail-fast")
+    retired = scenario.install()
+
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    assert "the next install removes it" in reported, reported
+    _success(retired)
+    assert "notes" not in scenario.servers("claude"), retired.stdout + retired.stderr
+    _success(scenario.install())
+    assert "notes" not in scenario.servers("claude")
