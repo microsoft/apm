@@ -381,7 +381,7 @@ def test_withdrawn_digest_blocks_and_only_a_recorded_override_installs(
     assert allowed.exit_code == 0, allowed.output
     assert all((project / d / "SKILL.md").exists() for d in SKILL_DIRS)
     receipt = json.loads(
-        (project / ".apm-local" / "oci-receipts.jsonl").read_text().splitlines()[0]
+        (project / ".apm-local" / "audit-receipts.jsonl").read_text().splitlines()[0]
     )
     assert (receipt["kind"], receipt["code"], receipt["digest"]) == (
         "override",
@@ -389,6 +389,9 @@ def test_withdrawn_digest_blocks_and_only_a_recorded_override_installs(
         DIGEST,
     )
     assert receipt["why"] == "pilot: reproduce run 42"
+    audit = _apm("audit")
+    assert f"override withdrawn {DIGEST}" in audit.output
+    assert "pilot: reproduce run 42" in audit.output
 
 
 def test_override_without_digest_and_reason_is_a_usage_error(tmp_path, monkeypatch, registry):
@@ -501,7 +504,7 @@ def test_status_endpoint_refused_by_policy_is_a_hard_block_no_override_lifts(
     assert "unknown:" in result.output
     assert registry.requests == []
     assert not any((project / d).exists() for d in SKILL_DIRS)
-    assert not (project / ".apm-local" / "oci-receipts.jsonl").exists()
+    assert not (project / ".apm-local" / "audit-receipts.jsonl").exists()
     (entry,) = _outcomes(project)
     assert (entry["pilot_code"], entry["decision"], entry["override"]) == ("unknown", "block", None)
     assert entry["status"] == {"result": "unknown", "problem": "policy-rejected-endpoint"}
@@ -557,3 +560,57 @@ def test_offline_install_makes_no_request_and_reports_status_offline(
     (entry,) = _outcomes(project)
     assert entry["status"] == {"result": "unknown", "problem": "offline"}
     assert entry["decision"] == "block"
+
+
+@pytest.mark.promise("P-SPEC-oci-install-pipeline")
+def test_override_whose_receipt_cannot_be_written_installs_nothing(tmp_path, monkeypatch, registry):
+    assert _trust(tmp_path).exit_code == 0
+    _withdraw()
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+    (project / ".apm-local" / "audit-receipts.jsonl").mkdir(parents=True)  # unwritable receipt
+
+    result = _apm(
+        "install",
+        "--target",
+        "copilot,claude",
+        "--override",
+        "withdrawn",
+        "--digest",
+        DIGEST,
+        "--reason",
+        "receipt must land first",
+    )
+
+    assert result.exit_code == 1
+    assert "cannot write its audit receipt" in result.output
+    assert not any((project / d).exists() for d in SKILL_DIRS)
+    (entry,) = _outcomes(project)
+    assert (entry["outcome"], entry["decision"]) == ("withdrawn", "block")
+
+
+def test_invalid_oci_settings_exit_2_before_any_fetch(tmp_path, monkeypatch, registry):
+    assert _trust(tmp_path).exit_code == 0
+    _status_config("status:\n  on_unknown: maybe\n")
+    project = _project(tmp_path, registry.ref(), monkeypatch)
+
+    result = _apm("install", "--target", "copilot,claude")
+
+    assert result.exit_code == 2
+    assert "on_unknown" in result.output
+    assert registry.requests == []
+    assert not (project / ".apm-local" / "oci-outcomes.json").exists()
+
+
+def test_invalid_oci_settings_do_not_affect_a_project_without_oci_dependencies(
+    tmp_path, monkeypatch
+):
+    (get_apm_home()).mkdir(parents=True, exist_ok=True)
+    (get_apm_home() / "oci.yml").write_text("status:\n  on_unknown: maybe\n")
+    project = tmp_path / "plain"
+    project.mkdir()
+    (project / "apm.yml").write_text("name: plain\nversion: 0.1.0\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    result = _apm("install", "--target", "copilot")
+
+    assert result.exit_code == 0, result.output

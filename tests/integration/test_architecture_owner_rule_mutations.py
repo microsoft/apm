@@ -3374,6 +3374,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The write-time hook admission judges the disk again, not the sealed bytes.",
     ),
     MutationCase(
+        guard_id="install-deployment-audit-receipt-writer",
+        rule_id="install-deployment-audit-receipt-writer",
+        path="src/apm_cli/core/deployment_audit_receipts.py",
+        old="            os.fsync(receipt_fd)\n",
+        new="",
+        intent="An OCI override receipt is appended but not fsync'd before the install activates.",
+    ),
+    MutationCase(
         guard_id="install-deployment-audit-replay",
         rule_id="install-deployment-audit-replay",
         path="src/apm_cli/install/audit_replay.py",

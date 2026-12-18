@@ -23,6 +23,10 @@ from scripts.architecture_linter.checks.install_approved_bytes import (
     GUARD_APPROVED_BYTES,
     check_approved_bytes,
 )
+from scripts.architecture_linter.checks.install_audit_receipts import (
+    GUARD_AUDIT_RECEIPT_WRITER,
+    check_audit_receipt_writer,
+)
 from scripts.architecture_linter.checks.install_base_integrator_and_contraction import (
     _GUARD_BASE_INTEGRATOR,
     _GUARD_CLEANUP_RELEASE,
@@ -574,6 +578,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_OCI_DIGEST_IDENTITY,
         "OCI dependencies are identified only by manifest digest, in deps/oci/reference.py.",
         check_oci_digest_identity,
+    ),
+    _rule(
+        GUARD_AUDIT_RECEIPT_WRITER,
+        "Project audit receipts are appended and fsync'd only by core/deployment_audit_receipts.py.",
+        check_audit_receipt_writer,
     ),
     _rule(
         GUARD_POLICY_CACHE_PIN,

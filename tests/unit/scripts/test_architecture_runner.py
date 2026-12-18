@@ -772,6 +772,7 @@ install-deployment-registry-dependency-intent
 install-deployment-remote-read-reuse
 install-deployment-registry-url-scheme
 install-deployment-oci-digest-identity
+install-deployment-audit-receipt-writer
 install-deployment-request-defaults
 install-deployment-require-hashes-enforcement
 install-deployment-resolution-replacement
