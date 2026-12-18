@@ -3,9 +3,10 @@
 ``contracts-tests-edit-seam-writers``: a writer is a function under ``src/apm_cli/``
 (outside the YAML I/O owner) that calls an apm.yml write primitive: the round-trip
 renderer ``yaml_roundtrip_for``, ``dump_yaml_roundtrip``, ``publish_journaled_manifest``,
-``write_manifest`` or the consent writer ``write_project_executables``. Each writer
-must be a key of ``WRITER_SEAMS`` (mapped to a registered edit point phase: a kill
-point phase or one of the registry's own seams) or of ``WRITER_GAPS`` (with a reason)
+the transaction route ``journal_manifest_write``, ``write_manifest`` or the consent
+writer ``write_project_executables``. Each writer must be a key of ``WRITER_SEAMS``
+(mapped to a registered edit point phase: a kill point phase or one of the
+registry's own seams) or of ``WRITER_GAPS`` (with a nonblank reason)
 in ``tests/lifecycle/crash/edit_points.py``; and every key must name a writer that
 still exists, so the declarations never go stale.
 """
@@ -32,6 +33,7 @@ _PRIMITIVES = frozenset(
         "yaml_roundtrip_for",
         "dump_yaml_roundtrip",
         "publish_journaled_manifest",
+        "journal_manifest_write",
         "write_manifest",
         "write_project_executables",
     }
@@ -171,6 +173,16 @@ def _check(provider: FactsProvider) -> Iterable[Violation]:
                     RULE_ID,
                     REGISTRY,
                     f"{writer} maps to {phase!r}, which is no edit point phase",
+                    line=line,
+                )
+            )
+    for writer, (reason, line) in sorted(gaps.items()):
+        if not (reason and reason.strip()):
+            findings.append(
+                violation(
+                    RULE_ID,
+                    REGISTRY,
+                    f"{writer} gives no reason in WRITER_GAPS: name the missing edit scenario",
                     line=line,
                 )
             )

@@ -10,6 +10,7 @@ and keep I7 red on it, and silent when the save survives.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -127,3 +128,65 @@ def test_moved_state_the_step_does_not_own_is_never_designed_progress(tmp_path: 
         "failed uninstall is not designed partial progress: "
         "(i) changed project:apm.yml, not a write it owns",
     ]
+
+
+def _i7_with(tmp_path: Path, act, **observed) -> list[str]:
+    """A failed install around *act* (the actor's or the command's writes)."""
+    project = tmp_path / "project"
+    (project / ".github").mkdir(parents=True)
+    (project / "apm.yml").write_bytes(_PRIOR)
+    (project / ".github" / "notes.md").write_text("mine\n", encoding="utf-8")
+    before = _observe(project)
+    op = act(project)
+    after = _observe(project)
+    before, after = (replace(obs, **observed) if observed else obs for obs in (before, after))
+    result = CommandResult(("apm", "install"), 1, "", _REMEDY_OUTPUT, project)
+    found = oracles._CHECKS["I7"](before, after, result, None, op) or []
+    return [violation.message for violation in found]
+
+
+def _actor_saves_mcp(project: Path, extra: str | None = None) -> oracles.Operation:
+    (project / ".vscode").mkdir()
+    (project / ".vscode" / "mcp.json").write_text("{}\n", encoding="utf-8")
+    if extra:
+        (project / extra).mkdir()
+        (project / extra / "a.md").write_text("apm\n", encoding="utf-8")
+    sha = hashlib.sha256(b"{}\n").hexdigest()
+    return oracles.Operation(
+        name="install", command="install", actor_writes={".vscode/mcp.json": sha}
+    )
+
+
+def test_a_folder_the_actors_save_created_is_the_actors(tmp_path: Path) -> None:
+    """The actor saves a new .vscode/mcp.json: neither it nor its new folder is APM's."""
+    assert _i7_with(tmp_path, _actor_saves_mcp) == []
+
+
+def test_a_new_folder_without_an_actor_save_is_still_the_commands(tmp_path: Path) -> None:
+    """Negative control: a folder the command created, with its file, stays an I7 move."""
+    found = _i7_with(tmp_path, lambda project: _actor_saves_mcp(project, ".cursor"))
+
+    assert found == [
+        "failed install changed durable files: ['project:.cursor', 'project:.cursor/a.md']"
+    ]
+
+
+def test_an_overwritten_user_edit_is_never_designed_progress(tmp_path: Path) -> None:
+    """A step that owns a path the user edited, overwrites it and names a converging
+    remedy is still red: the user's protected edit is not the step's to move."""
+
+    def overwrite(project: Path) -> oracles.Operation:
+        (project / ".github" / "notes.md").write_text("apm's\n", encoding="utf-8")
+        return oracles.Operation(
+            name="install",
+            command="install",
+            own_writes=("project:.github/notes.md",),
+            remedy=oracles.RemedyRun(("install",), 0, 0, ()),
+        )
+
+    found = _i7_with(
+        tmp_path, overwrite, user_bytes={".github/notes.md": hashlib.sha256(b"mine\n").hexdigest()}
+    )
+
+    assert "failed install changed durable files: ['project:.github/notes.md']" in found
+    assert any("(i) changed the user-edited project:.github/notes.md" in f for f in found), found
