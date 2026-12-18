@@ -1026,7 +1026,10 @@ def test_the_lock_records_content_only_evidence_and_frozen_refuses_a_downgrade(
 
     result = _apm("install", "--frozen", "--target", "copilot,claude", "-o", REPORT)
 
-    assert row["evidence"] == {"class": "content-only", "payload_digests": [LAYER]}
+    evidence = row["evidence"]
+    assert set(evidence) == {"class", "payload_digests", "signed_content_digest"}
+    assert (evidence["class"], evidence["payload_digests"]) == ("content-only", [LAYER])
+    assert evidence["signed_content_digest"].startswith("sha256:")
     assert result.exit_code == 1, result.output
     assert f"outcome=missing-evidence digest={DIGEST}" in result.output
     (entry,) = _report(project)

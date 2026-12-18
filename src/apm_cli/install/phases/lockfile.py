@@ -947,9 +947,7 @@ class LockfileBuilder:
         """
         try:
             from apm_cli.core.scope import InstallScope
-            from apm_cli.install.manifest_reconcile import (
-                reconcile_dropped_merge_hook_targets,
-            )
+            from apm_cli.install.manifest_reconcile import reconcile_dropped_merge_hook_targets
             from apm_cli.install.phases.targets import declared_target_profiles
 
             declared = declared_target_profiles(self.ctx)

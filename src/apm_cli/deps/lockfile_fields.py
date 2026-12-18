@@ -199,6 +199,15 @@ def needs_v5(lock: Any) -> bool:
     return any(getattr(dep, "source", None) == "oci" for dep in lock.dependencies.values())
 
 
+def v5_version(lock: Any, hashed: bool, error: type[Exception]) -> str | None:
+    """``"5"`` while :func:`needs_v5` holds (refusing an unframed package hash), else ``None``."""
+    if not needs_v5(lock):
+        return None
+    if hashed and not lock.framed_content_hashes:
+        raise error("a version 5 lock needs the framed content-hash stream")
+    return "5"
+
+
 def oci_row_inconsistency(lock: Any) -> str | None:
     """Why a ``source: oci`` entry disagrees with its own ``resolved_url``, else ``None``.
 

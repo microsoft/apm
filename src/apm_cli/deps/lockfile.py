@@ -53,7 +53,7 @@ from .carried_license import CarriedLicense, records_from_lock_data, records_to_
 from .lockfile_container import parse_lockfile_text, records_mcp_target_servers
 from .lockfile_container import validate_lockfile_container as _validate_lockfile_container
 from .lockfile_extensions import carry_unknown_fields, unknown_top_level
-from .lockfile_fields import DEPENDENCY_FIELDS, dependency_order, needs_v5
+from .lockfile_fields import DEPENDENCY_FIELDS, dependency_order, v5_version
 from .lockfile_support import (  # noqa: F401
     LockfileConflictError,
     LockfileFormatError,
@@ -651,8 +651,7 @@ class LockedDependency:
             result["carried_licenses"] = records_to_lock_data(self.carried_licenses)
         if self.extensions:
             result["extensions"] = dict(self.extensions)
-        if self.evidence:
-            result["evidence"] = dict(self.evidence)
+        result.update({"evidence": dict(self.evidence)} if self.evidence else {})
         if self.exec_status:
             result["exec_status"] = self.exec_status
         result.update(native_rec.native_lock_fields(self.native_plugin, self.native_declared))
@@ -871,11 +870,8 @@ class LockedDependency:
             source = "local"
         else:
             source = "oci" if dep_ref.source == "oci" else None
-        # An oci:// entry pins its digest in the existing registry pair (#6989).
         oci_pin = (dep_ref.oci_lock_url(), dep_ref.reference) if source == "oci" else (None, None)
-
-        # ``resolved_ref`` holds the concrete identifier (registry version,
-        # git-semver tag) so ``build_update_plan`` compares concrete to concrete.
+        # ``resolved_ref``: the concrete identifier, so build_update_plan compares concrete values.
         if git_semver_resolution is not None:
             resolved_ref_val: str | None = git_semver_resolution.resolved_tag
         elif registry_resolution is not None:
@@ -1382,10 +1378,8 @@ class LockFile:
     def _required_lockfile_version(self) -> str:
         """Return the minimum schema version required by current lock state."""
         hashed = any(dep.content_hash for dep in self.dependencies.values())
-        if needs_v5(self):
-            if hashed and not self.framed_content_hashes:
-                raise LockfileFormatError("a version 5 lock needs the framed content-hash stream")
-            return OCI_LOCKFILE_VERSION
+        if v5 := v5_version(self, hashed, LockfileFormatError):
+            return v5
         if self.framed_content_hashes and (hashed or self.version_floor == "4"):  # F8: 5 -> 4
             return FRAMED_CONTENT_HASH_VERSION
         # Local deployed-file hashes are plain file hashes, framing-independent:
