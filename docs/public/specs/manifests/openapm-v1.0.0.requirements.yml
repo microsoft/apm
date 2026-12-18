@@ -1,0 +1,726 @@
+# OpenAPM 1.0.0 -- machine-readable requirements manifest.
+#
+# Part of the immutable OpenAPM 1.0.0 file set (#6299): this file never
+# changes after publication. It is the projection of the requirement
+# anchors in docs/src/content/docs/specs/openapm-v1.0.0.md; Appendix C of
+# that document is the reader-aid index of the same anchors. Under
+# OpenAPM 1.0.0 this manifest is normative (Section 12.6).
+#
+# It was cut from openapm-v0.1.requirements.yml, which keeps its bytes:
+# rows follow that manifest's order, and the requirements 1.0.0 adds come
+# last. req-rpl-001 to req-rpl-004 are Experimental, outside the
+# compatibility guarantee (Appendix F). req-sid-001 to req-sid-003 bind
+# consumer and governance implementations; the format allows one class.
+#
+# The published CONFORMANCE statement attests the OpenAPM v0.1 profile;
+# retargeting it to this manifest is tracked for 1.0.1.
+
+requirements_format_version: "1"
+spec_version: "v1.0.0"
+requirements:
+  - id: req-mf-001
+    keyword: MUST
+    section: "4.1"
+    conformance_class: producer
+  - id: req-mf-002
+    keyword: MUST
+    section: "4.1"
+    conformance_class: producer
+  - id: req-mf-003
+    keyword: MUST
+    section: "4.1"
+    conformance_class: producer
+  - id: req-mf-004
+    keyword: SHOULD
+    section: "4.1"
+    conformance_class: producer
+  - id: req-mf-005
+    keyword: MUST
+    section: "4.2.1"
+    conformance_class: producer
+    notes: "0.1.87 registers kiro, grok-build and pi in the canonical set; singular `target:` deprecated by 0.1.99 (removal no earlier than 2.0.0)."
+  - id: req-mf-006
+    keyword: MUST
+    section: "4.1"
+    conformance_class: consumer
+  - id: req-mf-007
+    keyword: MUST
+    section: "4.3.1"
+    conformance_class: consumer
+  - id: req-mf-008
+    keyword: MUST
+    section: "4.3.3"
+    conformance_class: consumer
+  - id: req-mf-009
+    keyword: MUST
+    section: "4.3.4"
+    conformance_class: consumer
+  - id: req-mf-010
+    keyword: MUST
+    section: "4.3.2"
+    conformance_class: consumer
+  - id: req-mf-011
+    keyword: MUST
+    section: "4.3.2"
+    conformance_class: consumer
+    fixture: tests/fixtures/spec-conformance/manifest/dependency-schema-cases.json
+    notes: "conflicting-git-id exercises rejection by the corrected schema and CLI loader; Git plus path is not an identity conflict Amendment 0.1.48 changes structural validator outcomes only; text unchanged."
+  - id: req-mf-012
+    keyword: MUST
+    section: "4.3.6"
+    conformance_class: consumer
+    fixture: tests/fixtures/spec-conformance/manifest/dependency-schema-cases.json
+    notes: "self-defined MCP cases exercise missing transport, command and URL, whitespace commands without args, and explicit empty args acceptance Amendment 0.1.48 changes structural validator outcomes only; text unchanged."
+  - id: req-mf-013
+    keyword: MUST
+    section: "4.5"
+    conformance_class: consumer
+    notes: "Environment references use the target-native syntax, including {env:VAR} for OpenCode."
+  - id: req-mf-014
+    keyword: MUST
+    section: "4.2.3"
+    conformance_class: producer
+  - id: req-mf-015
+    keyword: MUST
+    section: "4.2.3"
+    conformance_class: producer
+  - id: req-mf-016
+    keyword: MUST
+    section: "4.3.5"
+    conformance_class: consumer
+    notes: "Revised by amendment 0.1.93 (local-path trust model: source anchor, trusted-local admission, remote, symlink and destination containment)."
+  - id: req-mf-017
+    keyword: MUST
+    section: "4.7"
+    conformance_class: producer
+  - id: req-mf-018
+    keyword: MUST
+    section: "4.6.1"
+    conformance_class: consumer
+  - id: req-mf-019
+    keyword: MUST
+    section: "4.2.4"
+    conformance_class: consumer
+  - id: req-mf-020
+    keyword: MUST
+    section: "4.1"
+    conformance_class: consumer
+  - id: req-mf-021
+    keyword: MUST
+    section: "4.8"
+    conformance_class: producer
+  - id: req-mf-022
+    keyword: MUST
+    section: "4.3.2"
+    conformance_class: consumer
+    notes: "an unmatched non-empty persisted skill selection fails install and preserves that dependency's previously deployed skills and ownership records"
+  - id: req-mf-023
+    keyword: MUST
+    section: "4.5"
+    conformance_class: consumer
+  - id: req-mf-024
+    keyword: MUST
+    section: "4.3.2"
+    conformance_class: consumer
+  - id: req-mf-025
+    keyword: MUST
+    section: "4.3.2"
+    conformance_class: consumer
+  - id: req-mf-026
+    keyword: MUST
+    section: "4.5"
+    conformance_class: consumer
+  - id: req-mf-027
+    keyword: MUST
+    section: "4.5"
+    conformance_class: consumer
+  - id: req-mf-028
+    keyword: MUST
+    section: "4.2.5"
+    conformance_class: consumer
+  - id: req-mf-029
+    keyword: MUST
+    section: "4.2.5"
+    conformance_class: consumer
+  - id: req-ext-001
+    keyword: MUST
+    section: "4.1"
+    conformance_class: consumer
+  - id: req-ext-002
+    keyword: MUST
+    section: "4.1"
+    conformance_class: producer
+  - id: req-ext-003
+    keyword: MUST
+    section: "4.6.2"
+    conformance_class: consumer
+    notes: "top-level keys matching x-[a-z][a-z0-9-]* are preserved without value checks and recorded in declaration order under dependency extensions; other unknown keys warn without causing failure solely for being unknown; independent validation and req-mf-006 rewrite preservation remain"
+  - id: req-lk-001
+    keyword: MUST
+    section: "5.1"
+    conformance_class: consumer
+  - id: req-lk-002
+    keyword: MUST
+    section: "5.4"
+    conformance_class: consumer
+  - id: req-lk-003
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "full-SHA manifest pins must match resolved_commit during conformance audit; every git entry not routed through a registry proxy carries resolved_commit or the operation exits non-zero naming the dependency without rewriting the lockfile; a rate-limit fallback listing goes only to the dependency Git origin host and obtains or presents no credential because of the rate limit (one only after the listing's own authentication challenge)"
+  - id: req-lk-004
+    keyword: MUST
+    section: "5.4"
+    conformance_class: consumer
+  - id: req-lk-005
+    keyword: MUST
+    section: "5.5"
+    conformance_class: consumer
+    notes: "generated_at is optional advisory metadata; consumers omit it from new lockfiles by default and preserve an existing omission unless explicitly configured otherwise"
+  - id: req-lk-006
+    keyword: MUST
+    section: "5.5"
+    conformance_class: consumer
+    notes: "frozen validation covers direct package pins and MCP state before durable mutation"
+  - id: req-lk-007
+    keyword: SHOULD
+    section: "5.5"
+    conformance_class: consumer
+  - id: req-lk-008
+    keyword: MUST
+    section: "5.6"
+    conformance_class: consumer
+  - id: req-lk-009
+    keyword: MUST
+    section: "5.6"
+    conformance_class: consumer
+    notes: "Revised by amendment 0.1.101 (multi-chain replay)."
+  - id: req-lk-010
+    keyword: MUST
+    section: "5.6"
+    conformance_class: consumer
+  - id: req-lk-011
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+  - id: req-lk-012
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+  - id: req-lk-013
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+  - id: req-lk-014
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+  - id: req-lk-015
+    keyword: MUST
+    section: "5.6.4"
+    conformance_class: consumer
+    notes: "Amendment 0.1.71, adopted 2026-11-20 (#4092): every git-sourced entry records content_hash (sha256 envelope over the package tree); frozen install and apm audit recompute it and fail closed naming the entry, expected and observed envelopes; tree_sha256 is reserved for v0.2"
+  - id: req-lk-016
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "lockfile_version names the content_hash byte stream: framed in version 4, legacy in 1-3; only a writable install promotes, from verified bytes Bare-hex reader tolerance deprecated in 1.0.0; removable no earlier than OpenAPM 2.0.0 (0.1.68 ruling)."
+  - id: req-lk-017
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+  - id: req-lk-018
+    keyword: SHOULD
+    section: "5.5"
+    conformance_class: consumer
+  - id: req-lk-019
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "name and dependency-apm.yml-derived version are self-asserted inventory metadata, never trust anchors"
+  - id: req-lk-020
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "target and identity reconciliation preserves legitimate, indeterminate, and freshly redeployed paths while dropping inactive-target ghosts. Amendment 0.1.86, adopted by the editor 2026-12-15, before 1.0 (#5865): a preserved prior path the install neither deploys nor keeps MAY leave the entry, with its hash, only when the local deployment records were read cleanly and hold nothing for it, the produced locked render of every owner, for the current install target the path is attributable to, lacks it (a path of another declared or implementation-recognized target is not disproved), and the file still matches any recorded hash; inconclusive evidence or an edited file keeps it; the file is never touched and each removed path is named once Back-reference to req-mf-030 added by amendment 0.1.89."
+  - id: req-lk-021
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "extends req-lk-020's preserve/remove decision to merge-based hook configuration and its ownership record Back-reference to req-mf-030 added by amendment 0.1.89."
+  - id: req-lk-022
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "source-cased materialization_repo_url remains non-identity metadata and drives rollback-safe, collision-closed materialization/link spelling"
+  - id: req-lk-023
+    keyword: MUST
+    section: "5.2.1"
+    conformance_class: consumer
+    notes: "Amendment 0.1.52, adopted in 1.0.0: staged replacement retains original and secondary errors, recoverable prior data, independent restoration, safe staging and committed replacements after disposal failure; native Windows acceptance is separate from the portable conformance oracles"
+  - id: req-lk-024
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "Amendment 0.1.69, adopted 2026-11-20 (issue #3701): lockfile-driven deletion needs a matching local deployment record or byte equality with the locked render; a lockfile hash alone never authorizes it; unproven or differing files are kept and named. Amendment 0.1.77 (issue #4295), adopted in 1.0.0: one per-invocation consented-uninstall exception for files whose readable record store holds no record and for which no render could be produced, whose bytes equal the one distinct hash the lockfile records for the path across owners (compared per req-lk-016); rechecked before removal; surviving-dependency paths excluded. Amendment 0.1.84 (issue #3188), adopted in 1.0.0: a complete, successful, non-narrowed install or prune MAY delete a file no current lock entry claims only when this installation's own deployment record for the same project root lists it, the file holds the recorded bytes, the record names a dependency (not the project or a local bundle) and the file is no hook or extension of a still-locked dependency; candidates are native-input paths of the targets the operation deploys (legacy locations included, no recursive sweep); merged hook or settings files are never deleted whole and claim the files they reference; an edited or unrecorded file is kept and named; audit reports such files read-only"
+  - id: req-lk-025
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "Amendment 0.1.83 (issue #5990), adopted in 1.0.0: skills found outside the legacy lookup are recorded as skill_paths {deployed name: package-relative folder}, omitted when the set equals the legacy lookup's; keys are bound to the folder's last segment and folders follow a fixed path grammar, else invalid lock state refused by install, frozen and audit before any write; an applicable lock entry replays exactly the recorded folders (legacy set when absent) without searching and never widens; every segment of a recorded folder must be a real directory holding SKILL.md"
+  - id: req-pl-001
+    keyword: MUST
+    section: "6.1"
+    conformance_class: governance
+    notes: "Amendment 0.1.85 (issue #5547), adopted in 1.0.0 (extended to user scope by 0.1.95): an operator-selected policy source (APM_POLICY_SOURCE, a local file or https URL) replaces the discovery providers for project operations, with no provider invoked and no policy request derived from the git remote; it fails closed like an explicit source, pin mismatch and stale cache included, and is named as the active source Revised by amendment 0.1.95 (user-scope operator-selected policy source)."
+  - id: req-pl-002
+    keyword: MUST
+    section: "6.2"
+    conformance_class: governance
+  - id: req-pl-003
+    keyword: MUST
+    section: "6.4"
+    conformance_class: governance
+  - id: req-pl-004
+    keyword: MUST
+    section: "6.4"
+    conformance_class: governance
+  - id: req-pl-005
+    keyword: MUST
+    section: "6.5"
+    conformance_class: governance
+  - id: req-pl-006
+    keyword: MUST
+    section: "6.4"
+    conformance_class: governance
+  - id: req-pl-007
+    keyword: MUST
+    section: "6.3.1"
+    conformance_class: governance
+  - id: req-pl-008
+    keyword: MUST
+    section: "6.3.1"
+    conformance_class: governance
+  - id: req-pl-009
+    keyword: MUST
+    section: "6.6"
+    conformance_class: governance
+    notes: "Revised by amendment 0.1.92: an unknown key nested inside a known policy block warns like an unknown top-level key (vendor-extension keys silent); a policy MAY name its schema in `$schema` and set `schema_required: true`, and then a reader whose newest known version of that major orders before the named version (in major 0 by MAJOR.MINOR only; from major 1 by the schema identity order of Section 9.6) refuses the policy and fails closed offline, naming the required schema and the upgrade, and any unknown top-level or nested key of that policy fails closed."
+  - id: req-pl-010
+    keyword: MUST
+    section: "6.2"
+    conformance_class: governance
+  - id: req-pl-011
+    keyword: MUST
+    section: "6.1.1"
+    conformance_class: governance
+  - id: req-pl-012
+    keyword: MUST
+    section: "6.1.1"
+    conformance_class: governance
+  - id: req-pl-013
+    keyword: MUST
+    section: "6.8"
+    conformance_class: governance
+  - id: req-pl-014
+    keyword: MUST
+    section: "6.8"
+    conformance_class: governance
+  - id: req-pl-015
+    keyword: MUST
+    section: "6.3.5"
+    conformance_class: governance
+  - id: req-pl-016
+    keyword: MUST
+    section: "6.8"
+    conformance_class: governance
+    notes: "a canonical deployment-ledger owner absent from apm.lock.yaml is a hard integrity failure independent of security.audit.fail_on_drift; audit exits non-zero in both default and CI modes and refuses to mutate deployed bytes while ownership is invalid"
+  - id: req-pl-017
+    keyword: MUST
+    section: "6.8"
+    conformance_class: governance
+    notes: "Azure DevOps organization-policy discovery uses a distinct primary apm/apm-policy cache first and permits a distinct _apm/_apm fallback only after HTTP 404; non-404 failures do not fall back and legacy success warns"
+  - id: req-pl-018
+    keyword: MUST
+    section: "6.3.1"
+    conformance_class: governance
+    notes: "allow, deny, and exact require package operands use the documented per-host repository case rule of req-rs-016 plus the registry-coordinate case rule; ASCII normalization does not cross virtual paths, refs, registry names, MCP names, unmanaged paths, or case-sensitive host/source identities; recursive-glob ambiguity remains case-sensitive and deny precedence remains unchanged; clause (g): a first pattern segment containing a dot and not beginning with one names a host matched exactly (ASCII case-folded, numeric port and one trailing dot ignored on both sides) against the effective host (written host, else the declaring manifest's default_host:, else implementation-default host), while hostless allow/deny patterns (including ./ and ../ local-path patterns) match every host; a dependencies.require entry names one host with the same effective host and ASCII mapping; a hostless entry names the implementation-default host, never rebound by a manifest default_host:; the entry resolves to the first identified dependency on the manifest and lockfile side, reading the lock entry by that dependency's own lockfile identity; an entry identifying no dependency is a violation under enforcement, never skipped"
+  - id: req-pl-019
+    keyword: MUST
+    section: "6.8.1"
+    conformance_class: governance
+  - id: req-pl-020
+    keyword: MUST
+    section: "6.8.1"
+    conformance_class: governance
+  - id: req-pl-021
+    keyword: MUST
+    section: "6.1"
+    conformance_class: governance
+  - id: req-pl-022
+    keyword: MUST
+    section: "6.1"
+    conformance_class: governance
+    notes: "Amendment 0.1.75, adopted 2026-11-21 (CEO sign-off D5, #1925): an explicit install/update policy source composes tighten-only with discovered policy; an unloadable explicit source fails closed whatever policy.fetch_failure_default says."
+  - id: req-rs-001
+    keyword: MUST
+    section: "7.2"
+    conformance_class: consumer
+    notes: "Revised by amendment 0.1.101 (clauses 1 and 2: intersection pick; Cycles rule)."
+  - id: req-rs-002
+    keyword: MUST
+    section: "7.3"
+    conformance_class: consumer
+  - id: req-rs-003
+    keyword: MUST
+    section: "7.3"
+    conformance_class: consumer
+  - id: req-rs-004
+    keyword: MUST
+    section: "7.5"
+    conformance_class: consumer
+    notes: "Revised by amendment 0.1.101 (multi-chain replay)."
+  - id: req-rs-005
+    keyword: MUST
+    section: "7.6"
+    conformance_class: consumer
+  - id: req-rs-006
+    keyword: MUST
+    section: "7.2"
+    conformance_class: consumer
+  - id: req-rs-007
+    keyword: MUST
+    section: "7.3"
+    conformance_class: consumer
+    notes: "Amendment 0.1.96 (errata) clarifies the Section 7.3.1 comma range list; text unchanged."
+  - id: req-rs-008
+    keyword: MUST
+    section: "7.1"
+    conformance_class: consumer
+  - id: req-rs-009
+    keyword: MUST
+    section: "7.5.1"
+    conformance_class: consumer
+  - id: req-rs-010
+    keyword: MUST
+    section: "7.2"
+    conformance_class: consumer
+    notes: "Revised by amendment 0.1.101 (every range named)."
+  - id: req-rs-011
+    keyword: MUST
+    section: "7.7"
+    conformance_class: consumer
+  - id: req-rs-012
+    keyword: MUST
+    section: "7.7"
+    conformance_class: consumer
+  - id: req-rs-013
+    keyword: MUST
+    section: "7.2"
+    conformance_class: consumer
+  - id: req-rs-014
+    keyword: MUST
+    section: "7.3.1"
+    conformance_class: consumer
+  - id: req-rs-015
+    keyword: MUST
+    section: "7.5"
+    conformance_class: consumer
+    notes: "replay is network-free except one recorded reachability verification per origin, contacted endpoint and commit; refuses a commit no origin branch or tag reaches; fails closed when the origin cannot be contacted (consumer-configured registry proxy routes exempt) The 1.0.0 text states the proxy-route exemption decided on #5021: commit-reachability verification applies to Git-origin dependencies; an explicit or transparent proxy route trusts the proxy's upstream configuration."
+  - id: req-rs-016
+    keyword: MUST
+    section: "7.2"
+    conformance_class: consumer
+    notes: "minimum repository identity binds every cache layer; distinct identities must not share source material"
+  - id: req-rs-017
+    keyword: MUST
+    section: "7.7"
+    conformance_class: consumer
+    notes: "full-SHA update extensions deterministically select the highest eligible non-prerelease annotated tag, retain pins with no eligible tag, persist git-literal provenance, and stop before writes on malformed or failed remote resolution"
+  - id: req-rs-018
+    keyword: MUST
+    section: "7.4.1"
+    conformance_class: consumer
+    notes: "multi-edge skills x targets selections merge by exact per-edge pairing with all absorbing per axis, independent of order and depth; lock records unions plus canonical subset_pairings only when the flat product over-selects; inconsistent records and frozen selection changes fail"
+  - id: req-pr-001
+    keyword: MUST
+    section: "8.2"
+    conformance_class: consumer
+  - id: req-pr-002
+    keyword: MUST
+    section: "8.3"
+    conformance_class: consumer
+  - id: req-pr-003
+    keyword: MUST
+    section: "8.3"
+    conformance_class: consumer
+  - id: req-pr-004
+    keyword: MUST
+    section: "7.8"
+    conformance_class: producer
+  - id: req-pr-005
+    keyword: SHOULD
+    section: "7.8"
+    conformance_class: producer
+  - id: req-tg-001
+    keyword: MUST
+    section: "8.4"
+    conformance_class: consumer
+    notes: "Revised by amendments 0.1.94 (personal targets beside the team set, see req-tg-019) and 0.1.103 (team target set of a project without `targets:` inferred from git); 0.1.87 registers kiro, grok-build and pi."
+  - id: req-tg-002
+    keyword: MUST
+    section: "8.5"
+    conformance_class: consumer
+  - id: req-tg-003
+    keyword: MUST
+    section: "8.5"
+    conformance_class: consumer
+  - id: req-tg-004
+    keyword: MUST
+    section: "4.2.1"
+    conformance_class: consumer
+  - id: req-tg-005
+    keyword: MUST
+    section: "8.5"
+    conformance_class: consumer
+  - id: req-tg-006
+    keyword: MUST
+    section: "8.5"
+    conformance_class: consumer
+  - id: req-tg-007
+    keyword: MUST
+    section: "8.5"
+    conformance_class: consumer
+  - id: req-tg-008
+    keyword: MUST
+    section: "8.5.3"
+    conformance_class: consumer
+    notes: "Revised by amendment 0.1.89 (an empty `targets:` list declares no team harness) and 0.1.94 (term (a) includes personal targets); 0.1.87 registers kiro, grok-build and pi; singular `target:` deprecated by 0.1.99 (removal no earlier than 2.0.0)."
+  - id: req-tg-009
+    keyword: MUST
+    section: "8.5.1"
+    conformance_class: consumer
+  - id: req-tg-010
+    keyword: MUST
+    section: "8.5.4"
+    conformance_class: consumer
+    notes: "project-scoped native hooks use a portable project-directory environment anchor and reject shell-expansion path syntax"
+  - id: req-tg-011
+    keyword: MUST
+    section: "8.5.5"
+    conformance_class: consumer
+    notes: "a schema-bearing Agent Plugins v1 dependency stays opaque to legacy projection at deployment; target exclusion may retain materialization and lock state but creates no native registration or primitive projection, remains nonfatal to ordinary mixed-batch dependencies, and is reported consistently by dry-run Back-reference to req-mf-030 added by amendment 0.1.89."
+  - id: req-tg-012
+    keyword: MUST
+    section: "8.5.6"
+    conformance_class: consumer
+    notes: "implementation-defined plugin-root placeholders preserve balanced expandable double quoting across split-quote forward- or backslash path spelling and unresolved placeholders emit a default-visible diagnostic"
+  - id: req-tg-013
+    keyword: MUST
+    section: "8.5.7"
+    conformance_class: consumer
+    notes: "schema, effective-target, integrity, security, and executable admission drives one in-place aggregate registration opaque to legacy projection without lifecycle host-binary probing; only admitted dependencies participate in claimant selection and registration, direct dependencies win plugin-name collisions over transitive dependencies, equal-precedence collisions fail during admission, advisory cleanup omits ambiguous or changed-owner entries, and ledger-primary ownership permits exact-entry recovery of a reserved namespace while rejecting foreign collisions and invalid JSON, preserving unrelated JSON semantics, and rolling back catalog, ledger, and settings together"
+  - id: req-tg-014
+    keyword: MUST
+    section: "8.5.8"
+    conformance_class: consumer
+    notes: "user-scoped MCP target selection uses a disclosed versioned capability contract, ignores project-only detection signals, applies first-source precedence without fallback, filters mixed sets, and refuses zero-supported selections before user manifest, lockfile, or target-config mutation"
+  - id: req-tg-015
+    keyword: MUST
+    section: "8.5.1"
+    conformance_class: consumer
+    notes: "a conforming consumer providing the Codex-native agent conversion capability preserves a source-declared model or model_reasoning_effort string value in its native top-level placement, leaves either field absent when absent from the source, diagnoses a non-string source value by field name without including that value, and emits a diagnostic bounded on dropped-field count (at least one shown when any are dropped), per-field name length, and ASCII-sanitized field-name display (never the value) for any other dropped, non-capability-restriction frontmatter field"
+  - id: req-tg-016
+    keyword: MUST
+    section: "8.5.9"
+    conformance_class: consumer
+    notes: "a Cursor-native hook installation implementation fails closed (no partial write) when converting a source-declared hook configuration whose event, top-level key, or handler field falls outside the accepted Cursor-native vocabulary, emitting an actionable diagnostic naming the unrecognized value(s)"
+  - id: req-tg-017
+    keyword: MUST
+    section: "8.5.9"
+    conformance_class: consumer
+    notes: "a Cursor-native hook installation implementation detects, before writing, an observable overlap with an in-effect Claude-settings hook import for either install order, and rejects the write with an actionable diagnostic rather than merging, redirecting, or broadening accepted input, without altering the Claude import's own settings"
+  - id: req-tg-018
+    keyword: MUST
+    section: "8.5.10"
+    conformance_class: consumer
+    notes: "a Cursor instruction whose normalized applyTo is exactly one universal ** pattern (scalar, padded, or single-item list) emits alwaysApply: true with no globs at project and user scope; other non-empty sets, including ** mixed with scoped patterns, keep globs; absent, empty, or null applyTo emits neither key"
+  - id: req-na-001
+    keyword: MUST
+    section: "8.5.11"
+    conformance_class: consumer
+    notes: "a consumer that natively activates does so only for a target selected by the req-tg-008 effective target intersection and a scope and disclosed client version that meets Part A criteria A1-A5 by published documentation; unknown qualification does not qualify; the conformance statement discloses each target, scope, oldest qualified version and cited source per criterion"
+  - id: req-na-002
+    keyword: MUST
+    section: "8.5.11"
+    conformance_class: consumer
+    notes: "activated set derives only from the lockfile; only the approved plugin root is deployed from locked bytes to <profile root>/<plugin>/ under a safe single-segment name (no leading dot, trailing dot or space, separators, @, :, or control bytes; Unicode case-fold collisions refused) with req-tg-013 claimant selection; the lock records the root and a pinned sha256 root digest over every regular file's byte-wise sorted POSIX path (no normalization; .git components and the consumer's root apm.yml and .apm/ normalization output excluded, not deployed, and not referenceable by the manifest), NUL, exec-bit byte and raw content digest; symlinks or escaping paths make the plugin ineligible, handled like req-na-006 and never silent; checked for drift with expected and observed digests; a generated .claude-plugin/marketplace.json lists only activated plugins by relative path; the resolved dependency root is never declared; project-scope output is not ignored; the deployed root substitutes for in-place placement under req-tg-013 Back-reference to req-mf-030 added by amendment 0.1.89 (with 0.1.94 personal targets)."
+  - id: req-na-003
+    keyword: MUST
+    section: "8.5.11"
+    conformance_class: consumer
+    notes: "declaration only through documented activation entries in the A1 settings file, with a local directory source at the profile root, relative at project scope; no other keys, private target state, trust decisions or autoUpdate; no target binary, CLI or RPC located, invoked or version-checked during install, update, restore, uninstall or prune"
+  - id: req-na-004
+    keyword: MUST
+    section: "8.5.11"
+    conformance_class: consumer
+    oracle: tests/fixtures/spec-conformance/native-activation/req-na-004.json
+    notes: "ownership of activation entries, deployed roots and marketplace entries derives from the previous and next lockfile plus the source binding; add what next needs, remove only what previous produced with the same binding; preserve unrelated keys and explicit false; with a missing previous lock and an existing entry remove nothing and report; a moved or renamed binding or foreign entry is reported, nothing is written under either name and no second marketplace is declared for the same profile root; first activation needs no diagnostic; the consumer owns only lock-produced plugin roots and the generated marketplace under the profile root and never overwrites an unowned plugin directory unless its digest matches; unparseable settings fail closed; one rollback unit; no receipt or ledger file"
+  - id: req-na-005
+    keyword: MUST
+    section: "8.5.11"
+    conformance_class: consumer
+    notes: "a consumer that natively activates writes enable true only when an implementation-defined, disclosed approval bound to the req-na-002 root digest covers the plugin root and the req-tg-013 admission gates (lock integrity, req-sc-015 scan, executable authorization) admit it for every plugin format; an update to uncovered content keeps the previous lock entry, root and entries with a diagnostic, or retires them in the lock write's rollback unit; the lock never pins undeployed content; otherwise not deployed under the profile root, not declared, never declared disabled, with a default-visible diagnostic; never replace a deployed root with uncovered content"
+  - id: req-na-006
+    keyword: MUST
+    section: "8.5.11"
+    conformance_class: consumer
+    notes: "a consumer that natively activates gives a target and scope that does not qualify no native activation and no private state or activation entries; explicit split install or refusal with a default-visible diagnostic naming target, scope and unmet or unknown criterion (A1-A5); never silent; dry-run reports the same decision; req-tg-011 governs opaque dependencies; req-tg-013 registrations without native activation are unaffected"
+  - id: req-na-007
+    keyword: MUST
+    section: "8.5.11"
+    conformance_class: consumer
+    notes: "generated marketplace name is deterministic, stable across clones of one project by a disclosed project identity and independent of user, host and absolute path at project scope, distinct between projects and between project and user scope; a name already declared with a different source is refused with a diagnostic before activation entries are written"
+  - id: req-pr-006
+    keyword: MUST
+    section: "8.1"
+    conformance_class: consumer
+    notes: "legacy plugin skills declarations replace discovery; invalid, escaping, symlinked, and duplicate-derived entries fail closed"
+  - id: req-pr-007
+    keyword: MUST
+    section: "8.1"
+    conformance_class: consumer
+    notes: "declared Plugin component copying canonicalizes its non-symlink source root and prunes the current operation's materialization subtree"
+  - id: req-pr-008
+    keyword: MUST
+    section: "8.3.1"
+    conformance_class: consumer
+    notes: "Amendment 0.1.53, adopted in 1.0.0: differing unmanaged skill files cause default whole-selected-plan refusal before native deployment, success-state persistence or collateral cleanup; canonical selection/targets/authorization, prior bytes/ownership, nondestructive diagnostics and read-only conflict-versus-drift audit are preserved; no new force authority, precedence rule or non-skill policy"
+  - id: req-sc-001
+    keyword: MUST
+    section: "10.4"
+    conformance_class: consumer
+  - id: req-sc-002
+    keyword: MUST
+    section: "10.9"
+    conformance_class: consumer
+  - id: req-sc-003
+    keyword: MUST
+    section: "10.3"
+    conformance_class: consumer
+  - id: req-sc-004
+    keyword: MUST
+    section: "10.5"
+    conformance_class: consumer
+    notes: "Amendment 0.1.70, adopted 2026-11-20 (issue #4234): tar.gz and zip are both accepted, every other container is rejected; one limit set (size cap, streamed entry-count cap, refusal of traversal, absolute paths, links and duplicate entries) applies to both"
+  - id: req-sc-005
+    keyword: MUST
+    section: "10.3"
+    conformance_class: consumer
+    notes: "Amendment 0.1.72, adopted 2026-11-20 (#4092): bases are eTLD+1 (a), explicit aliases (b), or the built-in GitHub-operated host class (c): github.com and *.ghe.com, plus GHES only via the operator's GITHUB_HOST; (c) never widens (a) or (b) for any other host"
+  - id: req-sc-006
+    keyword: MUST
+    section: "4.2.3"
+    conformance_class: consumer
+  - id: req-sc-007
+    keyword: MUST
+    section: "10.3"
+    conformance_class: consumer
+  - id: req-sc-008
+    keyword: SHOULD
+    section: "10.3"
+    conformance_class: consumer
+  - id: req-sc-009
+    keyword: MUST
+    section: "10.13"
+    conformance_class: consumer
+  - id: req-sc-010
+    keyword: MUST
+    section: "10.13"
+    conformance_class: consumer
+  - id: req-sc-011
+    keyword: MUST
+    section: "10.14"
+    conformance_class: consumer
+  - id: req-sc-012
+    keyword: MUST
+    section: "10.14"
+    conformance_class: consumer
+  - id: req-sc-013
+    keyword: MUST
+    section: "10.3"
+    conformance_class: consumer
+    notes: "configured authority overlap selects one documented host class before credential resolution; only that class's credentials reach requests and child processes; explicit non-default ports remain scoped"
+  - id: req-sc-014
+    keyword: MUST
+    section: "10.15"
+    conformance_class: consumer
+    notes: "per-invocation consent for bin/ deployment defaults to deny when stdout is not a TTY; explicit opt-in overrides; allowExecutables policy gate evaluated first"
+  - id: req-sc-015
+    keyword: MUST
+    section: "10.16"
+    conformance_class: consumer
+    oracle: tests/fixtures/spec-conformance/source-plan/req-sc-015.json
+    notes: "one post-authorization source-file set drives every install and uninstall re-integration scan and primitive materialization; source-only files and symlink entries are excluded"
+  - id: req-sc-016
+    keyword: MUST
+    section: "10.13"
+    conformance_class: consumer
+    notes: "Amendment 0.1.64 (PR #3918), adopted in 1.0.0 (revised by 0.1.76): transitive self-defined, registry-naming or overlaying MCP server admitted only by root re-declaration, a consuming-manifest or per-user grant bound to package + server + full sha256 definition fingerprint, or a non-persisted per-invocation opt-in; never by lockfile state; a changed definition is withheld with a diagnostic even under the opt-in; organization denial wins over every path; revised by amendment 0.1.76: under org mcp.trust_transitive false (or unset beside any restriction; metadata and enforcement alone are not restrictions) every transitive server, registry references included, needs an mcp.allow match (a root re-declaration is judged as direct); block fails the operation, warn diagnoses, audit reports"
+  - id: req-rg-001
+    keyword: MUST
+    section: "11.3.3"
+    conformance_class: registry
+  - id: req-cf-001
+    keyword: MUST
+    section: "12.5"
+    conformance_class: consumer
+  - id: req-cf-002
+    keyword: MUST
+    section: "12.3"
+    conformance_class: consumer
+  - id: req-rpl-001
+    keyword: MUST
+    section: "4.8.1"
+    conformance_class: consumer
+    notes: "Experimental, outside the compatibility guarantee (Appendix F; amendment 0.1.54): opt-in root replacement syntax and exact once-only graph binding"
+  - id: req-rpl-002
+    keyword: MUST
+    section: "4.8.1"
+    conformance_class: consumer
+    notes: "Experimental, outside the compatibility guarantee (Appendix F; amendment 0.1.54): original ownership and selected-source lifecycle/security separation"
+  - id: req-rpl-003
+    keyword: MUST
+    section: "4.8.1"
+    conformance_class: consumer
+    notes: "Experimental, outside the compatibility guarantee (Appendix F; amendment 0.1.54): version-3 complete replacement table and incoming-request evidence"
+  - id: req-rpl-004
+    keyword: MUST
+    section: "4.8.1"
+    conformance_class: consumer
+    notes: "Experimental, outside the compatibility guarantee (Appendix F; amendment 0.1.54): frozen full-table comparison and trustworthy local-source verification"
+  - id: req-mf-030
+    keyword: MUST
+    section: "4.2.1"
+    conformance_class: consumer
+    notes: "New in 1.0.0 (amendment 0.1.89): an empty `targets:` list declares no team harness."
+  - id: req-tg-019
+    keyword: MUST
+    section: "8.4"
+    conformance_class: consumer
+    notes: "New in 1.0.0 (amendment 0.1.94): personal targets beside a declared or inferred team target set in a git working copy."
+  - id: req-sid-001
+    keyword: MUST
+    section: "9.6"
+    conformance_class: consumer
+    notes: "New in 1.0.0 (amendment 0.1.100): schema identity. Also binds governance implementations."
+  - id: req-sid-002
+    keyword: MUST
+    section: "9.6"
+    conformance_class: consumer
+    notes: "New in 1.0.0 (amendment 0.1.100): published major-1 identity form and order. Also binds governance implementations."
+  - id: req-sid-003
+    keyword: SHOULD
+    section: "9.6"
+    conformance_class: consumer
+    notes: "New in 1.0.0 (amendment 0.1.100). Also binds governance implementations."
