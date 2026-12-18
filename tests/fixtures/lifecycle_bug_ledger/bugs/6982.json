@@ -1,0 +1,20 @@
+{
+  "issue": 6982,
+  "pr": 6980,
+  "fixed_in": "Unreleased",
+  "summary": "With this clone's .git/apm state folder unwritable, apm uninstall and apm prune of a project with a personal harness layer exited 1 with a raw PermissionError after their team work had committed, and a retirement whose receipt could not be saved had already rewritten .git/info/exclude. Every post-commit .git/apm write now runs through install/post_commit_state.py: the command converges (exit 0), the failure is named once with its repair, and a failed retirement restores the exclude block byte for byte. A FIRST install whose .git/apm cannot be created (the team_shape personal-init rows) exited 1 after its team writes landed, because the post-commit save_choice ran unguarded; every step publish_personal runs after the commit is now guarded the same way (a write outside the state folder still raises). A policy-refused personal install (apm install --target cursor under a claude-only policy) also created .git/info and wrote .git/info/exclude, because the exclude block was established in the target phase, before the policy gate; a missing exclude file is now only probed for, and the first cover after the gate creates it (Law C).",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "transaction.committed_command_finishes"
+  ],
+  "why_missed": "the personal-save fault cells covered install after a first install only; no cell failed a post-commit .git/apm write on a first install (personal-init) or under uninstall or prune, or compared .git/info/exclude bytes across that failure (Law C); and the transaction law checked project files on a policy refusal but never the .git/info exclude state the personal layer establishes before the gate",
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_post_commit_state_failure.py::test_a_failed_post_commit_state_write_never_fails_the_command",
+    "tests/lifecycle/scenarios/test_post_commit_state_failure.py::test_a_first_install_whose_personal_state_cannot_be_created_still_installs",
+    "tests/lifecycle/scenarios/test_refused_install_git_state.py::test_a_refused_personal_install_writes_no_git_exclude"
+  ],
+  "negative_control": "mutation: src/apm_cli/commands/prune.py _retire_personal_outputs calling retire_uninstalled directly instead of through unfailing_state_write -> tests/lifecycle/scenarios/test_post_commit_state_failure.py::test_a_failed_post_commit_state_write_never_fails_the_command[prune-explicit] fails on 'assert result.returncode == 0' (the red at 67208ca7)"
+}
