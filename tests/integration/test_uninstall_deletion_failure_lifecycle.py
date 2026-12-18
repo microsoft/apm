@@ -495,6 +495,45 @@ def _installed_skill_world(tmp_path: Path) -> tuple[ApmLifecycleRunner, dict, Pa
     return runner, env, consumer.root, deployed
 
 
+def test_a_failed_lockfile_commit_never_reports_uninstall_complete_and_install_converges(
+    tmp_path: Path,
+) -> None:
+    """#6966: an uninstall whose lockfile commit fails exits 1 without the false
+    "Uninstall complete" line (S2a), leaves apm.yml and apm.lock.yaml byte for byte
+    as the user had them (its apm.yml edit rides the manifest journal), names the
+    one command that converges (S2b), and that command, run once, reinstalls what
+    the failed run deleted."""
+    runner, env, root, deployed = _installed_skill_world(tmp_path)
+    manifest_before = (root / "apm.yml").read_bytes()
+    lock_before = (root / "apm.lock.yaml").read_bytes()
+
+    failed = runner.run(
+        ("uninstall", "_local/held-package"),
+        scenario_id="lock-commit-fails-uninstall",
+        cwd=root,
+        env={**env, "APM_TEST_FAIL_LOCK_REPLACE": "1"},
+    )
+
+    output = " ".join((failed.stdout + failed.stderr).split())
+    assert failed.returncode == 1, output
+    assert "Uninstall complete" not in output, output
+    assert "Run 'apm install' to bring apm.lock.yaml in line with apm.yml." in output, output
+    assert (root / "apm.yml").read_bytes() == manifest_before, output
+    assert (root / "apm.lock.yaml").read_bytes() == lock_before, output
+    converged = runner.run(
+        ("install", "--no-policy", "--parallel-downloads", "0"),
+        scenario_id="lock-commit-fails-remedy",
+        cwd=root,
+        env=env,
+    )
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+    lock = (root / "apm.lock.yaml").read_text(encoding="utf-8")
+    manifest = (root / "apm.yml").read_text(encoding="utf-8")
+    assert "held-package" in manifest, manifest
+    assert "held-package" in lock, lock
+    assert deployed.exists(), deployed
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing violations")
 def test_uninstall_waits_out_a_briefly_held_deployed_file(tmp_path: Path) -> None:
     """A file released inside the retry window no longer fails the uninstall (#5441)."""

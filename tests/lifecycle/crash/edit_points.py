@@ -36,8 +36,11 @@ _PUBLISH = "apm_cli.install.manifest_journal:ManifestJournal.publish"
 # missing here and on an entry that names no writer: a new writer declares a seam.
 WRITER_SEAMS: dict[str, str] = {
     "apm_cli.commands.approve:_save_store": CONSENT_WRITE,
-    "apm_cli.commands.uninstall.cli:uninstall": DEFERRED_COMMIT,
-    "apm_cli.core.team_targets:_write": TEAM_SET_WRITE,
+    # Uninstall's apm.yml edit is staged in a manifest journal and written with its
+    # lockfile commit (#6966): its seam is the deferred commit.
+    "apm_cli.commands.uninstall.manifest_commit:stage_manifest": DEFERRED_COMMIT,
+    "apm_cli.commands.uninstall.manifest_commit:write_manifest": DEFERRED_COMMIT,
+    "apm_cli.core.team_targets:_stage": TEAM_SET_WRITE,
     "apm_cli.install.manifest_helpers:_merge_packages_into_yml": _PUBLISH,
     "apm_cli.install.manifest_journal:publish_journaled_manifest": _PUBLISH,
     "apm_cli.install.package_resolution:persist_dependency_list_if_changed": _PUBLISH,

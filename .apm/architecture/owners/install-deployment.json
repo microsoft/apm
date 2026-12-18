@@ -247,6 +247,7 @@
         "src/apm_cli/install/journal_modes.py",
         "src/apm_cli/install/manifest_journal.py",
         "src/apm_cli/install/manifest_restore.py",
+        "src/apm_cli/commands/uninstall/manifest_commit.py",
         "src/apm_cli/install/unfinished_install.py",
         "src/apm_cli/install/unfinished_marker.py",
         "src/apm_cli/utils/name_service.py",

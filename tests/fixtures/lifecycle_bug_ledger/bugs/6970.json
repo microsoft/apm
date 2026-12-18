@@ -1,0 +1,18 @@
+{
+  "issue": 6970,
+  "pr": 6970,
+  "fixed_in": "Unreleased",
+  "summary": "apm uninstall wrote apm.yml without dropping the parsed-manifest memo, so every later read in the same command (the retired-hook survivor gate, the integration sync, the skill winner order) still saw the removed package. Its apm.yml write now goes through the manifest owner, which drops the memo.",
+  "failure_modes": [
+    "observation"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/unit/test_uninstall_post_write_reads.py::test_every_read_after_uninstall_writes_apm_yml_sees_the_new_manifest",
+    "tests/lifecycle/scenarios/test_ownership_siblings.py::test_uninstalling_one_gated_package_keeps_the_gated_survivor"
+  ],
+  "why_missed": "no oracle compared in-process reads after APM's own manifest write.",
+  "negative_control": "mutation: src/apm_cli/install/manifest_journal.py write_manifest without _forget_manifest_reads() -> tests/unit/test_uninstall_post_write_reads.py::test_every_read_after_uninstall_writes_apm_yml_sees_the_new_manifest fails (['../pkg-a', '../pkg-b'] == ['../pkg-b'])."
+}
