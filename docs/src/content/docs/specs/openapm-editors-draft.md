@@ -475,7 +475,7 @@ described in [OpenAPM 1.0.0-rc.2 notes](#openapm-100-rc2-notes).
 ### 0.1.93 (proposed): req-mf-016 local-path trust model
 
 Proposed amendment for accepted issue #2818 (scope record
-https://github.com/microsoft/apm/issues/2818#issuecomment-6278511521).
+https://github.com/microsoft/apm/issues/2818#issuecomment-7781376821).
 Status: adopted for OpenAPM 1.0.0 final by maintainer decision of
 2026-12-16. Review panels are not run before 1.0, so no Section 9.3
 panel or public comment period was held for it. OpenAPM v0.1 keeps the
@@ -1813,19 +1813,23 @@ adopted in 1.0.0".
   closed clause (e)(4) (a declarer whose Section 7.1 kind is unknown fails
   closed), the clause (e) diagnostic and its non-zero exit on a refused
   local path, the clause (e)(2) symbolic-ref fallback and the clause (h)
-  disclosure, so they carry no deviation text. Each conformance gap still
-  open at the cut is listed as: "APM does not yet meet req-mf-016 as
+  disclosure, and PR #6818 (landed) made a frozen install compare a
+  parent-pinned same-repository child's locked commit with its parent's
+  (clause (e)(2)), so they carry no deviation text. Each conformance gap
+  still open at the cut is listed as: "APM does not yet meet req-mf-016 as
   amended by 0.1.93:" followed by the open items among these:
-  - a frozen install does not compare a parent-pinned same-repository
-    child's locked commit with its parent's (clause (e)(2)), until PR
-    #6818 lands.
+  - a frozen install does not recompute a local entry's anchor from its
+    `local_path` and the source directory of its `declaring_parent` (or the
+    root manifest directory when that field is absent), or fail closed,
+    naming the entry, when the anchor cannot be recomputed or differs from
+    the recorded `anchored_local_path` (clause (h)); tracked for 1.0.1 in
+    #7048.
 
   Each evidence gap still open at the cut is listed as:
   "No passing cell yet evidences req-mf-016 as amended by 0.1.93 for:"
   followed by the open items among these:
   - marketplace classification through marketplace resolution (clause
-    (e)(3));
-  - frozen anchor recompute (clause (h)).
+    (e)(3)).
 
 OpenAPM 1.0.0 keeps singular `target:` deprecated (0.1.99 removes it no earlier than OpenAPM 2.0.0, and not before the later of 2027-02-17 and 90 days after 1.0.0 is published), so the req-mf-005 and
 req-tg-008 texts keep their clauses about singular `target:` at the 1.0.0
