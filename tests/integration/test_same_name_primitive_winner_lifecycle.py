@@ -12,6 +12,7 @@ TGT=opencode+claude+copilot DEPTH=equal|declared-vs-transitive ORDER=alpha-first
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -80,6 +81,13 @@ def _install(world: MarketplacePackWorld, consumer: Path) -> tuple[str, dict, by
     text = output(result)
     lock = (consumer / "apm.lock.yaml").read_bytes()
     return text, _sources(consumer), lock, tree_bytes(consumer)
+
+
+def _local_label_folder(label: str) -> str:
+    """The folder a local package label names, in either printed form (package_label):
+    the path as written, or in CI ``[local-path] <folder> #<6 hex>``."""
+    shown = re.fullmatch(r"\[local-path\] (\S+) #[0-9a-f]{6}", label)
+    return shown.group(1) if shown else label.rsplit("/", 1)[-1]
 
 
 def _collision_lines(text: str, path: str) -> list[str]:
@@ -614,8 +622,9 @@ def test_four_packages_shipping_one_agent_print_one_grouped_info_line(
     assert "4 packages ship this file" in about[0], said
     kept = about[0].split("kept ", 1)[1].split("'s", 1)[0]
     skipped = about[0].split("skipped ", 1)[1].rstrip(".").split(", ")
-    assert kept.endswith("/a"), said
-    assert [label.rsplit("/", 1)[-1] for label in skipped] == ["b", "c", "d"], said
+    # A local package's label: its path, or in CI "[local-path] <folder> #<6 hex>".
+    assert _local_label_folder(kept) == "a", said
+    assert [_local_label_folder(label) for label in skipped] == ["b", "c", "d"], said
     assert "[!]" not in said, said
     assert "Rename one of the files" not in said, said
     assert deployed.read_text(encoding="utf-8").endswith("SOURCE=a\n"), said
