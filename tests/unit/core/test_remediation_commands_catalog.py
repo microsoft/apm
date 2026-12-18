@@ -70,6 +70,11 @@ COMPONENT_ONLY: dict[str, str] = {
     "agent-plugin-bundle-consumer": _OUTSIDE,
     "auth-token-unexported": _NETWORK,
     "bundle-target-mismatch": _OUTSIDE,
+    "claude-plugin-bundle-share": (
+        "executed as printed by journey J11 step 8 (a hint on step 7's pack output) and "
+        "tests/integration/test_pack_bundle_roundtrip_lifecycle.py::"
+        "test_share_hint_in_a_bare_directory_leaves_an_auditable_project (#6823)"
+    ),
     "claude-plugin-registration-stale": _FAULT,
     "cli-binary-outdated": _NETWORK,
     "cli-update-check-skipped": _NETWORK,

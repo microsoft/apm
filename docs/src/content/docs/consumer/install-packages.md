@@ -107,7 +107,13 @@ apm install ./dist/review-skills-1.1.0.zip --target copilot
 ```
 
 APM checks the files against the hashes `apm pack` recorded in the bundle,
-deploys them and records them in `apm.lock.yaml`. Files are copied, except
+deploys them and records them in `apm.lock.yaml`. A bundle installs as files and
+registers no plugin, so nothing sets `${CLAUDE_PLUGIN_ROOT}` for it: a bundle
+MCP server or hook command that runs from that variable, and that APM cannot
+rewrite to a file it deploys, is skipped and named, never written broken. To
+load a bundle made by `apm pack --format claude-plugin` as a native Claude
+plugin, declare its folder under `dependencies.apm` in `apm.yml` (extract a
+`.zip` first) and install; the declared route registers it. Files are copied, except
 agents for Codex, which are rendered to TOML in `.codex/agents/`. It does not edit an existing `apm.yml`;
 in a project without one it creates the same minimal `apm.yml` that `apm install <pkg>` does, so
 `apm audit --ci` can check the install. A reinstall

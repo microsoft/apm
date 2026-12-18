@@ -51,4 +51,39 @@ steps:
     key_lines:
       - "[!] 'apm unpack' is deprecated and will be removed in a future release. Repack with the default plugin format, then run 'apm install <bundle-path>' to install the bundle."
     forbidden_lines: ["[!] No files were unpacked"]
+  # Steps 6-8 share a Claude plugin bundle the way pack prints it (#6823): a
+  # publisher packs it, and the consumer declares the bundle in apm.yml (the
+  # printed block, its path made relative to the consumer), then runs the
+  # printed 'apm install'.
+  - n: 6
+    run:
+      - "python -c \"from pathlib import Path as P; r = P('../producer'); d = r / '.apm/skills/share'; d.mkdir(parents=True); (r / 'apm.yml').write_text('name: share-pkg\\nversion: 1.0.0\\ndescription: Shared plugin.\\nlicense: MIT\\ntargets: [claude]\\ndependencies:\\n  apm: []\\n'); (d / 'SKILL.md').write_text('---\\nname: share\\ndescription: Share code.\\n---\\n\\nUse share.\\n')\""
+    exit: 0
+    chdir: ../producer
+    note: a publisher's Claude plugin project, next to the consumer
+  - n: 7
+    run: [apm install, apm pack --format claude-plugin]
+    exit: 0
+    chdir: ../project
+    files: []
+    key_lines:
+      - "plus apm.lock.yaml -> build/share-pkg-1.0.0"
+      - "Share with: declare the bundle in the consumer's apm.yml:"
+      - "    - <PROJECT>/build/share-pkg-1.0.0"
+      - "then run 'apm install' to install the bundle."
+      - "If the consumer's apm.yml already has a 'dependencies:' key, add only the"
+  - n: 8
+    edit:
+      - {replace: apm.yml, old: "  apm: []\n", new: "  apm:\n    - ../producer/build/share-pkg-1.0.0\n"}
+    hint:
+      from: 7
+      advice: apm install
+      outcome:
+        has:
+          .agents/skills/share/SKILL.md: [Use share.]
+          apm.lock.yaml: [../producer/build/share-pkg-1.0.0]
+    run: [apm install, apm audit --ci]
+    exit: 0
+    files: [.gitignore, apm.lock.yaml, .agents/skills/share/SKILL.md, apm_modules/]
+    key_lines: ["[+] ../producer/build/share-pkg-1.0.0 (local)"]
 known_cells:

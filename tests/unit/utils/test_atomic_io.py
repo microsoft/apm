@@ -595,3 +595,93 @@ def test_windows_follows_no_user_link_and_writes_as_before(tmp_path: Path) -> No
         assert not publish_sites_supported()
         atomic_write_text(target, '{"a": 1}\n')
     assert target.read_text(encoding="utf-8") == '{"a": 1}\n'
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink")
+def test_a_rewrite_through_a_symlinked_apm_yml_drops_its_cached_parse(tmp_path: Path) -> None:
+    """#6826 FZzzz: dump_yaml_roundtrip writes a linked apm.yml through its referent,
+    whose name is not apm.yml; the next read reparses, never the stale cached parse."""
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.utils.yaml_io import dump_yaml_roundtrip
+
+    referent = tmp_path / "team-manifest.yml"
+    referent.write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    manifest = tmp_path / "apm.yml"
+    manifest.symlink_to(referent)
+    assert APMPackage.from_apm_yml(manifest).version == "1.0.0"
+
+    dump_yaml_roundtrip({"name": "demo", "version": "2.0.0"}, manifest)
+
+    assert manifest.is_symlink()
+    assert APMPackage.from_apm_yml(manifest).version == "2.0.0"
+
+
+def _cached_v1(manifest: Path):
+    from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+
+    clear_apm_yml_cache()
+    manifest.write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    assert APMPackage.from_apm_yml(manifest).version == "1.0.0"
+    return APMPackage
+
+
+# The rewrite APM makes; the next read in the same process must see it.
+_V2 = "name: demo\nversion: 2.0.10\n"
+
+
+@pytest.mark.parametrize("alias_name", ["alias.yml", "manifest-link"])
+def test_a_write_through_a_differently_named_symlink_drops_the_cached_parse(
+    tmp_path: Path, alias_name: str
+) -> None:
+    """#6826 FcJIG, FdpRT: write_text_lf through a link whose name is not the
+    manifest's (with or without a YAML suffix) writes the cached file; the next read
+    reparses, never the stale parse."""
+    manifest = tmp_path / "apm.yml"
+    package = _cached_v1(manifest)
+    alias = tmp_path / alias_name
+    try:
+        alias.symlink_to(manifest)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+
+    write_text_lf(alias, _V2)
+
+    assert manifest.read_text(encoding="utf-8") == _V2
+    assert package.from_apm_yml(manifest).version == "2.0.10"
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "hard-link",
+        "hard-link-same-basename",
+        pytest.param(
+            "casing",
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="a case-insensitive name is a Windows case"
+            ),
+        ),
+    ],
+)
+def test_a_write_under_another_name_for_the_same_file_drops_the_cached_parse(
+    tmp_path: Path, spelling: str
+) -> None:
+    """#6826 FcJIG, FdpRT: another name for the same file (a hard link, even one named
+    apm.yml in another folder; on Windows, another casing) is matched by the written
+    file's identity, not by the name the write used."""
+    import os
+
+    manifest = tmp_path / "apm.yml"
+    package = _cached_v1(manifest)
+    if spelling == "casing":
+        other = tmp_path / "APM.YML"
+    else:
+        folder = tmp_path / "elsewhere" if spelling == "hard-link-same-basename" else tmp_path
+        folder.mkdir(exist_ok=True)
+        other = folder / ("apm.yml" if spelling == "hard-link-same-basename" else "same.yml")
+        os.link(manifest, other)
+
+    write_text_lf(other, _V2)
+
+    assert manifest.read_text(encoding="utf-8") == _V2
+    assert package.from_apm_yml(manifest).version == "2.0.10"

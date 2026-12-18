@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.integration._marketplace_pack_kit import (
     MarketplacePackWorld,
@@ -301,27 +302,37 @@ def test_grok_instructions_round_trip_under_their_source_name(
 def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """RA-017: the printed share line, run with no apm.yml, converges to a clean audit."""
+    """RA-017: the printed share line, followed in a bare directory, converges to a clean
+    audit. It declares the bundle in apm.yml and runs `apm install` (#6823)."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     producer = _producer(world)
     world.apm(producer, "install", "--no-policy")
-    packed = output(world.apm(producer, "pack", "--format", "claude-plugin"))
-    share = re.search(r"Share with: apm install (\S+)$", packed, re.MULTILINE)
+    result = world.apm(producer, "pack", "--format", "claude-plugin")
+    packed = result.stdout + result.stderr  # output() joins lines; the block is multi-line
+    share = re.search(
+        r"apm\.yml:\n(dependencies:\n  apm:\n    - [^\n]+)\nthen run '(apm install)' to install "
+        r"the bundle\.$",
+        packed,
+        re.MULTILINE,
+    )
     assert share, packed
 
     consumer = world.isolated.work_root / "bare-consumer"
     (consumer / ".claude").mkdir(parents=True)
-    bundle = str(producer / share.group(1))
-    installed = world.apm(consumer, "install", bundle, "--no-policy")
-    assert "Created apm.yml" in output(installed), output(installed)
-    assert (consumer / ".claude" / "skills" / "bs" / "SKILL.md").is_file()
+    bundle = Path(yaml.safe_load(share.group(1))["dependencies"]["apm"][0]).resolve()
+    (consumer / "apm.yml").write_text(
+        f"name: bare-consumer\nversion: 1.0.0\ndependencies:\n  apm:\n    - {bundle}\n",
+        encoding="utf-8",
+    )
+    command = share.group(2).split()[1:]
+    installed = world.apm(consumer, *command, "--no-policy")
+    assert (consumer / ".claude" / "skills" / "bs" / "SKILL.md").is_file(), output(installed)
     assert (consumer / "apm.lock.yaml").is_file()
     world.apm(consumer, "audit", "--ci", "--no-policy")
 
     # A converged repeat changes no bytes and never edits the manifest.
     settled = tree_bytes(consumer)
-    again = world.apm(consumer, "install", bundle, "--no-policy")
-    assert "Created apm.yml" not in output(again), output(again)
+    world.apm(consumer, *command, "--no-policy")
     assert tree_bytes(consumer) == settled
 
     # A manifest deleted later: audit names the remedy, and running it converges.
@@ -331,4 +342,10 @@ def test_share_hint_in_a_bare_directory_leaves_an_auditable_project(
     remedy = re.search(r"Run '(apm init --yes)' to create apm\.yml\.", check["message"])
     assert remedy, check
     world.apm(consumer, *remedy.group(1).split()[1:])
+    # The new apm.yml declares nothing, so the share line's entry is declared again.
+    recreated = consumer / "apm.yml"
+    manifest = yaml.safe_load(recreated.read_text(encoding="utf-8"))
+    manifest.setdefault("dependencies", {})["apm"] = [str(bundle)]
+    recreated.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    world.apm(consumer, *command, "--no-policy")
     world.apm(consumer, "audit", "--ci", "--no-policy")

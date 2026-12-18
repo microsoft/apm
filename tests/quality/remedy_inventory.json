@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 873,
+  "unmapped_ceiling": 872,
   "ceiling_history": [
     {
       "from": 848,
@@ -1793,7 +1793,10 @@
     {
       "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install",
       "command": "apm install",
-      "placeholders": []
+      "placeholders": [],
+      "catalog": [
+        "claude-plugin-bundle-share"
+      ]
     },
     {
       "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install --target copilot",
@@ -1801,13 +1804,6 @@
       "placeholders": [],
       "catalog": [
         "agent-plugin-bundle-consumer"
-      ]
-    },
-    {
-      "id": "src/apm_cli/commands/pack.py::_render_bundle_result | apm install {share_arg}",
-      "command": "apm install {share_arg}",
-      "placeholders": [
-        "{share_arg}"
       ]
     },
     {

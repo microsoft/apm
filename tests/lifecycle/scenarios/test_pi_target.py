@@ -1581,7 +1581,11 @@ def test_pi_is_listed_by_targets_with_its_deploy_dir(lifecycle_world: World) -> 
 
 def test_pi_pack_bundle_installs_back_for_pi(lifecycle_world: World) -> None:
     """HC-PACK-01: a packed bundle carries the skill and command, and installing it,
-    as the printed hint says, deploys both to Pi's dirs (skill Step 9)."""
+    as the printed share line says, deploys both to Pi's dirs (skill Step 9).
+
+    The line names the declared route (#6823): the block to paste into the
+    consumer's apm.yml, then the command to run.
+    """
     world = lifecycle_world
     use_policy(world, "allow")
     producer_root = _author(world.root / "producer")
@@ -1599,16 +1603,26 @@ def test_pi_pack_bundle_installs_back_for_pi(lifecycle_world: World) -> None:
     bundles = sorted((producer_root / "build").iterdir())
     assert len(bundles) == 1, bundles
     members = {p.relative_to(bundles[0]).as_posix() for p in bundles[0].rglob("*") if p.is_file()}
-    hint = re.search(r"apm (install \S+)", pack_output)
-    assert hint, f"pack printed no install hint: {pack_output}"
-    argv = hint.group(1).split()
-    # The hint is relative to the producer; the consumer runs it from its own project.
-    argv[1] = str((producer_root / argv[1]).resolve())
+    # The block is multi-line, so it is read from the raw output, not the joined one.
+    share = re.search(
+        r"apm\.yml:\n(?P<block>dependencies:\n  apm:\n    - [^\n]+)\n"
+        r"then run '(?P<command>apm install)' to install the bundle\.$",
+        f"{packed.stdout}\n{packed.stderr}",
+        re.MULTILINE,
+    )
+    assert share, f"pack printed no share line: {pack_output}"
 
     consumer = PiWorld(world, "project", producer_root)
     consumer.set_targets(TARGET)
+    # The block pastes as printed: its entry is the bundle's absolute path.
+    consumer_manifest = consumer.manifest_root / "apm.yml"
+    data = yaml.safe_load(consumer_manifest.read_text(encoding="utf-8")) or {}
+    declared = (data.get("dependencies") or {}).get("apm") or []
+    entry = yaml.safe_load(share["block"])["dependencies"]["apm"][0]
+    data["dependencies"] = {**(data.get("dependencies") or {}), "apm": [*declared, entry]}
+    consumer_manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     before = consumer.snapshot()
-    installed = consumer.apm(*argv)
+    installed = consumer.apm(*share["command"].split()[1:])
     after = consumer.snapshot()
 
     layout = LAYOUT["project"]

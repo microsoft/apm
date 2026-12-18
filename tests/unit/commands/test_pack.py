@@ -53,7 +53,7 @@ class _RecordingLogger:
     def dry_run_notice(self, message: str) -> None:
         self.dry_runs.append(message)
 
-    def info(self, message: str) -> None:
+    def info(self, message: str, **_: Any) -> None:
         self.infos.append(message)
 
     def progress(self, message: str, **_: Any) -> None:
@@ -503,8 +503,113 @@ class TestRenderBundleResult:
         logger = _RecordingLogger()
         result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
         _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
-        # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994).
-        assert "Share with: apm install ./build/my-bundle" in logger.infos
+        # A bare 'build/x' parses as owner/repo, so the line spells a path (#3994); the
+        # declared route is the one that loads a Claude plugin natively (#6823).
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        # #6826: dependencies at column zero, the path absolute (it resolves from any
+        # consumer's apm.yml, not only the producer's folder).
+        assert share.endswith(
+            f"apm.yml:\ndependencies:\n  apm:\n    - {Path('build/my-bundle').resolve()}\n"
+            "then run 'apm install' to install the bundle."
+        )
+        assert "Share with: apm install" not in share
+
+    def test_the_share_line_says_how_to_merge_into_existing_dependencies(self) -> None:
+        """FU-6826b (#6826 Copilot pack.py:959): pasting the block into an `apm init`
+        manifest adds a second `dependencies:` key, which the manifest reader rejects. The
+        share output also says to add only the entry line to an existing `dependencies.apm`
+        list, and to paste the whole block only when there is no `dependencies:` key."""
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path="build/my-bundle")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        entry = str(Path("build/my-bundle").resolve())
+        merge = [i for i in logger.infos if "already has a 'dependencies:' key" in i]
+        assert len(merge) == 1, logger.infos
+        assert f"add only the '- {entry}' line to its 'apm:' list" in merge[0], merge
+        assert "paste the block above only when" in merge[0], merge
+
+    def test_the_share_block_pastes_the_bundle_path_exactly(self) -> None:
+        """A path YAML would cut (`#`, `: `) is quoted, so the pasted entry names it (#6823)."""
+        import yaml
+
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path="build/release #1/my-bundle")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
+        entry = str(Path("build/release #1/my-bundle").resolve())
+        assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
+
+    @pytest.mark.parametrize("control", ["\n", "\t"])
+    def test_a_bundle_path_apm_yml_cannot_declare_names_the_move(self, control: str) -> None:
+        """#6826 Fgix5, Fhjrm: the dependency parser rejects a control character, so a
+        bundle path holding one never gets a declare recipe that fails; the line names
+        the move, and a path the parser accepts still gets the recipe."""
+        from apm_cli.models.dependency.reference import DependencyReference
+
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path=f"build/two{control}parts/my-bundle")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+
+        assert share.startswith("Share with: move or repack the bundle"), share
+        assert "dependencies:" not in share, share
+        with pytest.raises(ValueError, match="control characters"):
+            DependencyReference.parse(str(Path(f"build/two{control}parts/my-bundle").resolve()))
+
+    def test_a_directory_named_like_an_archive_is_declared_not_extracted(self) -> None:
+        """#6826 FZzvp: a version such as 1.2.3-rc.zip names a directory without --archive;
+        the renderer reads the --archive decision, never the suffix."""
+        import yaml
+
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path="build/pkg-1.2.3-rc.zip")
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        assert not share.startswith("Share with: extract"), share
+        block = share.split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
+        entry = str(Path("build/pkg-1.2.3-rc.zip").resolve())
+        assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
+
+    def test_the_share_block_stays_one_scalar_on_a_narrow_terminal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#6826 FZzxk: at COLUMNS=40 a long bundle path is never hard-wrapped, so the
+        printed block pastes as one scalar."""
+        import io
+
+        import yaml
+        from rich.console import Console
+
+        from apm_cli.core.command_logger import CommandLogger
+
+        monkeypatch.setenv("COLUMNS", "40")
+        buffer = io.StringIO()
+        # The console takes its width from COLUMNS, as the product's does: no column count
+        # is asserted (Rich drops one on a legacy Windows console), only the promise.
+        narrow = Console(file=buffer, force_terminal=True, color_system=None)
+        long_path = "build/" + "a-very-long-folder-name/" * 4 + "my-bundle"
+        result = _pack_result(files=["file.md"], bundle_path=long_path)
+        with patch("apm_cli.utils.console._get_console", return_value=narrow):
+            _render_bundle_result(
+                CommandLogger("pack"), result, BundleFormat.CLAUDE_PLUGIN, None, False
+            )
+        block = buffer.getvalue().split("apm.yml:\n", 1)[1].split("\nthen ", 1)[0]
+        entry = str(Path(long_path).resolve())
+        assert f"\n    - {entry}\n" in f"\n{block}\n", block  # the scalar is one unbroken line
+        assert yaml.safe_load(block) == {"dependencies": {"apm": [entry]}}
+
+    @pytest.mark.parametrize("archive", ["build/my-bundle.zip", "build/my-bundle.tar.gz"])
+    def test_an_archive_share_line_extracts_before_it_declares(self, archive: str) -> None:
+        """The declared route reads a folder, so an archive is never printed as an entry (#6823)."""
+        logger = _RecordingLogger()
+        result = _pack_result(files=["file.md"], bundle_path=archive)
+        _render_bundle_result(logger, result, BundleFormat.CLAUDE_PLUGIN, None, False, archive=True)
+        share = next(i for i in logger.infos if i.startswith("Share with:"))
+        assert share.startswith(f"Share with: extract ./{archive} with an archive tool, then ")
+        assert "the extracted folder that holds plugin.json under dependencies.apm" in share
+        assert share.endswith("then run 'apm install' to install the bundle.")
+        assert "dependencies:\n" not in share
 
     def test_live_count_names_the_embedded_lockfile(self) -> None:
         """Counts say the bundle also embeds apm.lock.yaml (#3994)."""
