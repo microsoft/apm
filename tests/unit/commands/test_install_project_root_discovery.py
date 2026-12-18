@@ -10,7 +10,10 @@ from click.testing import CliRunner
 
 from apm_cli.cli import cli
 
-pytestmark = pytest.mark.component
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-install-command-scope-selection"),
+]
 
 
 def _make_project(root: Path, *, name: str = "root-proj") -> Path:
@@ -173,3 +176,28 @@ def test_bare_install_in_subdir_refuses_home_manifest(
     assert Path.cwd().resolve() == fresh.resolve()
     assert not (fresh / "apm.yml").exists()
     assert not (home / "apm.lock.yaml").exists()
+
+
+def test_bare_install_in_subdir_under_ci_selects_frozen_mode_from_root_lockfile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _make_project(tmp_path / "proj")
+    lock_content = (
+        "lockfile_version: '1'\n"
+        "generated_at: '2026-01-01T00:00:00+00:00'\n"
+        "dependencies: []\n"
+    )
+    (project / "apm.lock.yaml").write_text(lock_content, encoding="utf-8")
+    subdir = project / "src" / "nested"
+    subdir.mkdir(parents=True)
+    monkeypatch.chdir(subdir)
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.delenv("APM_INSTALL_FAST_PATH", raising=False)
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["install"])
+
+    assert result.exit_code == 0, result.output
+    assert (project / "apm.lock.yaml").read_text(encoding="utf-8") == lock_content
+    assert not (subdir / "apm.lock.yaml").exists()
+    assert Path.cwd().resolve() == subdir.resolve()

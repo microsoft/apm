@@ -321,8 +321,8 @@
     },
     {
       "id": "project-manifest-discovery",
-      "decision": "Project-root discovery for apm update and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448); a manifest the stop passed over is refused once, for every caller",
-      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/update.py (with its --format json runner commands/_update_json.py and report commands/_update_report.py), commands/lock.py",
+      "decision": "Project-root discovery for bare apm install, apm update, and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448, #4545); a manifest the stop passed over is refused once, for every caller",
+      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/install.py, install/fast_entry.py, commands/update.py (with its --format json runner commands/_update_json.py and report commands/_update_report.py), commands/lock.py",
       "selectors": [
         "src/apm_cli/commands/lock.py",
         "src/apm_cli/commands/update.py",

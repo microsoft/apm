@@ -838,6 +838,32 @@ def _handle_mcp_install(  # noqa: PLR0913
     logger.render_summary()
 
 
+def _discover_bare_install_root(
+    *,
+    global_: bool = False,
+    root: str | None = None,
+    packages: tuple[str, ...] = (),
+    mcp_name: str | None = None,
+) -> Path | None:
+    """Return the ancestor project root for bare project-scope ``apm install`` (#4545)."""
+    if global_ or root or packages or mcp_name is not None:
+        return None
+    manifest_path, _refused = discover_project_manifest()
+    return manifest_path.parent if manifest_path is not None else None
+
+
+def _bare_install_marking_root(arguments: dict[str, Any]) -> Path:
+    return (
+        _discover_bare_install_root(
+            global_=bool(arguments.get("global_")),
+            root=arguments.get("root"),
+            packages=tuple(arguments.get("packages") or ()),
+            mcp_name=arguments.get("mcp_name"),
+        )
+        or Path.cwd()
+    )
+
+
 @contextlib.contextmanager
 def _bare_install_root_redirect(
     *,
@@ -847,23 +873,20 @@ def _bare_install_root_redirect(
     mcp_name: str | None,
 ):
     """Discover an ancestor apm.yml for bare project-scope ``apm install`` (#4545)."""
-    if global_ or root or packages or mcp_name is not None:
+    project_root = _discover_bare_install_root(
+        global_=global_, root=root, packages=packages, mcp_name=mcp_name
+    )
+    if project_root is None:
         yield
         return
 
-    manifest_path, _refused = discover_project_manifest()
-    if manifest_path is None:
-        yield
-        return
-
-    project_root = manifest_path.parent
     original_cwd = Path.cwd()
     if project_root == original_cwd.resolve():
         yield
         return
 
     _rich_info(
-        f"Using apm.yml at {manifest_path} (project root: {project_root})",
+        f"Using apm.yml at {project_root / 'apm.yml'} (project root: {project_root})",
         symbol="info",
     )
     os.chdir(project_root)
@@ -1145,7 +1168,7 @@ def _bare_install_root_redirect(
 @click.pass_context
 @refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
 @serialized_lifecycle_unless_fresh_preview("dry_run")
-@keeps_generated_marking(defer_to_frozen=True)
+@keeps_generated_marking(project_root=_bare_install_marking_root, defer_to_frozen=True)
 def install(  # noqa: PLR0913
     ctx,
     packages,
@@ -1232,6 +1255,11 @@ def install(  # noqa: PLR0913
     # One CLI selection whatever its spelling (--runtime is the single-value --target):
     # every preflight and the team/personal split judge it; only --target bootstraps apm.yml.
     selection = target or runtime
+    ctx.with_resource(
+        _bare_install_root_redirect(
+            global_=global_, root=root, packages=packages, mcp_name=mcp_name
+        )
+    )
     frozen = resolve_frozen(frozen, update or refresh or packages or mcp_name, global_, root)
     ctx.with_resource(InstallService.frozen_writes(frozen))
     ctx.with_resource(
@@ -1294,12 +1322,7 @@ def install(  # noqa: PLR0913
     _source_root = Path.cwd()
     _root_redirect = install_root_redirect(root, dry_run=dry_run)
     _created_root = _root_redirect.__enter__()
-    _bare_redirect = None
     try:
-        _bare_redirect = _bare_install_root_redirect(
-            global_=global_, root=root, packages=packages, mcp_name=mcp_name
-        )
-        _bare_redirect.__enter__()
         check_current_cli(
             _get_apm_dir(_InstallScope.USER if global_ else _InstallScope.PROJECT),
             command="apm install",
@@ -1759,8 +1782,6 @@ def install(  # noqa: PLR0913
             else InstallResult(disposition=InstallDisposition.FAILED, exit_code=1, error=e)
         )
     finally:
-        if _bare_redirect is not None:
-            _bare_redirect.__exit__(None, None, None)
         # Restore cwd before summary rendering, regardless of the exit path.
         # Always close the transaction even if root restoration fails.
         close_install_contexts(_root_redirect, transaction, _created_root, command_result)

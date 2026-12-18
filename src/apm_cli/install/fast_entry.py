@@ -8,6 +8,7 @@ runs as if this entry did not exist.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import click
@@ -61,14 +62,39 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
             return _decided()
         return None
 
+    def _fast_entry_project_root() -> Path:
+        from apm_cli.commands._helpers import discover_project_manifest
+
+        manifest_path, _refused = discover_project_manifest()
+        return manifest_path.parent if manifest_path is not None else Path.cwd()
+
     def run(frozen: bool | None) -> Any:
+        import contextlib
+        import os
+
         from apm_cli.install.service import InstallService, resolve_frozen
 
-        # The command's own frozen decision (CI with a lockfile selects --frozen and
-        # says so), and its lockfile-write chokepoint for the whole callback.
-        frozen = resolve_frozen(frozen, False, False, None)
-        with InstallService.frozen_writes(frozen):
-            return _run(frozen)
+        project_root = _fast_entry_project_root()
+        original_cwd = Path.cwd()
+        changed_cwd = project_root != original_cwd.resolve()
+        if changed_cwd:
+            from apm_cli.commands._helpers import _rich_info
+
+            _rich_info(
+                f"Using apm.yml at {project_root / 'apm.yml'} (project root: {project_root})",
+                symbol="info",
+            )
+            os.chdir(project_root)
+        try:
+            # The command's own frozen decision (CI with a lockfile selects --frozen and
+            # says so), and its lockfile-write chokepoint for the whole callback.
+            frozen = resolve_frozen(frozen, False, False, None)
+            with InstallService.frozen_writes(frozen):
+                return _run(frozen)
+        finally:
+            if changed_cwd:
+                with contextlib.suppress(OSError):
+                    os.chdir(original_cwd)
 
     def _run(frozen: bool) -> Any:
         from pathlib import Path
@@ -134,7 +160,9 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
     # A fast run keeps the .gitattributes block fresh through the same owner (#3207);
     # its callback holds no lifecycle lock, so the owner takes it for its own I/O,
     # after the host guard: a refused GITHUB_HOST writes nothing and never waits.
-    marked = keeps_generated_marking(run, locked=True, defer_to_frozen=True)
+    marked = keeps_generated_marking(
+        run, locked=True, project_root=_fast_entry_project_root, defer_to_frozen=True
+    )
     return click.Command(
         "install",
         callback=run if _decide_only() else refuse_unusable_github_host(marked),

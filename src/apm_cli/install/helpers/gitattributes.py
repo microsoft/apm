@@ -856,7 +856,7 @@ def keeps_generated_marking(
     run: Callable[..., _T] | None = None,
     *,
     locked: bool = False,
-    project_root: Callable[[], Path | None] | None = None,
+    project_root: Callable[..., Path | None] | None = None,
     defer_to_frozen: bool = False,
 ) -> Any:
     """Wrap a project-scope lifecycle command so the block follows its lockfile.
@@ -876,6 +876,7 @@ def keeps_generated_marking(
             inner, locked=locked, project_root=project_root, defer_to_frozen=defer_to_frozen
         )
     signature = inspect.signature(run)
+    root_takes_args = bool(project_root and inspect.signature(project_root).parameters)
 
     @wraps(run)
     def wrapped(*args: Any, **kwargs: Any) -> _T:
@@ -883,7 +884,13 @@ def keeps_generated_marking(
         if any(arguments.get(name) for name in _SKIP_ARGUMENTS):
             return run(*args, **kwargs)
         root = arguments.get("root")
-        found = Path(root) if root else project_root() if project_root else Path.cwd()
+        found = (
+            Path(root)
+            if root
+            else (project_root(arguments) if root_takes_args else project_root())
+            if project_root
+            else Path.cwd()
+        )
         if found is None:  # no project (``apm update`` forwards to self-update)
             return run(*args, **kwargs)
         target = _Target(found)
