@@ -78,51 +78,102 @@ def _declares_no_team(declaration: ManifestTargetDeclaration) -> bool:
     return dict(declaration.fields).get(declaration.spelling) is None
 
 
-def _stage(project_root: Path, update) -> tuple[list[str], list[str], Callable[[], None] | None]:
-    """Apply *update* to the declared list in memory; return ``(team set, names left
-    unchanged, publish)``. *publish* writes apm.yml (``None`` when it would not change)."""
-    from apm_cli.models.manifest_io import check_manifest_text
-    from apm_cli.utils.yaml_io import (
-        load_yaml_roundtrip_str,
-        sealed_bytes,
-        write_yaml_text_atomic,
-        yaml_roundtrip_for,
-    )
+class TeamSetChangedError(OSError):
+    """apm.yml changed while the command ran and the save touched ``targets:`` (or no
+    longer parses): the team-set edit is not applied over it, and nothing commits."""
 
-    path = manifest_file(project_root)
-    # One read: the edit parses the bytes a failed command restores (a sealed manifest
-    # is parsed from its verified bytes, as manifest_io.read_manifest_text does).
-    read = path.read_bytes() if path.is_file() else None
-    source = sealed_bytes(path) or read
-    data = (
-        load_yaml_roundtrip_str(check_manifest_text(path, source.decode("utf-8")))
-        if source is not None
-        else None
-    )
-    if data is None:
-        raise FileNotFoundError(f"{path} not found")
-    declaration = ManifestTargetDeclaration.from_mapping(data, path)
-    current = list(dict.fromkeys(_declared(declaration)))
-    targets, unchanged = update(current)
-    if not targets and _declares_no_team(declaration):
-        raise LastTeamTargetError(current)
-    if targets == current and declaration.spelling == "targets":
-        return targets, unchanged, None
+
+class _Rendered:
+    """One team-set edit rendered from one read of apm.yml."""
+
+    def __init__(self, path: Path, read: bytes | None, update, *, sealed: bool = True) -> None:
+        from apm_cli.models.manifest_io import check_manifest_text
+        from apm_cli.utils.yaml_io import load_yaml_roundtrip_str, sealed_bytes
+
+        # The stage parses the bytes a failed command restores (a sealed manifest is
+        # parsed from its verified bytes, as manifest_io.read_manifest_text does); the
+        # publish re-read parses the user's save it just saw (sealed=False).
+        source = (sealed_bytes(path) if sealed else None) or read
+        data = (
+            load_yaml_roundtrip_str(check_manifest_text(path, source.decode("utf-8")))
+            if source is not None
+            else None
+        )
+        if data is None:
+            raise FileNotFoundError(f"{path} not found")
+        declaration = ManifestTargetDeclaration.from_mapping(data, path)
+        self.read = read
+        self.current = list(dict.fromkeys(_declared(declaration)))
+        self.spelling = declaration.spelling
+        self.targets, self.unchanged = update(self.current)
+        if not self.targets and _declares_no_team(declaration):
+            raise LastTeamTargetError(self.current)
+        self.text: str | None = None
+        # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
+        self.newline = "\r\n" if b"\r\n" in (read or b"") else "\n"
+        if self.targets != self.current or self.spelling != "targets":
+            self.text = _render(path, data, self.targets)
+
+
+def _render(path: Path, data: Any, targets: list[str]) -> str:
+    from apm_cli.utils.yaml_io import yaml_roundtrip_for
+
     data.pop("target", None)  # architecture-authority-exempt: team-set-writer
     declared = data.get("targets")  # architecture-authority-exempt: team-set-writer
     if isinstance(declared, list):
         _edit_in_place(data, targets)
     else:
         data["targets"] = targets  # architecture-authority-exempt: team-set-writer
-    # Keep the file's own line endings: a CRLF apm.yml stays CRLF (#6608 C2).
-    newline = "\r\n" if b"\r\n" in (read or b"") else "\n"
-    text = yaml_roundtrip_for(path, data)
+    return yaml_roundtrip_for(path, data)
 
-    def publish() -> None:
-        write_yaml_text_atomic(path, text, newline=newline)
-        _remember_write(path, read)
 
-    return targets, unchanged, publish
+class TeamSetPublish:
+    """The staged team-set write of apm.yml; calling it publishes through
+    :func:`publish_team_set`. ``kept_save`` is True once it kept a user's save."""
+
+    def __init__(self, path: Path, staged: _Rendered, update) -> None:
+        self.path, self.staged, self.update = path, staged, update
+        self.kept_save = False
+
+    def __call__(self) -> None:
+        publish_team_set(self)
+
+
+def publish_team_set(publish: TeamSetPublish) -> None:
+    """The one team-set write of apm.yml, whenever it publishes (G8 C, #6966).
+
+    One re-read: unchanged bytes publish as staged. A save made since that leaves
+    ``targets:`` as staged gets the same edit applied on top of it, so the save is
+    kept. A save that changed ``targets:``, or bytes that no longer parse, raise
+    :class:`TeamSetChangedError` and apm.yml is left as the user saved it.
+    """
+    from apm_cli.utils.yaml_io import write_yaml_text_atomic
+
+    path, staged = publish.path, publish.staged
+    now = path.read_bytes() if path.is_file() else None
+    rendered = staged
+    if now != staged.read:
+        try:
+            rendered = _Rendered(path, now, publish.update, sealed=False)
+        except Exception as exc:
+            raise TeamSetChangedError(f"{path.name} changed while this command ran") from exc
+        if (rendered.current, rendered.spelling) != (staged.current, staged.spelling):
+            raise TeamSetChangedError(f"{path.name} targets: changed while this command ran")
+        publish.kept_save = True
+    if rendered.text is not None:
+        write_yaml_text_atomic(path, rendered.text, newline=rendered.newline)
+        _remember_write(path, rendered.read)
+
+
+def _stage(project_root: Path, update) -> tuple[list[str], list[str], TeamSetPublish | None]:
+    """Apply *update* to the declared list in memory; return ``(team set, names left
+    unchanged, publish)``. *publish* writes apm.yml (``None`` when it would not change)."""
+    path = manifest_file(project_root)
+    read = path.read_bytes() if path.is_file() else None
+    staged = _Rendered(path, read, update)
+    if staged.text is None:
+        return staged.targets, staged.unchanged, None
+    return staged.targets, staged.unchanged, TeamSetPublish(path, staged, update)
 
 
 def _write(
@@ -195,7 +246,7 @@ def remove_team_target(project_root: Path, names: Iterable[str]) -> tuple[list[s
 
 def stage_team_target_removal(
     project_root: Path, names: Iterable[str]
-) -> tuple[list[str], list[str], Callable[[], None] | None]:
+) -> tuple[list[str], list[str], TeamSetPublish | None]:
     """:func:`remove_team_target` with apm.yml not yet written: return the team set, the
     names not in it and the write (``None`` when apm.yml would not change).
 

@@ -336,6 +336,7 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.team_targets import (
         LastTeamTargetError,
+        TeamSetChangedError,
         add_team_target,
         stage_team_target_removal,
         team_manifest_bytes,
@@ -380,15 +381,32 @@ def _edit_team_targets(action: str, names: tuple[str, ...]) -> None:
     state = "already a team target" if action == "add" else "not a team target"
     for name in unchanged:
         _rich_info(f"{name} is {state}; apm.yml unchanged for it")
-    if action == "remove" and not team:
-        from apm_cli.core.team_targets import requested_team_targets
-        from apm_cli.install.empty_team import removal_migrates
+    staged = publish
+    try:
+        if action == "remove" and not team:
+            from apm_cli.core.team_targets import requested_team_targets
+            from apm_cli.install.empty_team import removal_migrates
 
-        if removal_migrates(Path.cwd(), requested_team_targets(names), unchanged):
-            _retire_team_outputs(names, original, publish)
-            publish = None
-    if publish is not None:
-        publish()
+            if removal_migrates(Path.cwd(), requested_team_targets(names), unchanged):
+                _retire_team_outputs(names, original, publish)
+                publish = None
+        if publish is not None:
+            publish()
+    except TeamSetChangedError as exc:
+        _rich_error(
+            f"{exc}: your save is kept as is and nothing was removed. "
+            f"Run 'apm targets remove {' '.join(names)}' again to remove them."
+        )
+        raise SystemExit(1) from exc
+    if staged is not None and staged.kept_save:
+        from apm_cli.core.remediation import kept_note
+
+        _rich_info(
+            kept_note(
+                "your apm.yml changes",
+                "they were saved while this command ran, so the removal was applied on top",
+            )
+        )
     shown = ", ".join(team) if team else "none (the team commits no harness files)"
     _rich_success(f"Team targets in apm.yml: {shown}")
 
