@@ -1301,6 +1301,8 @@ class InstallLogger(CommandLogger):
             edit = f"Remove `{declared_by}` (it brings in `{dep_ref}`) from apm.yml, or contact"
         elif remedy == PolicyRemedy.REMOVE:
             edit = f"Remove `{dep_ref}` from apm.yml, or contact"
+        elif remedy == PolicyRemedy.DECLARE:
+            edit = "Otherwise, contact"  # the reason names the apm.yml edit (#6968)
         else:
             edit = "Contact"
         rule_part = f" ({rule})" if rule and rule != dep_ref else ""
