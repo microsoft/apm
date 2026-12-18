@@ -155,8 +155,8 @@ def test_uninstall_keeps_unmanaged_and_sibling(lifecycle_world, note) -> None:
 
 @pytest.mark.parametrize(
     ("removed", "survivor_mcp"),
-    [("p-kit", ("p-exec-mcp",))],
-    ids=["remove-kit-keep-exec"],
+    [("p-exec", ()), ("p-kit", ("p-exec-mcp",))],
+    ids=["remove-exec-keep-kit", "remove-kit-keep-exec"],
 )
 def test_uninstalling_one_gated_package_keeps_the_gated_survivor(
     lifecycle_world, removed, survivor_mcp
@@ -174,6 +174,28 @@ def test_uninstalling_one_gated_package_keeps_the_gated_survivor(
     _survives(scenario, tree, f"uninstall {removed}", *survivor_mcp)
     mcp = json.loads((scenario.world.project / ".mcp.json").read_text(encoding="utf-8"))
     assert ("p-exec-mcp" in mcp["mcpServers"]) is (removed != "p-exec"), mcp
+
+
+def test_an_edited_survivor_file_is_kept_when_a_sibling_is_uninstalled(
+    lifecycle_world,
+) -> None:
+    """The survivor rebuild owns only the files still holding the lock's bytes: a
+    survivor hook the user edited is kept byte-for-byte and reported, never rewritten."""
+    scenario, tree = _start(lifecycle_world, ("p-exec", "p-kit"))
+    scenario.run("install p-exec p-kit")
+    scenario.run("approve p-exec")
+    scenario.run("approve p-kit")
+    scenario.run("install")
+    hook = ".github/hooks/p-kit-session.json"
+    edited = '{"hooks": {}, "version": 1}\n'
+    scenario.user_write(hook, edited)
+
+    step = scenario.run("uninstall p-exec")
+    assert (scenario.world.project / hook).read_text(encoding="ascii") == edited
+    # Kept, and never silently: the collision summary reports the kept file.
+    assert "1 file skipped -- local files exist" in " ".join(step.output.split()), step.output
+    tree.assert_intact("uninstall p-exec")
+    scenario.finish()
 
 
 def test_prune_keeps_unmanaged_and_sibling(lifecycle_world) -> None:

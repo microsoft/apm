@@ -17,7 +17,9 @@ import json
 import logging
 import re
 import warnings
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Iterator, MutableMapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -515,6 +517,23 @@ def _clean_registry_mcp_json_configs(
     return True
 
 
+# Set while uninstall or prune retires a removed package's servers (#4864): an entry
+# the user edited is kept and released (its claim and receipt drop) instead of
+# blocking every later command; the caller still refuses and names it.
+_KEEP_EDITED: ContextVar[builtins.set | None] = ContextVar("keep_edited_mcp_entries", default=None)
+
+
+@contextmanager
+def keeping_edited_mcp_entries() -> Iterator[builtins.set]:
+    """Collect ``(runtime, name, file)`` of each user-edited entry a stale removal keeps."""
+    edited: builtins.set = builtins.set()
+    token = _KEEP_EDITED.set(edited)
+    try:
+        yield edited
+    finally:
+        _KEEP_EDITED.reset(token)
+
+
 def _owner_check(
     runtime: str,
     client: Any,
@@ -532,7 +551,10 @@ def _owner_check(
     rewrites, so proof costs no extra I/O.
     """
     from apm_cli.install.mcp.ownership import require_removable_mcp_connections
-    from apm_cli.install.mcp.removal_proof import keep_unrecorded_mcp_claims
+    from apm_cli.install.mcp.removal_proof import (
+        keep_unrecorded_mcp_claims,
+        mcp_removal_conflicts,
+    )
 
     def verify(text: str, path: str | None = None, *, remove: bool = True) -> builtins.set:
         configs = stored_configs or {}
@@ -540,13 +562,29 @@ def _owner_check(
         unrecorded = keep_unrecorded_mcp_claims(
             runtime, client, stale_names, configs, hashes, text=text, path=path
         )
+        edited: builtins.set = builtins.set()
+        collector = _KEEP_EDITED.get()
+        if collector is not None and remove:  # kept and released, not deleted (#4864)
+            # Only a recorded native hash proves an edit; an unverifiable claim still refuses.
+            # A file nothing is removed from never blocks, so it releases nothing.
+            edited = {
+                name
+                for name in mcp_removal_conflicts(
+                    client, stale_names - unrecorded, configs, hashes, text=text
+                )
+                if (hashes or {}).get(name)
+            }
+            from apm_cli.utils.diagnostics import printable_ascii_text
+
+            where = printable_ascii_text(path or str(client.get_config_path()))
+            collector.update((runtime, name, where) for name in edited)
         if kept is not None:
-            kept.update(unrecorded)
+            kept.update(unrecorded | edited)
         if not remove:
             # A file nothing is removed from: only its kept entries are named.
             return builtins.set()
         return require_removable_mcp_connections(
-            client, stale_names - unrecorded, configs, hashes, text=text, path=path
+            client, stale_names - unrecorded - edited, configs, hashes, text=text, path=path
         )
 
     return verify

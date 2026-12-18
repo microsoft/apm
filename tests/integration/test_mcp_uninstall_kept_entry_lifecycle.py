@@ -1,9 +1,10 @@
-"""`apm uninstall` that keeps a user-edited MCP entry prints one recovery step (#4864 R-U).
+"""`apm uninstall` that keeps a user-edited MCP entry releases it and converges (#4864 R-U).
 
-PROMISE: P-INV-I7 -- a failed command preserves state and names how to finish: the
-uninstall keeps the edited entry and its lock claim, prints one instruction naming the
-file and the entry, and following that instruction as printed converges in one pass
-(source: https://github.com/microsoft/apm/issues/4864#issuecomment-7681729269, R-U).
+PROMISE: P-INV-I7 -- a failed command preserves state and names what it kept: the
+uninstall keeps the edited entry, names it once, and releases its lock claim, so the
+next install converges with nothing to do by hand
+(source: https://github.com/microsoft/apm/issues/4864#issuecomment-7681729269, R-U;
+QL ruling (B) on #6997).
 CELL: OP=uninstall SRC=local-path PRIM=mcp SCOPE=project|user TGT=claude
 DEPLOYED=user-edited.
 OWNER: src/apm_cli/install/mcp/retirement.py (the kept-entry refusal remedy).
@@ -13,8 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import shlex
 from pathlib import Path
 
 import pytest
@@ -83,7 +82,7 @@ def _ok(result: CommandResult) -> None:
 
 
 @pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
-def test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges(
+def test_uninstall_keeping_an_edited_entry_releases_it_and_converges(
     tmp_path: Path, apm_binary_path: Path, user_scope: bool
 ) -> None:
     world = _World(tmp_path, apm_binary_path, user_scope=user_scope)
@@ -98,19 +97,16 @@ def test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges(
     result = world.run("uninstall", str(package.root))
 
     output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, output
+    assert result.returncode == 0, output  # converged: QL ruling (1)
     assert world.config.read_bytes() == before  # the edited entry is kept
-    assert world.claims() == {"claude": ["notes"]}  # and so is its lock claim
+    assert world.claims() == {}  # and released: it is the user's now (#4864 (B))
     assert "retry the same command" not in output, output
-    steps = re.findall(r"then run '(apm install[^']*)'", output)
-    assert len(steps) == 1, output  # exactly one recovery instruction
-    assert world.config.name in output and "notes" in output, output
+    assert output.count("Kept your edited MCP server 'notes'") == 1, output
+    assert "it is yours now and APM no longer manages it" in output, output
 
-    # Follow the removal branch exactly as printed.
-    world.write_servers({k: v for k, v in world.servers().items() if k != "notes"})
-    _ok(world.run(*shlex.split(steps[0])[1:], scoped=False))
-
-    assert "notes" not in world.servers()
+    # Nothing to do by hand: the next install converges with the entry untouched.
+    _ok(world.run("install"))
+    assert world.config.read_bytes() == before
     assert world.claims().get("claude", []) == []
     _ok(world.run("install", "--frozen"))
     _ok(world.audit())

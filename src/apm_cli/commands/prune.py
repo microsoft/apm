@@ -54,7 +54,7 @@ from ..native_plugins.uninstall import (
 )
 from ..utils.path_security import safe_rmtree
 from ._helpers import _scan_installed_packages
-from .uninstall.lockfile_state import lockfile_has_persisted_state
+from .uninstall.lockfile_state import lockfile_kept
 
 
 def _orphan_decision(
@@ -833,7 +833,7 @@ def prune(ctx, dry_run):
                 pruned_keys,
             )
             try:
-                if lockfile_has_persisted_state(lockfile):
+                if lockfile_kept(lockfile):
                     lockfile.write(lockfile_path)
                     flush_lockfile_writes()
                 else:
@@ -1127,17 +1127,23 @@ def _cleanup_stale_server_configs(
         return None
     if lockfile.mcp_servers or lockfile.mcp_target_servers:
         from .uninstall.engine import _cleanup_stale_mcp
+        from .uninstall.engine_support import MCPUninstallCleanupError, warn_released_only
 
-        _cleanup_stale_mcp(
-            apm_package,
-            lockfile,
-            lockfile_path,
-            set(lockfile.mcp_servers),
-            modules_dir=apm_modules_dir,
-            project_root=project_root,
-            scope=InstallScope.PROJECT,
-            persist=False,
-        )
+        try:
+            _cleanup_stale_mcp(
+                apm_package,
+                lockfile,
+                lockfile_path,
+                set(lockfile.mcp_servers),
+                modules_dir=apm_modules_dir,
+                project_root=project_root,
+                scope=InstallScope.PROJECT,
+                persist=False,
+            )
+        except MCPUninstallCleanupError as exc:
+            # Only kept and released proven edits: prune converged (QL ruling (1)).
+            if not warn_released_only(exc, logger):
+                raise
     # Only lock-owned entries of packages no survivor declares go.
     from .uninstall.cli import _cleanup_stale_lsp
 
