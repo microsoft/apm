@@ -70,14 +70,6 @@ KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
         KnownFailure("#6403", "deployed files without apm.lock.yaml before rollback", _SIGNATURE),
         _REVIEW_BY,
     ),
-    (f"{_DEPLOY}:DeployJournal.record", "before"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
-    (f"{_DEPLOY}:DeployJournal.record", "after"): (
-        KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
     (f"{_DEPLOY}:DeployJournal.after_write", "before"): (
         KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
         _REVIEW_BY,
@@ -86,12 +78,8 @@ KNOWN_RED: dict[tuple[str, str], tuple[KnownFailure, str]] = {
         KnownFailure("#6403", "empty target directories left after the kill", _EMPTY_DIRS),
         _REVIEW_BY,
     ),
-    (f"{_DEPLOY}:DeployJournal.restore", "after"): (
-        KnownFailure("#6403", "empty target directories left after the rollback", _EMPTY_DIRS),
-        _REVIEW_BY,
-    ),
 }
-KNOWN_RED_CEILING = 6
+KNOWN_RED_CEILING = 3
 # Every change of the ceiling, oldest first. It only shrinks, except the one
 # raise QL ruled for residue the crash law could not see before (directories).
 KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
@@ -103,4 +91,5 @@ KNOWN_RED_CEILING_HISTORY: tuple[tuple[int, str], ...] = (
     ),
     (9, "#6398 closes the four mark_commit windows of #6383"),
     (6, "#6467 publishes apm.yml with the lockfile: the publish and seal cells of #6383"),
+    (3, "PERSONAL-ROOT-LAZY-CREATE: a target root is created by its first write (#6403)"),
 )

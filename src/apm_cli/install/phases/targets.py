@@ -189,7 +189,9 @@ def _create_target_dirs(
                     )
                 raise SystemExit(1) from None
             if logger:
-                logger.verbose_detail(f"Created {_root}/ ({_t.name} target)")
+                logger.verbose_detail(
+                    f"Target root {_root}/ ({_t.name}): created by its first write"
+                )
     return created
 
 

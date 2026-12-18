@@ -20,7 +20,7 @@ from apm_cli.core.remediation import INSTRUCTION_FRONTMATTER_REJECTED
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
 from apm_cli.integration.body_description import body_description
-from apm_cli.integration.targets import RULE_FORMATS
+from apm_cli.integration.targets import RULE_FORMATS, target_root_reachable
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.console import _rich_echo
@@ -423,7 +423,7 @@ class InstructionIntegrator(BaseIntegrator):
             mapping = target.primitives.get("instructions")
             if not mapping:
                 continue
-            if not target.auto_create and not (project_root / target.root_dir).is_dir():
+            if not target_root_reachable(project_root, target):
                 continue
             eligible_targets.append((target, mapping))
         if not eligible_targets:
@@ -505,7 +505,7 @@ class InstructionIntegrator(BaseIntegrator):
         if not mapping:
             return IntegrationResult(0, 0, 0, [])
 
-        if not target.auto_create and not (project_root / target.root_dir).is_dir():
+        if not target_root_reachable(project_root, target):
             return IntegrationResult(0, 0, 0, [])
 
         package_path = Path(package_info.install_path)

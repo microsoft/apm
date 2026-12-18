@@ -11,6 +11,8 @@ At project scope APM only writes to ``.cursor/mcp.json`` when the ``.cursor/`` d
 from pathlib import Path
 from typing import ClassVar
 
+from apm_cli.integration.targets import target_root_present
+
 from ...core.command_logger import library_logger
 from ...core.token_manager import GitHubTokenManager
 from ...mcp_transport import canonical_remote_transport
@@ -121,7 +123,7 @@ class CursorClientAdapter(CopilotClientAdapter):
         config_path = Path(self.get_config_path())
 
         # Project scope is opt-in; the user-scope directory can be created.
-        if not self.user_scope and not config_path.parent.is_dir():
+        if not self.user_scope and not target_root_present(config_path.parent):
             return None
 
         current_config = self._read_json_config_for_update(config_path)
@@ -265,7 +267,7 @@ class CursorClientAdapter(CopilotClientAdapter):
 
         # Project scope is opt-in; global installs work from any directory.
         cursor_dir = self.project_root / ".cursor"
-        if not self.user_scope and not cursor_dir.is_dir():
+        if not self.user_scope and not target_root_present(cursor_dir):
             return True  # nothing to do, not an error
 
         try:

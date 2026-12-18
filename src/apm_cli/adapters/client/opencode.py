@@ -39,6 +39,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from apm_cli.integration.targets import target_root_present
+
 from ...core.command_logger import library_logger
 from ...models.dependency.mcp import _EXTRA_DENYLIST, opencode_enabled_value
 from ...models.dependency.mcp import opencode_enabled_matches as _enabled_matches
@@ -130,7 +132,7 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
         OpenCode format (``command`` array / ``environment``).
         """
         opencode_dir = self.project_root / ".opencode"
-        if not self.user_scope and not opencode_dir.is_dir():
+        if not self.user_scope and not target_root_present(opencode_dir):
             return None
 
         config_path = Path(self.get_config_path())
@@ -288,7 +290,7 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
             return False
 
         opencode_dir = self.project_root / ".opencode"
-        if not self.user_scope and not opencode_dir.is_dir():
+        if not self.user_scope and not target_root_present(opencode_dir):
             return False
 
         try:

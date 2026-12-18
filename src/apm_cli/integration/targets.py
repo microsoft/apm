@@ -1901,18 +1901,37 @@ def materialize_project_target_profiles(
     return profiles
 
 
+_SELECTED_ROOTS = "target-roots-selected"
+
+
+def _root_key(path: Path) -> str:
+    import os
+
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
 def make_target_root(path: Path, created: list[Path] | None = None) -> None:
-    """Create target root *path* through the write seam, the one creator of target roots.
+    """Select target root *path* for this run; the first write into it creates it (#6403).
 
-    Each missing component is created on its own, exclusively, and *created* gains
-    it as soon as it exists (#6403): a refused or failed install removes each one
-    it left empty, an APM-made ``~/.pi`` above ``~/.pi/agent`` included, even when
-    a later component fails. A directory that already existed, or that another
-    process created first, is never recorded, so it is never removed.
+    The one owner of target roots. Inside a command nothing is created here: a
+    refused, no-op or dry run creates no root and no ancestor, and a kill before
+    the first write leaves none, so an APM-made empty root never reads as a
+    harness the user has. Writers ask :func:`target_root_reachable`, which counts
+    a selected root as present. Outside a command (a direct API caller) the root
+    is created at once: each missing component on its own, exclusively, recorded
+    in *created* as soon as it exists, so a failed run removes each one it left
+    empty and never a directory another process made.
 
-    cost: one lstat per missing ancestor plus one for the first that exists, and
+    cost: one invocation-memo entry per selected root and no filesystem call
+    inside a command; outside one, one lstat per missing ancestor plus one, and
     one mkdir per missing component.
     """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    selected = invocation_memo(_SELECTED_ROOTS)
+    if selected is not None:
+        selected[_root_key(path)] = True
+        return
     import os
 
     missing: list[Path] = []
@@ -1931,6 +1950,28 @@ def make_target_root(path: Path, created: list[Path] | None = None) -> None:
             created.append(directory)
     if not missing:
         write_seam.mkdir(path, exist_ok=True)
+
+
+def target_root_selected(path: Path) -> bool:
+    """Whether this run selected *path* as a target root it may still create."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    selected = invocation_memo(_SELECTED_ROOTS)
+    return bool(selected) and _root_key(path) in selected
+
+
+def target_root_present(path: Path) -> bool:
+    """Whether target root *path* exists, or this run selected it to create on first write.
+
+    The opt-in check of every project-scope writer that needs its root (#6403).
+    """
+    return path.is_dir() or target_root_selected(path)
+
+
+def target_root_reachable(project_root: Path, target: TargetProfile) -> bool:
+    """Whether writers deploy into *target*'s root: created on demand, existing, or
+    selected for this run (the one gate every writer asks, #6403)."""
+    return target.auto_create or target_root_present(project_root / target.root_dir)
 
 
 class AuditTargetDisabledError(ClickException):

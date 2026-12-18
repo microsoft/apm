@@ -9,6 +9,7 @@ import yaml
 
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
+from apm_cli.integration.targets import target_root_reachable
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
@@ -190,7 +191,7 @@ class PromptIntegrator(BaseIntegrator):
                 diagnostics=diagnostics,
             )
 
-        if not target.auto_create and not (project_root / target.root_dir).is_dir():
+        if not target_root_reachable(project_root, target):
             return IntegrationResult(0, 0, 0, [])
 
         return self.integrate_package_prompts(

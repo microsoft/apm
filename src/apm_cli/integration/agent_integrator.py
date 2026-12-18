@@ -33,6 +33,7 @@ from apm_cli.integration.opencode_frontmatter import (
     validate_opencode_frontmatter,
     with_plugin_agent_mode,
 )
+from apm_cli.integration.targets import target_root_reachable
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.primitives.models import resolve_user_invocable
 from apm_cli.utils.diagnostics import printable_ascii_text
@@ -433,7 +434,7 @@ class AgentIntegrator(BaseIntegrator):
         if not mapping:
             return IntegrationResult(0, 0, 0, [])
 
-        if not target.auto_create and not (project_root / target.root_dir).is_dir():
+        if not target_root_reachable(project_root, target):
             return IntegrationResult(0, 0, 0, [])
 
         agent_files = self.find_agent_files(

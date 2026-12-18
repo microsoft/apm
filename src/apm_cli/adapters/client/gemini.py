@@ -29,6 +29,8 @@ Ref: https://geminicli.com/docs/reference/configuration/
 import logging
 from pathlib import Path
 
+from apm_cli.integration.targets import target_root_present
+
 from ...core.command_logger import library_logger
 from ...mcp_env_reference import ROOT_AUTHORED_INFO_KEY, UnresolvedArgumentReference
 from ...mcp_required_marker import registry_required_marker
@@ -138,7 +140,7 @@ class GeminiClientAdapter(CopilotClientAdapter):
         (antigravity: selecting it is the opt-in, its ``.agents`` root is
         shared) creates the directory with its config.
         """
-        if self.user_scope or config_dir.is_dir():
+        if self.user_scope or target_root_present(config_dir):
             return False
         from ...integration.targets import KNOWN_TARGETS
 

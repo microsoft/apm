@@ -23,10 +23,13 @@ def hook_writer_reaches(target_name: str, target_dir: Path, *, auto_create: bool
     root; every other writer creates its root.
     """
     from .hook_integrator import _MERGE_HOOK_TARGETS
+    from .targets import target_root_selected
 
+    # A root this run selected counts as present: it is created by its first write (#6403).
+    present = target_dir.exists() or target_root_selected(target_dir)
     merge = _MERGE_HOOK_TARGETS.get(target_name)
     if merge is not None:
-        return not merge.require_dir or auto_create or target_dir.exists()
+        return not merge.require_dir or auto_create or present
     if target_name in _PER_FILE_OPT_IN:
-        return target_dir.exists()
+        return present
     return True

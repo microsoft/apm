@@ -11,7 +11,6 @@ import yaml
 
 from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle.harness_contract import USER
-from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.scenarios.test_harness_conformance import (
     _agent_plugin,
     _claude_plugin,
@@ -108,15 +107,6 @@ def _personal_copilot_install(bob):
     return installed
 
 
-# Residual of #6403 after the refusal fix: a SUCCESSFUL run still creates a signal root
-# eagerly (materialize_project_target_profiles), so nothing deployed leaves it empty.
-# Lazy creation at the first write (QL shape 1) flips this cell.
-_EAGER_ROOT = KnownFailure(
-    "#6403", "a successful run creates a signal root before anything deploys", r"\.github"
-)
-
-
-@_EAGER_ROOT.mark()
 def test_a_personal_install_that_deploys_nothing_to_github_creates_no_github(
     tmp_path: Path,
 ) -> None:

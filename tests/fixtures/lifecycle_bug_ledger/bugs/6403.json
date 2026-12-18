@@ -11,8 +11,10 @@
   ],
   "why_missed": "Law C did not judge user-scope roots, and kill cells bound them as residue: the refusal witnesses compared files only, so an empty directory APM created above the recorded root was never seen, and the crash grid filed the same empty roots as #6403 residue instead of a failing cell",
   "regression_tests": [
-    "tests/lifecycle/scenarios/test_created_target_roots.py::test_a_refused_user_install_creates_no_target_root"
+    "tests/lifecycle/scenarios/test_created_target_roots.py::test_a_refused_user_install_creates_no_target_root",
+    "tests/lifecycle/scenarios/test_created_target_roots.py::test_a_personal_install_that_deploys_nothing_to_github_creates_no_github",
+    "tests/unit/adapters/test_mcp_json_config_merge_safety.py::test_a_selected_claude_root_gets_its_project_mcp_before_the_root_exists"
   ],
   "negative_control": "tests/lifecycle/scenarios/test_created_target_roots.py::test_a_refused_user_install_creates_no_target_root was red on RC2 478f611d (refused install left ['.pi']); test_a_refused_user_install_keeps_a_root_the_user_already_has keeps a pre-existing empty ~/.pi/agent, and test_an_allowed_user_install_still_creates_its_target_root keeps an allowed root with its files",
-  "notes": "Fallback fix (refusal and failure paths). Residual, strict on #6403: a successful run still creates a signal root before anything deploys (test_a_personal_install_that_deploys_nothing_to_github_creates_no_github), and SIGKILL paths keep eager roots; lazy creation at the first write flips both. #7004 owns #6403's resolution staging folder."
+  "notes": "Step 1 (#7012): one creator records every ancestor it creates, so refused and failed runs remove each one left empty. Step 2 (PERSONAL-ROOT-LAZY-CREATE): inside a command a target root is only selected and is created by its first write; the one gate integration/targets.target_root_reachable / target_root_present replaces every writer's own root-exists check (agent, command, prompt and instruction integrators, exec_gate, hook_root_rule, and the claude/cursor/gemini/kiro/opencode MCP adapters), so a refused, no-op or successful-but-empty run creates no root and no ancestor, and a kill before the first write leaves none: the journal grid's three #6403 empty-directory cells flip green (KNOWN_RED 6 -> 3). #7004 owns #6403's resolution staging folder."
 }

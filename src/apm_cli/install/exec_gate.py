@@ -29,6 +29,7 @@ from apm_cli.install.plan_admission import (  # noqa: F401 -- re-exported for ca
     plugin_admission,
     resolve_bin_skip,
 )
+from apm_cli.integration.targets import target_root_reachable
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -775,7 +776,7 @@ def plugin_bin_deployable(
         or not any(
             target.name == "claude"
             and target.supports("skills")
-            and (target.auto_create or (project_root / target.root_dir).is_dir())
+            and target_root_reachable(project_root, target)
             for target in targets
         )
     ):
