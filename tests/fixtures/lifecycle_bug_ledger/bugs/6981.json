@@ -4,7 +4,7 @@
     7001
   ],
   "fixed_in": "Unreleased",
-  "summary": "Part 1: the APM-owned AGENTS.md depended on which native rule files sat on disk. Compile left an instruction out of AGENTS.md when its .claude/rules/ or .github/instructions/ copy existed, so a fresh clone, the author after apm install, and a clone with foreign rule files compiled different bytes. For Claude it also looped: install kept a routed always-on rule until a compiled AGENTS.md carried it, and compile kept omitting it because the rule existed, so the printed 'apm compile' never converged. Under declared targets AGENTS.md now stays complete for every reader (#5393): compile never omits an instruction because a harness also gets it as a native rule (root_context_protection.declares_targets); a project without targets: keeps the on-disk check.",
+  "summary": "Part 1: the APM-owned AGENTS.md depended on which native rule files sat on disk. Compile left an instruction out of AGENTS.md when its .claude/rules/ or .github/instructions/ copy existed, so a fresh clone, the author after apm install, and a clone with foreign rule files compiled different bytes. For Claude it also looped: install kept a routed always-on rule until a compiled AGENTS.md carried it, and compile kept omitting it because the rule existed, so the printed 'apm compile' never converged. Under declared targets AGENTS.md now stays complete for every reader (#5393): compile never omits an instruction because a harness also gets it as a native rule (root_context_protection.declares_targets); a project without targets: keeps the on-disk check. Part 2: under targets: [], a plain 'apm compile' exited 2 ('Pass --target <harness>'), so nobody could refresh the team's AGENTS.md; it now writes AGENTS.md only (harness-neutral team content, amendment 0.1.105) and names the managed-section markers for a hand-written AGENTS.md.",
   "failure_modes": [
     "portability",
     "outcome"
@@ -15,6 +15,8 @@
   ],
   "regression_tests": [
     "tests/unit/compilation/test_agents_md_determinism.py::test_agents_md_bytes_do_not_depend_on_install_state",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_writes_only_the_team_agents_md",
+    "tests/lifecycle/scenarios/test_team_empty.py::test_a_plain_compile_under_an_empty_team_keeps_a_hand_written_agents_md",
     "tests/integration/test_claude_agents_md_lifecycle.py::test_claude_install_then_compile_routes_instructions_to_agents_md",
     "tests/integration/test_claude_agents_md_lifecycle.py::test_hand_authored_claude_md_keeps_rules_until_it_imports_agents_md",
     "tests/integration/test_install_compile_copilot_dedup_e2e.py::test_compile_without_github_instructions_includes_content"

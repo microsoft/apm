@@ -50,6 +50,7 @@ def _compile(project: Path, *, clean: bool):
         pytest.param("[codex]", False, True, id="team-unmodified-output-deleted"),
         pytest.param("[codex]", True, False, id="team-edited-kept"),
         pytest.param("[claude]", False, False, id="personal-never-deletes-tracked"),
+        pytest.param("[]", False, True, id="empty-team-unmodified-output-deleted"),
     ],
 )
 def test_clean_deletes_a_tracked_agents_md_only_when_apm_owns_it_unchanged(
