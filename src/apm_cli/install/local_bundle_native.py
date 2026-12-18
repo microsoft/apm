@@ -37,10 +37,12 @@ from pathlib import Path
 from typing import Any
 
 from .local_bundle_native_inventory import (  # the executable inventory's owner
+    _BIN,
     _CANVAS,
     _HOOKS,
     _LSP,
     _MCP,
+    _bin_files,
     _canvas_files,
     _executables,
     _hook_files,
@@ -74,7 +76,7 @@ class NativeBundlePlan:
     name: str
     key: str | None
     approved: frozenset[str]
-    """Executable types present and approved (``hooks``, ``mcp``, ``lsp``, ``canvas``)."""
+    """Executable types present and approved (``hooks``, ``mcp``, ``lsp``, ``canvas``, ``bin``)."""
     withheld: frozenset[str]
     """Executable types present and not approved: absent from the projection."""
     loose_targets: list[Any]
@@ -646,6 +648,8 @@ def _project(plan: NativeBundlePlan, source: Path, staging: Path, *, slug: str) 
             withheld_files.add(manifest["lspServers"].removeprefix("./"))
     if _CANVAS in plan.withheld:
         withheld_files.update(_canvas_files(plan.files))
+    if _BIN in plan.withheld:
+        withheld_files.update(_bin_files(plan.files))
     sealed_files.seal_image(source, {}, dict(plan.files), owner=slug, key=f"native-bundle:{slug}")
     try:
         for relative in sorted(plan.files):

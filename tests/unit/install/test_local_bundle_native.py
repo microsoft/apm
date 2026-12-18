@@ -631,3 +631,30 @@ def test_manifest_hooks_are_a_declared_executable_type(tmp_path: Path, hooks: ob
     info.format = "claude-plugin"
 
     assert "hooks" in declared_bundle_exec_types(info, [], [], create_config=False)
+
+
+@pytest.mark.parametrize("folder", ["bin", "Bin", "BIN"])
+def test_a_bin_folder_in_any_case_is_withheld_without_the_binary_grant(
+    tmp_path: Path, folder: str
+) -> None:
+    """#6826 GSPrA: on a case-insensitive filesystem Claude finds Bin/ or BIN/ as bin/, so
+    every spelling is the binary type: withheld from the projection and parked for approval."""
+    from apm_cli.install.local_bundle_native import _executables, _project
+    from apm_cli.install.local_bundle_paths import declared_bundle_exec_types
+
+    manifest = {"name": "rh-pack"}
+    files = {
+        ".claude-plugin/plugin.json": json.dumps(manifest),
+        f"{folder}/tool": "#!/bin/sh\necho tool\n",
+        "skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\n",
+    }
+    info = _claude_bundle(tmp_path / "bundle", files)
+    info.format = "claude-plugin"
+    digests = info.lockfile["pack"]["bundle_files"]
+
+    assert _executables(info.source_dir, digests, manifest)["bin"] == [f"{folder}/tool"]
+    assert "bin" in declared_bundle_exec_types(info, [], [], create_config=False)
+    staging = tmp_path / "staging"
+    _project(_plan(digests, withheld={"bin"}), info.source_dir, staging, slug="s")
+    assert not (staging / folder).exists()
+    assert (staging / "skills" / "s" / "SKILL.md").exists()
