@@ -72,3 +72,41 @@ def test_the_command_known_red_set_is_exactly_the_ruled_six() -> None:
         assert key.startswith("update-with-overlay/"), key
         assert known.tracking in {"#6982", "#6403"}, known
         assert expiry >= today, f"{key}:{side} known-red expired on {expiry}"
+
+
+def _overlay(rendered_root: list, stamp: int, receipt: dict) -> bytes:
+    import json
+
+    return json.dumps(
+        {
+            "choice": ["cursor"],
+            "served": ["cursor"],
+            "version": 1,
+            "rendered": [[json.dumps([".", rendered_root]), "fixture-org/pkg", "sha:abc|cursor"]],
+            "receipt": {
+                "files": {
+                    path: {"owner": owner, "sha256": digest, "stamp": [stamp, 1], "root": [stamp]}
+                    for path, (owner, digest) in receipt.items()
+                },
+                "roots": {"/w": [stamp, 2]},
+            },
+        }
+    ).encode()
+
+
+def test_two_worlds_overlay_records_differ_only_in_meaning_not_identity() -> None:
+    """The overlay record is compared semantically (QL triage deputy, G8): device and
+    inode stamps of two separate worlds never differ the crash law; a missing receipt
+    row (G8 B, #6982), another content key or another choice still does."""
+    row = {".cursor/rules/rules.mdc": ("fixture-org/pkg", "sha-1")}
+    key = "project/.git/apm/harness-overlay.json"
+    mine = {key: _overlay([16777233, [753654887, 1]], 753654887, row)}
+    theirs = {key: _overlay([65040, [167726, 2]], 167726, row)}
+    assert differences(mine, "/a", theirs, "/b") == []
+
+    unreceipted = {key: _overlay([65040, [167726, 2]], 167726, {})}
+    assert differences(mine, "/a", unreceipted, "/b") == [f"differs: {key}"]
+    rekeyed = {key: theirs[key].replace(b"sha:abc", b"sha:xyz")}
+    assert differences(mine, "/a", rekeyed, "/b") == [f"differs: {key}"]
+    rechosen = {key: theirs[key].replace(b'"choice": ["cursor"]', b'"choice": ["claude"]')}
+    assert differences(mine, "/a", rechosen, "/b") == [f"differs: {key}"]
