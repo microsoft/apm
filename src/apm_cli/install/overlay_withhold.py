@@ -328,6 +328,8 @@ def protect_tracked_outputs(ctx, harnesses) -> tuple[str, ...]:
         protect_tracked_personal(tracked_under(ctx.project_root, roots), harnesses)
     except TrackingUnknownError as unknown:  # fail closed: keep every existing file
         protect_tracked_personal((), harnesses, unknown=str(unknown))
+    from apm_cli.install.overlay_pull_risk import missing_personal
+
     ctx.personal_missing = missing_personal(ctx.project_root)
     return tuple(harnesses)
 
@@ -531,24 +533,6 @@ def _noted_served(project_root: Path, state: dict | None = None) -> set[str]:
     return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
 
 
-def missing_personal(project_root: Path) -> frozenset[str]:
-    """Receipted personal files absent before this run writes (#6608 C3d 2(b)): a
-    restore matches its receipt bytes, yet it is a write the run names and counts.
-    Only a missing entry is absent; an entry that cannot be examined is not claimed.
-    cost: one lstat per personal receipt row, on runs with personal targets only."""
-    from apm_cli.install.overlay_state import load_receipt
-
-    missing = set()
-    for path in load_receipt(project_root):
-        try:
-            os.lstat(project_root / path)
-        except (FileNotFoundError, NotADirectoryError):
-            missing.add(path)
-        except OSError:
-            continue
-    return frozenset(missing)
-
-
 def _record_withheld(ctx, name: str, path: str, kind: str) -> None:
     """Hand a withheld merge to the install transcript as a fact (its renderer
     words it); a logger without that API prints the one [!] line itself."""
@@ -667,11 +651,26 @@ def unstated_personal(project_root: Path, personal: Iterable[str], team: Iterabl
     """Receipted harnesses this run does not deploy, the clone never saved and the
     team does not own: a --target override (#6608 :634), retired once not stated."""
     from apm_cli.install.harness_overlay import read_saved_choice
-    from apm_cli.install.overlay_state import load_receipt
+    from apm_cli.install.overlay_state import TrackingUnknownError, load_receipt, tracked_paths
 
-    receipted = {name for entry in load_receipt(project_root).values() for name in entry.consumers}
-    saved = set(read_saved_choice(project_root) or ())
-    return receipted - set(personal) - saved - set(team)
+    stated = {*personal, *(read_saved_choice(project_root) or ()), *team}
+    pending = {
+        path: entry
+        for path, entry in load_receipt(project_root).items()
+        if not entry.consumers <= stated
+    }
+    if not pending:
+        return set()
+    try:
+        # A file force-added to git is the team's now: its claim only vetoes cleanup
+        # and is no personal work to retire (8eXZ, J29), so replay is never refused.
+        adopted = tracked_paths(project_root, pending)
+    except TrackingUnknownError:
+        adopted = frozenset()  # git cannot say: the full run decides
+    names = {
+        name for path, entry in pending.items() if path not in adopted for name in entry.consumers
+    }
+    return names - stated
 
 
 def retire_unstated(ctx, gone: set[str]) -> None:
@@ -786,6 +785,7 @@ def _readable_replay_refusal(
     project_root: Path, manifest, *, policy_constrains: bool, probe_home: bool
 ) -> str | None:
     from apm_cli.install.harness_overlay import personal_choice, read_saved_choice
+    from apm_cli.install.overlay_pull_risk import _receipt_refusal, retirement_owed, warned_pending
     from apm_cli.install.overlay_state import in_git_checkout, load_receipt
     from apm_cli.install.overlay_state_file import _read_state
 
@@ -806,8 +806,13 @@ def _readable_replay_refusal(
     gone = unstated_receipt(project_root, manifest)
     if gone and saved is None:  # the harnesses the full run would choose are stated (#6616)
         gone -= set(found if probe else personal_choice(project_root).harnesses)
-    if unserved_personal(project_root, manifest, state) or gone:
-        return "personal harness set changed"
+    changed = unserved_personal(project_root, manifest, state) or gone
+    if why := (  # a set change, else a denied cleanup's retry (#6913)
+        "personal harness set changed"
+        if changed
+        else retirement_owed(project_root, manifest, receipt)
+    ):
+        return why
     from apm_cli.install.team_split import manifest_split
 
     split = manifest_split(project_root, manifest)
@@ -823,29 +828,9 @@ def _readable_replay_refusal(
         return None
     if policy_constrains:
         return "policy judges a personal harness"
-    from apm_cli.install.overlay_pull_risk import warned_pending
-
     if warned_pending(project_root, receipt, state):
         return "personal edit warned"  # the full run names it replaced or clears it
     return _receipt_refusal(project_root, receipt, state)
-
-
-def _receipt_refusal(project_root: Path, receipt, state: dict | None = None) -> str | None:
-    """Why the receipted personal state on disk is not what a replay would leave: a
-    receipted file is missing or edited, or its exclude block is not current (FWc55)."""
-    from apm_cli.install.overlay_state import _bytes_held, exclude_current
-
-    for path, entry in receipt.items():  # one lstat each: missing, then the same owner
-        try:  # an edit is never replayed: the full run names its pull risk (#6840)
-            status = os.lstat(project_root / path)
-        except OSError:
-            return "personal output missing"
-        if not _bytes_held(project_root / path, entry, status):
-            return "personal file edited"
-
-    if receipt and not exclude_current(project_root, receipt, state=state):
-        return "personal exclude block missing"  # present files a removed block exposes
-    return None
 
 
 def unstated_receipt(project_root: Path, manifest) -> set[str]:
