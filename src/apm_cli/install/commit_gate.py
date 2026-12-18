@@ -430,15 +430,6 @@ def _refuse_denied_scripts_before_fetch(ctx: InstallContext) -> None:
     )
 
 
-def prepare_install_entry(scope: Any, *, dry_run: bool, logger: Any) -> None:
-    """Before an install or update entry writes: refuse ``<VAR>``, then replay (#6297, #4863)."""
-    from apm_cli.install.removed_placeholders import refuse_removed_mcp_placeholders
-    from apm_cli.install.transaction import replay_before_install_entry
-
-    refuse_removed_mcp_placeholders(scope, logger=logger)
-    replay_before_install_entry(scope, dry_run=dry_run, logger=logger)
-
-
 def refuse_denied_install_entry(
     scope: Any,
     *,
